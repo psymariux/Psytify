@@ -43,9 +43,9 @@ fn package_suffix() -> &'static str {
     if cfg!(target_os = "android") {
         "-android.apk"
     } else if cfg!(windows) {
-        "-windows-x86_64.zip"
+        "-windows-x86_64.exe"
     } else {
-        "-linux-x86_64.tar.gz"
+        "-linux-x86_64.AppImage"
     }
 }
 
@@ -69,8 +69,8 @@ mod tests {
             tag: tag.into(),
             assets: vec![
                 Asset { name: format!("psytify-{tag}-android.apk"), size: 1 },
-                Asset { name: format!("psytify-{tag}-windows-x86_64.zip"), size: 1 },
-                Asset { name: format!("psytify-{tag}-linux-x86_64.tar.gz"), size: 1 },
+                Asset { name: format!("psytify-{tag}-windows-x86_64.exe"), size: 1 },
+                Asset { name: format!("psytify-{tag}-linux-x86_64.AppImage"), size: 1 },
             ],
         }
     }
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn only_simple_file_names_are_accepted_for_an_asset() {
-        assert_eq!(safe_asset_name("psytify-v3-linux-x86_64.tar.gz"), Some("psytify-v3-linux-x86_64.tar.gz"));
+        assert_eq!(safe_asset_name("psytify-v3-linux-x86_64.AppImage"), Some("psytify-v3-linux-x86_64.AppImage"));
         for bad in ["", "../x", "a/b", "a\\b", ".hidden", "a?b", "a b", &"x".repeat(129)] {
             assert_eq!(safe_asset_name(bad), None, "{bad:?}");
         }

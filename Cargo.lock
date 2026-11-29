@@ -4500,6 +4500,7 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -4522,6 +4523,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uuid",
+ "windows 0.62.2",
  "zbus 6.5.0",
 ]
 

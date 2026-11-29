@@ -16,11 +16,12 @@ path = "src/main.rs"
 [features]
 default = ["video"]
 # The music video (`src/video/`): the API side of the core (`VideoView`, `VideoCmd`, `Changed::video`) and the
-# desktop GStreamer pipeline (BGRA frames into GPUI's atlas, `05-video-spike.md` option A).
-# Needs GStreamer installed (libgstreamer1.0, base/good/libav plugins): it is not on Windows (`--no-default-features` in the `windows-desktop` job). On by default since step 7, as it
+# desktop player (BGRA frames into GPUI's atlas, `05-video-spike.md` option A). On Linux GStreamer, which must be
+# installed (libgstreamer1.0, base/good/libav plugins); on Windows Media Foundation, part of the system, so the exe
+# needs no extra runtime (BACKLOG 40). On by default since step 7, as it
 # was in the earlier client that the desktop replaces: at step 6.9 the memory goes up and the CPU goes to 720p and
 # stays at the 360p limit (docs/PERFORMANCE.md, «Desktop passo 6.9»).
-video = ["psytify-core/video", "dep:gstreamer", "dep:gstreamer-app"]
+video = ["psytify-core/video", "dep:gstreamer", "dep:gstreamer-app", "dep:windows"]
 # GPUI's frame profile (`gpui::profiler`): time of each draw per phase (layout,
 # prepaint, paint) and of each view, and of the delivery to the GPU. Only for measuring (`PSYTIFY_FRAME_STATS=SECONDI`,
 # see `src/frame_stats.rs`): it costs a crate (`hdrhistogram`, used by GPUI's profile) and some CPU
@@ -66,20 +67,41 @@ uuid = { version = "1", features = ["v4"] }
 # core: the desktop reads and writes «Riduci il movimento» there. Already in the graph (core, client), no new crate.
 serde_json = "1"
 
-# The video (only with the `video` feature): the pipeline (`uridecodebin`, `videoscale`, `appsink`) and the
+# Grapheme boundaries in the search field (arrows and deletion per visible character). It is the
+# same crate GPUI uses: no new crate in the graph.
+unicode-segmentation = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The video on Linux (only with the `video` feature): the pipeline (`uridecodebin`, `videoscale`, `appsink`) and the
 # frames. The same 0.22 versions that the earlier client's video crate already brought into the graph: no
 # new crate to compile (`gstreamer-video` is not needed: size and format are read from the caps).
 gstreamer = { version = "0.25", optional = true }
 gstreamer-app = { version = "0.25", optional = true }
 
-# Grapheme boundaries in the search field (arrows and deletion per visible character). It is the
-# same crate GPUI uses: no new crate in the graph.
-unicode-segmentation = "1"
+[target.'cfg(windows)'.dependencies]
+# The video on Windows (only with the `video` feature, `src/video/pipeline/mf.rs`): Media Foundation's source
+# reader decodes and scales to BGRA, no extra runtime to ship. The same 0.62 that GPUI and the core already
+# bring into the graph: no new crate, only these API features.
+windows = { version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
 
 [dev-dependencies]
 # The core's test tracks (`api::models::fixtures`, behind the `test-support` feature, which brings no
 # new crates). Only for tests.
 psytify-core = { path = "../core", default-features = false, features = ["test-support"] }
 
-[lints]
-workspace = true
+# Not `[lints] workspace = true`: the Windows video player (`src/video/pipeline/mf.rs`) calls Media Foundation,
+# which needs `unsafe`, and the workspace `forbid` cannot be lifted for one module (as in `core/`). Everything else
+# stays `deny`, and only that file allows it. The clippy denies of the workspace stay.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

@@ -69,10 +69,11 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # The runner has no GStreamer: the Windows desktop (GPUI, `psytify`) is checked without video clips.
-      # The release build also compiles the HLSL shaders with `fxc.exe` from the runner's Windows SDK.
-      - run: cargo build -p psytify --release --locked --no-default-features
-      - run: cargo test -p psytify --locked --no-default-features
+      # The Windows desktop (GPUI, `psytify`) with its default features: the video clips use Media Foundation,
+      # part of the system, so no GStreamer is needed. The release build also compiles the HLSL shaders with
+      # `fxc.exe` from the runner's Windows SDK.
+      - run: cargo build -p psytify --release --locked
+      - run: cargo test -p psytify --locked
       - run: cargo test -p psytify-core --locked --no-default-features
 
   scripts:

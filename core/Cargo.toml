@@ -68,6 +68,25 @@ open = "5"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "6"
 
+# Windows only: the system reduced-motion watcher (`system_motion`: client-area animations and
+# battery saver, read with Win32 and woken by a message-only window) and the system media controls
+# (`media`: SystemMediaTransportControls through a `MediaPlayer`, no app window needed). 0.62 is the
+# version already in Cargo.lock (GPUI), so no second copy is built; only the features used.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    "Media_Playback",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_WinRT",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 # `test-util`: the host tests pause the tokio clock (`start_paused`) and fast-forward fake seconds
 # in an instant. Same crate and same version as the other dependencies.
@@ -82,5 +101,13 @@ video = []
 # only the client's `dev-dependencies` turn them on, never a real build.
 test-support = []
 
-[lints]
-workspace = true
+# Not `[lints] workspace = true`: the Windows modules (`system_motion/win.rs`, `media/win.rs`) call Win32 and
+# WinRT, which needs `unsafe`, and the workspace `forbid` cannot be lifted for one module. Everything else
+# stays `deny`, and only those two files allow it. The clippy denies of the workspace stay.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

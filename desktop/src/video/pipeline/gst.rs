@@ -1,21 +1,14 @@
-//! The video's GStreamer pipeline: video only (the audio stays the core's, which the video
-//! follows), reduced to the pixels of the box and to 30 frames per second, in BGRA in the place of the last
-//! fotogramma (`slot`).
+//! The video's GStreamer pipeline (Linux).
 //!
 //! `uridecodebin ! videorate (max 30 fps, drops only) ! videoscale ! videoconvert ! capsfilter (BGRA,
-//! misura) ! appsink (un buffer, scarta)`: the same family of pipelines as the earlier client,
+//! size) ! appsink (one buffer, drops)`: the same family of pipelines as the earlier client,
 //! but the conversion to BGRA is done by the CPU, because GPUI on Linux and Windows does not
 //! accept YUV textures (`05-video-spike.md`, option A). Reducing before converting costs less: the
 //! mini player converts a tenth of the pixels.
 //!
 //! The threads are GStreamer's (network, demuxer, decoders): they exist as long as the pipeline exists.
-//! Opening (up to 5 seconds, the network) and closing (`Null` can wait for the network) block, so they are done
-//! on another thread; pause, seek and position are fast and the UI asks for them. GStreamer's errors
-//! may contain the signed address: they are never kept, they become only "did not open" or
-//! "stopped".
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gstreamer as gst;
@@ -23,15 +16,11 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use psytify_core::player::Clock;
 use psytify_core::video::{DRIFT, Measure, SETTLE};
-use tokio::sync::Notify;
 
-use super::plan::Controls;
-use super::size::Size;
-use super::slot::{Frame, FrameSlot};
+use super::super::plan::Controls;
+use super::super::size::{self, Size};
+use super::{Copier, MAX_FPS, Shared, copy_rows};
 
-/// Frames per second at most: a 60 fps video is halved in the pipeline (60 costs twice as much,
-/// `05-video-spike.md` §4.1).
-pub const MAX_FPS: u32 = 30;
 /// How long it waits for the first frame to be ready (as the earlier player did).
 const PREROLL: gst::ClockTime = gst::ClockTime::from_seconds(5);
 
@@ -45,99 +34,36 @@ fn description() -> String {
     )
 }
 
-/// With this environment variable, at the close of each pipeline one line on stderr: frames copied
-/// and shown, timings, duration (for the measures in `docs/PERFORMANCE.md`). Never the address.
-const STATS_VAR: &str = "PSYTIFY_VIDEO_STATS";
-
 /// NVIDIA decoders (NVDEC via CUDA): as before, rank zero, so a hybrid laptop
 /// does not wake the dedicated card (and ~130 MB of VRAM) for a 360p or 720p video.
 const NVIDIA_DECODERS: &str = "nvcodec";
 
-/// What GStreamer's threads and the UI say to each other: the frame's place, the wake-up and two signals.
-#[derive(Debug, Default)]
-pub struct Shared {
-    pub slot: FrameSlot,
-    /// A wake-up for the UI: a new frame in the empty place, an error or the end. It holds at most
-    /// one permit (`Notify`): the wake-ups do not pile up.
-    pub wake: Notify,
-    failed: AtomicBool,
-    ended: AtomicBool,
-    frames: AtomicU64,
-    shown: AtomicU64,
+/// Copies a sample into the place.
+fn copy(copier: &Copier, sample: &gst::Sample) -> Result<gst::FlowSuccess, gst::FlowError> {
+    let structure = sample.caps().and_then(|caps| caps.structure(0)).ok_or(gst::FlowError::Error)?;
+    let width = structure.get::<i32>("width").map_err(|_| gst::FlowError::Error)?;
+    let height = structure.get::<i32>("height").map_err(|_| gst::FlowError::Error)?;
+    let (width, height) = (
+        u32::try_from(width).map_err(|_| gst::FlowError::Error)?,
+        u32::try_from(height).map_err(|_| gst::FlowError::Error)?,
+    );
+    let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+    let bytes = map.as_slice();
+    let (row, rows) = (width as usize * 4, height as usize);
+    // Usually the rows are contiguous; if an allocator aligns them, it copies row by row.
+    let stride = isize::try_from(bytes.len().checked_div(rows).unwrap_or(0)).unwrap_or(0);
+    // A frame that cannot be understood is skipped (it does not stop the video).
+    copier.deliver(width, height, |out| copy_rows(bytes, 0, stride, row, rows, out));
+    Ok(gst::FlowSuccess::Ok)
 }
 
-impl Shared {
-    /// The stream stopped (network or decoder error).
-    pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
-    }
-
-    /// The video reached the end.
-    pub fn ended(&self) -> bool {
-        self.ended.load(Ordering::Acquire)
-    }
-
-    /// The UI took a frame from the place (for the `PSYTIFY_VIDEO_STATS` line).
-    pub fn mark_shown(&self) {
-        self.shown.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// Copies a sample into the place, reusing the frame's buffer that the UI did not take.
-struct Copier {
-    shared: Arc<Shared>,
-    spare: Mutex<Option<Vec<u8>>>,
-}
-
-impl Copier {
-    fn copy(&self, sample: &gst::Sample) -> Result<gst::FlowSuccess, gst::FlowError> {
-        let structure = sample.caps().and_then(|caps| caps.structure(0)).ok_or(gst::FlowError::Error)?;
-        let width = structure.get::<i32>("width").map_err(|_| gst::FlowError::Error)?;
-        let height = structure.get::<i32>("height").map_err(|_| gst::FlowError::Error)?;
-        let (width, height) = (
-            u32::try_from(width).map_err(|_| gst::FlowError::Error)?,
-            u32::try_from(height).map_err(|_| gst::FlowError::Error)?,
-        );
-        let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-        let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-        let bytes = map.as_slice();
-        let row = width as usize * 4;
-        let rows = height as usize;
-        // Usually the rows are contiguous; if an allocator aligns them, it copies row by row.
-        let stride = bytes.len().checked_div(rows).unwrap_or(0);
-        if row == 0 || stride < row {
-            // A frame that cannot be understood is skipped (it does not stop the video).
-            return Ok(gst::FlowSuccess::Ok);
-        }
-        let mut bgra = self.spare.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_default();
-        bgra.clear();
-        bgra.reserve(Frame::len_of(width, height));
-        if stride == row {
-            bgra.extend_from_slice(&bytes[..row * rows]);
-        } else {
-            for line in bytes.chunks_exact(stride).take(rows) {
-                bgra.extend_from_slice(&line[..row]);
-            }
-        }
-        drop(map);
-        let put = self.shared.slot.put(Frame { width, height, bgra });
-        self.shared.frames.fetch_add(1, Ordering::Relaxed);
-        if let Some(spare) = put.spare {
-            *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = Some(spare);
-        }
-        if put.wake {
-            self.shared.wake.notify_one();
-        }
-        Ok(gst::FlowSuccess::Ok)
-    }
-}
-
-/// Una pipeline aperta.
+/// An open pipeline.
 pub struct Pipeline {
     pipeline: gst::Pipeline,
     size: gst::Element,
     shared: Arc<Shared>,
-    /// La misura del videoclip e quella chiesta a GStreamer.
+    /// The video's size and the one asked of GStreamer.
     native: Size,
     target: Size,
     duration: Duration,
@@ -203,17 +129,17 @@ impl Pipeline {
             .by_name("frames")
             .and_then(|element| element.downcast::<gst_app::AppSink>().ok())
             .ok_or(())?;
-        let copier = Arc::new(Copier { shared: Arc::clone(&shared), spare: Mutex::new(None) });
+        let copier = Arc::new(Copier::new(Arc::clone(&shared)));
         let preroll = Arc::clone(&copier);
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_preroll(move |sink| {
                     let sample = sink.pull_preroll().map_err(|_| gst::FlowError::Eos)?;
-                    preroll.copy(&sample)
+                    copy(&preroll, &sample)
                 })
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    copier.copy(&sample)
+                    copy(&copier, &sample)
                 })
                 .build(),
         );
@@ -222,14 +148,8 @@ impl Pipeline {
         // The messages are read on the thread that sends them and do not stay on the bus (nobody empties it).
         bus.set_sync_handler(move |_, message| {
             match message.view() {
-                gst::MessageView::Error(_) => {
-                    signals.failed.store(true, Ordering::Release);
-                    signals.wake.notify_one();
-                }
-                gst::MessageView::Eos(_) => {
-                    signals.ended.store(true, Ordering::Release);
-                    signals.wake.notify_one();
-                }
+                gst::MessageView::Error(_) => signals.fail(),
+                gst::MessageView::Eos(_) => signals.set_ended(true),
                 _ => {}
             }
             gst::BusSyncReply::Drop
@@ -277,8 +197,8 @@ impl Pipeline {
     /// Asks GStreamer for the measure for a box of `surface` physical pixels, if it changes enough
     /// (`size::worth_switching`): the pipeline renegotiates it without stopping.
     pub fn fit_to(&mut self, surface: Size) {
-        let Some(wanted) = super::size::fit(self.native, surface) else { return };
-        if !super::size::worth_switching(self.target, wanted) {
+        let Some(wanted) = size::fit(self.native, surface) else { return };
+        if !size::worth_switching(self.target, wanted) {
             return;
         }
         self.target = wanted;
@@ -302,7 +222,7 @@ impl Pipeline {
         }
     }
 
-    /// I segnali condivisi con i thread di GStreamer.
+    /// The signals shared with GStreamer's threads.
     pub fn shared(&self) -> &Arc<Shared> {
         &self.shared
     }
@@ -332,19 +252,7 @@ impl Controls for Pipeline {
 impl Drop for Pipeline {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);
-        if std::env::var_os(STATS_VAR).is_some() {
-            let secs = self.opened_at.elapsed().as_secs_f64();
-            let copied = self.shared.frames.load(Ordering::Relaxed);
-            let shown = self.shared.shown.load(Ordering::Relaxed);
-            eprintln!(
-                "video: {copied} fotogrammi copiati, {shown} mostrati in {secs:.1} s ({:.1}/s), {}x{} -> {}x{}",
-                shown as f64 / secs.max(0.001),
-                self.native.width,
-                self.native.height,
-                self.target.width,
-                self.target.height,
-            );
-        }
+        self.shared.report(self.opened_at, self.native, self.target);
         // The callbacks hold the place and the wake-up: they detach with the pipeline.
         if let Some(bus) = self.pipeline.bus() {
             bus.unset_sync_handler();

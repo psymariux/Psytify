@@ -1,8 +1,9 @@
-//! System media controls (MPRIS on Linux, the media session on Android): the keyboard's media keys, the
-//! desktop widget, the phone's lock screen and the headphones control the player, and the system shows the
-//! title, artist, cover and position. On Android the Java work is done by the shell (`android/src/media.rs`),
-//! attached with `set_phone_media`. On Windows and macOS there is none for now: it would need the native
-//! window (HWND), and there `events` produces nothing.
+//! System media controls (MPRIS on Linux, SystemMediaTransportControls on Windows, the media session on
+//! Android): the keyboard's media keys, the desktop widget, the phone's lock screen and the headphones control
+//! the player, and the system shows the title, artist, cover and position. On Android the Java work is done by
+//! the shell (`android/src/media.rs`), attached with `set_phone_media`. On Windows (`media/win.rs`) a
+//! `MediaPlayer` with its command manager off gives the SMTC without the app's window (HWND). On macOS there
+//! is none for now and `events` produces nothing.
 //!
 //! The commands arrive as a neutral stream ([`events`]), with no framework: the frontend listens to it as a
 //! stream, and the core can consume it directly.
@@ -81,8 +82,25 @@ impl Now {
 
 #[cfg(target_os = "linux")]
 pub use linux::{Handle, events};
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 pub use other::{Handle, events};
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::{Handle, events};
+
+/// A system media button (the numbers of `SystemMediaTransportControlsButton`) as a command. Stop
+/// pauses; the buttons the player has no use for (record, fast forward, rewind) do nothing.
+#[cfg(any(windows, test))]
+fn button_event(button: i32) -> Option<Event> {
+    match button {
+        0 => Some(Event::Play),
+        1 | 2 => Some(Event::Pause),
+        6 => Some(Event::Next),
+        7 => Some(Event::Previous),
+        _ => None,
+    }
+}
 #[cfg(target_os = "android")]
 pub use phone::{Handle, events};
 #[cfg(target_os = "android")]
@@ -798,7 +816,7 @@ mod phone {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 mod other {
     use futures_util::Stream;
 
@@ -816,5 +834,22 @@ mod other {
     /// Here the system sends no commands: an empty stream.
     pub fn events() -> impl Stream<Item = Event> + Send + 'static {
         futures_util::stream::empty()
+    }
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+
+    #[test]
+    fn system_buttons_become_player_commands() {
+        assert!(matches!(button_event(0), Some(Event::Play)));
+        assert!(matches!(button_event(1), Some(Event::Pause)));
+        assert!(matches!(button_event(2), Some(Event::Pause)), "stop = pausa");
+        assert!(matches!(button_event(6), Some(Event::Next)));
+        assert!(matches!(button_event(7), Some(Event::Previous)));
+        for other in [3, 4, 5, 8, -1] {
+            assert!(button_event(other).is_none(), "{other}");
+        }
     }
 }

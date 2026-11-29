@@ -14,8 +14,15 @@
 //!   (`org.freedesktop.UPower.PowerProfiles`, or the old name `net.hadess.PowerProfiles`):
 //!   `ActiveProfile` = `power-saver`, listening to `PropertiesChanged`.
 //!
-//! A missing service is not an error: that source stays "no preference". On Windows and
-//! Android for now the stream ends at once (no preference: BACKLOG 22 and 35).
+//! A missing service is not an error: that source stays "no preference".
+//!
+//! On Windows (`win.rs`) a thread with a hidden window reads `SPI_GETCLIENTAREAANIMATION` (animations
+//! off = reduced) and the battery saver (`GetSystemPowerStatus`, `SystemStatusFlag`) once at the start and
+//! again only when the window gets `WM_SETTINGCHANGE` (`SPI_SETCLIENTAREAANIMATION`) or a power-setting
+//! notification (`GUID_POWER_SAVING_STATUS`): no timer. Dropping the stream closes the window and joins
+//! the thread. The window is a hidden top-level one, not message-only: system broadcasts such as
+//! `WM_SETTINGCHANGE` are not delivered to message-only windows. On Android the stream ends at once
+//! (no preference: BACKLOG 35).
 
 /// What the system asks about motion. `None`: no answer (the service is not there).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,10 +67,21 @@ impl SystemMotion {
 pub use linux::events;
 #[cfg(all(target_os = "linux", test))]
 use linux::watch;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::events;
 
-/// Outside Linux the system says nothing, for now: the stream ends at once and the frontend
-/// stays on full motion (Windows: BACKLOG 22; Android: BACKLOG 35).
-#[cfg(not(target_os = "linux"))]
+/// Windows readings to [`SystemMotion`]: `animations` is the client-area animation switch (off means
+/// reduced motion), `battery_saver` the system's power-saving flag.
+#[cfg(any(windows, test))]
+fn from_windows(animations: Option<bool>, battery_saver: Option<bool>) -> SystemMotion {
+    SystemMotion { reduced_motion: animations.map(|on| !on), power_saver: battery_saver }
+}
+
+/// Elsewhere (Android) the system says nothing, for now: the stream ends at once and the frontend
+/// stays on full motion (BACKLOG 35).
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn events() -> impl futures_util::Stream<Item = SystemMotion> + Send + 'static {
     futures_util::stream::empty()
 }
@@ -377,6 +395,15 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_readings_map_to_the_same_reasons_as_linux() {
+        assert_eq!(from_windows(None, None), SystemMotion::default());
+        assert_eq!(from_windows(Some(true), Some(false)).reason(), None, "animazioni accese");
+        assert_eq!(from_windows(Some(false), Some(false)).reason(), Some(Reason::ReducedMotion));
+        assert_eq!(from_windows(Some(true), Some(true)).reason(), Some(Reason::PowerSaver));
+        assert_eq!(from_windows(Some(false), Some(true)).reason(), Some(Reason::Both));
+    }
 
     #[test]
     fn the_system_asks_for_less_motion_for_accessibility_or_power_saving() {

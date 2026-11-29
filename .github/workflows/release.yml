@@ -35,16 +35,26 @@ jobs:
           PSYTIFY_DEFAULT_DISCORD_APP_ID: ${{ vars.PSYTIFY_DEFAULT_DISCORD_APP_ID }}
           PSYTIFY_BUILD_TAG: ${{ github.ref_name }}
         run: cargo build -p psytify --release --locked
-      - name: Package
+      # One AppImage file: the binary, the desktop entry and the icon. Like the old tarball it uses the system's
+      # libraries (Vulkan, Wayland/X11, ALSA, GStreamer for the video clips). appimagetool is pinned by
+      # version and checksum.
+      - name: Package (AppImage)
         run: |
-          name="psytify-${GITHUB_REF_NAME}-linux-x86_64"
-          mkdir "$name"
-          cp target/release/psytify README.md LICENSE "$name/"
-          tar -czf "$name.tar.gz" "$name"
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool" | sha256sum -c -
+          chmod +x appimagetool
+          mkdir -p AppDir/usr/bin
+          cp target/release/psytify AppDir/usr/bin/
+          cp desktop/psytify.desktop AppDir/
+          cp design/assets/psytify.svg AppDir/psytify.svg
+          ln -s usr/bin/psytify AppDir/AppRun
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream AppDir \
+            "psytify-${GITHUB_REF_NAME}-linux-x86_64.AppImage"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
-          path: psytify-*.tar.gz
+          path: psytify-*.AppImage
           if-no-files-found: error
 
   windows:
@@ -57,24 +67,21 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: "Build (without video clips, the runner has no GStreamer)"
+      - name: "Build (video clips through Media Foundation, part of Windows)"
         env:
           PSYTIFY_DEFAULT_API_URL: ${{ secrets.PSYTIFY_DEFAULT_API_URL }}
           PSYTIFY_DEFAULT_CLERK_ISSUER: ${{ vars.PSYTIFY_DEFAULT_CLERK_ISSUER }}
           PSYTIFY_DEFAULT_DISCORD_APP_ID: ${{ vars.PSYTIFY_DEFAULT_DISCORD_APP_ID }}
           PSYTIFY_BUILD_TAG: ${{ github.ref_name }}
-        run: cargo build -p psytify --release --locked --no-default-features
+        run: cargo build -p psytify --release --locked
       - name: Package
         shell: pwsh
         run: |
-          $name = "psytify-$env:GITHUB_REF_NAME-windows-x86_64"
-          New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/psytify.exe, README.md, LICENSE $name
-          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          Copy-Item target/release/psytify.exe "psytify-$env:GITHUB_REF_NAME-windows-x86_64.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: psytify-*.zip
+          path: psytify-*.exe
           if-no-files-found: error
 
   arch:

@@ -1,8 +1,8 @@
-//! The music video in the GPUI desktop (feature `video`, Linux only with GStreamer): the "business" half is in the
+//! The music video in the GPUI desktop (feature `video`: GStreamer on Linux, Media Foundation on Windows): the "business" half is in the
 //! core (`VideoCmd`, `VideoView`: which video, when to ask for it, the switch from 360p to 720p, the
 //! failures); here is the rest, as in `docs/transformation/05-video-spike.md` §5 (option A).
 //!
-//! - `pipeline`: GStreamer, video only, reduced to the pixels of the box and to 30 frames per second, BGRA.
+//! - `pipeline`: the player (GStreamer or Media Foundation), video only, reduced to the pixels of the box and to 30 frames per second, BGRA.
 //! - `slot`: the place of the last frame between GStreamer and the UI (never a queue) and a wake-up for
 //!   new frame.
 //! - `size`: how big to decode (the physical pixels of the box, never beyond the video nor 720p).

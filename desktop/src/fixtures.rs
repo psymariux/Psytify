@@ -329,7 +329,10 @@ pub fn update(name: &str) -> Option<UpdateView> {
         "update-offered" => {
             view.state = Some(UpdateState::Offered(Offer {
                 tag: UPDATE_TAG.to_owned(),
-                asset: Asset { name: format!("psytify-{UPDATE_TAG}-linux-x86_64.tar.gz"), size: 18_400_000 },
+                asset: Asset {
+                    name: format!("psytify-{UPDATE_TAG}-linux-x86_64.AppImage"),
+                    size: 18_400_000,
+                },
             }));
         }
         "update-downloading" => {
@@ -341,7 +344,7 @@ pub fn update(name: &str) -> Option<UpdateView> {
         }
         "update-ready" => {
             view.state = Some(UpdateState::Downloaded(PathBuf::from(format!(
-                "/home/tu/.local/share/psytify/updates/psytify-{UPDATE_TAG}-linux-x86_64.tar.gz"
+                "/home/tu/.local/share/psytify/updates/psytify-{UPDATE_TAG}-linux-x86_64.AppImage"
             ))));
         }
         "update-error" => {}

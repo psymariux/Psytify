@@ -86,7 +86,10 @@ mod tests {
 
     #[test]
     fn only_simple_file_names_are_accepted_for_an_asset() {
-        assert_eq!(safe_asset_name("psytify-v3-linux-x86_64.AppImage"), Some("psytify-v3-linux-x86_64.AppImage"));
+        assert_eq!(
+            safe_asset_name("psytify-v3-linux-x86_64.AppImage"),
+            Some("psytify-v3-linux-x86_64.AppImage")
+        );
         for bad in ["", "../x", "a/b", "a\\b", ".hidden", "a?b", "a b", &"x".repeat(129)] {
             assert_eq!(safe_asset_name(bad), None, "{bad:?}");
         }

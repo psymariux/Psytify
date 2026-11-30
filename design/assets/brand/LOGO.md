@@ -8,7 +8,7 @@ lava lamp; the gradient is the wax lit from below (amber at the top, hot pink, t
 soft and friendly like a Material 3 icon but has a silhouette nobody else has. The wordmark is hand-built from
 lines and arcs (a round monoline, no font), filled with the same gradient; the i-dot sheds two bubbles.
 
-The other directions explored (Nastro mascot, op-art tunnel, folded ribbon sticker) are kept in
+The other directions explored (Nastro mascot, op-art vortex, folded ribbon sticker) are kept in
 `directions/` as the archive; `design/tools/brand_directions.py` generates them and holds the shared geometry.
 
 ## Construction

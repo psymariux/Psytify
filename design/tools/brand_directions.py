@@ -227,7 +227,7 @@ A_LIGHT = "#A58BFF"
 
 
 def a_creature(small=False):
-    """Nastro, reborn: the ribbon P as a friendly creature. Head = bowl, ribbon body = stem, pink tail flicks like a tape end."""
+    """Nastro, renewed: the ribbon P as a friendly creature. Head = bowl, ribbon body = stem, pink tail flicks like a tape end."""
     o = []
     if small:
         hx, hy, hr, sx, sw = 66, 46, 38, 41, 26
@@ -286,7 +286,7 @@ def a_files():
     return out
 
 
-# ================================================================ B: op-art tunnel P
+# ================================================================ B: op-art vortex P
 B_COLORS = ["#FF3D9A", "#FF8A3D", "#FFD23D", "#3DE0C2", "#5B35F5"]
 B_BG = ("#1D0B4B", "#0B0420")
 
@@ -298,20 +298,20 @@ def b_silhouette(k, ax, ay, hx=64, hy=46, hr=34, sx=44, sw=28, sy1=108):
     return dot_d(X(hx), Y(hy), hr * k) + stroke([("L", X(sx), Y(hy), X(sx), Y(sy1 - sw / 2))], sw * k)
 
 
-def b_tunnel(steps, anchor=(68, 56), ks=(1, .8, .6, .42, .26), colors=None, sy1=108):
+def b_vortex(steps, anchor=(68, 56), ks=(1, .8, .6, .42, .26), colors=None, sy1=108):
     colors = colors or B_COLORS
     return "".join(f'<path fill="{c}" d="{b_silhouette(k, *anchor, sy1=sy1)}"/>' for k, c in zip(ks[:steps], colors))
 
 
 def b_core(glint=True):
-    s = b_tunnel(5, (68, 54), (1, .78, .58, .4, .24))
+    s = b_vortex(5, (68, 54), (1, .78, .58, .4, .24))
     if glint:
         s += '<circle cx="74" cy="48.5" r="3.2" fill="#FFFFFF"/>'
     return s
 
 
 def b_core_small():
-    return b_tunnel(3, (68, 54), (1, .6, .3), colors=[B_COLORS[0], B_COLORS[2], B_COLORS[4]])
+    return b_vortex(3, (68, 54), (1, .6, .3), colors=[B_COLORS[0], B_COLORS[2], B_COLORS[4]])
 
 
 def b_files():

@@ -6,6 +6,9 @@
 //! when it is played (`ExternalCmd::PlayPlaylist`: the core imports and plays); saving imports them all,
 //! one at a time. The page fills the frame and enters with the page-enter move.
 //!
+//! A playlist imported from a link (`link/…`) says its service in the kicker and lists at the bottom, dimmed,
+//! the tracks the catalogue does not have: they are not played nor saved.
+//!
 //! The core's external domain keeps the open playlist (`ExternalView::open`): opening the page sends
 //! `ExternalCmd::OpenPlaylist` when another one is open, and the page shows what the core publishes.
 
@@ -15,7 +18,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement, Render,
     SharedString, Styled, Subscription, Window, div, list,
 };
-use psytify_core::api::{SourceItem, SourceKind, SourcePlaylist};
+use psytify_core::api::{SourceItem, SourceKind, SourcePlaylist, UnmatchedItem};
 use psytify_core::catalog::Load;
 use psytify_core::command::ExternalCmd;
 use psytify_core::snapshot::ExternalView;
@@ -33,7 +36,7 @@ use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, measure};
 use crate::components::page_header::{HeaderArt, PageHeader};
-use crate::components::section::note_at;
+use crate::components::section::{note_at, section_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -41,6 +44,13 @@ use crate::theme::{TypeStyle, col, dp};
 
 /// The kind above the title.
 fn kicker(playlist: &SourcePlaylist) -> &'static str {
+    match playlist.link_service() {
+        Some("Spotify") => return "Playlist · Spotify",
+        Some("YouTube") => return "Playlist · YouTube",
+        Some("Deezer") => return "Playlist · Deezer",
+        Some("SoundCloud") => return "Playlist · SoundCloud",
+        _ => {}
+    }
     match playlist.source {
         SourceKind::Deezer => playlist.kind_label(),
         SourceKind::Bandcamp => "Album · Bandcamp",
@@ -49,8 +59,11 @@ fn kicker(playlist: &SourcePlaylist) -> &'static str {
 }
 
 /// How the audio arrives.
-fn explanation(source: SourceKind) -> &'static str {
-    if source == SourceKind::Deezer {
+fn explanation(playlist: &SourcePlaylist) -> &'static str {
+    if playlist.link_service().is_some() {
+        "I brani sono stati cercati nel catalogo ufficiale: il server trova l'audio quando premi play. Quelli \
+         non trovati restano in fondo, in grigio, e non entrano nella libreria."
+    } else if playlist.source == SourceKind::Deezer {
         "Il server trova l'audio quando premi play. Salvando, i brani entrano nella libreria uno alla volta, \
          anche se chiudi l'app."
     } else {
@@ -71,6 +84,15 @@ fn meta(playlist: &SourcePlaylist, items: Option<&[SourceItem]>) -> String {
     parts.join(" · ")
 }
 
+/// «Titolo — Artista · 3:15», the text of a track not found in the catalogue.
+fn unmatched_text(item: &UnmatchedItem) -> SharedString {
+    let mut text = format!("{} — {}", item.title, item.artist);
+    if let Some(ms) = item.duration_ms {
+        text.push_str(&format!(" · {}", format::clock_ms(ms)));
+    }
+    text.into()
+}
+
 /// What the list shows after the head.
 #[derive(Clone, Debug, PartialEq)]
 enum Body {
@@ -85,6 +107,9 @@ pub struct SourcePage {
     /// The playlist the page shows (`Shell` picks it).
     playlist: Option<SourcePlaylist>,
     items: Option<Arc<[SourceItem]>>,
+    /// The tracks of a playlist from a link that the catalogue does not have, and their texts.
+    unmatched: Arc<[UnmatchedItem]>,
+    unmatched_rows: Vec<SharedString>,
     rows: Vec<SourceData>,
     body: Body,
     meta: SharedString,
@@ -105,6 +130,8 @@ impl SourcePage {
         Self {
             playlist: None,
             items: None,
+            unmatched: Arc::from(Vec::new()),
+            unmatched_rows: Vec::new(),
             rows: Vec::new(),
             body: Body::Loading,
             meta: SharedString::default(),
@@ -186,16 +213,18 @@ impl SourcePage {
             Some(Load::Failed(error)) => (Body::Failed(error.to_string().into()), None),
             _ => (Body::Loading, None),
         };
+        let unmatched = open.map_or_else(|| Arc::from(Vec::new()), |open| Arc::clone(&open.unmatched));
         let same = match (&items, &self.items) {
             (Some(new), Some(old)) => Arc::ptr_eq(new, old),
             (None, None) => true,
             _ => false,
         };
-        if same && body == self.body {
+        if same && body == self.body && Arc::ptr_eq(&unmatched, &self.unmatched) {
             return false;
         }
         self.body = body;
         self.items = items;
+        self.unmatched = unmatched;
         true
     }
 
@@ -210,8 +239,10 @@ impl SourcePage {
             .enumerate()
             .map(|(position, item)| source_data(position, item))
             .collect();
-        // The note, then the tracks or a state row.
-        let rows = 1 + if self.body == Body::Items { self.rows.len() } else { 1 };
+        self.unmatched_rows = self.unmatched.iter().map(unmatched_text).collect();
+        // The note, then the tracks or a state row, then the heading and the tracks not found.
+        let missing = if self.unmatched_rows.is_empty() { 0 } else { 1 + self.unmatched_rows.len() };
+        let rows = 1 + if self.body == Body::Items { self.rows.len() } else { 1 } + missing;
         set_rows(&self.list, rows);
         remeasure_header(&self.list);
     }
@@ -226,7 +257,7 @@ impl SourcePage {
                             .max_w(measure(TYPE_META))
                             .type_role(TYPE_META)
                             .text_color(col(TEXT_TERTIARY))
-                            .child(explanation(playlist.source)),
+                            .child(explanation(playlist)),
                     )
                     .pb(dp(SPACE_5))
                     .into_any_element()
@@ -274,6 +305,25 @@ impl SourcePage {
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
+        let shown = if self.body == Body::Items { self.rows.len() } else { 1 };
+        if let Some(extra) = ix.checked_sub(shown) {
+            return Some(match extra {
+                0 => section_heading_at(
+                    "Non trovati nel catalogo".into(),
+                    format::tracks(self.unmatched_rows.len()).into(),
+                    margin,
+                )
+                .into_any_element(),
+                n => note_at(
+                    div()
+                        .type_role(TYPE_BODY)
+                        .text_color(col(TEXT_TERTIARY))
+                        .child(self.unmatched_rows.get(n - 1)?.clone()),
+                    margin,
+                )
+                .into_any_element(),
+            });
+        }
         Some(match &self.body {
             Body::Loading => div().into_any_element(),
             Body::Failed(error) => note_at(
@@ -356,6 +406,17 @@ mod tests {
 
     #[test]
     fn the_kicker_says_what_the_source_is() {
+        let mut linked = playlist(SourceKind::Deezer, "playlist");
+        linked.id = "link/spotify/37i9dQZF1DXcBWIGoYBM5M".into();
+        assert_eq!(kicker(&linked), "Playlist · Spotify");
+        assert!(explanation(&linked).contains("non trovati"));
+        let missing = UnmatchedItem {
+            position: 2,
+            title: "Onde".into(),
+            artist: "Marea".into(),
+            duration_ms: Some(195_000),
+        };
+        assert_eq!(unmatched_text(&missing).as_ref(), "Onde — Marea · 3:15");
         assert_eq!(kicker(&playlist(SourceKind::Deezer, "ep")), "EP");
         assert_eq!(kicker(&playlist(SourceKind::Bandcamp, "album")), "Album · Bandcamp");
         assert_eq!(kicker(&playlist(SourceKind::YouTube, "playlist")), "Playlist · YouTube");

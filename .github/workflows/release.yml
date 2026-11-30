@@ -47,7 +47,11 @@ jobs:
           mkdir -p AppDir/usr/bin
           cp target/release/psytify AppDir/usr/bin/
           cp desktop/psytify.desktop AppDir/
-          cp design/assets/psytify.svg AppDir/psytify.svg
+          cp design/assets/icons/psytify-256.png AppDir/psytify.png
+          cp design/assets/icons/psytify-256.png AppDir/.DirIcon
+          mkdir -p AppDir/usr/share/icons/hicolor/scalable/apps AppDir/usr/share/icons/hicolor/256x256/apps
+          cp design/assets/psytify.svg AppDir/usr/share/icons/hicolor/scalable/apps/psytify.svg
+          cp design/assets/icons/psytify-256.png AppDir/usr/share/icons/hicolor/256x256/apps/psytify.png
           ln -s usr/bin/psytify AppDir/AppRun
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream AppDir \
             "psytify-${GITHUB_REF_NAME}-linux-x86_64.AppImage"

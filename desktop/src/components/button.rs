@@ -2,12 +2,12 @@
 //! IconButton and the transport play also use.
 //!
 //! RetroUI: the button has a hard 1 AP ledge below and to the right; pressed it drops 1 AP and the
-//! ledge disappears (instant, like a key). The hover raises the fill or lightens the border and
-//! never moves anything.
+//! ledge disappears (instant, like a key). The hover raises the fill or lightens the border, eased in
+//! `MOTION_HOVER` ([`Paint::eased`]), and never moves anything.
 
 use gpui::{
-    App, Div, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Stateful, Styled,
-    Window, div, px,
+    App, Div, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
+    Styled, Window, div, px,
 };
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
@@ -23,7 +23,7 @@ use psytify_design::tokens::type_::TYPE_BUTTON;
 use super::control::{OnClick, Preview, Visual, Wired, centered, wire, with_click};
 use crate::pixel::PixelSprite;
 use crate::pixel::shape::{focus_ring, ledge, notch_box, static_ring};
-use crate::theme::{Ap, TypeStyle, cased, col, dp};
+use crate::theme::{Ap, TypeStyle, cased, col, dp, fade, mix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -106,13 +106,76 @@ pub fn button_look(kind: ButtonKind, v: Visual, disabled: bool, selected: bool, 
     }
 }
 
+/// A look ready to draw, with the hover eased: what `pressable` paints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    pub fill: Option<Hsla>,
+    pub border: Option<Hsla>,
+    pub text: Hsla,
+    /// The text token of the nearer state: sprites take a token, and a tint per frame would fill the
+    /// sprite cache, so an icon swaps tint at half way (one stepped frame) while the label eases.
+    pub tint: Rgba,
+    pub ledge: Option<Hsla>,
+    pub shifted: bool,
+}
+
+/// Between two optional tokens at `t`: a colour missing on one side is the other one, transparent.
+pub fn mix_opt(a: Option<Rgba>, b: Option<Rgba>, t: f32) -> Option<Hsla> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(a), None) => Some(fade(a, 1.0 - t)),
+        (None, Some(b)) => Some(fade(b, t)),
+        (Some(a), Some(b)) => Some(mix(a, b, t)),
+    }
+}
+
+impl Paint {
+    /// A look as it is (no easing).
+    pub fn of(look: Look) -> Self {
+        Self::between(look, look, 0.0)
+    }
+
+    /// Between the rest and the hovered look at `t` (0 rest, 1 hovered). The ledge and the drop are never
+    /// eased: a press is a key, instant.
+    pub fn between(rest: Look, hover: Look, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let text =
+            mix_opt(Some(rest.text.unwrap_or(TEXT_PRIMARY)), Some(hover.text.unwrap_or(TEXT_PRIMARY)), t)
+                .unwrap_or_else(|| col(TEXT_PRIMARY));
+        let near = if t < 0.5 { rest } else { hover };
+        let ledge = near.ledge;
+        Self {
+            tint: near.text.unwrap_or(TEXT_PRIMARY),
+            fill: mix_opt(rest.fill, hover.fill, t),
+            border: mix_opt(rest.border, hover.border, t),
+            text,
+            ledge: ledge.map(col),
+            shifted: near.shifted,
+        }
+    }
+
+    /// The look of a control in `v`, with the hover eased in `MOTION_HOVER` (`Visual::hover_t`): `look` is
+    /// asked for the rest and the hovered state and the two are mixed; a press snaps.
+    pub fn eased(v: Visual, look: impl Fn(Visual) -> Look) -> Self {
+        if v.pressed || v.force_ring {
+            return Self::of(look(v));
+        }
+        let rest = look(Visual { hovered: false, pressed: false, ..v });
+        if v.hover_t <= 0.0 {
+            return Self::of(rest);
+        }
+        let hover = look(Visual { hovered: true, pressed: false, ..v });
+        Self::between(rest, hover, v.hover_t)
+    }
+}
+
 /// Builds the "pressable" element: ledge behind, notched body that drops when pressed, content,
 /// focus ring. `size` is the control's size (optional width: without it, it follows the content).
 pub fn pressable(
     wired: Wired,
     size: (Option<Pixels>, Pixels),
     notch: u32,
-    look: Look,
+    look: Paint,
     ap: Ap,
     content: impl IntoElement,
 ) -> Stateful<Div> {
@@ -129,8 +192,8 @@ pub fn pressable(
         .flex()
         .items_center()
         .justify_center()
-        .text_color(col(look.text.unwrap_or(TEXT_PRIMARY)))
-        .child(notch_box(notch, look.fill.map(col), look.border.map(col)));
+        .text_color(look.text)
+        .child(notch_box(notch, look.fill, look.border));
     if look.shifted {
         body = body.top(ap.one()).left(ap.one());
     }
@@ -143,7 +206,7 @@ pub fn pressable(
         outer = outer.w(w);
     }
     if let Some(ledge_color) = look.ledge {
-        outer = outer.child(ledge(notch, col(ledge_color)));
+        outer = outer.child(ledge(notch, ledge_color));
     }
     outer.child(body.child(content)).child(ring)
 }
@@ -275,8 +338,9 @@ impl RenderOnce for Button {
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let visual = if self.loading { Visual::default() } else { wired.visual };
-        let look = button_look(self.kind, visual, self.disabled, self.selected, self.loading);
-        let text = look.text.unwrap_or(TEXT_PRIMARY);
+        let look =
+            Paint::eased(visual, |v| button_look(self.kind, v, self.disabled, self.selected, self.loading));
+        let text = look.tint;
         let height = dp(if self.large { CONTROL_H_LARGE } else { CONTROL_H });
 
         let leading_icon = if self.selected && self.kind == ButtonKind::Secondary && self.icon.is_none() {
@@ -314,5 +378,45 @@ impl RenderOnce for Button {
         let on_click = if inert { None } else { self.on_click };
         let width = self.width.map(dp);
         with_click(pressable(wired, (width, height), NOTCH_1, look, ap, row), on_click)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn visual(hover_t: f32) -> Visual {
+        Visual { hovered: hover_t > 0.0, hover_t, ..Visual::default() }
+    }
+
+    #[test]
+    fn the_hover_eases_from_the_rest_look_to_the_hovered_one() {
+        let look = |v: Visual| button_look(ButtonKind::Secondary, v, false, false, false);
+        let rest = Paint::of(look(Visual::default()));
+        let hover = Paint::of(look(visual(1.0)));
+        assert_eq!(Paint::eased(visual(0.0), look), rest);
+        assert_eq!(Paint::eased(visual(1.0), look), hover);
+        // Half way: a fill that was missing at rest is the hovered fill at half opacity.
+        let half = Paint::eased(visual(0.5), look);
+        let fill = half.fill.unwrap_or_default();
+        assert!((fill.a - 0.5).abs() < 1e-3, "fill alpha {}", fill.a);
+        // The ledge never eases: a press is a key.
+        assert_eq!(half.ledge, hover.ledge);
+    }
+
+    #[test]
+    fn a_press_snaps_and_the_icon_tint_swaps_at_half_way() {
+        let look = |v: Visual| button_look(ButtonKind::Ghost, v, false, false, false);
+        let pressed = Visual { hovered: true, pressed: true, hover_t: 0.2, ..Visual::default() };
+        assert_eq!(Paint::eased(pressed, look), Paint::of(look(pressed)));
+        assert_eq!(Paint::eased(visual(0.4), look).tint, TEXT_SECONDARY);
+        assert_eq!(Paint::eased(visual(0.6), look).tint, TEXT_PRIMARY);
+    }
+
+    #[test]
+    fn a_missing_colour_mixes_as_the_other_one_transparent() {
+        assert_eq!(mix_opt(None, None, 0.5), None);
+        let a = mix_opt(Some(SURFACE_RAISED), None, 0.25).map(|c| c.a);
+        assert!(a.is_some_and(|a| (a - 0.75).abs() < 1e-3));
     }
 }

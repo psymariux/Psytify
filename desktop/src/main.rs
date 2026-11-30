@@ -1,6 +1,9 @@
 //! Psytify desktop (GPUI). Without arguments it opens the real app, connected to the core (`psytify-core`): search,
 //! queue and the «in riproduzione» bar. With `--gallery` it opens the component gallery (no core, no
 //! network). Home, Libreria and Scaricati arrive with the next steps of the migration plan.
+// Release builds on Windows are GUI programs: no console window opens with the app. Debug builds keep the console
+// for the logs and `--help`.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
 mod app;
@@ -13,21 +16,19 @@ mod format;
 #[cfg(feature = "profile")]
 mod frame_stats;
 mod gallery;
+mod life;
 mod motion;
 mod notices;
 mod pixel;
 mod theme;
 mod titlebar;
+mod tray;
 #[cfg(feature = "video")]
 mod video;
 mod zoom;
 
-use gpui::{
-    App, AppContext, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, px,
-    size,
-};
+use gpui::{App, AppContext};
 use gpui_platform::application;
-use psytify_design::tokens::size::{WINDOW_MIN_H, WINDOW_MIN_W};
 
 /// Cosa aprire, secondo la riga di comando.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +37,7 @@ enum Mode {
     Gallery,
 }
 
-const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--lyrics] [--video] [--focus] [--play-first-official] [--page PAGE] [--fixture NAME]\n\n\
+const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--lyrics] [--video] [--focus] [--no-intro] [--play-first-official] [--page PAGE] [--fixture NAME]\n\n\
     Without arguments it opens the app.\n\
     --gallery        opens the component gallery (no core, no network)\n\
     --search TEXT    opens the search already filled in and runs it\n\
@@ -46,6 +47,8 @@ const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--ly
     --video          only with the `video` feature: turns the clip on in the «In riproduzione» media slot;\n\
                      with --focus, in the stage's\n\
     --focus          opens the stage (if a track is queued)\n\
+    --no-intro       skips the opening animation (it also does not play with any other launch option,\n\
+                     with --fixture or with reduced motion; a click or a key skips it)\n\
     --play-first-official  with --search: plays the first official catalogue result when it arrives\n\
                      (to try the «Apro…» state without touching anything)\n\
     --page PAGE      opens home, news, search, library, liked, downloads, playlist (the library's first),\n\
@@ -78,6 +81,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             #[cfg(feature = "video")]
             "--video" => launch.video = true,
             "--focus" => launch.focus = true,
+            "--no-intro" => launch.no_intro = true,
             "--play-first-official" => launch.play_first_official = true,
             "--page" => {
                 let name = args.next().ok_or("--page vuole il nome di una pagina")?;
@@ -102,27 +106,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     Ok(if gallery { Mode::Gallery } else { Mode::App(launch) })
 }
 
-fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::Opaque,
-        window_min_size: Some(size(px(WINDOW_MIN_W), px(WINDOW_MIN_H))),
-        // The Wayland `app_id` (and the X11 class) matches `desktop/psytify.desktop` (`StartupWMClass`):
-        // so the menu and the taskbar pair the icon with the window.
-        app_id: Some("psytify".to_owned()),
-        // Without focus GPUI draws at most every 33 ms (its default): with X11's 16 ms step a
-        // video at 30 fps showed 20.8 per second while working in another window (BACKLOG 44).
-        // Here every redraw comes from a timer or from data that changes, never from a per-frame loop, so
-        // without a limit a still window stays still and an animating one runs at the pace of its content
-        // (docs/PERFORMANCE.md, «QA 1»).
-        inactive_frame_interval: None,
-        ..WindowOptions::default()
-    }
-}
-
 fn main() {
     let mode = match parse_args(std::env::args().skip(1)) {
         Ok(mode) => mode,
@@ -144,15 +127,17 @@ fn main() {
         components::search_field::bind_keys(cx);
         actions::bind_global(cx);
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            // Hidden in the system tray the app goes on without windows (`life`).
+            if cx.windows().is_empty() && !life::keeps_running(cx) {
                 cx.quit();
             }
         })
         .detach();
-        let options = window_options(cx);
         let opened = match mode {
             Mode::Gallery => cx
-                .open_window(options, |window, cx| cx.new(|cx| gallery::Gallery::new(window, cx)))
+                .open_window(life::window_options(cx), |window, cx| {
+                    cx.new(|cx| gallery::Gallery::new(window, cx))
+                })
                 .map(|_| ()),
             Mode::App(launch) => {
                 actions::bind_shell(cx);
@@ -182,17 +167,8 @@ fn main() {
                 // The settings' «Riduci il movimento», before the first draw, and then live when
                 // what the system asks changes.
                 app::settings_page::follow_motion(&core, cx);
-                cx.open_window(options, move |window, cx| {
-                    let shell = cx.new(|cx| app::Shell::new(core, launch, window, cx));
-                    // Closing from the window manager goes through the same save as the button.
-                    let close = app::Shell::close_handler(&shell);
-                    window.on_window_should_close(cx, move |window, cx| {
-                        close(window, cx);
-                        false
-                    });
-                    shell
-                })
-                .map(|_| ())
+                // The main window, the system tray and closing to it.
+                life::install(core, launch, cx)
             }
         };
         if let Err(error) = opened {
@@ -261,6 +237,21 @@ mod tests {
         let mode = parse_args(args(&["--video", "--focus"]));
         let launch = app::Launch { video: true, focus: true, ..app::Launch::default() };
         assert_eq!(mode, Ok(Mode::App(launch)));
+    }
+
+    #[test]
+    fn the_intro_plays_only_for_a_plain_start() {
+        let launch = |list: &[&str]| match parse_args(args(list)) {
+            Ok(Mode::App(launch)) => launch,
+            other => panic!("not the app: {other:?}"),
+        };
+        assert!(launch(&[]).wants_intro());
+        assert!(!launch(&["--no-intro"]).wants_intro());
+        for plain_with in [["--page", "settings"], ["--search", "x"]] {
+            assert!(!launch(&plain_with).wants_intro(), "{plain_with:?}");
+        }
+        assert!(!launch(&["--queue"]).wants_intro());
+        assert!(!launch(&["--focus"]).wants_intro());
     }
 
     #[test]

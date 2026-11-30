@@ -10,6 +10,7 @@ use psytify_design::tokens::color::{
     ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, LINE_STRONG, SHADOW_FLOAT, SURFACE_RAISED, SURFACE_SELECTED,
     TEXT_DISABLED, TEXT_ERROR, TEXT_PRIMARY, TEXT_TERTIARY,
 };
+use psytify_design::tokens::motion::MOTION_FAST;
 use psytify_design::tokens::shape::{NOTCH_2, SHADOW_FLOAT_OFFSET};
 use psytify_design::tokens::size::{MENU_ITEM_H, MENU_W};
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
@@ -17,9 +18,10 @@ use psytify_design::tokens::type_::{TYPE_META, TYPE_NAV};
 
 use super::control::{OnClick, Preview, wire, with_click};
 use super::separator::Separator;
+use crate::motion::Appear;
 use crate::pixel::PixelSprite;
 use crate::pixel::shape::{hard_shadow, inset_ring, notch_box};
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{TypeStyle, col, dp, fade};
 
 #[derive(IntoElement)]
 pub struct MenuItem {
@@ -129,8 +131,12 @@ impl RenderOnce for MenuItem {
         if self.submenu {
             row = row.child(PixelSprite::new(sprite::ICON_CHEVRON_RIGHT).tint(icon_tint));
         }
-        if lit && !self.disabled {
-            row = row.bg(col(SURFACE_SELECTED));
+        if !self.disabled {
+            // The highlight eases in `MOTION_HOVER`; a press or the keyboard ring shows it at once.
+            let t = if v.pressed || v.force_ring { 1.0 } else { v.hover_t };
+            if t > 0.0 {
+                row = row.bg(fade(SURFACE_SELECTED, t));
+            }
         }
         row =
             row.child(inset_ring(col(psytify_design::tokens::color::PURE_WHITE), wired.focus.clone(), false));
@@ -187,14 +193,19 @@ impl RenderOnce for MenuPanel {
     }
 }
 
-/// Anchors an element at the point `at` (top-left corner), above the rest and inside the window.
-pub fn popup(at: Point<gpui::Pixels>, content: impl IntoElement) -> impl IntoElement {
+/// Anchors an element at the point `at` (top-left corner), above the rest and inside the window. It appears
+/// with opacity and a 2 AP drop in `MOTION_FAST`; `id` keeps that move to one per opening.
+pub fn popup(
+    id: impl Into<ElementId>,
+    at: Point<gpui::Pixels>,
+    content: impl IntoElement,
+) -> impl IntoElement {
     deferred(
         anchored()
             .position(at)
             .anchor(Anchor::TopLeft)
             .snap_to_window_with_margin(gpui::Edges::all(dp(8.0)))
-            .child(content),
+            .child(Appear::new(id, MOTION_FAST, 2, content)),
     )
     .with_priority(psytify_design::tokens::z::Z_MENU as usize)
 }

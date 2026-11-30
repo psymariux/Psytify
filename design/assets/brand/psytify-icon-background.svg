@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<title>Psytify</title>
+<defs><linearGradient id="psytify-bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108"><stop offset="0" stop-color="#6F4BFF"/><stop offset="1" stop-color="#FF5CA8"/></linearGradient></defs>
+<rect width="108" height="108" fill="url(#psytify-bg)"/>
+</svg>

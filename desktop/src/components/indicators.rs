@@ -3,7 +3,7 @@
 
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    div,
+    canvas, div,
 };
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
@@ -15,7 +15,8 @@ use psytify_design::tokens::type_::TYPE_META;
 use super::tooltip::with_tooltip;
 use crate::pixel::PixelSprite;
 use crate::pixel::SpriteStore;
-use crate::theme::{TypeStyle, col, dp};
+use crate::pixel::shape::{paint_sweep, sweep_step};
+use crate::theme::{Ap, TypeStyle, col, dp};
 
 /// State of the equaliser of a row or a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +86,9 @@ impl RenderOnce for LoadingIndicator {
     }
 }
 
-/// Skeleton block at the content's size: it goes from `SURFACE_RAISED` to `SURFACE_SELECTED` every
-/// 600 ms a scatti (nessuna dissolvenza). Si ferma con `reduce_motion`.
+/// Skeleton block at the content's size: `SURFACE_RAISED` with a diagonal band of `SURFACE_SELECTED` sweeping
+/// across it in twelve 100 ms steps (a stepped dither sweep), then a short rest. A timer wakes the view only
+/// at each step; with `reduce_motion` it is still.
 #[derive(IntoElement)]
 pub struct Skeleton {
     w: f32,
@@ -101,17 +103,32 @@ impl Skeleton {
 
 impl RenderOnce for Skeleton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (on, delay) = match cx.try_global::<SpriteStore>() {
+        let (step, delay) = match cx.try_global::<SpriteStore>() {
             Some(store) if !store.reduce_motion() => {
-                let t = store.elapsed_ms();
-                (t / 600 % 2 == 1, Some(600 - t % 600))
+                let (step, ms) = sweep_step(store.elapsed_ms());
+                (step, Some(ms))
             }
-            _ => (false, None),
+            _ => (None, None),
         };
         if let Some(ms) = delay {
             crate::pixel::anim::request_refresh(window, cx, ms);
         }
-        div().w(dp(self.w)).h(dp(self.h)).bg(col(if on { SURFACE_SELECTED } else { SURFACE_RAISED }))
+        let block = div().relative().w(dp(self.w)).h(dp(self.h)).bg(col(SURFACE_RAISED));
+        match step {
+            Some(step) => block.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        paint_sweep(window, bounds, Ap::of(window), step, col(SURFACE_SELECTED));
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            ),
+            None => block,
+        }
     }
 }
 

@@ -12,6 +12,9 @@
 //! `PlayArchive`) and while the core imports the row says «Apro…». Server tracks are `TrackRow`s: double
 //! click or Enter sends `PlaybackCmd::Play`; «Altro» opens `Shell`'s track menu.
 //!
+//! A pasted playlist link of a supported service (`import_link::playlist_link`) is not searched: the
+//! list is the single row «Importa questa playlist», which asks `Shell` to import it (`PageEvent::ImportLink`).
+//!
 //! The list plan is a pure function of the three loads (`plan`), flowed into lines for the page's column
 //! count (`flow_rows`), and rebuilt only when a load or the column count changes. Internet Archive's netlabel
 //! libraries stay out: they are a screen, not a row.
@@ -29,7 +32,9 @@ use psytify_core::api::{
 };
 use psytify_core::catalog::Load;
 use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd};
+use psytify_core::import_link::{PlaylistLink, playlist_link};
 use psytify_core::snapshot::{CatalogView, DownloadsView, ExternalView, SearchView};
+use psytify_design::sprite;
 use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR};
 use psytify_design::tokens::size::TRACK_ROW_H;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
@@ -124,6 +129,8 @@ enum Row {
     ServerAlbum(usize),
     /// A line of cards in flowing columns (artists, albums, playlists of one section).
     Line(Vec<Row>),
+    /// «Importa questa playlist»: the text in the field is a playlist link.
+    ImportLink,
 }
 
 impl Row {
@@ -277,6 +284,19 @@ fn plan_all(results: Counted, sources: Counted, discover: Counted, extra: Cards)
         _ => Screen::List,
     };
     Plan { screen, rows }
+}
+
+/// The plan when the field holds a playlist link: only the import row.
+fn link_plan() -> Plan {
+    Plan { screen: Screen::List, rows: vec![Row::ImportLink] }
+}
+
+/// The text of the field as a playlist link to import: the link and the service's name.
+pub fn pasted_link(text: &str) -> Option<(String, &'static str)> {
+    match playlist_link(text) {
+        PlaylistLink::Supported(service) => Some((text.trim().to_owned(), service)),
+        _ => None,
+    }
 }
 
 /// Header and rows of a section that comes from an external source, or its state.
@@ -438,6 +458,8 @@ pub struct SearchPage {
     autoplay_first: bool,
     /// The equaliser spot of the playing track: `Shell` paints it (BACKLOG 23).
     spot: PlayingSpot,
+    /// The playlist link pasted in the field, and its service.
+    pasted: Option<(String, &'static str)>,
     _changes: Subscription,
 }
 
@@ -475,6 +497,7 @@ impl SearchPage {
             autoplay_first,
             core,
             spot: PlayingSpot::new(),
+            pasted: None,
             _changes: changes,
         };
         page.rebuild_rows();
@@ -486,6 +509,16 @@ impl SearchPage {
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
         self.frame.enter(rise, cx);
         cx.notify();
+    }
+
+    /// The text of the title bar field changed (`Shell`): a playlist link shows only the import row.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let pasted = pasted_link(text);
+        if pasted != self.pasted {
+            self.pasted = pasted;
+            self.rebuild_rows();
+            cx.notify();
+        }
     }
 
     /// A new width: a new column count flows the cards again.
@@ -596,12 +629,16 @@ impl SearchPage {
                     .map(|(ix, a)| (Row::ServerAlbum(ix), server_album_card(a))),
             )
             .collect();
-        let Plan { screen, rows } = plan_all(
-            Counted::of(&search.results, |results| results.tracks.len()),
-            Counted::of(&search.sources, |sources| sources.len()),
-            Counted::of(&search.discover, |items| items.len()),
-            extra,
-        );
+        let Plan { screen, rows } = if self.pasted.is_some() {
+            link_plan()
+        } else {
+            plan_all(
+                Counted::of(&search.results, |results| results.tracks.len()),
+                Counted::of(&search.sources, |sources| sources.len()),
+                Counted::of(&search.discover, |items| items.len()),
+                extra,
+            )
+        };
         self.screen = screen;
         self.rows = flow_rows(rows, self.frame.frame.flow);
         let mut section = 0;
@@ -684,6 +721,22 @@ impl SearchPage {
                 margin,
             )
             .into_any_element(),
+            Row::ImportLink => {
+                let (url, service) = self.pasted.clone()?;
+                self.frame.row(
+                    ListRow::new(
+                        "search-import-link",
+                        RowArt::Sprite(sprite::ICON_LIST),
+                        "Importa questa playlist",
+                    )
+                    .detail(format!(
+                        "Playlist di {service} · i brani trovati nel catalogo entrano in una nuova playlist"
+                    ))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ImportLink(url.clone()))
+                    })),
+                )
+            }
             Row::Line(cells) => {
                 let flow = self.frame.frame.flow;
                 let cells = cells.iter().filter_map(|card| self.card_row(card, cx));
@@ -907,6 +960,19 @@ mod tests {
     use psytify_core::error::AppError;
 
     use super::*;
+
+    #[test]
+    fn a_pasted_playlist_link_offers_only_the_import() {
+        let link = " https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1 ";
+        assert_eq!(
+            pasted_link(link),
+            Some(("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1".to_owned(), "Spotify"))
+        );
+        assert_eq!(pasted_link("linkin park"), None);
+        assert_eq!(pasted_link("https://music.apple.com/it/playlist/x/pl.u-1"), None);
+        let plan = link_plan();
+        assert_eq!((plan.screen, plan.rows), (Screen::List, vec![Row::ImportLink]));
+    }
 
     fn headings(rows: &[Row]) -> Vec<Section> {
         rows.iter()

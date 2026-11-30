@@ -26,7 +26,7 @@ What the screenshots show, measured at 2560 x 1440, scale 1, full screen (`befor
 ## 1. Scale: one zoom, one ramp
 
 **Zoom.** The whole UI is laid out in dp multiplied by a zoom `z`. `Auto` (default) follows the window's
-logical width: `z = clamp(width / 1600, 1.0, 1.5)`, snapped to steps of 0.125, with 48 dp of hysteresis so a
+logical width: `z = clamp(width / 1440, 1.0, 1.5)` (1600 until 2026-11-28: too small on a 16" laptop at scale 1.5), snapped to steps of 0.125, with 48 dp of hysteresis so a
 resize does not flicker between steps. The user can pin it in Impostazioni → Aspetto (`Auto`, 90 %, 100 %, 112 %,
 125 %, 150 %) and with Ctrl+= / Ctrl+- / Ctrl+0. It is a frontend preference saved with `SaveUiPrefs`. The art
 pixel follows the product of the window scale and the zoom (`art_px(scale * z)`), so sprites and 1 AP lines stay
@@ -81,6 +81,18 @@ Tokens (ease-out unless noted): `MOTION_HOVER` 70, `MOTION_FAST` 100, `MOTION_BA
 | Stage media swap | cover ↔ video is a 4-frame ordered dither dissolve (pixel style), 160 ms |
 | Play button | the play ↔ pause glyph swaps through one in-between frame |
 | Like | the heart fills in two frames with a 1 AP pop |
+| Buttons, icon buttons, menu rows, cards, queue rows | fill, border and label ease between rest and hover in `MOTION_HOVER` (`Paint::eased`); an icon swaps tint at half way (one stepped frame, so no new sprite per frame); a press stays instant |
+| Toggle | the knob crosses in two stepped frames (1, 5, 9 AP) in `MOTION_FAST`, lime from the middle frame; the hover lightens border and knob |
+| Tabs | the underline grows from the centre of the label in 3 frames where the selection lands and shrinks where it leaves |
+| Menus, select, tooltips | appear with opacity in `MOTION_FAST`, menus also dropping 2 AP into place (`motion::Appear`); they close with a cut |
+| Toast, dialog | the toast rises 4 AP with opacity in `MOTION_BASE`, each notice its own move; the dialog rises 4 AP over a scrim fading in |
+| A tab's content | side panel, settings and the sidebar library: the new tab's content rises 2 AP with opacity (`MOTION_BASE`); in settings the rows enter staggered like a page while the header stays |
+| Opening (`app/intro.rs`) | about 1.1 s on the black canvas, only for a plain start (not with `--page`, `--search`... or `--fixture`, not with `--no-intro`, not with reduced motion: then a cut). Nastro dissolves in through a 4-frame ordered dither (80 ms each) while it rises 4 to 0 AP; the wordmark is typed one pixel letter at a time (55 ms) behind a block caret; it holds until 900 ms, and while the core has published nothing, at most until 2 s (the core starts in parallel and nothing waits for the intro); then the shell dissolves in over 4 frames of 55 ms, the sidebar slides in from the left 4 to 0 AP and the Home enters staggered. A click or a key skips it. Frames are asked only at each boundary (a hold costs none) |
+| Skeleton | a diagonal band of `SURFACE_SELECTED` sweeps over the `SURFACE_RAISED` block in twelve 100 ms steps (a stepped dither sweep, the leading edge stippled), then rests 300 ms; still with reduced motion |
+| Like burst | after the heart fills, eight 1 AP dots fly out of it in three 50 ms frames (radius 7, 9, then the four diagonals at 11), `ICON_ACTIVE`, never lime (a like is not a playback state) |
+| Play pulse | when playback starts, a lime 1 AP ring grows 1, 2, 3 AP past the play button in three 50 ms frames; stopping, loading and the first draw do nothing |
+| Queue add | a row added to the queue (a track kept in place, an album added) slides in 4 AP from the right with opacity in `MOTION_BASE`, staggered by `STAGGER` (at most 3 steps); a new play (the queue replaced), a reorder and the first fill do not move |
+| Home content | when the Home's data lands after its skeletons, the sections enter staggered like a page, instead of replacing the skeletons in one cut |
 
 Performance budget: at rest 0 frames per second; during a hover or enter only the view that moves repaints. CPU at
 rest and while playing is measured before and after with `scripts/perf-sample.py` and written to
@@ -96,6 +108,11 @@ Three widths, one toggle (title bar button and Ctrl+B), remembered in `SaveUiPre
   pinned first. While a jam is live, a 56 dp *Jam* card with the `LIVE` badge and the members' avatars sits above
   the library.
 - **Rail** (72 dp): nav icons and the library as 40 dp covers, each with a tooltip; the selection marker stays.
+- One left edge (2026-11-28): every block sits `SIDEBAR_INSET` (8 dp) from the edges and every row pads `SPACE_3`
+  more, so nav icons, library covers, the *La tua libreria* title (Body, primary) and the first tab label line up.
+  Nav items are 40 dp (`SIDEBAR_NAV_H`). Impostazioni sits at the bottom, under a separator. The playlists end with a
+  *Nuova playlist* row (plus, secondary title) when not filtering; an empty Album or Artisti tab and a filter
+  without matches say so in one line.
 - Below 1000 dp of window width the sidebar is a rail whatever the setting; the toggle then overlays the
   expanded sidebar above the canvas with a hard shadow.
 

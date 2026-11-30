@@ -4,7 +4,9 @@
 //! it. The list is a `uniform_list`: only the visible rows are built, and the texts of each entry
 //! are rebuilt once when the queue changes, not at every draw.
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     ClickEvent, Context, Entity, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Styled,
@@ -13,8 +15,10 @@ use gpui::{
 use psytify_core::command::PlaybackCmd;
 use psytify_core::player::{PlaybackState, Queue};
 use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_TERTIARY};
+use psytify_design::tokens::motion::MOTION_BASE;
 use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5};
 use psytify_design::tokens::type_::{TYPE_HEADING, TYPE_META};
+use uuid::Uuid;
 
 use crate::components::button::Button;
 use crate::components::indicators::PlayState;
@@ -24,7 +28,30 @@ use crate::components::queue_row::{QueueRow, QueueRowData};
 use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::theme::{TypeStyle, col, dp};
+use crate::motion;
+use crate::theme::{Ap, TypeStyle, col, dp};
+
+/// A row added to the queue slides in from the right by this many AP while it fades in (`MOTION_BASE`).
+const ADD_SLIDE_AP: u32 = 4;
+/// At most this many stagger steps between rows added together (an album added to the queue).
+const ADD_STAGGER_STEPS: u32 = 3;
+
+/// The positions (in listening order) of the tracks that are in `new` and not in `old`, when the queue was
+/// added to: an empty old queue or one with nothing in common is a replacement (a new play), which does not
+/// animate, and neither does a reorder (nothing new). Pure.
+pub fn added_positions(old: &[Uuid], new: &[Uuid]) -> Vec<usize> {
+    let before: HashSet<&Uuid> = old.iter().collect();
+    if before.is_empty() || !new.iter().any(|id| before.contains(id)) {
+        return Vec::new();
+    }
+    new.iter().enumerate().filter(|(_, id)| !before.contains(id)).map(|(position, _)| position).collect()
+}
+
+/// Rows just added: when, and which (in listening order).
+struct Added {
+    start: Instant,
+    positions: Vec<usize>,
+}
 
 pub struct QueuePanel {
     core: Entity<CoreModel>,
@@ -35,6 +62,10 @@ pub struct QueuePanel {
     summary: SharedString,
     rows: Vec<QueueRowData>,
     scroll: UniformListScrollHandle,
+    /// The rows added to the queue and still sliding in.
+    added: Option<Added>,
+    /// The tracks' ids in listening order, to tell what an update added.
+    ids: Vec<Uuid>,
     /// The last track the list was brought to: it scrolls only when the track changes.
     scrolled_to: Option<usize>,
     /// The equaliser spot of the playing track: `Shell` paints it (BACKLOG 23).
@@ -59,6 +90,8 @@ impl QueuePanel {
             current: None,
             summary: SharedString::default(),
             rows: Vec::new(),
+            added: None,
+            ids: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             scrolled_to: None,
             core: core.clone(),
@@ -76,6 +109,11 @@ impl QueuePanel {
         let mut dirty = false;
         if !Arc::ptr_eq(&view.queue, &self.queue) {
             self.queue = Arc::clone(&view.queue);
+            let ids: Vec<Uuid> = self.queue.entries().map(|(_, track)| track.id).collect();
+            let positions = added_positions(&self.ids, &ids);
+            self.added = (!positions.is_empty() && !motion::reduced(cx))
+                .then(|| Added { start: Instant::now(), positions });
+            self.ids = ids;
             self.summary = format!(
                 "{} · {}",
                 format::tracks(self.queue.len()),
@@ -129,9 +167,18 @@ impl QueuePanel {
 }
 
 impl Render for QueuePanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The spot is marked again in this frame's paint, if the playing row is visible.
         self.spot.clear();
+        let now = Instant::now();
+        if self
+            .added
+            .as_ref()
+            .is_some_and(|added| !motion::land_running(added.start, now, MOTION_BASE, ADD_STAGGER_STEPS))
+        {
+            self.added = None;
+        }
+        motion::keep_running(window, self.added.is_some());
         let len = self.queue.len();
         let clear = {
             let core = self.core.clone();
@@ -174,7 +221,9 @@ impl Render for QueuePanel {
                     uniform_list(
                         "queue-list",
                         len,
-                        cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
+                        cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
+                            let ap = Ap::of(window);
+                            let now = Instant::now();
                             range
                                 .filter_map(|position| {
                                     let data = this.rows.get(position)?.clone();
@@ -190,7 +239,30 @@ impl Render for QueuePanel {
                                     {
                                         row = row.current_at(state, &this.spot);
                                     }
-                                    Some(row)
+                                    // A row just added slides in (the others are untouched).
+                                    let order = this.added.as_ref().and_then(|added| {
+                                        let ix = added.positions.iter().position(|&p| p == position)?;
+                                        Some((added.start, ix))
+                                    });
+                                    Some(match order {
+                                        Some((start, ix)) => {
+                                            let (off, opacity) = motion::land(
+                                                start,
+                                                ix,
+                                                now,
+                                                MOTION_BASE,
+                                                ADD_SLIDE_AP,
+                                                ADD_STAGGER_STEPS,
+                                            );
+                                            div()
+                                                .relative()
+                                                .left(ap.n(off))
+                                                .opacity(opacity)
+                                                .child(row)
+                                                .into_any_element()
+                                        }
+                                        None => row.into_any_element(),
+                                    })
                                 })
                                 .collect::<Vec<_>>()
                         }),
@@ -202,5 +274,30 @@ impl Render for QueuePanel {
         };
 
         div().size_full().flex().flex_col().child(header).child(Separator::horizontal()).child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(n: usize) -> Vec<Uuid> {
+        (0..n).map(|i| Uuid::from_u128(i as u128 + 1)).collect()
+    }
+
+    #[test]
+    fn only_tracks_added_to_a_queue_that_stays_are_new_rows() {
+        let old = ids(3);
+        // Two tracks added at the end, one played next in the middle.
+        let mut grown = old.clone();
+        grown.insert(1, Uuid::from_u128(100));
+        grown.push(Uuid::from_u128(101));
+        assert_eq!(added_positions(&old, &grown), vec![1, 4]);
+        // Shuffled or shortened: nothing new.
+        assert!(added_positions(&old, &[old[2], old[0], old[1]]).is_empty());
+        assert!(added_positions(&old, &old[..2]).is_empty());
+        // The first fill and a whole new play are replacements, not additions.
+        assert!(added_positions(&[], &old).is_empty());
+        assert!(added_positions(&old, &ids(8)[5..]).is_empty());
     }
 }

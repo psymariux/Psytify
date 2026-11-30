@@ -41,6 +41,7 @@ package() {
   install -Dm755 target/release/psytify "$pkgdir/usr/bin/psytify"
   install -Dm644 desktop/psytify.desktop "$pkgdir/usr/share/applications/psytify.desktop"
   install -Dm644 design/assets/psytify.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/psytify.svg"
+  install -Dm644 design/assets/icons/psytify-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/psytify.png"
   install -Dm644 design/assets/fonts/Inter-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-Inter.txt"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 design/assets/fonts/DepartureMono-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-DepartureMono.txt"

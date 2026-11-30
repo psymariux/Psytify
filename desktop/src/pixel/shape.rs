@@ -314,6 +314,70 @@ pub fn paint_dither_veil(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, co
     }
 }
 
+/// 1 AP squares at `dots` (offsets in AP from the centre of `bounds`): the like burst. Each dot sits on whole
+/// physical pixels.
+pub fn paint_ap_dots(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, dots: &[(i32, i32)], color: Hsla) {
+    let r = Dev::of(bounds, ap.scale);
+    let d = ap.device.max(1) as f32;
+    let (cx, cy) = ((r.x + r.w / 2.0).round(), (r.y + r.h / 2.0).round());
+    for &(dx, dy) in dots {
+        Dev { x: cx + dx as f32 * d - d / 2.0, y: cy + dy as f32 * d - d / 2.0, w: d, h: d }
+            .paint(window, ap.scale, color);
+    }
+}
+
+/// Steps of a skeleton sweep and the time of each, then a rest of `SWEEP_REST` steps with nothing moving.
+pub const SWEEP_STEPS: u32 = 12;
+pub const SWEEP_STEP_MS: u64 = 100;
+const SWEEP_REST: u32 = 3;
+/// At most this many sweep cells along a side (like the dissolve veil).
+const SWEEP_CELLS: f32 = 24.0;
+
+/// The skeleton sweep at `elapsed_ms`: the band's step (`None` while it rests) and the ms left to the next step.
+pub fn sweep_step(elapsed_ms: u64) -> (Option<u32>, u64) {
+    let period = SWEEP_STEP_MS * u64::from(SWEEP_STEPS + SWEEP_REST);
+    let t = elapsed_ms % period;
+    // At most `SWEEP_STEPS + SWEEP_REST`: the cast is exact.
+    #[allow(clippy::cast_possible_truncation)]
+    let step = (t / SWEEP_STEP_MS) as u32;
+    ((step < SWEEP_STEPS).then_some(step), SWEEP_STEP_MS - t % SWEEP_STEP_MS)
+}
+
+/// Whether the cell (`col`, `row`) of a `cols` x `rows` block is under the sweep band at `step` (of
+/// `SWEEP_STEPS`): a diagonal band running from the top-left to the bottom-right, its leading edge stippled on
+/// every other column. Pure.
+pub fn sweep_hit(col: u32, row: u32, cols: u32, rows: u32, step: u32) -> bool {
+    let span = cols + rows;
+    let width = (span / 4).max(2);
+    let front = (u64::from(step) * u64::from(span + width) / u64::from(SWEEP_STEPS)) as u32;
+    let d = col + row;
+    if d >= front || d + width < front {
+        return false;
+    }
+    // The leading edge (d = front - 1) is a stipple, the rest of the band is solid.
+    d + 1 < front || col.is_multiple_of(2)
+}
+
+/// Paints the skeleton sweep band of `step` over `bounds` in `color`, in cells of a few AP.
+pub fn paint_sweep(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, step: u32, color: Hsla) {
+    let r = Dev::of(bounds, ap.scale);
+    let unit = ap.device.max(1) as f32;
+    let per = (r.w.max(r.h) / unit / SWEEP_CELLS).ceil().max(1.0);
+    let d = unit * per;
+    // Whole cells over a bounded block: the counts are small.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (cols, rows) = ((r.w / d).ceil() as u32, (r.h / d).ceil() as u32);
+    for row in 0..rows {
+        for c in 0..cols {
+            if sweep_hit(c, row, cols, rows, step) {
+                let x = r.x + c as f32 * d;
+                let y = r.y + row as f32 * d;
+                Dev { x, y, w: d.min(r.x + r.w - x), h: d.min(r.y + r.h - y) }.paint(window, ap.scale, color);
+            }
+        }
+    }
+}
+
 /// Una fascia di celle AP: `rows` righe da `row`, `width` celle da `col`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellSpan {
@@ -445,6 +509,29 @@ pub fn circle_outline(color: Hsla) -> Canvas<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skeleton_sweep_moves_a_diagonal_band_and_then_rests() {
+        // The band is empty at the start, crosses the block and has left it by the last step.
+        let hits = |step: u32| {
+            (0..10)
+                .flat_map(|row| (0..10).map(move |c| (c, row)))
+                .filter(|&(c, r)| sweep_hit(c, r, 10, 10, step))
+                .count()
+        };
+        assert_eq!(hits(0), 0);
+        assert!(hits(5) > 0 && hits(6) > 0);
+        assert_eq!(hits(SWEEP_STEPS), 0, "past the last step nothing is lit");
+        // The band is diagonal: the top-left corner is lit before the bottom-right one.
+        let first = (0..SWEEP_STEPS).find(|&s| sweep_hit(1, 0, 10, 10, s));
+        let last = (0..SWEEP_STEPS).find(|&s| sweep_hit(9, 9, 10, 10, s));
+        assert!(first < last, "{first:?} before {last:?}");
+        // The timing: twelve 100 ms steps, then a 300 ms rest, and it starts again.
+        assert_eq!(sweep_step(0), (Some(0), 100));
+        assert_eq!(sweep_step(250), (Some(2), 50));
+        assert_eq!(sweep_step(1200), (None, 100));
+        assert_eq!(sweep_step(1500), (Some(0), 100));
+    }
 
     #[test]
     fn the_dissolve_covers_one_more_quarter_of_the_cells_per_frame() {

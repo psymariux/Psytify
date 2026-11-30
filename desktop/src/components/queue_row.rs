@@ -18,7 +18,7 @@ use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
 use crate::pixel::shape::inset_ring;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{TypeStyle, col, dp, fade};
 
 /// Width of the position column.
 const INDEX_W: f32 = 24.0;
@@ -92,10 +92,11 @@ impl RenderOnce for QueueRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
+        // The hover tone eases in `MOTION_HOVER`; a press snaps.
         let fill = if v.pressed {
-            Some(SURFACE_SELECTED)
-        } else if v.hovered {
-            Some(SURFACE_RAISED)
+            Some(col(SURFACE_SELECTED))
+        } else if v.hover_t > 0.0 {
+            Some(fade(SURFACE_RAISED, v.hover_t))
         } else {
             None
         };
@@ -174,7 +175,7 @@ impl RenderOnce for QueueRow {
             )
             .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
         if let Some(color) = fill {
-            row = row.bg(col(color));
+            row = row.bg(color);
         }
         with_click(row, self.on_play)
     }

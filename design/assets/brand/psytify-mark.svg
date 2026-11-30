@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>Psytify</title>
+<defs><linearGradient id="psytify-g" gradientUnits="userSpaceOnUse" x1="24" y1="12" x2="104" y2="116"><stop offset="0" stop-color="#7B5CFF"/><stop offset="1" stop-color="#FF5CA8"/></linearGradient></defs>
+<path fill="url(#psytify-g)" d="M49 56A29 29 0 0 0 107 56L91 56A13 13 0 0 1 65 56ZM107 56A43 43 0 0 0 21 56L37 56A27 27 0 0 1 91 56ZM49 56a8 8 0 1 0 16 0a8 8 0 1 0 -16 0ZM21 56V107H37V56ZM21 107a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"/>
+</svg>

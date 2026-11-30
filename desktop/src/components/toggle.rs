@@ -7,13 +7,15 @@ use psytify_design::tokens::color::{
     CONTROL_BORDER, LIME, LINE_STRONG, PURE_WHITE, SOFT_GREY, STONE, SURFACE_WELL, TEXT_DISABLED,
     TEXT_PRIMARY, TEXT_TERTIARY,
 };
+use psytify_design::tokens::motion::MOTION_FAST;
 use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::space::SPACE_5;
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
 use super::control::{OnClick, Preview, wire, with_click};
+use crate::motion::{follow, steps};
 use crate::pixel::shape::{focus_ring, notch_box, static_ring};
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::theme::{Ap, TypeStyle, col, dp, mix};
 
 #[derive(IntoElement)]
 pub struct Toggle {
@@ -70,24 +72,28 @@ impl RenderOnce for Toggle {
         let ap = Ap::of(window);
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
+        // The knob crosses in two stepped frames (`MOTION_FAST`): 1, 5, 9 AP; lime from the middle frame.
+        let knob_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "knob".into());
+        let travel = follow(knob_id, if self.on { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
+        let frame = steps(travel, 2);
+        let lit = if self.on { frame >= 1 } else { frame == 2 };
         let (border, knob) = if self.disabled {
-            (LINE_STRONG, LINE_STRONG)
-        } else if self.on {
-            (LIME, LIME)
-        } else if v.hovered {
-            (SOFT_GREY, SOFT_GREY)
+            (col(LINE_STRONG), col(LINE_STRONG))
+        } else if lit {
+            (col(LIME), col(LIME))
         } else {
-            (CONTROL_BORDER, STONE)
+            // The hover lightens border and knob, eased in `MOTION_HOVER`.
+            (mix(CONTROL_BORDER, SOFT_GREY, v.hover_t), mix(STONE, SOFT_GREY, v.hover_t))
         };
         let (track_w, track_h) = (ap.n(16), ap.n(8));
-        let knob_x = if self.on { ap.n(9) } else { ap.n(1) };
+        let knob_x = ap.n(1 + 4 * frame);
         let switch = div()
             .relative()
             .flex_none()
             .w(track_w)
             .h(track_h)
-            .child(notch_box(NOTCH_1, Some(col(SURFACE_WELL)), Some(col(border))))
-            .child(div().absolute().left(knob_x).top(ap.n(1)).size(ap.n(6)).bg(col(knob)))
+            .child(notch_box(NOTCH_1, Some(col(SURFACE_WELL)), Some(border)))
+            .child(div().absolute().left(knob_x).top(ap.n(1)).size(ap.n(6)).bg(knob))
             .child(if v.force_ring {
                 static_ring(NOTCH_1, col(PURE_WHITE), ap)
             } else {

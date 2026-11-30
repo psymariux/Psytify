@@ -2,7 +2,8 @@
 //! `SaveUiPrefs` (`sidebar`: `"expanded"` or `"rail"`, `sidebar_width` in dp):
 //!
 //! - expanded (default `SIDEBAR_DEFAULT_W`, the right edge drags from `SIDEBAR_MIN_W` to `SIDEBAR_MAX_W`): the
-//!   nav, the *Jam* card while a jam is live, then *La tua libreria* with its tabs, a filter and 48 dp rows;
+//!   nav, the *Jam* card while a jam is live, then *La tua libreria* with its tabs, a filter and 48 dp rows
+//!   (the playlists end with *Nuova playlist*), and Impostazioni at the bottom; one left edge for all of it;
 //! - rail (`SIDEBAR_RAIL_W`): nav icons and the library as 40 dp covers with tooltips;
 //! - under `BP_RAIL` of window it is a rail whatever the setting, and the toggle lays the expanded sidebar over
 //!   the canvas with a hard shadow.
@@ -23,11 +24,12 @@ use psytify_design::tokens::color::{
     LIME, PURE_WHITE, SURFACE_CHROME, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY,
     TEXT_TERTIARY,
 };
-use psytify_design::tokens::motion::{MOTION_FAST, STEP_FRAMES};
+use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, STEP_FRAMES};
 use psytify_design::tokens::shape::MARKER_W;
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::size::{
-    BP_RAIL, JAM_CARD_H, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SIDEBAR_RAIL_W, TRACK_ROW_H,
+    BP_RAIL, JAM_CARD_H, SIDEBAR_DEFAULT_W, SIDEBAR_INSET, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SIDEBAR_NAV_H,
+    SIDEBAR_RAIL_W, TRACK_ROW_H,
 };
 use psytify_design::tokens::space::{SPACE_2, SPACE_3};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_META, TYPE_TRACK_TITLE};
@@ -45,9 +47,9 @@ use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::format;
-use crate::motion::{follow, steps};
+use crate::motion::{Appear, follow, steps};
 use crate::pixel::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, fade, to_dp};
+use crate::theme::{Ap, TypeStyle, col, dp, fade, mix, to_dp};
 
 pub const MODE_KEY: &str = "sidebar";
 pub const WIDTH_KEY: &str = "sidebar_width";
@@ -398,6 +400,8 @@ pub struct LibraryItem {
     meta: SharedString,
     selected: bool,
     rail: bool,
+    /// An action row («Nuova playlist»): secondary title, tertiary meta.
+    quiet: bool,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -411,6 +415,7 @@ impl LibraryItem {
             meta,
             selected: false,
             rail: false,
+            quiet: false,
             preview: Preview::Live,
             on_click: None,
         }
@@ -418,6 +423,11 @@ impl LibraryItem {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
         self
     }
 
@@ -461,7 +471,7 @@ impl RenderOnce for LibraryItem {
             .flex()
             .items_center()
             .gap(dp(SPACE_3))
-            .px(dp(SPACE_3))
+            .px(dp(if self.rail { 0.0 } else { SPACE_3 }))
             .child(row_art(self.art, ART_ROW));
         if self.rail {
             row = row.justify_center();
@@ -475,14 +485,18 @@ impl RenderOnce for LibraryItem {
                     .child(
                         div()
                             .type_role(TYPE_TRACK_TITLE)
-                            .text_color(col(TEXT_PRIMARY))
+                            .text_color(if self.quiet {
+                                mix(TEXT_SECONDARY, TEXT_PRIMARY, v.hover_t)
+                            } else {
+                                col(TEXT_PRIMARY)
+                            })
                             .truncate()
                             .child(self.title.clone()),
                     )
                     .child(
                         div()
                             .type_role(TYPE_ARTIST)
-                            .text_color(col(TEXT_SECONDARY))
+                            .text_color(col(if self.quiet { TEXT_TERTIARY } else { TEXT_SECONDARY }))
                             .truncate()
                             .child(self.meta.clone()),
                     ),
@@ -589,43 +603,54 @@ impl Extra for gpui::Div {
 }
 
 impl Shell {
-    /// The sidebar for its layout (`rail`: icons and covers only).
+    /// A nav item of the sidebar, with its live icon and count.
+    fn nav_item(&self, nav: Nav, rail: bool, cx: &mut Context<Self>) -> NavigationItem {
+        let ix = Nav::ALL.iter().position(|n| *n == nav).unwrap_or(0);
+        let (idle, filled) = nav.icons();
+        // Animated icons say "something is going on" without a badge: unread news, a running download, a
+        // jam invite.
+        let (idle, filled) = match nav {
+            Nav::News if self.unread_news > 0 => (sprite::ICON_BELL_RING, sprite::ICON_BELL_RING),
+            Nav::Downloads if self.busy_downloads > 0 => {
+                (sprite::ICON_DOWNLOAD_BUSY, sprite::ICON_DOWNLOAD_BUSY)
+            }
+            Nav::Jam if self.invites > 0 => (sprite::ICON_PEOPLE_LIVE, sprite::ICON_PEOPLE_LIVE),
+            _ => (idle, filled),
+        };
+        let mut item =
+            NavigationItem::new(("nav", ix), nav.label(), idle).icon_selected(filled).height(SIDEBAR_NAV_H);
+        let count = match nav {
+            Nav::Downloads => self.busy_downloads,
+            Nav::News => self.unread_news,
+            Nav::Friends => self.incoming,
+            Nav::Jam => self.invites,
+            _ => 0,
+        };
+        if count > 0 {
+            item = item.count(u32::try_from(count).unwrap_or(u32::MAX));
+        }
+        item.selected(self.history.current().nav() == nav).rail(rail).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                if nav == Nav::Search {
+                    this.focus_search(window, cx);
+                } else {
+                    this.show(nav.page(), cx);
+                }
+            },
+        ))
+    }
+
+    /// The sidebar for its layout (`rail`: icons and covers only). Every block sits `SIDEBAR_INSET` from the
+    /// edges and every row pads `SPACE_3` more, so icons, covers, labels and the library title share one
+    /// left edge; Impostazioni stays at the bottom, under the library.
     pub(super) fn sidebar(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let current = self.history.current();
-        let nav_current = current.nav();
-        let items = Nav::ALL.iter().copied().enumerate().map(|(ix, nav)| {
-            let (idle, filled) = nav.icons();
-            // Animated icons say "something is going on" without a badge: unread news, a running download, a
-            // jam invite.
-            let (idle, filled) = match nav {
-                Nav::News if self.unread_news > 0 => (sprite::ICON_BELL_RING, sprite::ICON_BELL_RING),
-                Nav::Downloads if self.busy_downloads > 0 => {
-                    (sprite::ICON_DOWNLOAD_BUSY, sprite::ICON_DOWNLOAD_BUSY)
-                }
-                Nav::Jam if self.invites > 0 => (sprite::ICON_PEOPLE_LIVE, sprite::ICON_PEOPLE_LIVE),
-                _ => (idle, filled),
-            };
-            let mut item = NavigationItem::new(("nav", ix), nav.label(), idle).icon_selected(filled);
-            let count = match nav {
-                Nav::Downloads => self.busy_downloads,
-                Nav::News => self.unread_news,
-                Nav::Friends => self.incoming,
-                Nav::Jam => self.invites,
-                _ => 0,
-            };
-            if count > 0 {
-                item = item.count(u32::try_from(count).unwrap_or(u32::MAX));
-            }
-            item.selected(nav_current == nav).rail(rail).on_click(cx.listener(
-                move |this, _: &ClickEvent, window, cx| {
-                    if nav == Nav::Search {
-                        this.focus_search(window, cx);
-                    } else {
-                        this.show(nav.page(), cx);
-                    }
-                },
-            ))
-        });
+        let items: Vec<NavigationItem> = Nav::ALL
+            .iter()
+            .copied()
+            .filter(|nav| *nav != Nav::Settings)
+            .map(|nav| self.nav_item(nav, rail, cx))
+            .collect();
         let side = &self.sidebar;
         let mut column = div()
             .size_full()
@@ -633,13 +658,14 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(col(SURFACE_CHROME))
-            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).py(dp(SPACE_3)).children(items))
+            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).p(dp(SIDEBAR_INSET)).children(items))
             .child(Separator::horizontal());
         if let Some(card) = side.jam.as_ref().filter(|_| !rail) {
             let open: OnClick =
                 std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Jam, cx)));
-            column = column
-                .child(div().px(dp(SPACE_3)).pt(dp(SPACE_3)).child(jam_card_element(card, open, window, cx)));
+            column = column.child(
+                div().px(dp(SIDEBAR_INSET)).pt(dp(SPACE_3)).child(jam_card_element(card, open, window, cx)),
+            );
         }
         if !rail {
             let tabs =
@@ -652,12 +678,13 @@ impl Shell {
                         .justify_between()
                         .h(dp(TRACK_ROW_H))
                         .flex_none()
-                        .pl(dp(SPACE_3 + SPACE_3))
-                        .pr(dp(SPACE_3))
+                        .pl(dp(SIDEBAR_INSET + SPACE_3))
+                        .pr(dp(SIDEBAR_INSET))
                         .child(
                             div()
-                                .type_role(TYPE_META)
-                                .text_color(col(TEXT_SECONDARY))
+                                .type_role(TYPE_TRACK_TITLE)
+                                .text_color(col(TEXT_PRIMARY))
+                                .truncate()
                                 .child("La tua libreria"),
                         )
                         .child(
@@ -674,21 +701,23 @@ impl Shell {
                                 })),
                         ),
                 )
-                .child(div().px(dp(SPACE_3)).flex_none().child(Tabs::new(tabs, side.tab.ix()).on_select({
-                    let shell = cx.entity().downgrade();
-                    move |ix: usize, _: &mut Window, cx: &mut App| {
-                        shell
-                            .update(cx, |this, cx| {
-                                if let Some(tab) = Tab::ALL.get(ix).copied()
-                                    && this.sidebar.set_tab(tab)
-                                {
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                    }
-                })))
-                .child(div().px(dp(SPACE_3)).py(dp(SPACE_3)).flex_none().child(side.filter.clone()));
+                .child(div().px(dp(SIDEBAR_INSET)).flex_none().child(
+                    Tabs::new(tabs, side.tab.ix()).inset(SPACE_3).on_select({
+                        let shell = cx.entity().downgrade();
+                        move |ix: usize, _: &mut Window, cx: &mut App| {
+                            shell
+                                .update(cx, |this, cx| {
+                                    if let Some(tab) = Tab::ALL.get(ix).copied()
+                                        && this.sidebar.set_tab(tab)
+                                    {
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
+                        }
+                    }),
+                ))
+                .child(div().px(dp(SIDEBAR_INSET)).py(dp(SPACE_3)).flex_none().child(side.filter.clone()));
         } else {
             column = column.child(div().h(dp(SPACE_3)).flex_none());
         }
@@ -699,40 +728,114 @@ impl Shell {
         } else {
             Arc::clone(&side.shown)
         };
-        let shell = cx.entity().downgrade();
-        let tab = side.tab.ix();
-        let list = uniform_list(
-            "sidebar-library",
-            shown.len(),
-            move |range: Range<usize>, _window: &mut Window, _cx: &mut App| {
-                range
-                    .filter_map(|position| {
-                        let ix = *shown.get(position)?;
-                        let entry = entries.get(ix)?;
-                        let page = entry.page;
-                        let shell = shell.clone();
-                        Some(
-                            LibraryItem::new(
-                                ("sidebar-lib", tab * 1_000_000 + ix),
-                                entry.art.row(),
-                                entry.title.clone(),
-                                entry.meta.clone(),
+        let filtering = !side.filter_text.trim().is_empty();
+        // The playlists end with a «Nuova playlist» row (not on the rail, not while filtering): the shortest
+        // way to the first playlist, and the list never ends on an empty pane.
+        let new_row = !rail && !filtering && side.tab == Tab::Playlists;
+        let body = if shown.is_empty() && !new_row {
+            let text = if filtering {
+                format!("Niente per «{}»", side.filter_text.trim())
+            } else {
+                match side.tab {
+                    Tab::Playlists => String::new(),
+                    Tab::Albums => "Gli album che salvi compaiono qui.".to_owned(),
+                    Tab::Artists => "Gli artisti che segui compaiono qui.".to_owned(),
+                }
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .px(dp(SIDEBAR_INSET + SPACE_3))
+                .pt(dp(SPACE_2))
+                .type_role(TYPE_META)
+                .text_color(col(TEXT_TERTIARY))
+                .when_not_rail(rail, text)
+                .into_any_element()
+        } else {
+            let shell = cx.entity().downgrade();
+            let tab = side.tab.ix();
+            let count = shown.len() + usize::from(new_row);
+            uniform_list(
+                "sidebar-library",
+                count,
+                move |range: Range<usize>, _window: &mut Window, _cx: &mut App| {
+                    range
+                        .filter_map(|position| {
+                            let shell = shell.clone();
+                            let Some(ix) = shown.get(position).copied() else {
+                                // The row after the last playlist.
+                                return Some(
+                                    LibraryItem::new(
+                                        "sidebar-lib-new",
+                                        RowArt::Sprite(sprite::ICON_PLUS),
+                                        "Nuova playlist".into(),
+                                        "Crea una playlist".into(),
+                                    )
+                                    .quiet()
+                                    .on_click(move |_, window, cx| {
+                                        shell
+                                            .update(cx, |shell, cx| {
+                                                shell.open_dialog(
+                                                    super::playlist_dialog::DialogRequest::NewPlaylist {
+                                                        seed: Vec::new(),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .ok();
+                                    })
+                                    .into_any_element(),
+                                );
+                            };
+                            let entry = entries.get(ix)?;
+                            let page = entry.page;
+                            Some(
+                                LibraryItem::new(
+                                    ("sidebar-lib", tab * 1_000_000 + ix),
+                                    entry.art.row(),
+                                    entry.title.clone(),
+                                    entry.meta.clone(),
+                                )
+                                .selected(page == current)
+                                .rail(rail)
+                                .on_click(move |_, _, cx| {
+                                    shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
+                                })
+                                .into_any_element(),
                             )
-                            .selected(page == current)
-                            .rail(rail)
-                            .on_click(move |_, _, cx| {
-                                shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
-                            })
-                            .into_any_element(),
-                        )
-                    })
-                    .collect()
-            },
-        )
-        .track_scroll(&side.scroll)
-        .flex_1()
-        .min_h_0();
-        column.child(list).into_any_element()
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(&side.scroll)
+            .flex_1()
+            .min_h_0()
+            .px(dp(SIDEBAR_INSET))
+            .into_any_element()
+        };
+        // A library tab's rows rise 2 AP into place with opacity when the tab changes (`MOTION_BASE`).
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(Appear::new(("sidebar-tab-body", side.tab.ix()), MOTION_BASE, -2, body).cover());
+        column
+            .child(body)
+            .child(Separator::horizontal())
+            .child(div().flex_none().p(dp(SIDEBAR_INSET)).child(self.nav_item(Nav::Settings, rail, cx)))
+            .into_any_element()
+    }
+}
+
+/// The empty-tab note, only on the expanded sidebar (the rail has no room for words).
+trait EmptyNote {
+    fn when_not_rail(self, rail: bool, text: String) -> Self;
+}
+
+impl EmptyNote for gpui::Div {
+    fn when_not_rail(self, rail: bool, text: String) -> Self {
+        if rail || text.is_empty() { self } else { self.child(text) }
     }
 }
 

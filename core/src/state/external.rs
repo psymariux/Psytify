@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::api::{
-    ApiClient, ArtistPage, DiscoverImport, MetaArtist, MetaArtistPage, SourceItem, SourceKind,
-    SourcePlaylist, SourcePlaylistPage, Track,
+    ApiClient, ArtistPage, DiscoverImport, ImportedPlaylist, MetaArtist, MetaArtistPage, SourceItem,
+    SourceKind, SourcePlaylist, SourcePlaylistPage, Track, UnmatchedItem,
 };
 use crate::catalog::Load;
 use crate::config::{self, MAX_PLAYLISTS};
@@ -49,6 +49,10 @@ const EVENTS: usize = 32;
 const ASKED: usize = 512;
 /// Imports remembered with the server track they became: the oldest go first.
 pub const LINKS: usize = 128;
+/// Playlists imported from a link whose link is remembered, to open them again: the oldest go first.
+const LINK_URLS: usize = 16;
+/// A saved playlist says how far its import is every this many tracks.
+pub const PROGRESS_EVERY: usize = 10;
 
 /// The domain's commands.
 #[derive(Debug, Clone)]
@@ -72,6 +76,10 @@ pub enum ExternalCmd {
     PlaySource { source: SourceKind, id: String, video: bool },
     /// Imports an Internet Archive result and plays it. As [`ExternalCmd::PlaySource`].
     PlayArchive { identifier: String },
+    /// The playlist of a streaming service link (Spotify, YouTube, Deezer, SoundCloud): the server
+    /// matches its tracks to the catalogue and it opens like an external playlist. With `save_as` it is
+    /// also saved at once as playlist `save_as` (the tracks the catalogue does not have stay out).
+    ImportLink { url: String, save_as: Option<Uuid> },
 }
 
 /// An external playlist open: its sheet from the search and the tracks, when they arrive.
@@ -79,6 +87,8 @@ pub enum ExternalCmd {
 pub struct OpenPlaylist {
     pub playlist: SourcePlaylist,
     pub items: Load<Arc<[SourceItem]>>,
+    /// A playlist imported from a link: the tracks the catalogue does not have (shown, not saved).
+    pub unmatched: Arc<[UnmatchedItem]>,
 }
 
 /// The artist from the official catalog: the most played tracks and the whole discography.
@@ -139,8 +149,16 @@ pub enum ExternalEvent {
     Imported(Arc<[Track]>),
     /// A playlist is in the library: its `count` tracks arrive one at a time.
     PlaylistSaved { name: String, count: usize },
-    /// A saved playlist has finished importing: `count` tracks, `failed` not available.
-    PlaylistReady { name: String, count: usize, failed: usize },
+    /// A saved playlist has finished importing: `count` tracks, `failed` not available, `unmatched`
+    /// not in the catalogue (a playlist from a link).
+    PlaylistReady { name: String, count: usize, failed: usize, unmatched: usize },
+    /// A saved playlist is importing: `done` tracks of `total`, every [`PROGRESS_EVERY`].
+    PlaylistProgress { name: String, done: usize, total: usize },
+    /// A playlist link has been read: `found` playable tracks of `total`. A notice only if nothing was
+    /// found or the service showed only part of it.
+    LinkResolved { name: String, found: usize, total: usize, partial: bool },
+    /// A playlist link could not be imported.
+    LinkFailed(AppError),
     /// The track pressed could not be imported.
     PlayFailed(AppError),
     /// The server brought the item into the catalog, but with no tracks to listen to.
@@ -153,7 +171,16 @@ impl ExternalEvent {
         match self {
             Self::Imported(_) => None,
             Self::PlaylistSaved { name, count } => Some(saved_message(name, *count)),
-            Self::PlaylistReady { name, count, failed } => Some(ready_message(name, *count, *failed)),
+            Self::PlaylistReady { name, count, failed, unmatched } => {
+                Some(ready_message(name, *count, *failed, *unmatched))
+            }
+            Self::PlaylistProgress { name, done, total } => {
+                Some(format!("Importo {done} di {total} in «{name}»…"))
+            }
+            Self::LinkResolved { name, found, total, partial } => {
+                link_message(name, *found, *total, *partial)
+            }
+            Self::LinkFailed(err) => Some(link_failure(err)),
             Self::PlayFailed(err) => Some(err.to_string()),
             Self::NothingToPlay => Some("Questo contenuto non ha brani da ascoltare.".to_owned()),
         }
@@ -161,13 +188,25 @@ impl ExternalEvent {
 
     /// The notice is an error, not information.
     pub fn is_error(&self) -> bool {
-        matches!(self, Self::PlayFailed(_) | Self::NothingToPlay)
+        matches!(
+            self,
+            Self::PlayFailed(_)
+                | Self::NothingToPlay
+                | Self::LinkFailed(_)
+                | Self::LinkResolved { found: 0, .. }
+        )
     }
 }
 
 /// "1 brano", "2 brani".
 fn tracks_label(count: usize) -> String {
     if count == 1 { "1 brano".to_owned() } else { format!("{count} brani") }
+}
+
+/// How far a saved playlist's import is when one more track lands: `(done, total)` from the tracks
+/// already in it, those that failed before and those still pending (this one included).
+pub fn progress(tracks: usize, failed: usize, pending: usize) -> (usize, usize) {
+    (tracks + failed + 1, tracks + failed + pending)
 }
 
 /// The notice of a saved playlist: the number of tracks agrees ("il brano arriva", "i 3 brani
@@ -180,13 +219,43 @@ pub fn saved_message(name: &str, count: usize) -> String {
     }
 }
 
-/// The notice at the end of an import, with the numbers agreeing: "1 brano", "1 non disponibile".
-pub fn ready_message(name: &str, count: usize, failed: usize) -> String {
-    let tracks = tracks_label(count);
+/// The notice at the end of an import, with the numbers agreeing: "1 brano", "1 non disponibile",
+/// "1 non trovato nel catalogo".
+pub fn ready_message(name: &str, count: usize, failed: usize, unmatched: usize) -> String {
+    let mut text = format!("«{name}» è pronta: {}", tracks_label(count));
     match failed {
-        0 => format!("«{name}» è pronta: {tracks}."),
-        1 => format!("«{name}» è pronta: {tracks}, 1 non disponibile."),
-        n => format!("«{name}» è pronta: {tracks}, {n} non disponibili."),
+        0 => {}
+        1 => text.push_str(", 1 non disponibile"),
+        n => text.push_str(&format!(", {n} non disponibili")),
+    }
+    match unmatched {
+        0 => {}
+        1 => text.push_str(", 1 non trovato nel catalogo"),
+        n => text.push_str(&format!(", {n} non trovati nel catalogo")),
+    }
+    text.push('.');
+    text
+}
+
+/// The notice of a playlist link just read: only when nothing was found or the service showed
+/// only part of the playlist.
+pub fn link_message(name: &str, found: usize, total: usize, partial: bool) -> Option<String> {
+    match (found, partial) {
+        (0, _) => Some(format!("Nessun brano di «{name}» è nel catalogo.")),
+        (_, true) => {
+            Some(format!("Il servizio mostra solo i primi {total} brani di «{name}»: importo quelli."))
+        }
+        _ => None,
+    }
+}
+
+/// Why a playlist link was not imported.
+pub fn link_failure(err: &AppError) -> String {
+    match err {
+        AppError::Api { code, .. } if code == "not_found" => {
+            "Playlist non trovata: forse è privata o è stata eliminata.".to_owned()
+        }
+        other => other.to_string(),
     }
 }
 
@@ -264,6 +333,8 @@ pub(crate) enum Job {
     Import { api: Result<ApiClient, AppError>, target: ImportTarget, key: Importing, video: bool },
     /// The popular tracks and the discography of an artist from the official catalog.
     Artist { api: Result<ApiClient, AppError>, id: Uuid, name: String },
+    /// The playlist of a streaming service link, matched to the catalogue by the server.
+    Link { api: Result<ApiClient, AppError>, ticket: u64, url: String, save_as: Option<Uuid> },
 }
 
 /// The outcome of a [`Job`], which goes back to the domain.
@@ -272,6 +343,7 @@ pub(crate) enum Done {
     Playlist { ticket: u64, source: SourceKind, result: Result<Box<SourcePlaylistPage>, AppError> },
     Imported { target: ImportTarget, result: Result<Box<DiscoverImport>, AppError> },
     Artist { id: Uuid, result: Result<Box<MetaArtistPage>, AppError> },
+    Link { ticket: u64, url: String, save_as: Option<Uuid>, result: Result<Box<ImportedPlaylist>, AppError> },
 }
 
 /// The outcome of a job that was lost.
@@ -329,6 +401,8 @@ struct Imports {
     paused: bool,
     /// Tracks not imported for each playlist, for the final notice.
     failed: HashMap<Uuid, usize>,
+    /// Tracks of a playlist from a link that the catalogue does not have, for the final notice.
+    unmatched: HashMap<Uuid, usize>,
 }
 
 /// The domain's state: the published view and what stays inside the core.
@@ -339,6 +413,9 @@ pub(crate) struct External {
     server: Option<String>,
     /// The number of the last opening of a playlist: the replies of an earlier one are discarded.
     ticket: u64,
+    /// The link of the playlists imported from a link (`link/…` → link), newest last, at most
+    /// [`LINK_URLS`]: reopening one asks the server again.
+    link_urls: VecDeque<(String, String)>,
     /// The order of use of the artists' sheets, the least used at the head.
     recency: VecDeque<Uuid>,
     /// The followed artists whose photo has already been looked for in this session.
@@ -374,6 +451,7 @@ impl External {
             api: ApiClient::new(&config::api_url(server.as_deref())),
             server,
             ticket: 0,
+            link_urls: VecDeque::new(),
             recency: VecDeque::new(),
             asked: HashSet::new(),
             imports: Imports::default(),
@@ -506,12 +584,18 @@ impl External {
             let found = library.playlists.iter().find(|p| p.id == playlist);
             let Some(found) = found.filter(|p| p.pending.iter().any(waiting)) else {
                 self.imports.failed.remove(&playlist);
+                self.imports.unmatched.remove(&playlist);
                 continue;
             };
             // What the playlist is like after the command: needed for the end-of-import notice.
             let added = track.as_ref().is_some_and(|t| !found.contains(t.id));
             let finished = found.pending.iter().all(waiting);
             let summary = finished.then(|| (found.name.clone(), found.tracks.len() + usize::from(added)));
+            let failed_before = self.imports.failed.get(&playlist).copied().unwrap_or(0);
+            let (done, total) = progress(found.tracks.len(), failed_before, found.pending.len());
+            if !finished && done % PROGRESS_EVERY == 0 {
+                self.raise(ExternalEvent::PlaylistProgress { name: found.name.clone(), done, total });
+            }
             if track.is_none() {
                 *self.imports.failed.entry(playlist).or_default() += 1;
             }
@@ -522,8 +606,9 @@ impl External {
             self.library.push(LibraryCmd::ImportedToPlaylist { id: playlist, source, item: id, track });
             if let Some((name, count)) = summary {
                 let failed = self.imports.failed.remove(&playlist).unwrap_or(0);
+                let unmatched = self.imports.unmatched.remove(&playlist).unwrap_or(0);
                 self.catalog.push(CatalogCmd::Changed);
-                self.raise(ExternalEvent::PlaylistReady { name, count, failed });
+                self.raise(ExternalEvent::PlaylistReady { name, count, failed, unmatched });
             }
         }
     }
@@ -612,6 +697,14 @@ impl External {
             ExternalCmd::PlayArchive { identifier } => {
                 self.play_one(Importing::Archive(identifier), false, effects);
             }
+            ExternalCmd::ImportLink { url, save_as } => {
+                let url = url.trim().to_owned();
+                if url.is_empty() {
+                    return;
+                }
+                self.ticket += 1;
+                Self::run(effects, Job::Link { api: self.api(), ticket: self.ticket, url, save_as });
+            }
         }
     }
 
@@ -639,8 +732,84 @@ impl External {
         }
         self.ticket += 1;
         let (source, id) = (playlist.source, playlist.id.clone());
-        self.view_mut().open = Some(OpenPlaylist { playlist, items: Load::Loading });
-        Self::run(effects, Job::Playlist { api: self.api(), ticket: self.ticket, source, id });
+        let link = playlist.link_service().map(|_| self.link_url(&id));
+        let unmatched = Arc::from(Vec::new());
+        self.view_mut().open = Some(OpenPlaylist { playlist, items: Load::Loading, unmatched });
+        match link {
+            // A playlist from a link opens again by asking the server for the link again.
+            Some(Some(url)) => {
+                Self::run(effects, Job::Link { api: self.api(), ticket: self.ticket, url, save_as: None });
+            }
+            Some(None) => {
+                if let Some(open) = &mut self.view_mut().open {
+                    open.items = Load::Failed(AppError::InvalidResponse);
+                }
+            }
+            None => Self::run(effects, Job::Playlist { api: self.api(), ticket: self.ticket, source, id }),
+        }
+    }
+
+    /// The link a playlist imported from a link came from, if it is remembered.
+    fn link_url(&self, id: &str) -> Option<String> {
+        self.link_urls.iter().rev().find(|(known, _)| known == id).map(|(_, url)| url.clone())
+    }
+
+    fn remember_link(&mut self, id: String, url: String) {
+        self.link_urls.retain(|(known, _)| *known != id);
+        self.link_urls.push_back((id, url));
+        while self.link_urls.len() > LINK_URLS {
+            self.link_urls.pop_front();
+        }
+    }
+
+    /// A playlist link has been read: it opens (if no other opening came after) and, with
+    /// `save_as`, it is saved with the tracks the catalogue has.
+    fn link_arrived(
+        &mut self,
+        ticket: u64,
+        url: String,
+        save_as: Option<Uuid>,
+        result: Result<Box<ImportedPlaylist>, AppError>,
+    ) {
+        let current = ticket == self.ticket;
+        let imported = match result {
+            Ok(imported) => *imported,
+            Err(err) => {
+                if current
+                    && let Some(open) =
+                        self.view_mut().open.as_mut().filter(|open| matches!(open.items, Load::Loading))
+                {
+                    open.items = Load::Failed(err.clone());
+                }
+                if save_as.is_some() {
+                    self.raise(ExternalEvent::LinkFailed(err));
+                }
+                return;
+            }
+        };
+        self.remember_link(imported.id.clone(), url);
+        let playlist = imported.sheet();
+        let name = config::clean_name(&playlist.title);
+        let (total, partial) = (imported.total, imported.partial);
+        let items: Arc<[SourceItem]> = Arc::from(imported.items);
+        let unmatched: Arc<[UnmatchedItem]> = Arc::from(imported.unmatched);
+        if current {
+            let open = OpenPlaylist {
+                playlist,
+                items: Load::Ready(Arc::clone(&items)),
+                unmatched: Arc::clone(&unmatched),
+            };
+            self.view_mut().open = Some(open);
+        }
+        let Some(id) = save_as else { return };
+        self.raise(ExternalEvent::LinkResolved { name: name.clone(), found: items.len(), total, partial });
+        if items.is_empty() {
+            return;
+        }
+        if !unmatched.is_empty() {
+            self.imports.unmatched.insert(id, unmatched.len());
+        }
+        self.saves.push(Save { id, name, items });
     }
 
     // ---------- Imports ----------
@@ -892,6 +1061,7 @@ impl External {
                 self.publish_imports();
             }
             Done::Artist { id, result } => self.artist_arrived(id, result),
+            Done::Link { ticket, url, save_as, result } => self.link_arrived(ticket, url, save_as, result),
         }
     }
 }
@@ -921,6 +1091,13 @@ impl Job {
                 };
                 Done::Artist { id, result }
             }
+            Self::Link { api, ticket, url, save_as } => {
+                let result = match api {
+                    Ok(api) => api.import_playlist_link(&url).await.map(Box::new),
+                    Err(err) => Err(err),
+                };
+                Done::Link { ticket, url, save_as, result }
+            }
         }
     }
 
@@ -933,6 +1110,9 @@ impl Job {
             }
             Self::Import { target, .. } => Done::Imported { target: *target, result: lost() },
             Self::Artist { id, .. } => Done::Artist { id: *id, result: lost() },
+            Self::Link { ticket, url, save_as, .. } => {
+                Done::Link { ticket: *ticket, url: url.clone(), save_as: *save_as, result: lost() }
+            }
         }
     }
 }
@@ -1161,7 +1341,7 @@ mod tests {
         let saved = rig.playlist(playlist).expect("la playlist c'è ancora");
         assert_eq!(saved.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [id(1), id(3)]);
         assert!(saved.pending.is_empty());
-        let ready = ExternalEvent::PlaylistReady { name: "Sera".into(), count: 2, failed: 1 };
+        let ready = ExternalEvent::PlaylistReady { name: "Sera".into(), count: 2, failed: 1, unmatched: 0 };
         assert!(rig.events().contains(&ready), "{:?}", rig.events());
         assert_eq!(ready.message(), Some("«Sera» è pronta: 2 brani, 1 non disponibile.".into()));
     }
@@ -1773,17 +1953,163 @@ mod tests {
         assert!(matches!(rig.view().artist(id(5)), Some(Load::Failed(AppError::Network))));
     }
 
+    // ---------- Playlists from a link ----------
+
+    const LINK: &str = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+
+    fn linked(items: Vec<SourceItem>, unmatched: usize) -> Result<Box<ImportedPlaylist>, AppError> {
+        let total = items.len() + unmatched;
+        Ok(Box::new(ImportedPlaylist {
+            id: "link/spotify/37i9dQZF1DXcBWIGoYBM5M".into(),
+            title: "Hit di oggi".into(),
+            owner: "Spotify".into(),
+            cover_url: None,
+            service: "spotify".into(),
+            source_url: LINK.into(),
+            total,
+            partial: false,
+            items,
+            unmatched: (0..unmatched)
+                .map(|n| UnmatchedItem {
+                    position: n,
+                    title: format!("Assente {n}"),
+                    artist: "Nessuno".into(),
+                    duration_ms: None,
+                })
+                .collect(),
+        }))
+    }
+
+    /// The job of the link asked for: its ticket and the playlist to save as.
+    fn link_job(effects: &[Effect]) -> Option<(u64, String, Option<Uuid>)> {
+        jobs(effects).into_iter().find_map(|job| match job {
+            Job::Link { ticket, url, save_as, .. } => Some((*ticket, url.clone(), *save_as)),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_link_opens_and_saves_the_playlist_without_the_unmatched_tracks() {
+        let mut rig = Rig::new();
+        let playlist = id(200);
+        let effects = rig.cmd(ExternalCmd::ImportLink { url: format!("  {LINK} "), save_as: Some(playlist) });
+        let (ticket, url, save_as) = link_job(&effects).expect("the link is asked to the server");
+        assert_eq!((url.as_str(), save_as), (LINK, Some(playlist)));
+
+        let effects =
+            rig.done(Done::Link { ticket, url, save_as, result: linked(vec![item("a"), item("b")], 1) });
+
+        let view = rig.view();
+        let open = view.open.as_ref().expect("the playlist is open");
+        assert_eq!(open.playlist.link_service(), Some("Spotify"));
+        assert_eq!(open.unmatched.len(), 1);
+        let saved = rig.playlist(playlist).expect("saved in the library");
+        assert_eq!(saved.name, "Hit di oggi");
+        assert_eq!(saved.pending.len(), 2, "only the matched tracks are saved");
+        assert_eq!(imports(&effects), [(ImportTarget::Playlist(playlist), deezer("a"), false)]);
+        // Nothing to say while it goes well: the library's notice follows.
+        let resolved =
+            ExternalEvent::LinkResolved { name: "Hit di oggi".into(), found: 2, total: 3, partial: false };
+        assert_eq!(resolved.message(), None);
+        assert!(
+            rig.events().contains(&ExternalEvent::PlaylistSaved { name: "Hit di oggi".into(), count: 2 })
+        );
+
+        rig.imported(ImportTarget::Playlist(playlist), one(1));
+        rig.imported(ImportTarget::Playlist(playlist), one(2));
+        let ready =
+            ExternalEvent::PlaylistReady { name: "Hit di oggi".into(), count: 2, failed: 0, unmatched: 1 };
+        assert!(rig.events().contains(&ready), "{:?}", rig.events());
+        assert_eq!(
+            ready.message().as_deref(),
+            Some("«Hit di oggi» è pronta: 2 brani, 1 non trovato nel catalogo.")
+        );
+    }
+
+    #[test]
+    fn a_failed_link_says_why_and_saves_nothing() {
+        let mut rig = Rig::new();
+        let effects = rig.cmd(ExternalCmd::ImportLink { url: LINK.into(), save_as: Some(id(200)) });
+        let (ticket, url, save_as) = link_job(&effects).expect("asked");
+        let gone = AppError::Api { status: 404, code: "not_found".into(), message: "x".into() };
+        rig.done(Done::Link { ticket, url, save_as, result: Err(gone.clone()) });
+        assert!(rig.playlist(id(200)).is_none());
+        let failed = ExternalEvent::LinkFailed(gone);
+        assert!(failed.is_error());
+        assert_eq!(
+            failed.message().as_deref(),
+            Some("Playlist non trovata: forse è privata o è stata eliminata.")
+        );
+        assert!(rig.events().contains(&failed));
+        // Nothing found at all: an error notice, and no empty playlist.
+        let effects = rig.cmd(ExternalCmd::ImportLink { url: LINK.into(), save_as: Some(id(201)) });
+        let (ticket, url, save_as) = link_job(&effects).expect("asked");
+        rig.done(Done::Link { ticket, url, save_as, result: linked(Vec::new(), 2) });
+        assert!(rig.playlist(id(201)).is_none());
+        let empty =
+            ExternalEvent::LinkResolved { name: "Hit di oggi".into(), found: 0, total: 2, partial: false };
+        assert!(empty.is_error() && rig.events().contains(&empty));
+        assert!(rig.cmd(ExternalCmd::ImportLink { url: "   ".into(), save_as: None }).is_empty());
+    }
+
+    #[test]
+    fn a_playlist_from_a_link_opens_again_by_asking_the_link_again() {
+        let mut rig = Rig::new();
+        let effects = rig.cmd(ExternalCmd::ImportLink { url: LINK.into(), save_as: None });
+        let (ticket, url, save_as) = link_job(&effects).expect("asked");
+        rig.done(Done::Link { ticket, url, save_as, result: linked(vec![item("a")], 0) });
+        let sheet = rig.view().open.as_ref().map(|open| open.playlist.clone()).expect("open");
+        assert!(rig.events().is_empty(), "without saving, no notice");
+
+        rig.open(vec![item("x")]);
+        let effects = rig.cmd(ExternalCmd::OpenPlaylist(sheet.clone()));
+        let (ticket, url, save_as) = link_job(&effects).expect("the link is asked again, not /v1/meta");
+        assert_eq!((url.as_str(), save_as), (LINK, None));
+        assert!(rig.view().open.as_ref().is_some_and(|open| matches!(open.items, Load::Loading)));
+        rig.done(Done::Link { ticket, url, save_as, result: Err(AppError::Network) });
+        assert!(matches!(
+            rig.view().open.as_ref().map(|open| &open.items),
+            Some(Load::Failed(AppError::Network))
+        ));
+        assert!(rig.events().is_empty());
+
+        // A link playlist the core no longer remembers cannot be reloaded.
+        let mut fresh = Rig::new();
+        let effects = fresh.cmd(ExternalCmd::OpenPlaylist(sheet));
+        assert!(link_job(&effects).is_none());
+        assert!(matches!(fresh.view().open.as_ref().map(|open| &open.items), Some(Load::Failed(_))));
+    }
+
+    #[test]
+    fn a_long_import_says_how_far_it_is_every_ten_tracks() {
+        assert_eq!(progress(0, 0, 48), (1, 48));
+        assert_eq!(progress(8, 1, 39), (10, 48));
+        let mut rig = Rig::new();
+        let items: Vec<SourceItem> = (0..12).map(|n| item(&n.to_string())).collect();
+        let (playlist, _) = rig.save(items);
+        for n in 0..12 {
+            rig.imported(ImportTarget::Playlist(playlist), one(n + 1));
+        }
+        let steps: Vec<String> = rig
+            .events()
+            .iter()
+            .filter(|e| matches!(e, ExternalEvent::PlaylistProgress { .. }))
+            .filter_map(ExternalEvent::message)
+            .collect();
+        assert_eq!(steps, ["Importo 10 di 12 in «Sera»…"]);
+    }
+
     // ---------- Notices (BACKLOG 8) ----------
 
     /// The numbers agree: "1 brano" and "2 brani", "1 non disponibile" and "2 non disponibili", and with
     /// a single track the playlist does not say "i 1 brani".
     #[test]
     fn the_summaries_agree_in_number() {
-        assert_eq!(ready_message("Sera", 2, 1), "«Sera» è pronta: 2 brani, 1 non disponibile.");
-        assert_eq!(ready_message("Sera", 1, 0), "«Sera» è pronta: 1 brano.");
-        assert_eq!(ready_message("Sera", 1, 2), "«Sera» è pronta: 1 brano, 2 non disponibili.");
-        assert_eq!(ready_message("Sera", 0, 3), "«Sera» è pronta: 0 brani, 3 non disponibili.");
-        assert_eq!(ready_message("Sera", 12, 0), "«Sera» è pronta: 12 brani.");
+        assert_eq!(ready_message("Sera", 2, 1, 0), "«Sera» è pronta: 2 brani, 1 non disponibile.");
+        assert_eq!(ready_message("Sera", 1, 0, 0), "«Sera» è pronta: 1 brano.");
+        assert_eq!(ready_message("Sera", 1, 2, 0), "«Sera» è pronta: 1 brano, 2 non disponibili.");
+        assert_eq!(ready_message("Sera", 0, 3, 0), "«Sera» è pronta: 0 brani, 3 non disponibili.");
+        assert_eq!(ready_message("Sera", 12, 0, 0), "«Sera» è pronta: 12 brani.");
         assert_eq!(saved_message("Sera", 1), "«Sera» è nella libreria: il brano arriva a breve.");
         assert_eq!(saved_message("Sera", 3), "«Sera» è nella libreria: i 3 brani arrivano uno alla volta.");
     }

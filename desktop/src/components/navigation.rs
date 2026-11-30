@@ -200,13 +200,20 @@ impl Tab {
 pub struct Tabs {
     tabs: Vec<Tab>,
     selected: usize,
+    /// Side padding of each tab, in dp (`SPACE_4`; the sidebar uses `SPACE_3` to keep its left edge).
+    inset: f32,
     previews: Vec<(usize, Preview)>,
     on_select: Option<OnSelect>,
 }
 
 impl Tabs {
     pub fn new(tabs: Vec<Tab>, selected: usize) -> Self {
-        Self { tabs, selected, previews: Vec::new(), on_select: None }
+        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), on_select: None }
+    }
+
+    pub fn inset(mut self, inset: f32) -> Self {
+        self.inset = inset;
+        self
     }
 
     pub fn preview(mut self, index: usize, preview: Preview) -> Self {
@@ -239,22 +246,33 @@ impl RenderOnce for Tabs {
             let mut cell = wired
                 .element
                 .relative()
-                .px(dp(SPACE_4))
+                .px(dp(self.inset))
                 .flex()
                 .items_center()
                 .type_role(TYPE_NAV)
                 .text_color(col(color))
                 .child(div().relative().child(tab.label.clone()));
-            if selected {
-                // Sottolineatura larga quanto l'etichetta, sopra la linea di base.
+            // The underline grows from the centre of the label in three frames when the selection moves
+            // here, and shrinks the same way where it leaves (`MOTION_FAST`), like the sidebar marker.
+            let line_id = ElementId::NamedChild(std::sync::Arc::new(tab.id.clone()), "line".into());
+            let grow = follow(line_id, if selected { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
+            let frames = steps(grow, STEP_FRAMES);
+            if frames > 0 {
                 cell = cell.child(
                     div()
                         .absolute()
-                        .left(dp(SPACE_4))
-                        .right(dp(SPACE_4))
+                        .left(dp(self.inset))
+                        .right(dp(self.inset))
                         .bottom(-ap.one())
                         .h(ap.n(2))
-                        .bg(col(WARM_WHITE)),
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(frames as f32 / STEP_FRAMES as f32))
+                                .bg(col(WARM_WHITE)),
+                        ),
                 );
             }
             cell = cell.child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));

@@ -22,6 +22,7 @@ mod collection_page;
 mod downloads_page;
 mod friends_page;
 mod home_page;
+mod intro;
 mod jam_page;
 mod library_page;
 mod lyrics_view;
@@ -66,7 +67,7 @@ use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, SocialView};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{SHADOW_HARD, SURFACE_CANVAS, SURFACE_CHROME};
-use psytify_design::tokens::motion::{MOTION_PANEL, TOAST_HOLD_MS};
+use psytify_design::tokens::motion::{MOTION_BASE, MOTION_PANEL, TOAST_HOLD_MS};
 use psytify_design::tokens::size::{
     BP_PANEL_DOCK, BP_RAIL, PLAYER_BAR_H, SIDE_PANEL_W, SIDEBAR_GRIP_W, TITLE_BAR_H,
 };
@@ -85,7 +86,7 @@ use crate::components::playing_spot::{PlayingSpot, overlay as spot_overlay};
 use crate::components::search_field::SearchField;
 use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
-use crate::motion::{Tween, ap_round};
+use crate::motion::{Appear, Tween, ap_round};
 use crate::notices::{Notice, Pushed, Seen, Toasts};
 use crate::pixel::shape::hard_shadow;
 use crate::theme::{Ap, col, dp, to_dp};
@@ -124,9 +125,6 @@ use update_banner::{BANNER_H, Place, UpdateBanner, update_line};
 use crate::actions::ToggleVideoFocus;
 #[cfg(feature = "video")]
 use crate::video::stage::{StageEvent, Surface, VideoStage};
-
-/// How long the window waits for the core to save before quitting anyway.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 /// The side panel's tabs (desktop v2 §5): the record, the words, the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +207,9 @@ pub enum PageEvent {
     Search(gpui::SharedString),
     /// A notice (only `Shell` shows notices).
     Notice(Notice),
+    /// Imports the playlist of this streaming service link as a new playlist (it opens when the core
+    /// publishes it).
+    ImportLink(String),
 }
 
 /// The equaliser spots of each view that shows it (see `components::playing_spot`).
@@ -263,6 +264,16 @@ pub struct Launch {
     /// The clip on in the media slot (`--video`): the panel's, or with `--focus` the stage's.
     #[cfg(feature = "video")]
     pub video: bool,
+    /// No opening animation (`--no-intro`).
+    pub no_intro: bool,
+}
+
+impl Launch {
+    /// The opening animation plays only for a plain start: no page, search or panel asked for on the command
+    /// line and no test data (those are for screenshots and measurements, which want the shell at once).
+    pub fn wants_intro(&self) -> bool {
+        !self.no_intro && Self { no_intro: false, ..self.clone() } == Self::default()
+    }
 }
 
 pub struct Shell {
@@ -350,14 +361,15 @@ pub struct Shell {
     toasts: Toasts,
     /// The last event of each domain already shown (by sequence number).
     seen: Seen,
-    /// Closing has started: it waits for the core to save.
-    closing: bool,
     /// The UI zoom preference (`Auto` or pinned); the zoom in effect lives in `theme::zoom`.
     zoom_pref: ZoomPref,
     /// The sidebar: mode, width, library tabs and filter, the jam card.
     sidebar: Sidebar,
     /// The sidebar showed the rail at the last draw (for `ChromeKey::Sidebar`).
     sidebar_rail: bool,
+    /// The opening animation, while it runs (`intro.rs`), and how far it holds the sidebar out of place.
+    intro: Option<intro::Intro>,
+    intro_nudge: gpui::Pixels,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -373,13 +385,28 @@ impl Shell {
                     let shell = this.clone();
                     move |text, _, cx| {
                         // Every key goes to the core, which waits 300 ms after the last one before searching.
-                        core.read(cx).catalog(CatalogCmd::SearchInput(text.to_owned()));
-                        shell.update(cx, |shell, cx| shell.show(Page::Search, cx)).ok();
+                        // A playlist link is not searched: Cerca offers to import it.
+                        let link = search_page::pasted_link(text).is_some();
+                        let query = if link { String::new() } else { text.to_owned() };
+                        core.read(cx).catalog(CatalogCmd::SearchInput(query));
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.search_page.update(cx, |page, cx| page.set_text(text, cx));
+                                shell.show(Page::Search, cx);
+                            })
+                            .ok();
                     }
                 })
                 .on_submit({
                     let core = core.clone();
-                    move |text, _, cx| core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned()))
+                    let shell = this.clone();
+                    move |text, _, cx| match search_page::pasted_link(text) {
+                        // Enter on a playlist link imports it, as the row of Cerca does.
+                        Some((url, _)) => {
+                            shell.update(cx, |shell, cx| shell.import_link(url, cx)).ok();
+                        }
+                        None => core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned())),
+                    }
                 })
         });
         let filter = cx.new(|cx| {
@@ -518,7 +545,6 @@ impl Shell {
             playing: snapshot.playback.is_playing(),
             toasts: Toasts::default(),
             seen: Seen::at_start(&snapshot),
-            closing: false,
             zoom_pref: ZoomPref::read(&snapshot.settings.ui),
             sidebar: Sidebar::new(
                 SidebarPrefs::read(&snapshot.settings.ui),
@@ -527,9 +553,17 @@ impl Shell {
                 &core.read(cx).jam_view(),
             ),
             sidebar_rail: false,
+            intro: launch.wants_intro().then(|| intro::Intro::begin(cx)).flatten(),
+            intro_nudge: gpui::px(0.0),
             _subscriptions: Vec::new(),
             core: core.clone(),
         };
+        // A core that did not start has nothing to wait for.
+        if core.read(cx).start_error().is_some()
+            && let Some(intro) = shell.intro.as_mut()
+        {
+            intro.ready(std::time::Instant::now());
+        }
         // Every time `Shell` notifies: the title bar and the sidebar redraw only if what they show
         // changes, compared with what they show now.
         shell.chrome_keys = Some((shell.chrome_key(Part::TitleBar), shell.chrome_key(Part::Sidebar)));
@@ -649,21 +683,15 @@ impl Shell {
             window,
             |this, _, event: &PageEvent, window, cx| this.page_event(event, window, cx),
         ));
-        // Safety net for the quits that do not go through `request_close` (the system ending the app):
-        // GPUI waits for this future only briefly (`SHUTDOWN_TIMEOUT`), usually enough for the save.
-        shell._subscriptions.push(cx.on_app_quit(|this, cx| {
-            let done = this.core.update(cx, |core, _| core.begin_shutdown());
-            async move {
-                if let Some(done) = done {
-                    let _ = done.await;
-                }
-            }
-        }));
         // The Home always loads: it is the start page and the feed comes from it (the
         // other artists of the artist page, BACKLOG 32), whatever page is open.
         core.read(cx).catalog(CatalogCmd::Ensure(psytify_core::command::Resource::Home));
         if let Some(text) = launch.search.as_deref() {
-            core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned()));
+            if search_page::pasted_link(text).is_some() {
+                shell.search_page.update(cx, |page, cx| page.set_text(text, cx));
+            } else {
+                core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned()));
+            }
             shell.history = History::new(Page::Search);
         }
         if launch.focus && snapshot.playback.queue.current().is_some() {
@@ -735,6 +763,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let snapshot = core.read(cx).snapshot();
+        // The core's first publication ends the intro's wait.
+        if let Some(intro) = self.intro.as_mut() {
+            intro.ready(std::time::Instant::now());
+        }
         if changed.settings {
             let pref = ZoomPref::read(&snapshot.settings.ui);
             if pref != self.zoom_pref {
@@ -807,6 +839,37 @@ impl Shell {
             // The official catalogue's artist asked for by the search is on the server: its page opens.
             self.show(Page::Artist(id), cx);
         }
+    }
+
+    /// The intro's frame now, `None` once it is over (or skipped). It asks for the next frame only at the next
+    /// boundary, and starts the Home's enter when the shell begins to come in.
+    fn intro_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<intro::Frame> {
+        let now = std::time::Instant::now();
+        let intro = self.intro.as_mut()?;
+        let frame = intro.frame(now);
+        if frame == intro::Frame::Done {
+            self.intro = None;
+            return None;
+        }
+        let start_home = matches!(frame, intro::Frame::Exit { .. }) && !intro.entered;
+        intro.entered |= start_home;
+        if let Some(ms) = intro.next_change_ms(now) {
+            crate::pixel::anim::request_refresh(window, cx, u64::from(ms));
+        }
+        if start_home {
+            self.home_page.update(cx, |page, cx| page.enter(true, cx));
+        }
+        Some(frame)
+    }
+
+    /// Any click or key ends the intro at once: the shell as it is, the Home entering.
+    fn skip_intro(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(intro) = self.intro.take() else { return false };
+        if !intro.entered {
+            self.home_page.update(cx, |page, cx| page.enter(true, cx));
+        }
+        cx.notify();
+        true
     }
 
     /// The social view changed: the account in the bar, the number of requests and, once signed in,
@@ -1077,6 +1140,7 @@ impl Shell {
                 self.focus_search(window, cx);
             }
             PageEvent::Notice(notice) => self.notify(notice.clone(), cx),
+            PageEvent::ImportLink(url) => self.import_link(url.clone(), cx),
             PageEvent::OpenProfile(handle) => self.open_person(handle, None, cx),
             PageEvent::OpenAccountSettings => {
                 self.show(Page::Settings, cx);
@@ -1308,6 +1372,22 @@ impl Shell {
         }
     }
 
+    /// Imports the playlist of a streaming service link as a new playlist, which opens when the core
+    /// publishes it (if the link gives nothing, the core says why and nothing opens).
+    fn import_link(&mut self, url: String, cx: &mut Context<Self>) {
+        let full =
+            self.core.read(cx).snapshot().library.playlists.len() >= psytify_core::config::MAX_PLAYLISTS;
+        if full {
+            let max = psytify_core::config::MAX_PLAYLISTS;
+            self.notify(Notice::error(format!("Al massimo {max} playlist")), cx);
+            return;
+        }
+        let id = uuid::Uuid::new_v4();
+        self.pending_playlist = Some(id);
+        self.core.read(cx).external(ExternalCmd::ImportLink { url, save_as: Some(id) });
+        self.notify(Notice::info(playlist_dialog::READING_LINK), cx);
+    }
+
     fn open_dialog(&mut self, request: DialogRequest, window: &mut Window, cx: &mut Context<Self>) {
         let before = window.focused(cx);
         let core = self.core.clone();
@@ -1474,30 +1554,6 @@ impl Shell {
         window.focus(&handle, cx);
     }
 
-    /// Closes the window after the core has written `config.json`. It waits for the save up to
-    /// [`SHUTDOWN_GRACE`]: beyond that, it quits anyway (the configuration stays that of the last save).
-    fn request_close(&mut self, cx: &mut Context<Self>) {
-        if self.closing {
-            return;
-        }
-        self.closing = true;
-        let done = self.core.update(cx, |core, _| core.begin_shutdown());
-        cx.spawn(async move |_, cx| {
-            if let Some(done) = done {
-                // The outcome changes nothing: if the save failed, the core has already said so in the log.
-                let _ = done.await;
-            }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-        // Safety net: a core that does not answer must not keep the window open.
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SHUTDOWN_GRACE).await;
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    }
-
     /// Sets the zoom the preference asks for this window width; a change lays everything out again (the
     /// cached views too, through `Window::refresh`).
     fn apply_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1571,7 +1627,7 @@ impl Shell {
                     history: self.history_buttons(cx),
                     account: self.account.clone(),
                     on_account: Some(self.account_handler(cx)),
-                    on_close: Self::close_handler(&cx.entity()),
+                    on_close: Self::close_handler(),
                     on_sidebar: Some({
                         let shell = cx.entity().downgrade();
                         std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -1599,16 +1655,19 @@ impl Shell {
                 .w_full()
                 .flex()
                 .justify_center()
-                .child(Toast::new(notice.text.clone()).error(notice.error)),
+                // Each notice rises 4 AP into place with opacity (`MOTION_BASE`); it leaves with a cut.
+                .child(Appear::new(
+                    ("toast", self.toasts.turn()),
+                    MOTION_BASE,
+                    -4,
+                    Toast::new(notice.text.clone()).error(notice.error),
+                )),
         )
     }
 
-    /// The handler to give to the title bar and to the system to close the window.
-    pub fn close_handler(this: &Entity<Self>) -> OnClose {
-        let shell = this.downgrade();
-        std::rc::Rc::new(move |_, cx| {
-            shell.update(cx, |shell, cx| shell.request_close(cx)).ok();
-        })
+    /// The title bar's close: to the system tray or quit (`crate::life`).
+    fn close_handler() -> OnClose {
+        std::rc::Rc::new(crate::life::close)
     }
 
     /// The sidebar, the page and the open side panel (beside the page if there is room,
@@ -1624,6 +1683,16 @@ impl Shell {
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
         let slot = if layout.overlay.is_some() {
             div().flex_none().h_full().w(dp(width)).bg(col(SURFACE_CHROME)).into_any_element()
+        } else if self.intro_nudge > gpui::px(0.0) {
+            // The intro slides the sidebar in from the left.
+            div()
+                .relative()
+                .flex_none()
+                .h_full()
+                .w(dp(width))
+                .left(-self.intro_nudge)
+                .child(self.sidebar_view.clone().cached(sidebar_style(width)))
+                .into_any_element()
         } else {
             self.sidebar_view.clone().cached(sidebar_style(width)).into_any_element()
         };
@@ -1740,25 +1809,29 @@ impl Shell {
             let tab = SidePanel::ALL.get(ix).copied().unwrap_or(SidePanel::Now);
             shell.update(cx, |this, cx| this.select_tab(tab, cx)).ok();
         });
-        let inner = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left_0()
-            .w(dp(SIDE_PANEL_W))
-            .flex()
-            .bg(col(SURFACE_CHROME))
-            .child(Separator::vertical().strong())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(div().flex_none().px(dp(SPACE_3)).pt(dp(SPACE_3)).child(tabs))
-                    .child(div().flex_1().min_h_0().child(content)),
-            );
+        let inner =
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(dp(SIDE_PANEL_W))
+                .flex()
+                .bg(col(SURFACE_CHROME))
+                .child(Separator::vertical().strong())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(div().flex_none().px(dp(SPACE_3)).pt(dp(SPACE_3)).child(tabs))
+                        // A tab's content rises 2 AP into place with opacity when the tab changes (`MOTION_BASE`).
+                        .child(div().flex_1().min_h_0().child(
+                            Appear::new(("panel-content", tab.ix()), MOTION_BASE, -2, content).cover(),
+                        )),
+                );
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -1877,6 +1950,8 @@ impl Render for Shell {
             self.sidebar_rail = layout.rail;
             self.sidebar_view.update(cx, |_, cx| cx.notify());
         }
+        let intro_frame = self.intro_frame(window, cx);
+        self.intro_nudge = Ap::of(window).n(intro_frame.map_or(0, intro::sidebar_nudge_ap));
         let (side_w, moving) = self.sidebar.width(layout.flow, crate::motion::duration(MOTION_PANEL, cx));
         crate::motion::keep_running(window, moving);
         // The side panel slides its width in `MOTION_PANEL`, on whole APs.
@@ -1914,7 +1989,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
-            .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_close(cx)))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| crate::life::quit(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleQueueAction, _, cx| this.toggle_panel(SidePanel::Queue, cx)),
             )
@@ -1929,7 +2004,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.step_zoom(None, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.menu.is_some() {
+                if this.skip_intro(cx) {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.menu.is_some() {
                     this.close_menu(cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.stage_open && this.dialog.is_none() {
@@ -2042,7 +2119,7 @@ impl Render for Shell {
             ));
             // The panel covers the scrim: a click on an entry does not reach the scrim (which closes).
             let panel = div().occlude().child(self.menu_panel(open, cx));
-            root = root.child(popup(open.menu.at, panel));
+            root = root.child(popup("track-menu", open.menu.at, panel));
         }
         if let Some((dialog, ..)) = &self.dialog {
             // The scrim covers the whole window; a click on the scrim closes it, like «Annulla».
@@ -2059,8 +2136,19 @@ impl Render for Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(veil)
-                    .child(dialog.clone()),
+                    .child(Appear::new("dialog-veil", MOTION_BASE, 0, veil).cover())
+                    .child(Appear::new("dialog", MOTION_BASE, -4, dialog.clone())),
+            ));
+        }
+        if let Some(frame) = intro_frame {
+            // Above everything, it takes the clicks: any one ends it.
+            let skip = |this: &mut Self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.skip_intro(cx);
+            };
+            root = root.child(deferred(
+                intro::overlay(frame, Ap::of(window))
+                    .on_mouse_down(MouseButton::Left, cx.listener(skip))
+                    .on_mouse_down(MouseButton::Right, cx.listener(skip)),
             ));
         }
         window_frame(root.children(self.toast()))

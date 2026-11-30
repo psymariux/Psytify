@@ -232,6 +232,66 @@ impl SourcePlaylist {
     }
 }
 
+impl SourcePlaylist {
+    /// The streaming service of a playlist imported from a link (`link/spotify/…`), by name.
+    pub fn link_service(&self) -> Option<&'static str> {
+        let service = self.id.strip_prefix("link/")?.split('/').next()?;
+        Some(match service {
+            "spotify" => "Spotify",
+            "youtube" => "YouTube",
+            "deezer" => "Deezer",
+            "soundcloud" => "SoundCloud",
+            _ => return None,
+        })
+    }
+}
+
+/// A track of a playlist imported from a link that the catalogue does not have: shown, never saved.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UnmatchedItem {
+    /// Position in the source playlist, from 0.
+    pub position: usize,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+/// `POST /v1/import/playlist`: the playlist of a streaming service link, its tracks matched to the
+/// catalogue (or the source's own track, for YouTube and SoundCloud).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ImportedPlaylist {
+    /// `link/{service}/{id}`.
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    pub service: String,
+    pub source_url: String,
+    /// Tracks read from the source.
+    pub total: usize,
+    /// The source has more tracks than the server read.
+    pub partial: bool,
+    pub items: Vec<SourceItem>,
+    pub unmatched: Vec<UnmatchedItem>,
+}
+
+impl ImportedPlaylist {
+    /// The sheet with which the playlist opens like an external one.
+    pub fn sheet(&self) -> SourcePlaylist {
+        SourcePlaylist {
+            source: SourceKind::Deezer,
+            id: self.id.clone(),
+            title: self.title.clone(),
+            owner: self.owner.clone(),
+            cover_url: self.cover_url.clone(),
+            kind: "playlist".into(),
+            released_on: None,
+        }
+    }
+}
+
 /// The tracks of an external playlist, in the source's order: each one plays by importing it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SourcePlaylistPage {

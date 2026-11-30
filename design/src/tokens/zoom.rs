@@ -1,8 +1,9 @@
 //! UI zoom (desktop v2 §1): the whole desktop UI is laid out in dp times a zoom `z`. `Auto` follows the
 //! window's logical width; the user can pin one of [`PRESETS`].
 
-/// Window width at which `Auto` is 100 %.
-pub const AUTO_BASE_W: f32 = 1600.0;
+/// Window width at which `Auto` is 100 %. 1440 (not 1600): a 16" laptop at scale 1.5 (1706 logical px) reads
+/// at 112.5 %, where 100 % left the nav, the rows and the player controls too small (owner, 2026-11-28).
+pub const AUTO_BASE_W: f32 = 1440.0;
 /// `Auto` stays between these.
 pub const AUTO_MIN: f32 = 1.0;
 pub const AUTO_MAX: f32 = 1.5;
@@ -19,7 +20,7 @@ fn threshold(zoom: f32) -> f32 {
 }
 
 /// `Auto` for a window `width` logical px wide, given the zoom in effect (`current`, for the hysteresis):
-/// `clamp(width / 1600, 1, 1.5)` floored to a step; a lower step only once the width is `HYSTERESIS` below
+/// `clamp(width / 1440, 1, 1.5)` floored to a step; a lower step only once the width is `HYSTERESIS` below
 /// the current step's threshold.
 pub fn auto_zoom(width: f32, current: f32) -> f32 {
     if !width.is_finite() || width <= 0.0 {
@@ -53,10 +54,12 @@ mod tests {
     #[test]
     fn auto_follows_the_width_in_steps_between_one_and_one_and_a_half() {
         assert_eq!(auto_zoom(1280.0, 1.0), 1.0);
-        assert_eq!(auto_zoom(1600.0, 1.0), 1.0);
-        assert_eq!(auto_zoom(1799.0, 1.0), 1.0);
-        assert_eq!(auto_zoom(1800.0, 1.0), 1.125);
-        assert_eq!(auto_zoom(2000.0, 1.0), 1.25);
+        assert_eq!(auto_zoom(1440.0, 1.0), 1.0);
+        assert_eq!(auto_zoom(1619.0, 1.0), 1.0);
+        assert_eq!(auto_zoom(1620.0, 1.0), 1.125);
+        assert_eq!(auto_zoom(1706.0, 1.0), 1.125);
+        assert_eq!(auto_zoom(1800.0, 1.0), 1.25);
+        assert_eq!(auto_zoom(2160.0, 1.0), 1.5);
         assert_eq!(auto_zoom(2560.0, 1.0), 1.5);
         assert_eq!(auto_zoom(5000.0, 1.0), 1.5);
         assert_eq!(auto_zoom(f32::NAN, 1.25), 1.0);
@@ -64,12 +67,12 @@ mod tests {
 
     #[test]
     fn a_lower_step_needs_the_hysteresis_band() {
-        // 1.25 is entered at 2000: 1990 keeps it, 1951 too, 1952 - 48 = below the band drops to 1.125.
-        assert_eq!(auto_zoom(1990.0, 1.25), 1.25);
-        assert_eq!(auto_zoom(1952.0, 1.25), 1.25);
-        assert_eq!(auto_zoom(1951.0, 1.25), 1.125);
+        // 1.25 is entered at 1800: 1790 keeps it, 1752 too, below 1800 - 48 it drops to 1.125.
+        assert_eq!(auto_zoom(1790.0, 1.25), 1.25);
+        assert_eq!(auto_zoom(1752.0, 1.25), 1.25);
+        assert_eq!(auto_zoom(1751.0, 1.25), 1.125);
         // Growing never waits.
-        assert_eq!(auto_zoom(2250.0, 1.25), 1.375);
+        assert_eq!(auto_zoom(1980.0, 1.25), 1.375);
         // A pinned value outside the auto range does not hold.
         assert_eq!(auto_zoom(1280.0, 0.9), 1.0);
     }

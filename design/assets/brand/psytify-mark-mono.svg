@@ -1,4 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 <title>Psytify</title>
-<path fill="currentColor" d="M49 56A29 29 0 0 0 107 56L91 56A13 13 0 0 1 65 56ZM107 56A43 43 0 0 0 21 56L37 56A27 27 0 0 1 91 56ZM49 56a8 8 0 1 0 16 0a8 8 0 1 0 -16 0ZM21 56V107H37V56ZM21 107a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"/>
+<g transform="translate(-7.5 -1.5) scale(1)"><path fill="currentColor" fill-rule="evenodd" d="M31 46a35 35 0 1 1 70 0a35 35 0 1 1 -70 0ZM72 33C82 33 88 40 87 49C86 58 78 62 71 59C64 56 60 50 62 43C64 36 67 33 72 33Z"/>
+<path fill="currentColor" d="M32.5 56C31.5 74 34 84 32 96C30 106 36 116 47 116C59 116 66 106 63 96C61 88 59 84 60 76L60 56Z"/>
+<path fill="currentColor" d="M56 76L56 98L60 98C60 88 64 80.5 74 79.5L74 76Z"/>
+<circle cx="98" cy="100" r="8" fill="currentColor"/><circle cx="86" cy="114" r="4.5" fill="currentColor"/><circle cx="104" cy="82" r="3.2" fill="currentColor"/></g>
 </svg>

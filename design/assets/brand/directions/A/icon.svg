@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>Psytify</title>
+<defs><linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="128" y2="128"><stop offset="0" stop-color="#FFE866"/><stop offset="1" stop-color="#FFB82E"/></linearGradient></defs>
+<rect width="128" height="128" rx="29" fill="url(#bg)"/><g transform="translate(15.9 14.05) scale(0.74)"><path fill="#FF5CA8" d="M52 84L52 100L34 100L34 84ZM34 84a9 9 0 1 1 18 0a9 9 0 1 1 -18 0ZM34 100a9 9 0 1 1 18 0a9 9 0 1 1 -18 0ZM80 100A23 23 0 0 1 34 100L52 100A5 5 0 0 0 62 100ZM62 100a9 9 0 1 1 18 0a9 9 0 1 1 -18 0ZM34 100a9 9 0 1 1 18 0a9 9 0 1 1 -18 0ZM62 100L62 96L80 96L80 100ZM62 100a9 9 0 1 1 18 0a9 9 0 1 1 -18 0ZM62 96a9 9 0 1 1 18 0a9 9 0 1 1 -18 0Z"/>
+<g fill="#5A3DE0" transform="translate(2.5 4)"><circle cx="64" cy="46" r="34"/><path d="M56 50L56 92L30 92L30 50ZM30 50a13 13 0 1 1 26 0a13 13 0 1 1 -26 0ZM30 92a13 13 0 1 1 26 0a13 13 0 1 1 -26 0Z"/></g>
+<g fill="#7B5CFF"><circle cx="64" cy="46" r="34"/><path d="M56 50L56 92L30 92L30 50ZM30 50a13 13 0 1 1 26 0a13 13 0 1 1 -26 0ZM30 92a13 13 0 1 1 26 0a13 13 0 1 1 -26 0Z"/></g>
+<path fill="#A58BFF" d="M37.26 33.53A29.5 29.5 0 0 1 53.91 18.28L55.62 22.98A24.5 24.5 0 0 0 41.8 35.65ZM37.03 34.59a2.5 2.5 0 1 1 5 0a2.5 2.5 0 1 1 -5 0ZM52.27 20.63a2.5 2.5 0 1 1 5 0a2.5 2.5 0 1 1 -5 0Z"/>
+<circle cx="51.5" cy="42" r="11.5" fill="#fff"/>
+<circle cx="54.7" cy="40" r="5.8" fill="#1B1530"/>
+<circle cx="56.5" cy="37.8" r="1.8" fill="#fff"/>
+<circle cx="76.5" cy="42" r="11.5" fill="#fff"/>
+<circle cx="79.7" cy="40" r="5.8" fill="#1B1530"/>
+<circle cx="81.5" cy="37.8" r="1.8" fill="#fff"/>
+<path fill="#1B1530" d="M73.06 59.23A10 10 0 0 1 54.94 59.23L58.56 57.54A6 6 0 0 0 69.44 57.54ZM69.25 58.38a2 2 0 1 1 4 0a2 2 0 1 1 -4 0ZM54.75 58.38a2 2 0 1 1 4 0a2 2 0 1 1 -4 0Z"/>
+<circle cx="41" cy="53" r="4.5" fill="#FF5CA8"/><circle cx="87" cy="53" r="4.5" fill="#FF5CA8"/></g>
+</svg>

@@ -1022,6 +1022,61 @@ open, a track loaded and stopped, volume 0 in a throwaway config, no input, alte
 - **Not measured**: the real Wayland session and GPU (the owner was at the computer), CPU while hovering or
   opening menus, playback.
 
+### Desktop the reference design redesign (Material 3, no pixel kit)
+
+`android-quick` builds (release code without fat LTO), default features. "Before" is `8e22470` (the pixel v2
+desktop the redesign starts from), "after" is `feat/ui-desktop` at `3f83c51`. Private Xvfb (2560 x 1600,
+`GPUI_X11_SCALE_FACTOR=1.5`, Mesa lavapipe), local mock catalogue, Home open, queue of 6 tracks, volume 0 in a
+throwaway config. "Playing": FLAC served by the mock (-60 dB pink noise), started with Space in the Xvfb
+display. `scripts/perf-sample.py PID 30` after 12 s of settling (18 s playing), runs alternated, round 1 / round 2.
+
+| Date | Scenario | Binary | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 30 November 2026 | Idle, Home (Xvfb, lavapipe) | before | 1.0 / 0.8% | 263 / 264 MB | 107 |
+| 30 November 2026 | Idle, Home (Xvfb, lavapipe) | after | 0.9 / 1.0% | 281 / 283 MB | 107 |
+| 30 November 2026 | Playing FLAC, Home (Xvfb, lavapipe) | before | 21.0 / 21.6% | 286 / 288 MB | 108 |
+| 30 November 2026 | Playing FLAC, Home (Xvfb, lavapipe) | after | 40.0 / 32.7% | 304 / 346 MB | 108 |
+
+- **Idle is unchanged**: nothing asks for frames at rest.
+- **Playing costs more under lavapipe**: the window redraws at the same rate (the 250 ms beat; the playing
+  bars hold still in an inactive window, as the old sprites did), but each Material frame costs the software
+  renderer more: rounded panels, covers and cards, the cover-coloured glow. Two fixes came from this
+  measurement: the first "after" build cost 85% of a core (the bars stepped at 10 fps in an inactive window,
+  and the Home glow, one large linear gradient, cost about 7% of a core on its own); the glow is now 40 solid
+  bands. On a real GPU the fill cost per frame is negligible; this was not measured (no access to the owner's
+  session).
+- **RSS is about 20 MB higher** (Poppins, the Material icon atlas, theme cache of up to 48 cover themes);
+  the 346 MB of the second playing run is within the ±20 MB start-to-start noise plus the cover tiers.
+- Same-session trials of the same binaries gave 12.5% (before) and 19% (after) playing: the absolute numbers
+  move with the host load, the ratio is what to read.
+
+#### Fewer frames while playing (1 December 2026)
+
+Same harness (private Xvfb 2560 x 1600, `GPUI_X11_SCALE_FACTOR=1.5`, lavapipe, mock catalogue, Home, silent
+FLAC), `android-quick` builds without the profile feature, runs alternated before / head / fix, round 1 / round 2.
+"Head" is `44e9a19`, "fix" is the progress gate below.
+
+| Date | Scenario | Binary | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 1 December 2026 | Playing FLAC, Home (Xvfb, lavapipe) | before (`8e22470`) | 24.2 / 23.9% | 307 / 305 MB | 108 |
+| 1 December 2026 | Playing FLAC, Home (Xvfb, lavapipe) | head (`44e9a19`) | 36.8 / 36.2% | 329 / 327 MB | 108 |
+| 1 December 2026 | Playing FLAC, Home (Xvfb, lavapipe) | fix | 24.2 / 24.6% | 326 / 326 MB | 108 |
+| 1 December 2026 | Idle, Home (Xvfb, lavapipe) | before / head / fix | 0.8 / 0.8 / 0.8% | 282 / 303 / 301 MB | 107 |
+
+- **Cause**: GPUI has no partial redraw, so each frame repaints the whole window, and under a software
+  renderer almost all of the playing cost is that fill (the `llvmpipe-*` threads; the UI thread spends about
+  1 ms per draw). The capsule's 250 ms timer asked for a frame at every tick (4 per second) even when nothing
+  moved: on a 150 s track its ~300 px line advances 2 px per second and the clock once per second. The Material
+  frame is larger and fuller than the pixel one, so the same 4 frames per second cost more.
+- **What it is not** (one run each with a layer switched off, head = 32 to 37%): no Home glow 32.4%, no panel
+  corner masks 35.1%, no window and Home backgrounds 30.3%, no panel backgrounds 32.4%, no sidebar 33.9%, no
+  page 27.0%; no capsule (so no timer) 1.8%, capsule timer at 1 s 10.3%. No single layer explains the gap; the
+  frame count does.
+- **Fix**: `components::progress::ProgressTick` gates the progress timers of the capsule, the *In riproduzione*
+  panel and the stage: a tick asks for a frame only when the clock's second or one device pixel of the line
+  (its painted width, `ProgressBar::width_out`) changes. Nothing on screen changes: the skipped ticks would
+  have painted the same pixels.
+
 ## To do
 
 - **FLAC**: in the local catalogue all 52 tracks are m4a with an external licence; Internet Archive's FLAC

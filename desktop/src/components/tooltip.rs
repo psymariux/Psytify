@@ -14,8 +14,8 @@ use psytify_design::tokens::size::TOOLTIP_MAX_W;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
 use psytify_design::tokens::type_::TYPE_META;
 
+use crate::md::shape::notch_box;
 use crate::motion::Appear;
-use crate::pixel::shape::notch_box;
 use crate::theme::{Ap, TypeStyle, col, dp};
 
 /// The tooltip box (without placement): used by the tooltip view, the gallery and

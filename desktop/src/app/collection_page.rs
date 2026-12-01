@@ -32,7 +32,7 @@ use psytify_core::command::SocialCmd;
 use psytify_core::command::{DownloadsCmd, LibraryCmd, PlaybackCmd};
 use psytify_core::snapshot::{DownloadsView, LibraryView, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::space::SPACE_5;
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_NUMERIC};
 use uuid::Uuid;
@@ -490,7 +490,7 @@ impl Render for CollectionPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         let Some(found) = self.found.as_ref() else {
             if let Collection::Public(id) = self.collection {

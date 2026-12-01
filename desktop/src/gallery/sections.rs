@@ -32,8 +32,7 @@ use crate::components::toggle::Toggle;
 use crate::components::tooltip::TooltipBox;
 use crate::components::track_row::{TrackRow, sample};
 use crate::components::{Button, IconButton, Preview};
-use crate::pixel::{PixelSprite, SpriteStore};
-use crate::theme::{Ap, TypeStyle, cased, col, dp};
+use crate::theme::{TypeStyle, cased, col, dp};
 
 /// Adapts a "with value" callback of the components (`Fn(T, &mut Window, &mut App)`) to a method
 /// of the gallery, keeping only a weak reference to the view.
@@ -95,18 +94,8 @@ const STATES: [(&str, Preview); 4] = [
 ];
 
 pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
-    let ap = Ap::of(window);
-    let scale = window.scale_factor();
-    let (entries, bytes) = cx.global::<SpriteStore>().cache_stats();
     let sections: Vec<AnyElement> = vec![
-        section(
-            &format!(
-                "Sprite · scala {scale:.2} → 1 AP = {} px fisici · cache {entries} voci, {} KiB",
-                ap.device,
-                bytes / 1024
-            ),
-            sprites(),
-        ),
+        section("Marchio · la lampada di lava", brand()),
         section("Button · primary, secondary, ghost, destructive", buttons()),
         section("IconButton", icon_buttons(g, cx)),
         section("Badge, Separator, Tooltip", badges()),
@@ -127,45 +116,18 @@ pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> 
         section("Shelf (frecce, rotella in orizzontale, «Mostra tutto») e Shortcut", shelves(g, cx)),
         section("Equalizer, LoadingIndicator, DownloadIndicator", indicators()),
         section("Toast e Dialog", overlays(cx)),
-        section("EmptyState e Nastro", empty_states()),
+        section("EmptyState", empty_states()),
         section("Now playing v2 · side panel, stage, dissolve and like", super::now_playing::now_playing()),
     ];
     div().flex().flex_col().children(sections).into_any_element()
 }
 
-fn sprites() -> AnyElement {
-    let Ok(sheet) = psytify_design::sprite::sheet() else {
-        return div().child("sprite non disponibili").into_any_element();
-    };
-    let items = sheet.iter().map(|s| {
-        let tint = (s.kind() == psytify_design::sprite::SpriteKind::Mask)
-            .then_some(psytify_design::tokens::color::ICON_ACTIVE);
-        let mut sprite = PixelSprite::new(
-            psytify_design::sprite::ALL_NAMES
-                .iter()
-                .find(|n| **n == s.name())
-                .copied()
-                .unwrap_or(sprite::MARK),
-        );
-        if let Some(tint) = tint {
-            sprite = sprite.tint(tint);
-        }
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(dp(SPACE_3))
-            .w(dp(96.0))
-            .child(div().h(dp(104.0)).flex().items_center().child(sprite))
-            .child(
-                div()
-                    .type_role(TYPE_META)
-                    .text_color(col(TEXT_TERTIARY))
-                    .truncate()
-                    .child(SharedString::from(s.name().to_owned())),
-            )
-    });
-    div().flex().flex_wrap().gap(dp(SPACE_5)).children(items).into_any_element()
+fn brand() -> AnyElement {
+    row(vec![
+        cell("mark 128", gpui::img(crate::md::brand::mark()).size(dp(128.0))),
+        cell("mark 48", gpui::img(crate::md::brand::mark()).size(dp(48.0))),
+        cell("spinner", crate::md::progress::Spinner::new().side(32.0)),
+    ])
 }
 
 fn buttons() -> AnyElement {

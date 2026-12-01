@@ -22,9 +22,9 @@ use psytify_core::command::{CatalogCmd, DownloadsCmd, LibraryCmd, PlaybackCmd, R
 use psytify_core::config::SavedAlbum;
 use psytify_core::snapshot::{CatalogView, DownloadsView, LibraryView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::size::TRACK_INDEX_W;
 use psytify_design::tokens::size::cover::ART_ROW;
-use psytify_design::tokens::size::{TRACK_INDEX_W, TRACK_ROW_H};
 use psytify_design::tokens::space::{SPACE_1, SPACE_3, SPACE_5, SPACE_8};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META, TYPE_NUMERIC};
 use uuid::Uuid;
@@ -484,7 +484,7 @@ pub fn skeleton_page(round: bool, margin: f32) -> gpui::Div {
 /// A waiting track row on the `TrackRow` grid: margin, index column, cover, two lines.
 pub fn skeleton_row(margin: f32) -> gpui::Div {
     div()
-        .h(dp(TRACK_ROW_H))
+        .h(dp(crate::md::ROW_H))
         .flex()
         .items_center()
         .gap(dp(SPACE_3))
@@ -526,7 +526,7 @@ impl Render for AlbumPage {
         let page = div()
             .relative()
             .size_full()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(false, self.frame.margin())),

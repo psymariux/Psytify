@@ -3,7 +3,7 @@
 //! column of the stage (`LYRIC_STAGE`), `Look::Excerpt` the live excerpt of *In riproduzione* (the current line
 //! and the next four; a click asks for *Testo*, `LyricsEvent::Open`).
 //!
-//! Look: the current line is `TEXT_PRIMARY` with a 2 x 3 AP cursor on its left (lime while playing, `STONE`
+//! Look (the reference design's synced lyrics): the current line in full white, the others dimmed; formerly a cursor (lime while playing, `STONE`
 //! paused), the coming lines `TEXT_SECONDARY`, the past ones `TEXT_TERTIARY`; no growing line, no word
 //! highlight. An instrumental pause is three 2 x 2 AP dots that light one at a time. A click on a verse seeks
 //! there. Plain (untimed) lyrics scroll by hand.
@@ -33,9 +33,7 @@ use psytify_core::player::PlaybackState;
 use psytify_core::player::lyrics::{DOTS, Text, current, dots_lit, is_pause, next_change};
 use psytify_core::snapshot::{LyricsState, PlaybackView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    STATE_ON, STONE, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, WARM_WHITE,
-};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::motion::{EASE_OUT_BEZIER, MOTION_LYRICS};
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
@@ -49,7 +47,6 @@ use crate::components::overlay::EmptyState;
 use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
-use crate::pixel::SpriteStore;
 use crate::theme::{Ap, TypeStyle, col, dp, to_dp};
 
 /// Where the lyrics are drawn.
@@ -378,7 +375,7 @@ impl LyricsView {
         self.dots = dots;
         let target = line.map_or(-1.0, |ix| ix as f32);
         if moved || (!animate && self.scroll.to != target) {
-            let reduce = cx.try_global::<SpriteStore>().is_some_and(SpriteStore::reduce_motion);
+            let reduce = crate::motion::reduced(cx);
             let glide = animate && self.visible && self.look != Look::Excerpt;
             let ms = if glide { MOTION_LYRICS.effective_ms(reduce) } else { 0 };
             self.scroll.retarget(target, now, ms);
@@ -512,11 +509,8 @@ impl LyricsView {
         for ix in range {
             let (Some(line), Some(verse)) = (text.lines.get(ix), self.verses.get(ix)) else { continue };
             let is_current = self.line == Some(ix);
-            let color = match self.line {
-                Some(now) if ix < now => TEXT_TERTIARY,
-                Some(now) if ix == now => TEXT_PRIMARY,
-                _ => TEXT_SECONDARY,
-            };
+            // The reference design's synced lyrics: the current line in full white, the others dimmed.
+            let color = if is_current { crate::theme::md::on_surface() } else { dim_line() };
             let top = layout.tops[ix] - offset;
             let cursor = is_current.then(|| cursor(role, ap, playing));
             let words = if is_pause(line) {
@@ -711,13 +705,13 @@ impl LyricsView {
                         let line = text.lines.get(ix)?;
                         let verse = self.verses.get(ix)?;
                         let is_current = self.line == Some(ix);
-                        let color = if is_current { TEXT_PRIMARY } else { TEXT_SECONDARY };
+                        let color = if is_current { crate::theme::md::on_surface() } else { dim_line() };
                         let words = if is_pause(line) {
                             dots(role, ap, if is_current { self.dots } else { 0 })
                         } else {
                             div()
                                 .type_role(role)
-                                .text_color(col(color))
+                                .text_color(color)
                                 .line_clamp(2)
                                 .child(verse.clone())
                                 .into_any_element()
@@ -742,15 +736,15 @@ impl LyricsView {
     }
 }
 
-/// The current-line cursor: a 2 x 3 AP block centred on the verse's first row (lime while playing).
+/// A line that is not the current one: white at 40 %, as the reference design dims them.
+fn dim_line() -> gpui::Hsla {
+    crate::theme::md::on_surface().opacity(0.4)
+}
+
+/// The current line has no cursor in the reference design's look: its brightness marks it.
 fn cursor(role: TypeRole, ap: Ap, playing: bool) -> gpui::Div {
+    let _ = (role, ap, playing);
     div()
-        .absolute()
-        .left_0()
-        .top(dp((role.line_height - to_dp(ap.n(3))) / 2.0))
-        .w(ap.n(2))
-        .h(ap.n(3))
-        .bg(col(if playing { STATE_ON } else { STONE }))
 }
 
 /// The three dots of a pause, `lit` of them lit.
@@ -760,25 +754,23 @@ fn dots(role: TypeRole, ap: Ap, lit: u32) -> AnyElement {
         .flex()
         .items_center()
         .gap(ap.n(2))
-        .children(
-            (0..DOTS)
-                .map(|dot| div().w(ap.n(2)).h(ap.n(2)).bg(col(if dot < lit { WARM_WHITE } else { STONE }))),
-        )
+        .children((0..DOTS).map(|dot| {
+            div().size(dp(8.0)).rounded_full().bg(if dot < lit {
+                crate::theme::md::on_surface()
+            } else {
+                dim_line()
+            })
+        }))
         .into_any_element()
 }
 
 /// A verse's words at `width` dp.
-fn words(
-    verse: SharedString,
-    role: TypeRole,
-    color: psytify_design::tokens::color::Rgba,
-    width: f32,
-) -> AnyElement {
+fn words(verse: SharedString, role: TypeRole, color: gpui::Hsla, width: f32) -> AnyElement {
     div()
         .w(dp(width))
         .type_role(role)
-        .text_color(col(color))
-        .hover(|style| style.text_color(col(TEXT_PRIMARY)))
+        .text_color(color)
+        .hover(|style| style.text_color(crate::theme::md::on_surface()))
         .child(verse)
         .into_any_element()
 }

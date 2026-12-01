@@ -16,17 +16,13 @@ use gpui::{
 use psytify_core::command::DownloadsCmd;
 use psytify_core::snapshot::{UpdateState, UpdateStatus, UpdateView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{ICON_ACTIVE, SURFACE_RAISED, TEXT_PRIMARY};
 use psytify_design::tokens::size::TITLE_BAR_H;
-use psytify_design::tokens::space::{SPACE_2, SPACE_4, SPACE_5};
-use psytify_design::tokens::type_::TYPE_BODY;
 
 use crate::components::button::Button;
 use crate::components::icon_button::IconButton;
-use crate::components::indicators::{DownloadSteps, LoadingIndicator};
+use crate::components::indicators::LoadingIndicator;
 use crate::core_model::CoreModel;
-use crate::pixel::PixelSprite;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
 
 /// The banner's height: that of the title bar, above which it sits.
 pub const BANNER_H: f32 = TITLE_BAR_H;
@@ -140,15 +136,21 @@ impl UpdateBanner {
 
 impl Render for UpdateBanner {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::theme::md::{self, MdText};
+        let scheme = md::scheme();
+        // A tonal Material banner on the black window strip (the reference design shows its update notice as a card).
         let strip = div()
             .size_full()
             .flex()
             .items_center()
-            .gap(dp(SPACE_4))
-            .pl(dp(SPACE_5))
-            .pr(dp(SPACE_2))
-            .bg(col(SURFACE_RAISED));
-        let Some(line) = &self.line else { return strip };
+            .gap(dp(12.0))
+            .pl(dp(16.0))
+            .pr(dp(4.0))
+            .rounded(dp(md::shape::PANEL))
+            .bg(md::c(scheme.secondary_container));
+        let outer =
+            |strip: gpui::Div| div().size_full().px(dp(8.0)).pb(dp(4.0)).bg(md::window()).child(strip);
+        let Some(line) = &self.line else { return outer(strip) };
         let control = line.control.and_then(|control| match control {
             UpdateControl::Download => Some(
                 Button::new("update-download", "Scarica")
@@ -159,7 +161,23 @@ impl Render for UpdateBanner {
                     .into_any_element(),
             ),
             UpdateControl::Steps(Some(percent)) => {
-                Some(DownloadSteps::new(f32::from(percent) / 100.0).into_any_element())
+                // A Material linear progress indicator.
+                let done = f32::from(percent) / 100.0;
+                Some(
+                    div()
+                        .w(dp(120.0))
+                        .h(dp(4.0))
+                        .rounded_full()
+                        .bg(md::alpha(scheme.primary, 0.24))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(dp(120.0 * done.clamp(0.0, 1.0)))
+                                .rounded_full()
+                                .bg(md::primary()),
+                        )
+                        .into_any_element(),
+                )
             }
             UpdateControl::Steps(None) => Some(LoadingIndicator::new().into_any_element()),
             UpdateControl::Reveal => Some(
@@ -177,19 +195,27 @@ impl Render for UpdateBanner {
                 |this, _: &ClickEvent, _, cx| this.core.update(cx, |core, cx| core.dismiss_update(cx)),
             ))
         });
-        strip
-            .child(PixelSprite::new(sprite::ICON_DOWNLOAD).tint(ICON_ACTIVE))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_PRIMARY))
-                    .child(line.text.clone()),
-            )
-            .children(control)
-            .children(close)
+        outer(
+            strip
+                .child(
+                    crate::md::icons::Icon::new(
+                        crate::md::icons::UPDATE,
+                        md::c(scheme.on_secondary_container),
+                    )
+                    .size(20.0),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .md(md::type_::BODY_MEDIUM)
+                        .text_color(md::c(scheme.on_secondary_container))
+                        .child(line.text.clone()),
+                )
+                .children(control)
+                .children(close),
+        )
     }
 }
 

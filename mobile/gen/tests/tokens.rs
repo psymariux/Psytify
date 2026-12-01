@@ -13,6 +13,18 @@ fn the_committed_kotlin_tokens_are_up_to_date() {
 }
 
 #[test]
+fn the_committed_material_tokens_are_up_to_date() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(psytify_mobile_gen::m3::M3_KT);
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == psytify_mobile_gen::m3::kotlin_m3(),
+        "{} is stale: run `cargo run -p psytify-mobile-gen --bin kotlin-tokens`",
+        path.display()
+    );
+}
+
+#[test]
 fn the_committed_brand_marks_are_up_to_date() {
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(psytify_mobile_gen::BRANDS_DIR);

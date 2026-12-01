@@ -17,9 +17,9 @@ mod format;
 mod frame_stats;
 mod gallery;
 mod life;
+mod md;
 mod motion;
 mod notices;
-mod pixel;
 mod theme;
 mod titlebar;
 mod tray;
@@ -123,7 +123,7 @@ fn main() {
         theme::install_fonts(cx);
         #[cfg(feature = "profile")]
         frame_stats::install(cx);
-        pixel::SpriteStore::install(cx, reduce_motion);
+        md::anim::MotionClock::install(cx, reduce_motion);
         components::search_field::bind_keys(cx);
         actions::bind_global(cx);
         cx.on_window_closed(|cx, _| {
@@ -164,6 +164,7 @@ fn main() {
                     }
                 }
                 covers::Covers::install(cx, core.clone());
+                md::tint::ThemeCache::install(cx, core.clone());
                 // The settings' «Riduci il movimento», before the first draw, and then live when
                 // what the system asks changes.
                 app::settings_page::follow_motion(&core, cx);

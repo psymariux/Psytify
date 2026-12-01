@@ -117,6 +117,7 @@ checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "once_cell",
  "version_check",
  "zerocopy",
@@ -3423,6 +3424,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
+name = "material-colors"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e226ffda362d5bc26bb8f730d637a0851eedfb05e35d92108c9d8b48d2e47941"
+dependencies = [
+ "ahash",
+ "indexmap",
+ "serde",
+]
+
+[[package]]
 name = "maybe-rayon"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4524,7 +4536,7 @@ dependencies = [
 
 [[package]]
 name = "psytify"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -4545,7 +4557,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "dirs 7.0.0",
@@ -4553,6 +4565,7 @@ dependencies = [
  "getrandom 0.4.3",
  "image",
  "open",
+ "psytify-design",
  "reqwest",
  "rodio",
  "serde",
@@ -4569,16 +4582,17 @@ dependencies = [
 
 [[package]]
 name = "psytify-design"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
+ "material-colors",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "psytify-mobile"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "jni-sys 0.4.1",
@@ -4594,7 +4608,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-mobile-gen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "psytify-design",
  "uniffi",

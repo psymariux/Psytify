@@ -37,7 +37,7 @@ const BAND_LABELS: [&str; eq::BANDS] = ["31", "62", "125", "250", "500", "1k", "
 
 /// Credits and rights: title and text.
 const CREDITS: [(&str, &str); 4] = [
-    ("Caratteri", "Inter e Departure Mono, con licenza SIL Open Font License 1.1."),
+    ("Caratteri", "Poppins, Space Mono, Inter e Departure Mono, con licenza SIL Open Font License 1.1."),
     ("Icone e Nastro", "Disegnati per Psytify sulla griglia dei pixel d'arte."),
     (
         "Marchi di accesso",

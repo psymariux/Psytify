@@ -1,7 +1,7 @@
 // These tests deliberately assert properties of constants: the «assertions_on_constants» lint does not apply.
 #![allow(clippy::assertions_on_constants)]
 
-//! Consistency checks of the tokens with each other and with the document `PSYTIFY_DESIGN_TOKENS.md`.
+//! Consistency checks of the tokens with each other and with the document `PSYTIFY_PIXEL_TOKENS.md`.
 
 use std::collections::HashSet;
 

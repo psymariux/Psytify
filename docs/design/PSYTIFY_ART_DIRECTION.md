@@ -1,8 +1,10 @@
 # Psytify art direction
 
+> **Superseded on 2026-11-29** by the Material 3 system (`PSYTIFY_DESIGN_TOKENS.md`). Kept for the pixel screens until they are rewritten.
+
 Status: v1, 2026-11-22, migration step A. Replaces `docs/STYLE.md` (three rounded panels, cover tint, lime as
 brand) for the GPUI desktop and, through `psytify-design`, for the Iced phone layout.
-Companions: `PSYTIFY_DESIGN_TOKENS.md` (values), `PSYTIFY_PIXEL_ART_GUIDELINES.md` (sprites),
+Companions: `PSYTIFY_PIXEL_TOKENS.md` (values), `PSYTIFY_PIXEL_ART_GUIDELINES.md` (sprites),
 `PSYTIFY_COMPONENT_GUIDELINES.md` (components). Sprites: `design/assets/pixel/`.
 
 **Owner decisions (2026-11-22):**

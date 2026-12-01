@@ -15,43 +15,33 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+    Window, div, uniform_list,
 };
 use psytify_core::snapshot::{JamPhase, JamView, LibraryView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    LIME, PURE_WHITE, SURFACE_CHROME, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TEXT_TERTIARY,
-};
-use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, STEP_FRAMES};
-use psytify_design::tokens::shape::MARKER_W;
-use psytify_design::tokens::size::cover::ART_ROW;
-use psytify_design::tokens::size::{
-    BP_RAIL, JAM_CARD_H, SIDEBAR_DEFAULT_W, SIDEBAR_INSET, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SIDEBAR_NAV_H,
-    SIDEBAR_RAIL_W, TRACK_ROW_H,
-};
-use psytify_design::tokens::space::{SPACE_2, SPACE_3};
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_META, TYPE_TRACK_TITLE};
+use psytify_design::tokens::size::{BP_RAIL, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use serde_json::{Map, Value};
 
 use super::Shell;
 use super::nav::{Nav, Page};
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
-use crate::components::icon_button::IconButton;
 use crate::components::list_row::{RowArt, row_art};
-use crate::components::navigation::{NavigationItem, Tab as TabItem, Tabs};
+use crate::components::navigation::NavigationItem;
 use crate::components::search_field::SearchField;
-use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::format;
-use crate::motion::{Appear, follow, steps};
-use crate::pixel::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, fade, mix, to_dp};
+use crate::md::icons::{self, Icon};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 pub const MODE_KEY: &str = "sidebar";
+/// The reference design's sidebar widths (`DesktopSidebar.kt`).
+pub const EXPANDED_W: f32 = psytify_design::m3::space::SIDEBAR_W;
+pub const RAIL_W: f32 = psytify_design::m3::space::SIDEBAR_COLLAPSED_W;
 pub const WIDTH_KEY: &str = "sidebar_width";
 
 /// Avatars shown on the Jam card; the rest is a count.
@@ -126,17 +116,19 @@ pub struct Layout {
 
 /// The layout for a window `window_w` dp wide.
 pub fn layout(window_w: f32, prefs: Prefs, overlay: bool) -> Layout {
+    // The reference design's sidebar: 280 dp expanded, 72 dp collapsed, no drag handle.
+    let _ = prefs.width;
     if window_w < BP_RAIL {
         return Layout {
-            flow: SIDEBAR_RAIL_W,
+            flow: RAIL_W,
             rail: !overlay,
-            overlay: overlay.then_some(prefs.width),
+            overlay: overlay.then_some(EXPANDED_W),
             resizable: false,
         };
     }
     match prefs.mode {
-        Mode::Expanded => Layout { flow: prefs.width, rail: false, overlay: None, resizable: true },
-        Mode::Rail => Layout { flow: SIDEBAR_RAIL_W, rail: true, overlay: None, resizable: false },
+        Mode::Expanded => Layout { flow: EXPANDED_W, rail: false, overlay: None, resizable: false },
+        Mode::Rail => Layout { flow: RAIL_W, rail: true, overlay: None, resizable: false },
     }
 }
 
@@ -185,6 +177,7 @@ pub enum Art {
     Cover(Option<SharedString>),
     Round(Option<SharedString>),
     Liked,
+    Downloads,
 }
 
 impl Art {
@@ -193,6 +186,7 @@ impl Art {
             Self::Cover(url) => RowArt::Cover(url.clone()),
             Self::Round(url) => RowArt::Round(url.clone()),
             Self::Liked => RowArt::Sprite(sprite::ICON_HEART_FILL),
+            Self::Downloads => RowArt::Sprite(sprite::ICON_DOWNLOADED),
         }
     }
 }
@@ -204,7 +198,7 @@ fn entry(title: impl Into<SharedString>, meta: String, art: Art, page: Page) -> 
 }
 
 /// The rows of each tab, in order; "Brani che ti piacciono" is pinned first among the playlists. Pure.
-pub fn entries(view: &LibraryView) -> [Vec<Entry>; 3] {
+pub fn entries(view: &LibraryView) -> [Vec<Entry>; 4] {
     let mut playlists = Vec::with_capacity(view.playlists.len() + 1);
     playlists.push(entry(
         "Brani che ti piacciono",
@@ -220,7 +214,7 @@ pub fn entries(view: &LibraryView) -> [Vec<Entry>; 3] {
             Page::Playlist(playlist.id),
         )
     }));
-    let albums = view
+    let albums: Vec<Entry> = view
         .saved_albums
         .iter()
         .map(|album| {
@@ -232,7 +226,7 @@ pub fn entries(view: &LibraryView) -> [Vec<Entry>; 3] {
             )
         })
         .collect();
-    let artists = view
+    let artists: Vec<Entry> = view
         .followed
         .iter()
         .map(|artist| {
@@ -244,7 +238,14 @@ pub fn entries(view: &LibraryView) -> [Vec<Entry>; 3] {
             )
         })
         .collect();
-    [playlists, albums, artists]
+    // With no chip on, the reference design lists everything: the pinned Favourite and Downloaded, then the rest.
+    let mut all = Vec::with_capacity(playlists.len() + albums.len() + artists.len() + 1);
+    all.extend(playlists.first().cloned());
+    all.push(entry("Scaricati", "Playlist · sul dispositivo".to_owned(), Art::Downloads, Page::Downloads));
+    all.extend(playlists.iter().skip(1).cloned());
+    all.extend(albums.iter().cloned());
+    all.extend(artists.iter().cloned());
+    [playlists, albums, artists, all]
 }
 
 /// The positions of `entries` that match `filter` (case-insensitive, on the title and the meta line).
@@ -281,12 +282,15 @@ pub fn jam_card(jam: &JamView) -> Option<JamCard> {
 /// The sidebar state `Shell` keeps.
 pub struct Sidebar {
     pub prefs: Prefs,
-    pub tab: Tab,
+    /// The chip on (`None`: everything, the reference design's default).
+    pub tab: Option<Tab>,
+    /// The library filter field replaces the header (the reference design's search button).
+    pub searching: bool,
     /// The expanded sidebar lies over the canvas (window under `BP_RAIL`).
     pub overlay: bool,
     pub filter: Entity<SearchField>,
     filter_text: String,
-    entries: [Arc<[Entry]>; 3],
+    entries: [Arc<[Entry]>; 4],
     shown: Arc<[usize]>,
     jam: Option<JamCard>,
     library: Arc<LibraryView>,
@@ -303,7 +307,8 @@ impl Sidebar {
     pub fn new(prefs: Prefs, filter: Entity<SearchField>, library: Arc<LibraryView>, jam: &JamView) -> Self {
         let mut sidebar = Self {
             prefs,
-            tab: Tab::default(),
+            tab: None,
+            searching: false,
             overlay: false,
             filter,
             filter_text: String::new(),
@@ -327,7 +332,7 @@ impl Sidebar {
     }
 
     fn refilter(&mut self) {
-        self.shown = filtered(&self.entries[self.tab.ix()], &self.filter_text).into();
+        self.shown = filtered(&self.entries[self.list_ix()], &self.filter_text).into();
         self.rev += 1;
     }
 
@@ -357,7 +362,12 @@ impl Sidebar {
         true
     }
 
-    pub fn set_tab(&mut self, tab: Tab) -> bool {
+    /// Which of the four lists is shown.
+    pub fn list_ix(&self) -> usize {
+        self.tab.map_or(3, Tab::ix)
+    }
+
+    pub fn set_tab(&mut self, tab: Option<Tab>) -> bool {
         if tab == self.tab {
             return false;
         }
@@ -390,8 +400,9 @@ impl Sidebar {
     }
 }
 
-/// A library row in the sidebar: 48 dp, 40 dp art, name over the meta line; on the rail the art alone with a
-/// tooltip. The hover tone eases in; the lime marker of the open page grows from the centre like the nav.
+/// A library row in the sidebar (the reference design's `SidebarLibraryRow`): 56 dp, an 8 dp state layer, 48 dp art,
+/// the title in `bodyMedium` over the `bodySmall` meta (a tilted pin before the pinned ones); collapsed,
+/// the art alone with a tooltip.
 #[derive(IntoElement)]
 pub struct LibraryItem {
     id: ElementId,
@@ -399,9 +410,8 @@ pub struct LibraryItem {
     title: SharedString,
     meta: SharedString,
     selected: bool,
+    pinned: bool,
     rail: bool,
-    /// An action row («Nuova playlist»): secondary title, tertiary meta.
-    quiet: bool,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -414,8 +424,8 @@ impl LibraryItem {
             title,
             meta,
             selected: false,
+            pinned: false,
             rail: false,
-            quiet: false,
             preview: Preview::Live,
             on_click: None,
         }
@@ -426,8 +436,8 @@ impl LibraryItem {
         self
     }
 
-    pub fn quiet(mut self) -> Self {
-        self.quiet = true;
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
         self
     }
 
@@ -449,34 +459,36 @@ impl LibraryItem {
 
 impl RenderOnce for LibraryItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
-        let fill = if v.pressed {
-            Some(col(SURFACE_SELECTED))
+        let layer = if v.pressed {
+            Some(md::pressed_layer(scheme.on_surface))
+        } else if self.selected {
+            Some(md::alpha(scheme.on_surface, 0.08))
         } else if v.hover_t > 0.0 {
-            Some(fade(SURFACE_RAISED, v.hover_t))
+            Some(md::hover_layer(scheme.on_surface, v.hover_t))
         } else {
             None
         };
-        let marker_id = ElementId::NamedChild(Arc::new(self.id.clone()), "marker".into());
-        let grow = follow(marker_id, if self.selected { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
-        let marker_frames = steps(grow, STEP_FRAMES);
         let mut row = wired
             .element
             .relative()
-            .h(dp(TRACK_ROW_H))
-            .w_full()
+            .h(dp(56.0))
             .flex_none()
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            .px(dp(if self.rail { 0.0 } else { SPACE_3 }))
-            .child(row_art(self.art, ART_ROW));
+            .gap(dp(12.0))
+            .rounded(dp(md::shape::CARD))
+            .child(row_art(self.art, 48.0));
         if self.rail {
-            row = row.justify_center();
+            row = row.w(dp(48.0)).justify_center();
         } else {
-            row = row.child(
+            let mut meta = div().flex().items_center().gap(dp(4.0)).min_w_0();
+            if self.pinned {
+                meta = meta.child(Icon::new(icons::PUSH_PIN, md::c(scheme.primary)).size(14.0));
+            }
+            row = row.w_full().px(dp(8.0)).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -484,55 +496,35 @@ impl RenderOnce for LibraryItem {
                     .flex_col()
                     .child(
                         div()
-                            .type_role(TYPE_TRACK_TITLE)
-                            .text_color(if self.quiet {
-                                mix(TEXT_SECONDARY, TEXT_PRIMARY, v.hover_t)
-                            } else {
-                                col(TEXT_PRIMARY)
-                            })
+                            .md(md::type_::BODY_MEDIUM)
+                            .text_color(md::c(if self.selected { scheme.primary } else { scheme.on_surface }))
                             .truncate()
                             .child(self.title.clone()),
                     )
                     .child(
-                        div()
-                            .type_role(TYPE_ARTIST)
-                            .text_color(col(if self.quiet { TEXT_TERTIARY } else { TEXT_SECONDARY }))
-                            .truncate()
-                            .child(self.meta.clone()),
+                        meta.child(
+                            div()
+                                .md(md::type_::BODY_SMALL)
+                                .text_color(md::c(scheme.on_surface_variant))
+                                .truncate()
+                                .child(self.meta.clone()),
+                        ),
                     ),
             );
         }
-        if let Some(color) = fill {
-            row = row.bg(color);
+        if let Some(layer) = layer {
+            row = row.bg(layer);
         }
-        if marker_frames > 0 {
-            let full = (TRACK_ROW_H - 2.0 * to_dp(ap.one())).max(0.0);
-            let h = full * marker_frames as f32 / STEP_FRAMES as f32;
-            row = row.child(
-                div()
-                    .absolute()
-                    .left(dp(0.0))
-                    .top(dp((TRACK_ROW_H - h) / 2.0))
-                    .h(dp(h))
-                    .w(ap.n(MARKER_W))
-                    .bg(col(LIME)),
-            );
-        }
-        row = row.child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
         let row = with_click(row, self.on_click);
         if self.rail { with_tooltip(row, format!("{} · {}", self.title, self.meta), None) } else { row }
     }
 }
 
-/// The 56 dp Jam card: the `LIVE` badge, who is in, and the members' avatars. Opens the Jam.
+/// The Jam card while a jam is live: a tonal card with the live badge, who is in and the avatars.
 pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, cx: &mut App) -> AnyElement {
+    let scheme = md::scheme();
     let wired = wire(&ElementId::from("sidebar-jam"), false, Preview::Live, window, cx);
     let v = wired.visual;
-    let fill = if v.pressed {
-        col(SURFACE_SELECTED)
-    } else {
-        crate::theme::mix(SURFACE_RAISED, SURFACE_SELECTED, v.hover_t)
-    };
     let extra = card.members.len().saturating_sub(JAM_AVATARS);
     let avatars = card.members.iter().take(JAM_AVATARS).enumerate().map(|(ix, name)| {
         with_tooltip(
@@ -542,41 +534,51 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
         )
         .into_any_element()
     });
-    let row = wired
+    let mut row = wired
         .element
         .relative()
-        .h(dp(JAM_CARD_H))
+        .h(dp(56.0))
         .flex_none()
         .flex()
         .items_center()
-        .gap(dp(SPACE_3))
-        .px(dp(SPACE_3))
-        .bg(fill)
+        .gap(dp(12.0))
+        .px(dp(12.0))
+        .rounded(dp(md::shape::CARD))
+        .bg(md::c(scheme.surface_container_high))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(dp(2.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(dp(SPACE_2))
-                        .child(div().type_role(TYPE_TRACK_TITLE).text_color(col(TEXT_PRIMARY)).child("Jam"))
+                        .gap(dp(8.0))
+                        .child(div().md(md::type_::TITLE_SMALL).text_color(md::title_color()).child("Jam"))
                         .child(Badge::new("LIVE", BadgeKind::Live)),
                 )
                 .child(
                     div()
-                        .type_role(TYPE_META)
-                        .text_color(col(TEXT_SECONDARY))
+                        .md(md::type_::BODY_SMALL)
+                        .text_color(md::body_color())
                         .truncate()
                         .child(card.meta.clone()),
                 ),
         )
-        .child(div().flex().flex_none().gap(dp(2.0)).children(avatars).when_some_extra(extra))
-        .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
+        .child(div().flex().flex_none().gap(dp(2.0)).children(avatars).when_some_extra(extra));
+    if v.hover_t > 0.0 {
+        row = row.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(dp(md::shape::CARD))
+                .bg(md::hover_layer(scheme.on_surface, v.hover_t)),
+        );
+    }
     with_click(row, Some(on_click)).into_any_element()
 }
 
@@ -595,30 +597,48 @@ impl Extra for gpui::Div {
                 .h(dp(JAM_AVATAR))
                 .flex()
                 .items_center()
-                .type_role(TYPE_META)
-                .text_color(col(TEXT_TERTIARY))
+                .md(md::type_::BODY_SMALL)
+                .text_color(md::body_color())
                 .child(format!("+{extra}")),
         )
     }
 }
 
+/// A 36 dp round button of the sidebar header (the reference design's `SidebarGlassButton`, flat: the glass fallback
+/// fill `surfaceContainerHighest` at 80 %).
+fn header_button(
+    id: &'static str,
+    glyph: icons::Glyph,
+    tip: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let scheme = md::scheme();
+    let wired = wire(&ElementId::from(id), false, Preview::Live, window, cx);
+    let v = wired.visual;
+    let mut button = wired
+        .element
+        .flex_none()
+        .size(dp(36.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(md::alpha(scheme.surface_container_highest, 0.8))
+        .child(Icon::new(glyph, md::c(scheme.on_surface)).size(20.0));
+    if v.hover_t > 0.0 {
+        button = button.border_1().border_color(md::alpha(scheme.on_surface, 0.12 * v.hover_t));
+    }
+    with_tooltip(button.on_click(on_click), tip, None).into_any_element()
+}
+
 impl Shell {
-    /// A nav item of the sidebar, with its live icon and count.
+    /// A nav item of the sidebar, with its count.
     fn nav_item(&self, nav: Nav, rail: bool, cx: &mut Context<Self>) -> NavigationItem {
         let ix = Nav::ALL.iter().position(|n| *n == nav).unwrap_or(0);
         let (idle, filled) = nav.icons();
-        // Animated icons say "something is going on" without a badge: unread news, a running download, a
-        // jam invite.
-        let (idle, filled) = match nav {
-            Nav::News if self.unread_news > 0 => (sprite::ICON_BELL_RING, sprite::ICON_BELL_RING),
-            Nav::Downloads if self.busy_downloads > 0 => {
-                (sprite::ICON_DOWNLOAD_BUSY, sprite::ICON_DOWNLOAD_BUSY)
-            }
-            Nav::Jam if self.invites > 0 => (sprite::ICON_PEOPLE_LIVE, sprite::ICON_PEOPLE_LIVE),
-            _ => (idle, filled),
-        };
-        let mut item =
-            NavigationItem::new(("nav", ix), nav.label(), idle).icon_selected(filled).height(SIDEBAR_NAV_H);
+        let mut item = NavigationItem::new(("nav", ix), nav.label(), idle).icon_selected(filled).height(48.0);
         let count = match nav {
             Nav::Downloads => self.busy_downloads,
             Nav::News => self.unread_news,
@@ -640,16 +660,23 @@ impl Shell {
         ))
     }
 
-    /// The sidebar for its layout (`rail`: icons and covers only). Every block sits `SIDEBAR_INSET` from the
-    /// edges and every row pads `SPACE_3` more, so icons, covers, labels and the library title share one
-    /// left edge; Impostazioni stays at the bottom, under the library.
+    /// The reference design's desktop sidebar (`DesktopSidebar.kt`) in its 12 dp panel: the nav rows (Home, Cerca,
+    /// Novità, Jam, Amici), a divider, *La tua libreria* (opens the Library; search and collapse buttons),
+    /// the kind chips, then the library rows with Favourite and Downloaded pinned. Collapsed (72 dp): icons
+    /// and art only.
     pub(super) fn sidebar(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let scheme = md::scheme();
         let current = self.history.current();
-        let items: Vec<NavigationItem> = Nav::ALL
-            .iter()
-            .copied()
-            .filter(|nav| *nav != Nav::Settings)
-            .map(|nav| self.nav_item(nav, rail, cx))
+        let items: Vec<AnyElement> = [Nav::Home, Nav::Search, Nav::News, Nav::Jam, Nav::Friends]
+            .into_iter()
+            .map(|nav| {
+                let item = self.nav_item(nav, rail, cx);
+                if rail {
+                    div().w_full().flex().justify_center().child(item).into_any_element()
+                } else {
+                    div().px(dp(8.0)).child(item).into_any_element()
+                }
+            })
             .collect();
         let side = &self.sidebar;
         let mut column = div()
@@ -657,104 +684,203 @@ impl Shell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CHROME))
-            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).p(dp(SIDEBAR_INSET)).children(items))
-            .child(Separator::horizontal());
+            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).pt(dp(8.0)).pb(dp(2.0)).children(items))
+            .child(
+                div()
+                    .flex_none()
+                    .px(dp(16.0))
+                    .py(dp(8.0))
+                    .child(div().h(dp(1.0)).w_full().bg(md::alpha(scheme.outline_variant, 0.4))),
+            );
         if let Some(card) = side.jam.as_ref().filter(|_| !rail) {
             let open: OnClick =
                 std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Jam, cx)));
+            column =
+                column.child(div().px(dp(8.0)).pb(dp(8.0)).child(jam_card_element(card, open, window, cx)));
+        }
+        let shell = cx.entity().downgrade();
+        let toggle = {
+            let shell = shell.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                shell.update(cx, |this, cx| this.toggle_sidebar(window, cx)).ok();
+            }
+        };
+        if rail {
             column = column.child(
-                div().px(dp(SIDEBAR_INSET)).pt(dp(SPACE_3)).child(jam_card_element(card, open, window, cx)),
+                div().h(dp(48.0)).flex_none().flex().items_center().justify_center().child(header_button(
+                    "sidebar-expand",
+                    icons::LEFT_PANEL_OPEN,
+                    "Espandi la libreria",
+                    toggle,
+                    window,
+                    cx,
+                )),
+            );
+        } else {
+            let library_selected = current == Page::Library;
+            let open_library = cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx));
+            let header_inner: AnyElement = if side.searching {
+                let close = {
+                    let shell = shell.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        shell
+                            .update(cx, |this, cx| {
+                                this.sidebar.searching = false;
+                                this.sidebar.filter.update(cx, |field, cx| field.set_text("", cx));
+                                this.sidebar.rev += 1;
+                                cx.notify();
+                            })
+                            .ok();
+                        let _ = window;
+                    }
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(dp(4.0))
+                    .child(div().flex_1().min_w_0().child(side.filter.clone()))
+                    .child(header_button(
+                        "sidebar-search-close",
+                        icons::CLOSE,
+                        "Chiudi la ricerca",
+                        close,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                let start_search = {
+                    let shell = shell.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        shell
+                            .update(cx, |this, cx| {
+                                this.sidebar.searching = true;
+                                this.sidebar.rev += 1;
+                                let handle = this.sidebar.filter.read(cx).focus_handle(cx);
+                                window.focus(&handle, cx);
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                };
+                let tint = if library_selected { scheme.primary } else { scheme.on_surface_variant };
+                let mut title = div()
+                    .id("sidebar-library-title")
+                    .flex_1()
+                    .min_w_0()
+                    .h(dp(48.0))
+                    .flex()
+                    .items_center()
+                    .gap(dp(8.0))
+                    .pl(dp(12.0))
+                    .pr(dp(6.0))
+                    .rounded(dp(md::shape::PILL))
+                    .cursor_pointer()
+                    .on_click(open_library)
+                    .child(Icon::new(icons::LIBRARY_MUSIC, md::c(tint)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .md(md::type_::LABEL_SMALL)
+                            .text_color(md::c(if library_selected {
+                                scheme.primary
+                            } else {
+                                scheme.on_surface
+                            }))
+                            .truncate()
+                            .child("La tua libreria"),
+                    )
+                    .child(header_button(
+                        "sidebar-search",
+                        icons::SEARCH,
+                        "Cerca nella libreria",
+                        start_search,
+                        window,
+                        cx,
+                    ));
+                if library_selected {
+                    title = title.bg(md::alpha(scheme.surface_container_highest, 0.8));
+                }
+                title.into_any_element()
+            };
+            column = column.child(
+                div()
+                    .flex_none()
+                    .px(dp(8.0))
+                    .h(dp(48.0))
+                    .flex()
+                    .items_center()
+                    .gap(dp(8.0))
+                    .child(header_inner)
+                    .child(header_button(
+                        "sidebar-collapse",
+                        icons::LEFT_PANEL_CLOSE,
+                        "Riduci la libreria",
+                        toggle,
+                        window,
+                        cx,
+                    )),
+            );
+            let chips = Tab::ALL.iter().map(|tab| {
+                let tab = *tab;
+                let shell = shell.clone();
+                crate::md::chip::Chip::new(("sidebar-chip", tab.ix()), tab.label())
+                    .compact(true)
+                    .selected(side.tab == Some(tab))
+                    .on_click(move |_, _, cx| {
+                        shell
+                            .update(cx, |this, cx| {
+                                let next = if this.sidebar.tab == Some(tab) { None } else { Some(tab) };
+                                if this.sidebar.set_tab(next) {
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    })
+            });
+            column = column.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pt(dp(4.0))
+                    .pb(dp(8.0))
+                    .pl(dp(16.0))
+                    .pr(dp(14.0))
+                    .gap(dp(8.0))
+                    .child(div().flex_1().min_w_0().overflow_hidden().flex().gap(dp(8.0)).children(chips)),
             );
         }
-        if !rail {
-            let tabs =
-                Tab::ALL.iter().map(|tab| TabItem::new(("sidebar-tab", tab.ix()), tab.label())).collect();
-            column = column
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .h(dp(TRACK_ROW_H))
-                        .flex_none()
-                        .pl(dp(SIDEBAR_INSET + SPACE_3))
-                        .pr(dp(SIDEBAR_INSET))
-                        .child(
-                            div()
-                                .type_role(TYPE_TRACK_TITLE)
-                                .text_color(col(TEXT_PRIMARY))
-                                .truncate()
-                                .child("La tua libreria"),
-                        )
-                        .child(
-                            IconButton::new("sidebar-new-playlist", sprite::ICON_PLUS)
-                                .tooltip("Nuova playlist", None)
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.open_dialog(
-                                        super::playlist_dialog::DialogRequest::NewPlaylist {
-                                            seed: Vec::new(),
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
-                .child(div().px(dp(SIDEBAR_INSET)).flex_none().child(
-                    Tabs::new(tabs, side.tab.ix()).inset(SPACE_3).on_select({
-                        let shell = cx.entity().downgrade();
-                        move |ix: usize, _: &mut Window, cx: &mut App| {
-                            shell
-                                .update(cx, |this, cx| {
-                                    if let Some(tab) = Tab::ALL.get(ix).copied()
-                                        && this.sidebar.set_tab(tab)
-                                    {
-                                        cx.notify();
-                                    }
-                                })
-                                .ok();
-                        }
-                    }),
-                ))
-                .child(div().px(dp(SIDEBAR_INSET)).py(dp(SPACE_3)).flex_none().child(side.filter.clone()));
-        } else {
-            column = column.child(div().h(dp(SPACE_3)).flex_none());
-        }
-        let entries = Arc::clone(&side.entries[side.tab.ix()]);
-        let shown: Arc<[usize]> = if rail {
-            // The rail shows the whole tab, unfiltered.
-            (0..entries.len()).collect()
-        } else {
-            Arc::clone(&side.shown)
-        };
+        let list = side.list_ix();
+        let entries = Arc::clone(&side.entries[list]);
+        let shown: Arc<[usize]> = if rail { (0..entries.len()).collect() } else { Arc::clone(&side.shown) };
         let filtering = !side.filter_text.trim().is_empty();
-        // The playlists end with a «Nuova playlist» row (not on the rail, not while filtering): the shortest
-        // way to the first playlist, and the list never ends on an empty pane.
-        let new_row = !rail && !filtering && side.tab == Tab::Playlists;
-        let body = if shown.is_empty() && !new_row {
+        let busy = self.busy_downloads;
+        let body = if shown.is_empty() {
             let text = if filtering {
                 format!("Niente per «{}»", side.filter_text.trim())
             } else {
                 match side.tab {
-                    Tab::Playlists => String::new(),
-                    Tab::Albums => "Gli album che salvi compaiono qui.".to_owned(),
-                    Tab::Artists => "Gli artisti che segui compaiono qui.".to_owned(),
+                    Some(Tab::Albums) => "Gli album che salvi compaiono qui.".to_owned(),
+                    Some(Tab::Artists) => "Gli artisti che segui compaiono qui.".to_owned(),
+                    _ => String::new(),
                 }
             };
             div()
                 .flex_1()
                 .min_h_0()
-                .px(dp(SIDEBAR_INSET + SPACE_3))
-                .pt(dp(SPACE_2))
-                .type_role(TYPE_META)
-                .text_color(col(TEXT_TERTIARY))
+                .px(dp(16.0))
+                .pt(dp(8.0))
+                .md(md::type_::BODY_SMALL)
+                .text_color(md::body_color())
                 .when_not_rail(rail, text)
                 .into_any_element()
         } else {
             let shell = cx.entity().downgrade();
-            let tab = side.tab.ix();
-            let count = shown.len() + usize::from(new_row);
+            let count = shown.len();
             uniform_list(
                 "sidebar-library",
                 count,
@@ -762,48 +888,32 @@ impl Shell {
                     range
                         .filter_map(|position| {
                             let shell = shell.clone();
-                            let Some(ix) = shown.get(position).copied() else {
-                                // The row after the last playlist.
-                                return Some(
-                                    LibraryItem::new(
-                                        "sidebar-lib-new",
-                                        RowArt::Sprite(sprite::ICON_PLUS),
-                                        "Nuova playlist".into(),
-                                        "Crea una playlist".into(),
-                                    )
-                                    .quiet()
-                                    .on_click(move |_, window, cx| {
-                                        shell
-                                            .update(cx, |shell, cx| {
-                                                shell.open_dialog(
-                                                    super::playlist_dialog::DialogRequest::NewPlaylist {
-                                                        seed: Vec::new(),
-                                                    },
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                            .ok();
-                                    })
-                                    .into_any_element(),
-                                );
-                            };
+                            let ix = shown.get(position).copied()?;
                             let entry = entries.get(ix)?;
                             let page = entry.page;
-                            Some(
-                                LibraryItem::new(
-                                    ("sidebar-lib", tab * 1_000_000 + ix),
-                                    entry.art.row(),
-                                    entry.title.clone(),
-                                    entry.meta.clone(),
-                                )
-                                .selected(page == current)
-                                .rail(rail)
-                                .on_click(move |_, _, cx| {
-                                    shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
-                                })
-                                .into_any_element(),
+                            let pinned = matches!(entry.art, Art::Liked | Art::Downloads);
+                            let meta = if entry.art == Art::Downloads && busy > 0 {
+                                SharedString::from(format!("Playlist · {busy} in corso"))
+                            } else {
+                                entry.meta.clone()
+                            };
+                            let item = LibraryItem::new(
+                                ("sidebar-lib", list * 1_000_000 + ix),
+                                entry.art.row(),
+                                entry.title.clone(),
+                                meta,
                             )
+                            .selected(page == current)
+                            .pinned(pinned)
+                            .rail(rail)
+                            .on_click(move |_, _, cx| {
+                                shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
+                            });
+                            Some(if rail {
+                                div().w_full().flex().justify_center().child(item).into_any_element()
+                            } else {
+                                div().px(dp(8.0)).child(item).into_any_element()
+                            })
                         })
                         .collect()
                 },
@@ -811,20 +921,9 @@ impl Shell {
             .track_scroll(&side.scroll)
             .flex_1()
             .min_h_0()
-            .px(dp(SIDEBAR_INSET))
             .into_any_element()
         };
-        // A library tab's rows rise 2 AP into place with opacity when the tab changes (`MOTION_BASE`).
-        let body = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(Appear::new(("sidebar-tab-body", side.tab.ix()), MOTION_BASE, -2, body).cover());
-        column
-            .child(body)
-            .child(Separator::horizontal())
-            .child(div().flex_none().p(dp(SIDEBAR_INSET)).child(self.nav_item(Nav::Settings, rail, cx)))
-            .into_any_element()
+        column.child(div().relative().flex_1().min_h_0().flex().flex_col().child(body)).into_any_element()
     }
 }
 
@@ -861,24 +960,27 @@ mod tests {
     #[test]
     fn a_narrow_window_makes_a_rail_and_the_toggle_lays_the_sidebar_over_it() {
         let prefs = Prefs { mode: Mode::Expanded, width: 300.0 };
+        // The reference design's fixed widths: the saved width no longer applies.
         assert_eq!(
             layout(1600.0, prefs, false),
-            Layout { flow: 300.0, rail: false, overlay: None, resizable: true }
+            Layout { flow: EXPANDED_W, rail: false, overlay: None, resizable: false }
         );
         let rail = Prefs { mode: Mode::Rail, ..prefs };
-        assert_eq!(layout(1600.0, rail, false).flow, SIDEBAR_RAIL_W);
+        assert_eq!(layout(1600.0, rail, false).flow, RAIL_W);
         let narrow = layout(900.0, prefs, false);
-        assert!(narrow.rail && narrow.overlay.is_none() && narrow.flow == SIDEBAR_RAIL_W);
+        assert!(narrow.rail && narrow.overlay.is_none() && narrow.flow == RAIL_W);
         let over = layout(900.0, prefs, true);
-        assert_eq!(over.overlay, Some(300.0));
+        assert_eq!(over.overlay, Some(EXPANDED_W));
         assert!(!over.rail, "the overlay shows the expanded sidebar");
-        assert_eq!(over.flow, SIDEBAR_RAIL_W, "the canvas does not move under the overlay");
+        assert_eq!(over.flow, RAIL_W, "the canvas does not move under the overlay");
     }
 
     #[test]
     fn liked_songs_come_first_and_the_filter_reads_title_and_meta() {
         let view = LibraryView { liked: vec![fixtures::track(1)].into(), ..LibraryView::default() };
-        let [playlists, albums, artists] = entries(&view);
+        let [playlists, albums, artists, all] = entries(&view);
+        let titles: Vec<&str> = all.iter().map(|entry| entry.title.as_ref()).collect();
+        assert_eq!(titles, ["Brani che ti piacciono", "Scaricati"], "no chip: the pinned rows first");
         assert_eq!(playlists.len(), 1);
         assert_eq!(playlists[0].title, "Brani che ti piacciono");
         assert_eq!(playlists[0].meta, "Playlist · 1 brano");

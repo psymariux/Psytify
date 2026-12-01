@@ -239,9 +239,12 @@ fn covers_from_a_dead_backend_are_none_and_a_stopped_core_does_not_restart_for_t
     let (core, _rx) = start(&dir);
     block_on(async {
         assert_eq!(core.artwork("https://archive.org/services/img/x".into()).await, None);
+        assert_eq!(core.artwork_side("https://archive.org/services/img/x".into(), 512).await, None);
+        assert_eq!(core.artwork_theme("https://archive.org/services/img/x".into()).await, None);
         assert_eq!(core.stop().await, Ok(()));
         assert!(!running(&core));
         assert_eq!(core.artwork("https://archive.org/services/img/x".into()).await, None);
+        assert_eq!(core.artwork_theme("https://archive.org/services/img/x".into()).await, None);
         assert!(!running(&core), "a cover does not start the core");
         assert_eq!(core.stop().await, Ok(()), "a second stop is fine");
     });
@@ -431,4 +434,23 @@ fn a_sign_in_against_a_clerk_that_does_not_answer_ends_in_an_error_under_the_for
     account_until(&rx, |account| account.error.is_none());
     drop(core);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pasted_playlist_link_is_recognised_and_other_text_is_not() {
+    assert_eq!(
+        crate::importable_playlist("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M".into())
+            .as_deref(),
+        Some("Spotify")
+    );
+    assert_eq!(crate::importable_playlist("khruangbin".into()), None);
+    assert_eq!(crate::importable_playlist("https://music.apple.com/it/playlist/x/pl.u-1".into()), None);
+}
+
+#[test]
+fn importing_a_link_the_import_does_not_read_says_why() {
+    let dir = data_dir();
+    let (core, _rx) = start(&dir);
+    let reason = core.import_playlist("khruangbin".into());
+    assert!(reason.is_some_and(|text| text.contains("Spotify")));
 }

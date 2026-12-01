@@ -45,8 +45,7 @@ use crate::components::icon_button::IconButton;
 use crate::components::like_button::LikeButton;
 use crate::components::now_playing::{MediaSwitch, UpNext, UpNextRow};
 use crate::components::player_control::{PlayerControl, Repeat, Transport};
-use crate::components::progress::ProgressBar;
-use crate::components::separator::Separator;
+use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -147,6 +146,10 @@ pub struct StageView {
     /// The stage's top-left corner in the window, measured in prepaint (for the cover's flight).
     origin: Rc<Cell<(f32, f32)>>,
     tick: Option<Task<()>>,
+    /// The progress line's width in device pixels, for the timer's gate.
+    line_px: LineWidth,
+    /// The cover's colour and blurred backdrop (the reference design's full-screen player).
+    tinted: crate::md::tint::Tinted,
     /// Elapsed and remaining, redone only when the second changes.
     times: (u64, SharedString, SharedString),
     #[cfg(feature = "video")]
@@ -199,6 +202,8 @@ impl StageView {
             reveal,
             origin: Rc::new(Cell::new((0.0, 0.0))),
             tick: None,
+            line_px: LineWidth::default(),
+            tinted: crate::md::tint::Tinted::new(),
             times: (u64::MAX, SharedString::default(), SharedString::default()),
             #[cfg(feature = "video")]
             spot: stage.read(cx).spot(Surface::Stage),
@@ -219,6 +224,9 @@ impl StageView {
             self.now = current.map(NowTrack::of);
             self.duration = current.map_or(Duration::ZERO, |track| track.duration());
             self.next = up_next(&self.queue, STRIP_TRACKS);
+            let url = self.now.as_ref().and_then(|now| now.cover_url.clone());
+            let core = core.clone();
+            self.tinted.follow(url.as_deref(), &core, |stage: &mut Self| &mut stage.tinted, cx);
         }
         self.view = view;
     }
@@ -251,9 +259,20 @@ impl StageView {
             return;
         }
         self.tick = Some(cx.spawn(async move |this, cx| {
+            let mut gate = ProgressTick::default();
             loop {
                 cx.background_executor().timer(Duration::from_millis(u64::from(PROGRESS_TICK_MS))).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let ticked = this.update(cx, |this, cx| {
+                    let position = if this.view.is_active() {
+                        this.view.position(Instant::now())
+                    } else {
+                        Duration::ZERO
+                    };
+                    if gate.due(position, this.duration, this.line_px.get()) {
+                        cx.notify();
+                    }
+                });
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -334,6 +353,7 @@ impl StageView {
                     .gap(dp(SPACE_2))
                     .child(
                         ProgressBar::new("stage-seek", fraction)
+                            .width_out(self.line_px.clone())
                             .disabled(!active)
                             .label(move |fraction| format::clock(duration.mul_f32(fraction)))
                             .on_change(move |fraction, _, cx| {
@@ -492,15 +512,34 @@ impl Render for StageView {
             .py(dp(layout.margin))
             .child(self.lyrics.clone().cached(fill()));
         let close = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(StageViewEvent::Close));
+        // The backdrop: the blurred cover under its colour fading to `PLAYER_BACKDROP` (frames only while the
+        // colour fades).
+        let tint = self.tinted.tint(window);
+        let floor = crate::theme::md::c(psytify_design::m3::color::PLAYER_BACKDROP);
+        let mut backdrop = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(floor);
+        if let Some(image) = self.tinted.backdrop() {
+            use gpui::StyledImage;
+            backdrop = backdrop.child(
+                gpui::img(image)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .opacity(0.5),
+            );
+        }
+        let backdrop = backdrop.child(div().absolute().top_0().left_0().size_full().child(
+            crate::md::paint::smooth_vertical(crate::theme::md::c(tint.player).opacity(0.8), floor, 12),
+        ));
         let content = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .child(backdrop)
             .opacity(if moving { reveal } else { 1.0 })
             .child(div().flex_none().h(dp(layout.content_h)).flex().child(left).child(right))
-            .child(Separator::horizontal())
             .child(self.strip(layout.margin))
             .child(
                 div().absolute().top(dp(SPACE_3)).right(dp(SPACE_3)).child(

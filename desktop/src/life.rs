@@ -41,7 +41,11 @@ pub fn close_to_tray_prefs(on: bool) -> Map<String, Value> {
 }
 
 pub fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+    let bounds = Bounds::centered(
+        None,
+        size(px(psytify_design::m3::space::WINDOW_W), px(psytify_design::m3::space::WINDOW_H)),
+        cx,
+    );
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,

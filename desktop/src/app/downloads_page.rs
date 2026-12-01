@@ -24,8 +24,7 @@ use psytify_core::api::Track;
 use psytify_core::command::{DownloadsCmd, PlaybackCmd};
 use psytify_core::snapshot::{DownloadsView, Item, ItemState, LostReason, SavedTrack};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_SECONDARY};
-use psytify_design::tokens::size::TRACK_ROW_H;
+use psytify_design::tokens::color::TEXT_SECONDARY;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
@@ -299,7 +298,7 @@ impl DownloadsPage {
             _ => self.frame.row(self.row(ix, cx)?),
         };
         let section = 1 + self.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(_))).count();
-        let element = div().h(dp(TRACK_ROW_H)).w_full().child(element).into_any_element();
+        let element = div().h(dp(crate::md::ROW_H)).w_full().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -506,7 +505,7 @@ impl Render for DownloadsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(title)
             .child(body)

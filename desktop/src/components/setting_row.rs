@@ -7,19 +7,18 @@
 //! 1 AP separator (`setting_gap`), as the art direction asks.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::tokens::color::{LINE_STRONG, TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::size::{TRACK_ROW_DENSE_H, TRACK_ROW_H};
-use psytify_design::tokens::space::{SPACE_1, SPACE_2, SPACE_4, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_BODY, TYPE_META, TYPE_TRACK_TITLE};
+use psytify_design::tokens::color::{LINE_STRONG, TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::size::TRACK_ROW_DENSE_H;
+use psytify_design::tokens::space::{SPACE_2, SPACE_4, SPACE_5, SPACE_6};
+use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_BODY, TYPE_META};
 
 use super::frame::measure;
-use super::separator::Separator;
-use crate::pixel::shape::notch_box;
+use crate::md::shape::notch_box;
 use crate::theme::{TypeStyle, col, dp};
 
 /// The least height of a row: a track row plus `SPACE_5`, so name and explanation fit two lines with their
 /// margin.
-pub const SETTING_ROW_MIN_H: f32 = TRACK_ROW_H + SPACE_5;
+pub const SETTING_ROW_MIN_H: f32 = crate::md::ROW_H + SPACE_5;
 
 #[derive(IntoElement)]
 pub struct SettingRow {
@@ -55,20 +54,18 @@ impl SettingRow {
 
 impl RenderOnce for SettingRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut text = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(dp(SPACE_1))
-            .child(div().type_role(TYPE_TRACK_TITLE).text_color(col(TEXT_PRIMARY)).child(self.label));
+        use crate::theme::md::{self, MdText};
+        // The reference design's SettingScreen row: the title in bodyLarge, the explanation muted under it.
+        let mut text = div().flex_1().min_w_0().flex().flex_col().gap(dp(2.0)).child(
+            div().md_sized(md::type_::BODY_LARGE, 16.0).text_color(md::on_surface()).child(self.label),
+        );
         if !self.description.is_empty() {
-            let tint = if self.error { TEXT_ERROR } else { TEXT_SECONDARY };
+            let tint = if self.error { md::c(md::scheme().error) } else { md::on_surface_variant() };
             text = text.child(
                 div()
                     .max_w(measure(TYPE_ARTIST))
-                    .type_role(TYPE_ARTIST)
-                    .text_color(col(tint))
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(tint)
                     .child(self.description),
             );
         }
@@ -85,9 +82,22 @@ impl RenderOnce for SettingRow {
     }
 }
 
-/// The space between two groups of rows: a 1 AP separator with `SPACE_5` above.
+/// The space between two groups of rows (the reference design separates them with room, not lines).
 pub fn setting_gap() -> gpui::Div {
-    div().w_full().pt(dp(SPACE_5)).px(dp(SPACE_6)).child(Separator::horizontal())
+    div().w_full().h(dp(SPACE_5))
+}
+
+/// A group's label: the reference design's small category title in the primary colour.
+pub fn setting_label(title: SharedString, margin: f32) -> gpui::Div {
+    use crate::theme::md::{self, MdText};
+    div()
+        .w_full()
+        .h(dp(40.0))
+        .flex()
+        .items_end()
+        .px(dp(margin))
+        .pb(dp(8.0))
+        .child(div().md(md::type_::TITLE_SMALL).text_color(md::primary()).child(title))
 }
 
 /// A drawn key: the name in `TYPE_META` in a 1 AP `LINE_STRONG` box (like the search field's «Ctrl K» hint).

@@ -1,3 +1,8 @@
+// Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
+// composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/player/NowPlayingScreen.kt (the artwork
+// slot that shows the video in its place, the 550 ms crossfade between them) and ui/component/ChipGroup.kt.
+// Changes: the clip comes from the core's video domain and plays muted, aligned to the core's audio;
+// the Copertina / Video switch as chips on the slot.
 package dev.psytify.app.ui
 
 import android.content.Context
@@ -5,7 +10,20 @@ import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.util.Log
 import android.view.TextureView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import dev.psytify.app.design.LocalReduceMotion
+import dev.psytify.app.ui.m3.Artwork
+import dev.psytify.app.ui.m3.Chip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,18 +61,6 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.psytify.app.core.Playback
-import dev.psytify.app.design.AnimatedSprite
-import dev.psytify.app.design.DISSOLVE_STEPS
-import dev.psytify.app.design.LocalArtPx
-import dev.psytify.app.design.Pill
-import dev.psytify.app.design.PsytifyColors
-import dev.psytify.app.design.PsytifySpace
-import dev.psytify.app.design.PsytifySprites
-import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.PsytifyType
-import dev.psytify.app.design.SecondaryButton
-import dev.psytify.app.design.ditherOut
-import dev.psytify.app.design.rememberDissolve
 import dev.psytify.app.rust.ClipStatus
 import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.TrackItem
@@ -72,12 +78,15 @@ private const val BEAT_MS = 250L
 /** A debug log line of the drift every this many beats (2 s), and at every correction. */
 private const val LOG_EVERY = 8
 /** The scheme of the clip addresses ExoPlayer sees: the signed one is resolved only when loading. */
+/** The reference design's artwork crossfade. */
+private const val CROSSFADE_MS = 550
+
 private const val SCHEME = "psytify-clip"
 
 /**
  * The full player's media slot, a square: the cover or, when the track has a clip and the person
- * chose «Video», the clip (16:9, centred) playing muted in its place. The two swap with the 4-frame
- * ordered-dither dissolve (a cut under reduced motion). The core asks for the clip only while this
+ * chose «Video», the clip (16:9, centred) playing muted in its place. The two swap with a crossfade
+ * (a cut under reduced motion). The core asks for the clip only while this
  * shows it and the app is in front; ExoPlayer exists only while the clip is on screen (and for the
  * dissolve back to the cover), so nothing decodes at rest.
  */
@@ -102,10 +111,15 @@ fun MediaSlot(
     var heldSeq by remember { mutableStateOf<ULong?>(null) }
     if (wanted && status is ClipStatus.Ready) heldSeq = status.seq
     var framed by remember { mutableStateOf(false) }
-    val step = rememberDissolve(gone = wanted && framed)
+    val still = LocalReduceMotion.current
+    val fade by animateFloatAsState(
+        if (wanted && framed) 1f else 0f,
+        tween(if (still) 0 else CROSSFADE_MS),
+        label = "clip",
+    )
     val seq = heldSeq
-    // The player stays for the dissolve back to the cover, then goes.
-    val playerUp = seq != null && ((wanted && status is ClipStatus.Ready) || step > 0)
+    // The player stays for the fade back to the cover, then goes.
+    val playerUp = seq != null && ((wanted && status is ClipStatus.Ready) || fade > 0f)
     if (!playerUp) {
         framed = false
         if (!wanted) heldSeq = null
@@ -114,17 +128,17 @@ fun MediaSlot(
         if (playerUp) {
             ClipPlayer(core, seq, playback, onFrame = { framed = true }, onStopped = { framed = false }, Modifier)
         }
-        if (step < DISSOLVE_STEPS) {
-            Cover(track.coverUrl, side, Modifier.ditherOut(step, LocalArtPx.current))
+        if (fade < 1f) {
+            Artwork(track.coverUrl, Modifier.size(side).graphicsLayer { alpha = 1f - fade }, large = true)
         }
         if (wanted) ClipNote(status, framed, core, Modifier.align(Alignment.TopStart))
         if (hasClip) {
             Row(
-                Modifier.align(Alignment.BottomStart).padding(PsytifySpace.SPACE_3),
-                horizontalArrangement = Arrangement.spacedBy(PsytifySpace.SPACE_2),
+                Modifier.align(Alignment.BottomStart).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Pill("Copertina", on = !clipOn, onClick = { onClipOn(false) })
-                Pill("Video", on = clipOn, onClick = { onClipOn(true) })
+                Chip(isSelected = !clipOn, text = "Copertina") { onClipOn(false) }
+                Chip(isSelected = clipOn, text = "Video") { onClipOn(true) }
             }
         }
     }
@@ -137,15 +151,19 @@ private fun ClipNote(status: ClipStatus?, framed: Boolean, core: PsytifyCore, mo
     if (failed == null && framed) return
     if (failed == null && status !is ClipStatus.Loading && status !is ClipStatus.Ready) return
     Column(
-        modifier.padding(PsytifySpace.SPACE_3).background(PsytifyColors.SURFACE_CANVAS).padding(PsytifySpace.SPACE_3),
+        modifier
+            .padding(8.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f))
+            .padding(12.dp),
     ) {
         if (failed != null) {
-            PsytifyText("Il videoclip non si è aperto.", PsytifyType.TYPE_BODY, PsytifyColors.TEXT_PRIMARY, maxLines = 3)
-            Box(Modifier.padding(top = PsytifySpace.SPACE_3)) { SecondaryButton("Riprova", { core.retryVideo() }) }
+            Text("Il videoclip non si è aperto.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            TextButton(onClick = { core.retryVideo() }) { Text("Riprova", style = MaterialTheme.typography.labelSmall) }
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PsytifySpace.SPACE_3)) {
-                AnimatedSprite(PsytifySprites.LOADER, running = true, tint = PsytifyColors.TEXT_SECONDARY)
-                PsytifyText("Preparo il videoclip…", PsytifyType.TYPE_META, PsytifyColors.TEXT_SECONDARY)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Preparo il videoclip…", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

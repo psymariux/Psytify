@@ -7,19 +7,17 @@
 //! States as in TrackRow: rest, hover, pressed, focus (inner ring).
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::sprite;
 use psytify_design::tokens::color::{
     ICON_ACTIVE, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
-use psytify_design::tokens::size::{TRACK_INDEX_W, TRACK_ROW_H, cover::COVER_XS};
+use psytify_design::tokens::size::{TRACK_INDEX_W, cover::COVER_XS};
 use psytify_design::tokens::space::{SPACE_3, SPACE_4};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_META, TYPE_NUMERIC, TYPE_TRACK_TITLE};
 
 use super::control::{OnClick, Preview, centered, wire, with_click};
 use super::indicators::{Equalizer, PlayState};
 use super::tile::Cover;
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::inset_ring;
+use crate::md::shape::inset_ring;
 use crate::theme::{TypeStyle, col, dp, fade};
 
 /// Width of the row's tail: how much the heart, download and «Altro» take in `TrackRow` (3 x 32 dp).
@@ -86,7 +84,7 @@ impl RenderOnce for SourceRow {
         let index: gpui::AnyElement = if self.busy {
             Equalizer::new(PlayState::Buffering).into_any_element()
         } else if v.hovered {
-            PixelSprite::new(sprite::ICON_PLAY).tint(ICON_ACTIVE).into_any_element()
+            crate::md::icons::Icon::new(crate::md::icons::PLAY_ARROW, col(ICON_ACTIVE)).into_any_element()
         } else {
             div()
                 .type_role(TYPE_NUMERIC)
@@ -103,7 +101,7 @@ impl RenderOnce for SourceRow {
         let mut row = wired
             .element
             .relative()
-            .h(dp(TRACK_ROW_H))
+            .h(dp(crate::md::ROW_H))
             .w_full()
             .flex_none()
             .flex()

@@ -1,4 +1,4 @@
-//! PersonRow: the 48 dp row (`TRACK_ROW_H`, `uniform_list`-ready) of a person (`PSYTIFY_ART_DIRECTION.md`,
+//! PersonRow: the 48 dp row (`crate::md::ROW_H`, `uniform_list`-ready) of a person (`PSYTIFY_ART_DIRECTION.md`,
 //! «Friends»): the avatar on the row art size (`ART_ROW` 40) in the pixel circle, the name and the status
 //! under it: «Sta ascoltando …» with the lime dot of the live badge (2 x 2 AP, 1 AP gap, the text) while the
 //! friend listens, «In pausa: …» without the dot, else `@name`. Actions on the right (Accetta secondary,
@@ -15,13 +15,13 @@ use gpui::{
 use psytify_design::tokens::color::{
     LIME, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use psytify_design::tokens::size::{TRACK_ROW_H, cover::ART_ROW};
+use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
 use super::control::{OnClick, Preview, wire, with_click};
 use super::tile::Cover;
-use crate::pixel::shape::inset_ring;
+use crate::md::shape::inset_ring;
 use crate::theme::{Ap, TypeStyle, col, dp, fade};
 
 /// The second line: the person's status.
@@ -123,7 +123,7 @@ impl RenderOnce for PersonRow {
         let mut row = wired
             .element
             .relative()
-            .h(dp(TRACK_ROW_H))
+            .h(dp(crate::md::ROW_H))
             .w_full()
             .flex_none()
             .flex()

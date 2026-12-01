@@ -23,7 +23,7 @@ use psytify_core::catalog::Load;
 use psytify_core::command::ExternalCmd;
 use psytify_core::snapshot::ExternalView;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR, TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::space::{SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 
@@ -373,7 +373,7 @@ impl Render for SourcePage {
         let page = div()
             .relative()
             .size_full()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         if self.playlist.is_none() || self.body == Body::Loading {
             return page.child(skeleton_page(false, self.frame.margin()));

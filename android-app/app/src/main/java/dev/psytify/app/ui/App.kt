@@ -1,18 +1,43 @@
 package dev.psytify.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
+import dev.psytify.app.rust.PlayerState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import dev.psytify.app.design.PsytifyM3Motion
+import dev.psytify.app.ui.m3.BarTab
+import dev.psytify.app.ui.m3.FoldingBottomBar
+import dev.psytify.app.ui.m3.LibraryScreen
+import dev.psytify.app.ui.m3.MiniPlayer
+import dev.psytify.app.ui.m3.NowPlayingSheet
+import dev.psytify.app.ui.m3.CoreProblem
+import dev.psytify.app.ui.m3.EmptyState
+import dev.psytify.app.ui.m3.ImportPlaylistDialog
+import dev.psytify.app.ui.m3.Notices
+import dev.psytify.app.ui.m3.PlaylistDialog
+import dev.psytify.app.ui.m3.TrackSheet
+import dev.psytify.app.ui.m3.HomeScreen as M3HomeScreen
+import dev.psytify.app.ui.m3.SearchScreen as M3SearchScreen
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.psytify.app.rust.SettingsAction
-import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,18 +60,11 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
-import dev.psytify.app.design.PsytifyColors
-import dev.psytify.app.design.PsytifySpace
-import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.PsytifyType
 import dev.psytify.app.rust.HomeAction
 import dev.psytify.app.rust.Route
 import dev.psytify.app.rust.Tap
 import dev.psytify.app.rust.DialogView
 import dev.psytify.app.rust.MenuView
-import dev.psytify.app.rust.PageAction
-import dev.psytify.app.design.IconButton
-import dev.psytify.app.design.PsytifySprites
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import android.content.ClipData
@@ -98,13 +116,13 @@ fun PsytifyApp() {
 @Composable
 private fun Shell() {
     val core = CoreHub.core
-    Box(Modifier.fillMaxSize().background(PsytifyColors.SURFACE_CANVAS)) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (core == null) {
-            PsytifyText(
+            Text(
                 CoreHub.startError ?: "Il core non è partito.",
-                PsytifyType.TYPE_BODY,
-                PsytifyColors.TEXT_ERROR,
-                Modifier.padding(WindowInsets.statusBars.asPaddingValues()).padding(PsytifySpace.PHONE_GUTTER),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(WindowInsets.statusBars.asPaddingValues()).padding(16.dp),
                 maxLines = 4,
             )
             return@Box
@@ -114,7 +132,6 @@ private fun Shell() {
         val playback by CoreHub.playback.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
         var playerOpen by rememberSaveable { mutableStateOf(false) }
-        var panel by rememberSaveable { mutableStateOf(PlayerPanel.MEDIA) }
         val settings by CoreHub.settings.collectAsStateWithLifecycle()
         // «Video» on the media slot, a UI preference in config.json: shown until the core says it.
         var clipChosen by remember { mutableStateOf<Boolean?>(null) }
@@ -125,12 +142,21 @@ private fun Shell() {
         val failure by CoreHub.failure.collectAsStateWithLifecycle()
         val saved = rememberSaveableStateHolder()
         val stack = stacks[tab].orEmpty()
+        // The folding bar: open at the top of Home and Library and while scrolling up, folded in Search.
+        var barExpanded by rememberSaveable { mutableStateOf(true) }
         fun open(route: Route) {
             playerOpen = false
             stacks[tab] = (stacks[tab].orEmpty() + routeKey(route)).takeLast(MAX_STACK)
         }
+        fun select(chosen: Tab) {
+            // The tab that is already open goes back to its first screen.
+            if (chosen == tab) stacks[tab] = emptyList() else tab = chosen
+            barExpanded = chosen != Tab.SEARCH
+        }
         var menu by remember { mutableStateOf<MenuView?>(null) }
         var dialog by remember { mutableStateOf<DialogView?>(null) }
+        // «Importa playlist»: the pasted link while its dialog is open (null: closed).
+        var importing by rememberSaveable { mutableStateOf<String?>(null) }
         val context = LocalContext.current
         fun onTap(tap: Tap) {
             when (tap) {
@@ -158,56 +184,57 @@ private fun Shell() {
         val current = playback?.takeIf { it.snapshot.track != null }
         val showPlayer = playerOpen && current != null
 
-        BackHandler(enabled = showPlayer && panel != PlayerPanel.MEDIA) { panel = PlayerPanel.MEDIA }
-        // Predictive back on the player: it lowers with the gesture and closes when it completes.
-        var backProgress by remember { mutableFloatStateOf(0f) }
-        PredictiveBackHandler(enabled = showPlayer && panel == PlayerPanel.MEDIA) { events ->
-            try {
-                events.collect { event -> backProgress = event.progress }
-                playerOpen = false
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } finally {
-                backProgress = 0f
-            }
-        }
         BackHandler(enabled = !showPlayer && stack.isNotEmpty()) { stacks[tab] = stack.dropLast(1) }
-        BackHandler(enabled = !showPlayer && stack.isEmpty() && tab != Tab.HOME) { tab = Tab.HOME }
+        BackHandler(enabled = !showPlayer && stack.isEmpty() && tab != Tab.HOME) { select(Tab.HOME) }
         // With Home at its root no handler is on: Android plays its own back-to-home animation.
 
-        val covered = menu != null || dialog != null
+        val covered = menu != null || dialog != null || importing != null || showPlayer
         // What a sheet or the player covers is out of TalkBack's reach: focus stays on top.
         val hidden = Modifier.clearAndSetSemantics {}
+        val still = LocalReduceMotion.current
 
-        // The screens stop under the status bar: nothing scrolls behind its icons.
-        Column(Modifier.fillMaxSize().then(if (showPlayer || covered) hidden else Modifier).statusBarsPadding()) {
-            Box(Modifier.weight(1f)) {
+        Box(Modifier.fillMaxSize().then(if (covered) hidden else Modifier)) {
+            val top = stack.lastOrNull()
+            val place = "${tab.name}/${stack.size}/${top.orEmpty()}"
+            AnimatedContent(
+                targetState = place,
+                transitionSpec = {
+                    if (still) {
+                        fadeIn(tween(PsytifyM3Motion.SHORT_MS)) togetherWith fadeOut(tween(PsytifyM3Motion.SHORT_MS))
+                    } else {
+                        (fadeIn(tween(PsytifyM3Motion.NAV_MS)) + slideInHorizontally(tween(PsytifyM3Motion.NAV_MS)) { -it / 4 })
+                            .togetherWith(fadeOut(tween(PsytifyM3Motion.NAV_MS)) + slideOutHorizontally(tween(PsytifyM3Motion.NAV_MS)) { it / 4 })
+                    }
+                },
+                label = "navigation",
+            ) { shownPlace ->
+                val parts = shownPlace.split('/', limit = 3)
+                val shownTab = Tab.entries.find { it.name == parts[0] } ?: Tab.HOME
+                val shownTop = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                val route = shownTop?.let(::routeOfKey)
                 val screen = Modifier.fillMaxSize()
-                val top = stack.lastOrNull()
-                val route = top?.let(::routeOfKey)
                 // Each place keeps its scroll while another is on top of it.
-                saved.SaveableStateProvider("${tab.name}/${stack.size}/${top.orEmpty()}") {
-                    val back = { stacks[tab] = stack.dropLast(1) }
+                saved.SaveableStateProvider(shownPlace) {
+                    val back = { stacks[shownTab] = stacks[shownTab].orEmpty().dropLast(1) }
                     when {
-                        top == SETTINGS_KEY -> SettingsScreen(core, onBack = back, modifier = screen)
+                        shownTop == SETTINGS_KEY -> SettingsScreen(core, onBack = back, modifier = screen)
                         route is Route.Friends -> FriendsScreen(core, rememberPage(core, route), ::onTap, back, ::showMenu, screen)
                         route is Route.Jam -> JamScreen(core, rememberPage(core, route), ::onTap, back, ::showMenu, screen)
-                        route != null -> PageScreen(
-                            rememberPage(core, route),
-                            ::onTap,
-                            screen,
-                            onBack = { stacks[tab] = stack.dropLast(1) },
-                            onMenu = ::showMenu,
-                        )
-                        tab == Tab.HOME -> HomeScreen(
+                        route != null -> PageScreen(rememberPage(core, route), ::onTap, screen, onBack = back, onMenu = ::showMenu)
+                        shownTab == Tab.HOME -> M3HomeScreen(
                             home = home,
-                            onTile = { version, shelf, tile ->
-                                onTap(core.activateHome(version, shelf.toUInt(), tile.toUInt()))
-                            },
+                            playingTitle = current?.snapshot?.takeIf { it.state is PlayerState.Playing }?.track?.title,
+                            onTile = { version, shelf, tile -> onTap(core.activateHome(version, shelf.toUInt(), tile.toUInt())) },
                             onRetry = { core.home(HomeAction.RETRY) },
+                            onProfile = { select(Tab.PROFILE) },
+                            onSettings = {
+                                tab = Tab.PROFILE
+                                stacks[Tab.PROFILE] = (stacks[Tab.PROFILE].orEmpty() + SETTINGS_KEY).takeLast(MAX_STACK)
+                            },
+                            onScrolling = { onTop -> if (tab == Tab.HOME) barExpanded = onTop },
                             modifier = screen,
                         )
-                        tab == Tab.SEARCH -> SearchScreen(
+                        shownTab == Tab.SEARCH -> M3SearchScreen(
                             rememberPage(core, Route.Search),
                             query,
                             onQuery = { text ->
@@ -216,83 +243,90 @@ private fun Shell() {
                             },
                             onTap = ::onTap,
                             onMenu = ::showMenu,
+                            onImport = { link -> importing = link },
+                            onClose = { select(Tab.HOME) },
                             modifier = screen,
                         )
-                        tab == Tab.LIBRARY -> {
-                            val library = rememberPage(core, Route.Library)
-                            PageScreen(
-                                library,
-                                ::onTap,
-                                screen,
-                                onMenu = ::showMenu,
-                                top = {
-                                    item(key = "title") {
-                                        PageTitle("Libreria") {
-                                            IconButton(PsytifySprites.ICON_PLUS, "Nuova playlist", {
-                                                library.view.value?.let { view ->
-                                                    onTap(library.handle.act(view.version, PageAction.NEW_PLAYLIST))
-                                                }
-                                            })
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        tab == Tab.PROFILE -> ProfileTab(
+                        shownTab == Tab.LIBRARY -> LibraryScreen(
+                            rememberPage(core, Route.Library),
+                            ::onTap,
+                            ::showMenu,
+                            onImport = { importing = "" },
+                            onScrolling = { onTop -> if (tab == Tab.LIBRARY) barExpanded = onTop },
+                            modifier = screen,
+                        )
+                        shownTab == Tab.PROFILE -> ProfileTab(
                             core,
                             ::onTap,
                             ::showMenu,
                             onOpen = ::open,
-                            onSettings = { stacks[tab] = (stack + SETTINGS_KEY).takeLast(MAX_STACK) },
+                            onSettings = { stacks[Tab.PROFILE] = (stacks[Tab.PROFILE].orEmpty() + SETTINGS_KEY).takeLast(MAX_STACK) },
                             modifier = screen,
                         )
-                        else -> Placeholder(tab.label, screen)
+                        else -> EmptyState("Questa schermata arriva presto.")
                     }
                 }
-                Notices(Modifier.align(Alignment.BottomCenter))
             }
-            failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }) }
-            current?.let {
-                MiniPlayer(
-                    it,
-                    marks,
-                    send = core::playback,
-                    onOpen = { playerOpen = true },
-                    onJam = {
-                        // The jam lives in the Profilo tab, as its way in.
-                        val jam = routeKey(Route.Jam)
-                        val profile = stacks[Tab.PROFILE].orEmpty()
-                        if (profile.lastOrNull() != jam) stacks[Tab.PROFILE] = (profile + jam).takeLast(MAX_STACK)
-                        tab = Tab.PROFILE
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            ) {
+                Notices()
+                failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }) }
+                FoldingBottomBar(
+                    selected = when (tab) {
+                        Tab.SEARCH -> BarTab.SEARCH
+                        Tab.LIBRARY -> BarTab.LIBRARY
+                        Tab.PROFILE -> BarTab.PROFILE
+                        else -> BarTab.HOME
+                    },
+                    expanded = barExpanded,
+                    onExpand = { barExpanded = true },
+                    onSelect = { chosen ->
+                        select(
+                            when (chosen) {
+                                BarTab.HOME -> Tab.HOME
+                                BarTab.LIBRARY -> Tab.LIBRARY
+                                BarTab.PROFILE -> Tab.PROFILE
+                                BarTab.SEARCH -> Tab.SEARCH
+                            },
+                        )
+                    },
+                    miniPlayer = current?.let { now ->
+                        { modifier ->
+                            MiniPlayer(
+                                now,
+                                marks,
+                                send = core::playback,
+                                onLike = { core.toggleLike() },
+                                onOpen = { playerOpen = true },
+                                onJam = {
+                                    // The jam lives in the Profilo tab, as its way in.
+                                    val jam = routeKey(Route.Jam)
+                                    val profile = stacks[Tab.PROFILE].orEmpty()
+                                    if (profile.lastOrNull() != jam) stacks[Tab.PROFILE] = (profile + jam).takeLast(MAX_STACK)
+                                    select(Tab.PROFILE)
+                                },
+                                modifier = modifier,
+                            )
+                        }
                     },
                 )
             }
-            TabBar(
-                tab,
-                onSelect = { chosen ->
-                    // The tab that is already open goes back to its first screen.
-                    if (chosen == tab) stacks[tab] = emptyList() else tab = chosen
-                },
-            )
-            Box(Modifier.navigationBarsPadding())
         }
         if (showPlayer) {
-            Box(if (covered) hidden else Modifier) {
-                PlayerScreen(
-                    playback = current,
-                    core = core,
-                    panel = panel,
-                    onPanel = { panel = it },
-                    clipOn = clipOn,
-                    onClipOn = { on ->
-                        clipChosen = on
-                        core.settings(SettingsAction.Clip(on))
-                    },
-                    onClose = { playerOpen = false },
-                    onMenu = ::showMenu,
-                    backProgress = backProgress,
-                )
-            }
+            NowPlayingSheet(
+                playback = current,
+                core = core,
+                clipOn = clipOn,
+                onClipOn = { on ->
+                    clipChosen = on
+                    core.settings(SettingsAction.Clip(on))
+                },
+                onDismiss = { playerOpen = false },
+                onMenu = ::showMenu,
+            )
         }
         menu?.let { open ->
             TrackSheet(
@@ -305,6 +339,13 @@ private fun Shell() {
                     menu = null
                     core.closeMenu(open.id)
                 },
+            )
+        }
+        importing?.let { link ->
+            ImportPlaylistDialog(
+                link,
+                onImport = { url -> core.importPlaylist(url) },
+                onClose = { importing = null },
             )
         }
         dialog?.let { open ->

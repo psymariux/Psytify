@@ -7,15 +7,13 @@ use gpui::{
 };
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
-    ERROR, ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, STATE_ON, STONE, SURFACE_RAISED, SURFACE_SELECTED,
-    TEXT_TERTIARY,
+    ERROR, ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_TERTIARY,
 };
 use psytify_design::tokens::type_::TYPE_META;
 
 use super::tooltip::with_tooltip;
-use crate::pixel::PixelSprite;
-use crate::pixel::SpriteStore;
-use crate::pixel::shape::{paint_sweep, sweep_step};
+use crate::md::anim::MotionClock;
+use crate::md::shape::{paint_sweep, sweep_step};
 use crate::theme::{Ap, TypeStyle, col, dp};
 
 /// State of the equaliser of a row or a tile.
@@ -41,11 +39,7 @@ impl Equalizer {
 
 impl RenderOnce for Equalizer {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        match self.state {
-            PlayState::Playing => PixelSprite::new(sprite::EQ).tint(STATE_ON),
-            PlayState::Paused => PixelSprite::new(sprite::EQ_REST).tint(STONE),
-            PlayState::Buffering => PixelSprite::new(sprite::LOADER),
-        }
+        crate::md::progress::Bars::new(self.state)
     }
 }
 
@@ -79,7 +73,7 @@ impl RenderOnce for LoadingIndicator {
             .flex()
             .items_center()
             .gap(dp(psytify_design::tokens::space::SPACE_3))
-            .child(PixelSprite::new(sprite::LOADER))
+            .child(crate::md::progress::Spinner::new())
             .children(
                 self.caption.map(|c| div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child(c)),
             )
@@ -103,7 +97,7 @@ impl Skeleton {
 
 impl RenderOnce for Skeleton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (step, delay) = match cx.try_global::<SpriteStore>() {
+        let (step, delay) = match cx.try_global::<MotionClock>() {
             Some(store) if !store.reduce_motion() => {
                 let (step, ms) = sweep_step(store.elapsed_ms());
                 (step, Some(ms))
@@ -111,7 +105,7 @@ impl RenderOnce for Skeleton {
             _ => (None, None),
         };
         if let Some(ms) = delay {
-            crate::pixel::anim::request_refresh(window, cx, ms);
+            crate::md::anim::request_refresh(window, cx, ms);
         }
         let block = div().relative().w(dp(self.w)).h(dp(self.h)).bg(col(SURFACE_RAISED));
         match step {
@@ -175,7 +169,13 @@ impl RenderOnce for DownloadIndicator {
             }
         };
         let slot = match icon {
-            Some(name) => slot.child(PixelSprite::new(name).tint(tint)),
+            Some(name) => slot.child(
+                crate::md::icons::Icon::new(
+                    crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::DOWNLOAD),
+                    col(tint),
+                )
+                .size(20.0),
+            ),
             None => slot,
         };
         match tip {

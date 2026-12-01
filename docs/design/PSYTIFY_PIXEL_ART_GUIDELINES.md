@@ -1,7 +1,9 @@
 # Psytify pixel-art guidelines
 
+> **Superseded on 2026-11-29** by the Material 3 system (`PSYTIFY_DESIGN_TOKENS.md`). Kept for the pixel screens until they are rewritten.
+
 Status: v1, 2026-11-22. Applies to every sprite under `design/assets/pixel/`. Values come from
-`PSYTIFY_DESIGN_TOKENS.md`; the reasons are in `PSYTIFY_ART_DIRECTION.md`.
+`PSYTIFY_PIXEL_TOKENS.md`; the reasons are in `PSYTIFY_ART_DIRECTION.md`.
 
 ## 1. The one rule: one pixel size
 

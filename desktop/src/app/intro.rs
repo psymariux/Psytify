@@ -1,11 +1,11 @@
 //! The opening animation of the real app (not the gallery, not the fixtures): about 1.1 seconds on the black canvas.
 //!
-//! 1. Nastro comes in through an ordered-dither dissolve (four frames of 80 ms, like the stage's cover), rising
-//!    from 4 AP below;
-//! 2. the wordmark is typed one pixel letter at a time (55 ms each) behind a block caret;
+//! The reference design's splash with the Psytify lava-lamp logo:
+//! 1. the mark fades in over four 80 ms steps, rising from 4 AP below;
+//! 2. the wordmark fades in under it, one step per letter of the old typed word (55 ms each);
 //! 3. it holds until at least `HOLD_MS`, and longer (at most `WAIT_MS`) while the core has not published its first
 //!    snapshot: the core starts in parallel and is never waited for by anything else;
-//! 4. the shell dissolves in (four dither frames of 55 ms) while the sidebar slides in from the left 4 to 0 AP
+//! 4. the black splash fades out over the shell (four steps of 55 ms) while the sidebar slides in from the left 4 to 0 AP
 //!    and the Home enters staggered, like a page.
 //!
 //! Any click or key skips it. Reduced motion: no intro at all, the window opens on the shell (a cut). The
@@ -15,14 +15,8 @@
 use std::time::Instant;
 
 use gpui::{App, Div, InteractiveElement, ParentElement, Styled, div};
-use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_PRIMARY};
-use psytify_design::tokens::space::SPACE_5;
-use psytify_design::tokens::type_::TYPE_DISPLAY;
 
-use crate::components::now_playing::veil;
-use crate::pixel::PixelSprite;
-use crate::theme::{Ap, TypeStyle, col, dp, fade};
+use crate::theme::{Ap, dp};
 
 /// The word typed under the mascot.
 pub const WORD: &str = "Psytify";
@@ -134,27 +128,20 @@ pub fn sidebar_nudge_ap(frame: Frame) -> u32 {
     }
 }
 
-/// The mascot over its dither and the wordmark under it, centred in the window.
+/// The reference design's splash: the lava-lamp mark centred on black, fading in as it rises, then the wordmark under it
+/// (its opacity follows the letters the old timeline types).
 fn logo(ap: Ap, covered: u8, rise_ap: u32, typed: usize) -> Div {
-    let mascot = div()
-        .relative()
-        .top(ap.n(rise_ap))
-        .child(PixelSprite::new(sprite::NASTRO_IDLE).animated(false))
-        .child(veil(covered));
-    // Every letter keeps its place (the pixel face is monospaced): the ones not typed yet are transparent, and
-    // the next one is the block caret.
-    let word = div().flex().type_role(TYPE_DISPLAY).text_color(col(TEXT_PRIMARY)).children(
-        WORD.chars().enumerate().map(move |(ix, letter)| {
-            let cell = div().child(letter.to_string());
-            if ix < typed {
-                cell
-            } else if ix == typed && covered == 0 {
-                cell.bg(col(TEXT_PRIMARY)).text_color(fade(TEXT_PRIMARY, 0.0))
-            } else {
-                cell.text_color(fade(TEXT_PRIMARY, 0.0))
-            }
-        }),
-    );
+    let mark_alpha = 1.0 - f32::from(covered) / 4.0;
+    let word_alpha = typed as f32 / WORD.len() as f32;
+    let mark = gpui::img(crate::md::brand::mark()).size(dp(MARK_DP)).opacity(mark_alpha);
+    let word = {
+        use crate::theme::md::{self, MdText};
+        div()
+            .md_sized(md::type_::TITLE_LARGE, WORD_H_DP * 0.8)
+            .text_color(md::title_color())
+            .opacity(word_alpha)
+            .child(WORD)
+    };
     div()
         .absolute()
         .top_0()
@@ -164,23 +151,26 @@ fn logo(ap: Ap, covered: u8, rise_ap: u32, typed: usize) -> Div {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(dp(SPACE_5))
-        .child(mascot)
+        .gap(dp(24.0))
+        .child(div().relative().top(ap.n(rise_ap)).child(mark))
         .child(word)
 }
 
-/// The overlay for `frame`: it covers the window and takes the clicks (they skip the intro).
+/// The mark's side and the wordmark's height on the splash.
+const MARK_DP: f32 = 128.0;
+const WORD_H_DP: f32 = 40.0;
+
+/// The overlay for `frame`: it covers the window and takes the clicks (they skip the intro). On the way out the
+/// black splash fades over the shell in its four steps.
 pub fn overlay(frame: Frame, ap: Ap) -> Div {
     let base = div().absolute().top_0().left_0().size_full().occlude();
+    let window = crate::theme::md::window();
     match frame {
-        Frame::Logo { covered, rise_ap, typed } => {
-            base.bg(col(SURFACE_CANVAS)).child(logo(ap, covered, rise_ap, typed))
+        Frame::Logo { covered, rise_ap, typed } => base.bg(window).child(logo(ap, covered, rise_ap, typed)),
+        Frame::Exit { covered } => {
+            let alpha = f32::from(covered) / 4.0;
+            base.bg(window.opacity(alpha)).child(logo(ap, 0, 0, WORD.len()).opacity(alpha))
         }
-        // The mascot stays on top of the dissolving canvas for the first frames, then it is gone.
-        Frame::Exit { covered } if covered >= 2 => {
-            base.child(veil(covered)).child(logo(ap, 0, 0, WORD.len()))
-        }
-        Frame::Exit { covered } => base.child(veil(covered)),
         Frame::Done => base,
     }
 }

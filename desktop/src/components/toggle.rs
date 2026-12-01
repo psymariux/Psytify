@@ -3,19 +3,12 @@
 //! `LIME`, knob on the right (the position says the state even without colour).
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::tokens::color::{
-    CONTROL_BORDER, LIME, LINE_STRONG, PURE_WHITE, SOFT_GREY, STONE, SURFACE_WELL, TEXT_DISABLED,
-    TEXT_PRIMARY, TEXT_TERTIARY,
-};
 use psytify_design::tokens::motion::MOTION_FAST;
-use psytify_design::tokens::shape::NOTCH_1;
-use psytify_design::tokens::space::SPACE_5;
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
 use super::control::{OnClick, Preview, wire, with_click};
-use crate::motion::{follow, steps};
-use crate::pixel::shape::{focus_ring, notch_box, static_ring};
-use crate::theme::{Ap, TypeStyle, col, dp, mix};
+use crate::motion::follow;
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 #[derive(IntoElement)]
 pub struct Toggle {
@@ -68,52 +61,53 @@ impl Toggle {
 }
 
 impl RenderOnce for Toggle {
+    /// The Material 3 switch: a 52 x 32 track, `primary` with a 24 dp `onPrimary` thumb when on, an `outline`
+    /// border and a 16 dp `outline` thumb when off; the thumb slides in `MOTION_FAST`.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
-        // The knob crosses in two stepped frames (`MOTION_FAST`): 1, 5, 9 AP; lime from the middle frame.
         let knob_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "knob".into());
         let travel = follow(knob_id, if self.on { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
-        let frame = steps(travel, 2);
-        let lit = if self.on { frame >= 1 } else { frame == 2 };
-        let (border, knob) = if self.disabled {
-            (col(LINE_STRONG), col(LINE_STRONG))
-        } else if lit {
-            (col(LIME), col(LIME))
+        let knob = 16.0 + 8.0 * travel + if v.pressed { 4.0 } else { 0.0 };
+        let left = 8.0 + (28.0 - 8.0) * travel - (knob - 16.0) / 2.0;
+        let alpha = if self.disabled { 0.38 } else { 1.0 };
+        let (track, border, thumb) = if self.on {
+            (md::alpha(scheme.primary, alpha), None, md::alpha(scheme.on_primary, alpha))
         } else {
-            // The hover lightens border and knob, eased in `MOTION_HOVER`.
-            (mix(CONTROL_BORDER, SOFT_GREY, v.hover_t), mix(STONE, SOFT_GREY, v.hover_t))
+            (
+                md::alpha(scheme.surface_container_highest, alpha),
+                Some(md::alpha(scheme.outline, alpha)),
+                md::alpha(if v.hovered { scheme.on_surface_variant } else { scheme.outline }, alpha),
+            )
         };
-        let (track_w, track_h) = (ap.n(16), ap.n(8));
-        let knob_x = ap.n(1 + 4 * frame);
-        let switch = div()
-            .relative()
-            .flex_none()
-            .w(track_w)
-            .h(track_h)
-            .child(notch_box(NOTCH_1, Some(col(SURFACE_WELL)), Some(border)))
-            .child(div().absolute().left(knob_x).top(ap.n(1)).size(ap.n(6)).bg(knob))
-            .child(if v.force_ring {
-                static_ring(NOTCH_1, col(PURE_WHITE), ap)
-            } else {
-                focus_ring(NOTCH_1, col(PURE_WHITE), wired.focus.clone(), ap)
-            });
+        let mut switch = div().relative().flex_none().w(dp(52.0)).h(dp(32.0)).rounded_full().bg(track);
+        if let Some(border) = border {
+            switch = switch.border_2().border_color(border);
+        }
+        let switch = switch.child(
+            div()
+                .absolute()
+                .left(dp(left - if self.on { 0.0 } else { 2.0 }))
+                .top(dp((32.0 - knob) / 2.0 - if self.on { 0.0 } else { 2.0 }))
+                .size(dp(knob))
+                .rounded_full()
+                .bg(thumb),
+        );
         let bare = self.label.is_none() && self.description.is_none();
         let mut text = div().flex_1().min_w_0().flex().flex_col();
         if let Some(label) = self.label {
-            let c = if self.disabled { TEXT_DISABLED } else { TEXT_PRIMARY };
-            text = text.child(div().type_role(TYPE_TRACK_TITLE).text_color(col(c)).child(label));
+            let c = if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
+            text = text.child(div().md(md::type_::BODY_LARGE).text_size(dp(15.0)).text_color(c).child(label));
         }
         if let Some(description) = self.description {
-            text = text.child(div().type_role(TYPE_ARTIST).text_color(col(TEXT_TERTIARY)).child(description));
+            text =
+                text.child(div().md(md::type_::BODY_SMALL).text_color(md::body_color()).child(description));
         }
-        // Without text (the control of a `SettingRow`) only the switch remains, as tall as the area
-        // sensibile.
         let row = if bare {
             wired.element.min_h(dp(32.0)).flex().items_center().child(switch)
         } else {
-            wired.element.min_h(dp(32.0)).flex().items_center().gap(dp(SPACE_5)).child(text).child(switch)
+            wired.element.min_h(dp(32.0)).flex().items_center().gap(dp(16.0)).child(text).child(switch)
         };
         with_click(row, if self.disabled { None } else { self.on_click })
     }

@@ -12,17 +12,16 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div,
 };
 use psytify_design::tokens::color::{
-    STATE_ON, STONE, SURFACE_CANVAS, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TEXT_TERTIARY,
+    STATE_ON, STONE, SURFACE_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
-use psytify_design::tokens::size::cover::ART_ROW;
-use psytify_design::tokens::space::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_LABEL, TYPE_TRACK_TITLE, TypeRole};
+use psytify_design::tokens::space::SPACE_4;
+use psytify_design::tokens::type_::TypeRole;
 
 use super::control::{OnClick, Preview, wire, with_click};
 use super::tile::Cover;
-use crate::pixel::shape::paint_dither_veil;
-use crate::theme::{Ap, TypeStyle, col, dp, fade, mix, to_dp};
+use crate::md::shape::paint_dither_veil;
+use crate::theme::md::{self, MdText};
+use crate::theme::{Ap, TypeStyle, col, dp, to_dp};
 
 /// Texts of a «Prossimo» row, ready made.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,21 +65,22 @@ impl UpNextRow {
 }
 
 impl RenderOnce for UpNextRow {
+    /// A Material row on immersive screens: 44 dp cover, white `titleSmall`, `#A8A8A8` `bodySmall`.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let wired = wire(&self.id, self.on_click.is_none(), self.preview, window, cx);
         let v = wired.visual;
-        let fill = if v.pressed { col(SURFACE_SELECTED) } else { fade(SURFACE_RAISED, v.hover_t) };
-        let row = wired
+        let white = psytify_design::m3::color::IMMERSIVE_TITLE;
+        let mut row = wired
             .element
-            .h(dp(self.height))
+            .h(dp(self.height.max(56.0)))
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            .px(dp(SPACE_2))
-            .bg(fill)
-            .child(Cover::new(ART_ROW).url(self.data.cover_url))
+            .gap(dp(12.0))
+            .px(dp(8.0))
+            .rounded(dp(md::shape::CARD))
+            .child(Cover::new(44.0).url(self.data.cover_url))
             .child(
                 div()
                     .flex_1()
@@ -89,19 +89,24 @@ impl RenderOnce for UpNextRow {
                     .flex_col()
                     .child(
                         div()
-                            .type_role(TYPE_TRACK_TITLE)
-                            .text_color(col(if v.hovered { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                            .md(md::type_::TITLE_SMALL)
+                            .text_color(md::immersive_title())
                             .truncate()
                             .child(self.data.title),
                     )
                     .child(
                         div()
-                            .type_role(TYPE_ARTIST)
-                            .text_color(col(TEXT_TERTIARY))
+                            .md(md::type_::BODY_SMALL)
+                            .text_color(md::immersive_body())
                             .truncate()
                             .child(self.data.artist),
                     ),
             );
+        if v.pressed {
+            row = row.bg(md::pressed_layer(white));
+        } else if v.hover_t > 0.0 {
+            row = row.bg(md::hover_layer(white, v.hover_t));
+        }
         with_click(row, self.on_click)
     }
 }
@@ -130,42 +135,38 @@ impl MediaSwitch {
 }
 
 impl RenderOnce for MediaSwitch {
+    /// A small Material segmented pill over the art: the chosen face filled white.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let segment = |label: &'static str, video: bool, window: &mut Window, cx: &mut App| {
             let id = ElementId::Name(format!("{}-{label}", self.id).into());
             let chosen = self.video == video;
             let wired = wire(&id, chosen, Preview::Live, window, cx);
-            let fill = if chosen {
-                col(SURFACE_SELECTED)
-            } else {
-                mix(SURFACE_CANVAS, SURFACE_RAISED, wired.visual.hover_t)
-            };
-            let handler = self.on_toggle.clone();
-            let element = wired
+            let mut element = wired
                 .element
-                .px(dp(SPACE_2))
-                .py(dp(SPACE_1))
-                .bg(fill)
-                .type_role(TYPE_LABEL)
-                .text_color(col(if chosen { TEXT_PRIMARY } else { TEXT_TERTIARY }))
+                .h(dp(28.0))
+                .px(dp(12.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .md_sized(md::type_::LABEL_SMALL, 12.0)
+                .text_color(md::c(if chosen { scheme.surface } else { scheme.on_surface }))
                 .child(label);
-            match handler {
+            if chosen {
+                element = element.bg(md::c(scheme.on_surface));
+            } else if wired.visual.hover_t > 0.0 {
+                element = element.bg(md::hover_layer(scheme.on_surface, wired.visual.hover_t));
+            }
+            match self.on_toggle.clone() {
                 Some(handler) if !chosen => {
                     element.on_click(move |_, window, cx| handler(video, window, cx)).into_any_element()
                 }
                 _ => element.into_any_element(),
             }
         };
-        let cover = segment("COVER", false, window, cx);
-        let video = segment("VIDEO", true, window, cx);
-        div()
-            .flex()
-            .bg(col(SURFACE_CANVAS))
-            .border(ap.one())
-            .border_color(col(SURFACE_SELECTED))
-            .child(cover)
-            .child(video)
+        let cover = segment("Cover", false, window, cx);
+        let video = segment("Video", true, window, cx);
+        div().flex().p(dp(2.0)).rounded_full().bg(gpui::black().opacity(0.55)).child(cover).child(video)
     }
 }
 

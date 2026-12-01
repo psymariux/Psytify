@@ -1,16 +1,8 @@
 //! Badge: etichetta di 16 dp di altezza (`TYPE_LABEL`, tacca 1). Cinque varianti, nessun hover.
 
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::tokens::color::{
-    CONTROL_BORDER, CONTROL_BORDER_HOVER, ERROR, LIME, TEXT_DISABLED, TEXT_ERROR, TEXT_ON_LIGHT,
-    TEXT_PRIMARY, TEXT_SECONDARY, WARM_WHITE,
-};
-use psytify_design::tokens::shape::NOTCH_1;
-use psytify_design::tokens::space::{SPACE_1, SPACE_2};
-use psytify_design::tokens::type_::TYPE_LABEL;
-
-use crate::pixel::shape::notch_box;
-use crate::theme::{Ap, TypeStyle, cased, col, dp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeKind {
@@ -44,36 +36,44 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+    /// A small Material label: a 4 dp outlined tag (`LOSSLESS`, licences), a filled count, the live dot
+    /// (`primary`) or an error tag.
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
         let (fill, border, text) = match self.kind {
-            BadgeKind::Neutral => (None, Some(CONTROL_BORDER), TEXT_SECONDARY),
-            BadgeKind::Quality => (None, Some(CONTROL_BORDER_HOVER), TEXT_PRIMARY),
-            BadgeKind::Count => (Some(WARM_WHITE), None, TEXT_ON_LIGHT),
-            BadgeKind::Live => (None, None, TEXT_PRIMARY),
-            BadgeKind::Error => (None, Some(ERROR), TEXT_ERROR),
+            BadgeKind::Neutral => (None, Some(scheme.outline_variant), scheme.on_surface_variant),
+            BadgeKind::Quality => (None, Some(scheme.outline), scheme.on_surface),
+            BadgeKind::Count => (Some(scheme.primary), None, scheme.on_primary),
+            BadgeKind::Live => (Some(scheme.primary_container), None, scheme.on_primary_container),
+            BadgeKind::Error => (None, Some(scheme.error), scheme.error),
         };
-        let text = if self.disabled { TEXT_DISABLED } else { text };
+        let text = if self.disabled { scheme.on_surface.with_alpha(97) } else { text };
         let mut row = div()
             .relative()
-            .h(dp(16.0))
-            .min_w(dp(16.0))
-            .px(dp(SPACE_2))
+            .h(dp(18.0))
+            .min_w(dp(18.0))
+            .px(dp(6.0))
             .flex()
             .items_center()
             .justify_center()
-            .gap(ap.one())
+            .gap(dp(4.0))
             .flex_none()
-            .text_color(col(text))
-            .type_role(TYPE_LABEL)
+            .rounded(dp(4.0))
+            .text_color(md::c(text))
+            .md_sized(md::type_::LABEL_SMALL, 10.0)
             .whitespace_nowrap();
-        if fill.is_some() || border.is_some() {
-            row = row.child(notch_box(NOTCH_1, fill.map(col), border.map(col)));
+        if self.kind == BadgeKind::Count {
+            row = row.rounded_full();
+        }
+        if let Some(fill) = fill {
+            row = row.bg(md::c(fill));
+        }
+        if let Some(border) = border {
+            row = row.border_1().border_color(md::c(border));
         }
         if self.kind == BadgeKind::Live {
-            row = row.child(div().size(ap.n(2)).bg(col(LIME)).flex_none());
+            row = row.child(div().size(dp(6.0)).rounded_full().bg(md::c(scheme.primary)).flex_none());
         }
-        let _ = SPACE_1;
-        row.child(div().relative().child(cased(&self.text, TYPE_LABEL)))
+        row.child(self.text)
     }
 }

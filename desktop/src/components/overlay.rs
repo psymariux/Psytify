@@ -7,18 +7,11 @@ use gpui::{
     Window, div, px,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    ERROR, LINE_STRONG, SCRIM, SHADOW_FLOAT, SURFACE_RAISED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
-use psytify_design::tokens::shape::{MARKER_W, NOTCH_1, NOTCH_2, SHADOW_FLOAT_OFFSET};
 use psytify_design::tokens::size::{DIALOG_W, TOAST_W};
-use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING};
 
 use super::button::Button;
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::{hard_shadow, notch_box};
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 /// Toast: one line of text with an optional action («Annulla»). Errors have an `ERROR` bar
 /// di `MARKER_W` a sinistra.
@@ -46,42 +39,43 @@ impl Toast {
 }
 
 impl RenderOnce for Toast {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
-        let mut toast = div()
+    /// Material 3 snackbar: `inverseSurface`, 4 dp corners, `bodyMedium` in `inverseOnSurface`, the action
+    /// as a text button; errors in `errorContainer`.
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
+        let (fill, text) = if self.error {
+            (scheme.error_container, scheme.on_error_container)
+        } else {
+            (scheme.inverse_surface, scheme.inverse_on_surface)
+        };
+        div()
             .relative()
             .w(dp(TOAST_W))
-            .min_h(dp(40.0))
-            .px(dp(SPACE_5))
-            .py(dp(SPACE_3))
+            .min_h(dp(48.0))
+            .px(dp(16.0))
+            .py(dp(10.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(dp(SPACE_4))
-            .child(hard_shadow(NOTCH_1, SHADOW_FLOAT_OFFSET.0, col(SHADOW_FLOAT)))
-            .child(notch_box(NOTCH_1, Some(col(SURFACE_RAISED)), Some(col(LINE_STRONG))))
+            .gap(dp(12.0))
+            .rounded(dp(4.0))
+            .bg(md::c(fill))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_PRIMARY))
+                    .md(md::type_::BODY_MEDIUM)
+                    .text_color(md::c(text))
                     .child(self.text),
             )
-            .children(self.action.map(|a| div().relative().child(a)));
-        if self.error {
-            toast = toast.child(
-                div().absolute().left(ap.one()).top(ap.n(2)).bottom(ap.n(2)).w(ap.n(MARKER_W)).bg(col(ERROR)),
-            );
-        }
-        toast
+            .children(self.action.map(|a| div().relative().child(a)))
     }
 }
 
-/// Velo dietro un dialogo: `SCRIM` (unico colore traslucido), a tutta finestra.
+/// The veil behind a dialog: Material's scrim (black at 32 %), the whole window.
 pub fn scrim() -> gpui::Div {
-    div().absolute().top(px(0.0)).left(px(0.0)).size_full().bg(col(SCRIM)).occlude()
+    div().absolute().top(px(0.0)).left(px(0.0)).size_full().bg(md::alpha(md::scheme().scrim, 0.32)).occlude()
 }
 
 /// Dialogo: titolo, testo, contenuto facoltativo e pulsanti allineati a destra (secondario poi
@@ -111,23 +105,34 @@ impl Dialog {
 }
 
 impl RenderOnce for Dialog {
+    /// Material 3 `AlertDialog` as the reference design shows it: `surfaceContainerHigh`, 28 dp corners, 24 dp padding,
+    /// the title in `headlineMedium`, the text in `bodyMedium`, buttons at the end.
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .relative()
-            .w(dp(DIALOG_W))
-            .p(dp(SPACE_6))
-            .flex()
-            .flex_col()
-            .gap(dp(SPACE_4))
-            .child(hard_shadow(NOTCH_2, SHADOW_FLOAT_OFFSET.0, col(SHADOW_FLOAT)))
-            .child(notch_box(NOTCH_2, Some(col(SURFACE_RAISED)), Some(col(LINE_STRONG))))
-            .child(div().relative().type_role(TYPE_HEADING).text_color(col(TEXT_PRIMARY)).child(self.title))
-            .child(div().relative().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(self.body))
-            .children(self.content.map(|c| div().relative().child(c)))
+        dialog_surface()
             .child(
-                div().relative().flex().justify_end().gap(dp(SPACE_3)).pt(dp(SPACE_3)).children(self.buttons),
+                div()
+                    .relative()
+                    .md(md::type_::HEADLINE_MEDIUM)
+                    .text_color(md::title_color())
+                    .child(self.title),
             )
+            .child(div().relative().md(md::type_::BODY_MEDIUM).text_color(md::body_color()).child(self.body))
+            .children(self.content.map(|c| div().relative().child(c)))
+            .child(div().relative().flex().justify_end().gap(dp(8.0)).pt(dp(8.0)).children(self.buttons))
     }
+}
+
+/// The surface of a Material dialog, for dialogs that lay out their own content.
+pub fn dialog_surface() -> gpui::Div {
+    div()
+        .relative()
+        .w(dp(DIALOG_W))
+        .p(dp(24.0))
+        .flex()
+        .flex_col()
+        .gap(dp(16.0))
+        .rounded(dp(28.0))
+        .bg(md::c(md::scheme().surface_container_high))
 }
 
 /// Empty state: mascot or illustration, title, one phrase and a single action.
@@ -157,22 +162,23 @@ impl EmptyState {
 
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let glyph = crate::md::icons::for_sprite(self.sprite).unwrap_or(crate::md::icons::LIBRARY_MUSIC);
         div()
             .max_w(dp(360.0))
             .flex()
             .flex_col()
             .items_center()
             .text_center()
-            .gap(dp(SPACE_6))
-            .child(PixelSprite::new(self.sprite))
+            .gap(dp(16.0))
+            .child(crate::md::icons::Icon::new(glyph, md::body_color()).size(48.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(div().type_role(TYPE_HEADING).text_color(col(TEXT_PRIMARY)).child(self.title))
-                    .child(div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(self.body)),
+                    .gap(dp(8.0))
+                    .child(div().md(md::type_::TITLE_MEDIUM).text_color(md::title_color()).child(self.title))
+                    .child(div().md(md::type_::BODY_MEDIUM).text_color(md::body_color()).child(self.body)),
             )
             .children(self.action)
     }

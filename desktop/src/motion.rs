@@ -20,12 +20,12 @@ use psytify_design::tokens::motion::{
     ENTER_RISE_AP, MOTION_ENTER, Motion, STAGGER_MAX_STEPS, STAGGER_MS, ease_out,
 };
 
-use crate::pixel::SpriteStore;
+use crate::md::anim::MotionClock;
 use crate::theme::Ap;
 
 /// Motion is reduced (environment, preference or system): every duration is 0.
 pub fn reduced(cx: &App) -> bool {
-    cx.try_global::<SpriteStore>().is_some_and(SpriteStore::reduce_motion)
+    cx.try_global::<MotionClock>().is_some_and(MotionClock::reduce_motion)
 }
 
 /// The duration of `motion` in effect now.

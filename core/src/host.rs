@@ -22,7 +22,8 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::api::ApiClient;
-use crate::artwork::{self, CoverPixels};
+use crate::artwork::theme::ThemeCache;
+use crate::artwork::{self, ArtworkTheme, CoverPixels};
 use crate::command::Command;
 use crate::config;
 use crate::effect::{Done, Effect, TimerKey};
@@ -133,6 +134,8 @@ pub struct Core {
     runtime: Handle,
     /// The cover HTTP client, rebuilt only if the backend changes (connections are reused).
     covers: Mutex<Option<ApiClient>>,
+    /// The last cover themes ([`Core::artwork_theme`]), bounded LRU.
+    themes: Arc<Mutex<ThemeCache>>,
 }
 
 impl Core {
@@ -143,7 +146,7 @@ impl Core {
         std::thread::Builder::new().name("psytify-core".into()).spawn(move || host(options, inbox, ready))?;
         let (changes, runtime) =
             started.recv().map_err(|_| io::Error::other("il thread del core si è fermato all'avvio"))??;
-        Ok(Core { commands, changes, runtime, covers: Mutex::new(None) })
+        Ok(Core { commands, changes, runtime, covers: Mutex::new(None), themes: Arc::default() })
     }
 
     /// Sends a command to the core. Never blocks; with the core stopped the command is lost.
@@ -182,6 +185,32 @@ impl Core {
                 None => None,
             };
             let _ = done.send(pixels);
+        });
+        answer
+    }
+
+    /// The theme of a cover ([`ArtworkTheme`]: per-track Material schemes, the palette colours the reference design
+    /// paints with and a pre-blurred backdrop), computed once per address off the frontend's thread and
+    /// kept in a bounded LRU ([`artwork::theme::THEME_CACHE`]): asking again is free. `None` as for
+    /// [`Core::artwork`].
+    pub fn artwork_theme(&self, url: String) -> oneshot::Receiver<Option<Arc<ArtworkTheme>>> {
+        let (done, answer) = oneshot::channel();
+        let cached = self.themes.lock().unwrap_or_else(PoisonError::into_inner).get(&url);
+        if let Some(theme) = cached {
+            let _ = done.send(Some(theme));
+            return answer;
+        }
+        let api = self.cover_client();
+        let themes = Arc::clone(&self.themes);
+        self.runtime.spawn(async move {
+            let theme = match api {
+                Some(api) => artwork::fetch_theme(&api, &url).await.map(Arc::new),
+                None => None,
+            };
+            if let Some(theme) = &theme {
+                themes.lock().unwrap_or_else(PoisonError::into_inner).put(url, Arc::clone(theme));
+            }
+            let _ = done.send(theme);
         });
         answer
     }
@@ -847,8 +876,16 @@ mod tests {
         assert_eq!(backend.count("/v1/cover"), 1, "gli indirizzi non ammessi non arrivano al backend");
 
         // The cover client is reused as long as the backend is the same.
-        core.artwork(url).await.unwrap().expect("ancora una");
+        core.artwork(url.clone()).await.unwrap().expect("ancora una");
         assert_eq!(backend.count("/v1/cover"), 2);
+
+        // The theme downloads the cover once, then comes from the cache.
+        let theme = core.artwork_theme(url.clone()).await.unwrap().expect("il tema della copertina");
+        assert_eq!(theme.backdrop.side, 8);
+        let again = core.artwork_theme(url).await.unwrap().expect("dalla cache");
+        assert!(Arc::ptr_eq(&theme, &again));
+        assert_eq!(backend.count("/v1/cover"), 3);
+        assert!(core.artwork_theme("http://evil.example/cover.png".into()).await.unwrap().is_none());
         core.shutdown().await.unwrap().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }

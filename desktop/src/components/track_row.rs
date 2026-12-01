@@ -8,23 +8,16 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    ICON_ACTIVE, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_DISABLED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TEXT_TERTIARY,
-};
-use psytify_design::tokens::size::{TRACK_INDEX_W, TRACK_ROW_H, cover::ART_ROW};
-use psytify_design::tokens::space::{SPACE_3, SPACE_4};
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_NUMERIC, TYPE_TRACK_TITLE};
+use psytify_design::tokens::size::TRACK_INDEX_W;
 
-use super::control::{OnClick, Preview, centered, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click};
 use super::icon_button::{IconButton, OnStyle};
 use super::indicators::{DownloadIndicator, DownloadState, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
-use crate::motion::ap_round;
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, fade};
+use crate::md::icons::{self, Icon};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 /// Data of a row: strings already ready (the view does not format, see AGENTS.md).
 #[derive(Clone)]
@@ -179,47 +172,42 @@ impl TrackRow {
 }
 
 impl RenderOnce for TrackRow {
+    /// The reference design's song row (`SongFullWidthItems`): a 56 dp row with an 8 dp state layer, the 44 dp cover
+    /// (4 dp), title in `titleSmall` (`primary` while it plays) over the artist in `bodySmall`, the album, then
+    /// the heart, the download state, «Altro» (three dots) and the duration. The index column stays for
+    /// album and playlist pages: number, play on hover, the playing bars, a check when selected.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
         let available = self.data.available;
-        let ap = Ap::of(window);
         let wired = wire(&self.id, !available, self.preview, window, cx);
         let v = wired.visual;
-        // The hover tone eases in; press and selection are solid at once.
-        let fill = if v.pressed || self.selected {
-            Some(col(SURFACE_SELECTED))
+        let layer = if v.pressed || self.selected {
+            Some(md::alpha(scheme.on_surface, 0.10))
         } else if v.hover_t > 0.0 && available {
-            Some(fade(SURFACE_RAISED, v.hover_t))
+            Some(md::hover_layer(scheme.on_surface, v.hover_t))
         } else {
             None
         };
         let hot = v.hovered && available;
-        // The heart and «Altro» slide in 2 AP from the right with the hover, and fade.
         let shown = v.hover_t > 0.0 && available;
-        let slide = |element: gpui::AnyElement| {
-            div()
-                .relative()
-                .left(ap.n(ap_round((1.0 - v.hover_t) * 2.0)))
-                .opacity(v.hover_t)
-                .child(element)
-                .into_any_element()
-        };
-        let text_primary = if available { TEXT_PRIMARY } else { TEXT_DISABLED };
-        let text_secondary = if available { TEXT_SECONDARY } else { TEXT_DISABLED };
+        let fade_in = |element: gpui::AnyElement| div().opacity(v.hover_t).child(element).into_any_element();
+        let dim = |token| if available { md::c(token) } else { md::alpha(scheme.on_surface, 0.38) };
+        let title_color = if self.playing.is_some() { dim(scheme.primary) } else { dim(scheme.on_surface) };
+        let body_color = dim(scheme.on_surface_variant);
 
-        // Colonna indice: numero, play (hover), spunta (selezione), equalizzatore (riproduzione).
         let index: gpui::AnyElement = if self.selected {
-            PixelSprite::new(sprite::ICON_CHECK).tint(ICON_ACTIVE).into_any_element()
+            Icon::new(icons::CHECK, md::c(scheme.primary)).size(20.0).into_any_element()
         } else if let Some(state) = self.playing {
             match &self.spot {
                 Some(spot) => spot.marker(state).into_any_element(),
                 None => Equalizer::new(state).into_any_element(),
             }
         } else if hot {
-            PixelSprite::new(sprite::ICON_PLAY).tint(ICON_ACTIVE).into_any_element()
+            Icon::new(icons::PLAY_ARROW, md::c(scheme.on_surface)).size(20.0).into_any_element()
         } else {
             div()
-                .type_role(TYPE_NUMERIC)
-                .text_color(col(TEXT_TERTIARY))
+                .md(md::type_::BODY_MEDIUM)
+                .text_color(body_color)
                 .child(SharedString::from(self.data.index.to_string()))
                 .into_any_element()
         };
@@ -230,24 +218,24 @@ impl RenderOnce for TrackRow {
                 .icon_on(sprite::ICON_HEART_FILL)
                 .on_style(OnStyle::Active)
                 .selected(self.data.liked)
-                .size(32.0)
+                .size(36.0)
                 .tooltip(
                     if self.data.liked { "Rimuovi dai preferiti" } else { "Aggiungi ai preferiti" },
                     None,
                 );
             if let Some(handler) = self.on_like.clone() {
-                // The heart must not also start the row's click.
                 heart = heart.on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     handler(event, window, cx);
                 });
             }
-            if self.data.liked { heart.into_any_element() } else { slide(heart.into_any_element()) }
+            if self.data.liked { heart.into_any_element() } else { fade_in(heart.into_any_element()) }
         } else {
-            div().size(dp(32.0)).into_any_element()
+            div().size(dp(36.0)).into_any_element()
         };
         let more = if shown && self.show_more {
             let mut more = IconButton::new(SharedString::from(format!("{id}-more")), sprite::ICON_MORE)
+                .size(36.0)
                 .tooltip("Altro", None);
             if let Some(handler) = self.on_more.clone() {
                 more = more.on_click(move |event, window, cx| {
@@ -255,9 +243,9 @@ impl RenderOnce for TrackRow {
                     handler(event, window, cx);
                 });
             }
-            slide(more.into_any_element())
+            fade_in(more.into_any_element())
         } else {
-            div().size(dp(32.0)).into_any_element()
+            div().size(dp(36.0)).into_any_element()
         };
         // The download shows on hover; a state (queued, running, done, failed, lost file) is seen
         // always. If it cannot be downloaded, the space stays.
@@ -269,7 +257,7 @@ impl RenderOnce for TrackRow {
             );
             let indicator =
                 DownloadIndicator::new(SharedString::from(format!("{id}-dl")), self.data.download);
-            let slot = div().w(dp(32.0)).flex().justify_center();
+            let slot = div().w(dp(36.0)).flex().justify_center();
             match self.on_download.clone().filter(|_| clickable) {
                 Some(handler) => slot
                     .child(
@@ -286,22 +274,22 @@ impl RenderOnce for TrackRow {
                 None => slot.child(indicator).into_any_element(),
             }
         } else {
-            div().w(dp(32.0)).into_any_element()
+            div().w(dp(36.0)).into_any_element()
         };
 
         let mut row = wired
             .element
             .relative()
-            .h(dp(TRACK_ROW_H))
+            .h(dp(crate::md::ROW_H))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            .px(dp(SPACE_3))
-            .child(centered(div().w(dp(TRACK_INDEX_W)).flex_none()).child(index))
-            .child(Cover::new(ART_ROW).url(self.data.cover_url.clone()).unavailable(!available))
-            // Title and album share the row 3 to 2, like table columns.
+            .gap(dp(12.0))
+            .px(dp(8.0))
+            .rounded(dp(md::shape::CARD))
+            .child(div().w(dp(TRACK_INDEX_W)).flex_none().flex().items_center().justify_center().child(index))
+            .child(Cover::new(ROW_THUMB).url(self.data.cover_url.clone()).unavailable(!available))
             .child(
                 div()
                     .flex_1()
@@ -311,52 +299,48 @@ impl RenderOnce for TrackRow {
                     .flex_col()
                     .child(
                         div()
-                            .type_role(TYPE_TRACK_TITLE)
-                            .text_color(col(text_primary))
+                            .md(md::type_::TITLE_SMALL)
+                            .text_color(title_color)
                             .truncate()
                             .child(self.data.title),
                     )
                     .child(link(
                         SharedString::from(format!("{id}-artist")),
-                        div().type_role(TYPE_ARTIST).text_color(col(text_secondary)).truncate().child(
+                        div().md(md::type_::BODY_SMALL).text_color(body_color).truncate().child(
                             if available { self.data.artist } else { SharedString::from("Non disponibile") },
                         ),
                         self.on_artist.filter(|_| available),
                     )),
             );
         if self.show_album {
-            row = row.child(
-                div().flex_1().flex_grow(2.0).min_w_0().child(link(
-                    SharedString::from(format!("{id}-album")),
-                    div()
-                        .type_role(TYPE_ARTIST)
-                        .text_color(col(text_secondary))
-                        .truncate()
-                        .child(self.data.album),
-                    self.on_album.filter(|_| available),
-                )),
-            );
+            row = row.child(div().flex_1().flex_grow(2.0).min_w_0().child(link(
+                SharedString::from(format!("{id}-album")),
+                div().md(md::type_::BODY_SMALL).text_color(body_color).truncate().child(self.data.album),
+                self.on_album.filter(|_| available),
+            )));
         }
         row = row
             .child(div().flex().items_center().flex_none().child(heart).child(download).child(more))
             .child(
                 div()
-                    .w(dp(48.0))
+                    .w(dp(44.0))
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .pr(dp(SPACE_4 - 8.0))
-                    .type_role(TYPE_NUMERIC)
-                    .text_color(col(TEXT_TERTIARY))
+                    .pr(dp(8.0))
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(body_color)
                     .child(self.data.duration),
-            )
-            .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
-        if let Some(color) = fill {
-            row = row.bg(color);
+            );
+        if let Some(layer) = layer {
+            row = row.bg(layer);
         }
         with_click(row, if available { self.on_click } else { None })
     }
 }
+
+/// The cover of a song row (the reference design's Quick picks and list rows use 44 dp inside a 56-64 dp cell).
+pub const ROW_THUMB: f32 = 44.0;
 
 /// Deterministic sample row for the gallery and the load tests (no real data).
 pub fn sample(ix: usize) -> TrackData {

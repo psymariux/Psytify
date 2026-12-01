@@ -1,4 +1,4 @@
-//! ListRow: a 48 dp row (`TRACK_ROW_H`, `uniform_list`-ready) for what is not a catalogue track row: the
+//! ListRow: a 48 dp row (`crate::md::ROW_H`, `uniform_list`-ready) for what is not a catalogue track row: the
 //! library items (playlists, liked songs, saved albums, followed artists), running downloads and the tracks
 //! on the device. Grid: optional index | 40 dp art (`ART_ROW`) | title over detail | optional ten-step bar |
 //! actions.
@@ -12,25 +12,18 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
 };
-use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    GRAPHITE, ICON_ACTIVE, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_ERROR, TEXT_PRIMARY,
-    TEXT_SECONDARY, TEXT_TERTIARY,
-};
-use psytify_design::tokens::size::{ICON_BUTTON, TRACK_INDEX_W, TRACK_ROW_H, cover::ART_ROW};
-use psytify_design::tokens::space::{SPACE_3, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_NUMERIC, TYPE_TRACK_TITLE};
+use psytify_design::tokens::size::TRACK_INDEX_W;
 
 use super::badge::{Badge, BadgeKind};
-use super::control::{OnClick, Preview, centered, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click};
 use super::icon_button::IconButton;
 use super::indicators::{DownloadSteps, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
-use crate::motion::ap_round;
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, fade};
+use super::track_row::ROW_THUMB;
+use crate::md::icons::{self, Icon};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 /// L'arte a sinistra del testo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,14 +162,31 @@ impl ListRow {
     }
 }
 
-/// The art of a row, `side` dp (`ART_ROW` in rows, `ART_SHORTCUT` in the Home shortcuts).
+/// The art of a row, `side` dp: a 4 dp cover, a circle, or a glyph on a tonal tile (the reference design's pinned
+/// Favourite / Downloaded rows: `surfaceContainerHighest` with the icon in its colour).
 pub fn row_art(art: RowArt, side: f32) -> AnyElement {
+    let scheme = md::scheme();
     match art {
         RowArt::Cover(url) => Cover::new(side).url(url).into_any_element(),
         RowArt::Round(url) => Cover::new(side).url(url).circle().into_any_element(),
-        RowArt::Sprite(name) => centered(div().flex_none().size(dp(side)).bg(col(GRAPHITE)))
-            .child(PixelSprite::new(name).tint(ICON_ACTIVE))
-            .into_any_element(),
+        RowArt::Sprite(name) => {
+            let glyph = icons::for_sprite(name).unwrap_or(icons::MUSIC_NOTE);
+            let tint = match name {
+                "icon_heart_fill" | "icon_heart" => md::c(psytify_design::m3::color::FAVORITE),
+                "icon_download" | "icon_downloaded" => md::c(scheme.primary),
+                _ => md::c(scheme.on_surface),
+            };
+            div()
+                .flex_none()
+                .size(dp(side))
+                .rounded(dp(md::shape::ARTWORK))
+                .bg(md::c(scheme.surface_container_highest))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(glyph, tint).size((side * 0.5).clamp(16.0, 32.0)))
+                .into_any_element()
+        }
         RowArt::None => div().into_any_element(),
     }
 }
@@ -190,14 +200,15 @@ fn stop_propagation(button: IconButton) -> AnyElement {
 }
 
 impl RenderOnce for ListRow {
+    /// The reference design's list row: 56 dp, 8 dp state layer, 44 dp art, `titleSmall` over `bodySmall`.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
-        let fill = if v.pressed || self.selected {
-            Some(col(SURFACE_SELECTED))
+        let layer = if v.pressed || self.selected {
+            Some(md::alpha(scheme.on_surface, 0.10))
         } else if v.hover_t > 0.0 {
-            Some(fade(SURFACE_RAISED, v.hover_t))
+            Some(md::hover_layer(scheme.on_surface, v.hover_t))
         } else {
             None
         };
@@ -205,33 +216,38 @@ impl RenderOnce for ListRow {
         let mut row = wired
             .element
             .relative()
-            .h(dp(TRACK_ROW_H))
+            .h(dp(crate::md::ROW_H))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            // Senza la colonna del numero l'arte si allinea alle intestazioni di sezione (`SPACE_6`).
-            .pl(dp(self.inset.unwrap_or(if numbered { SPACE_3 } else { SPACE_6 })))
-            .pr(dp(SPACE_3));
+            .gap(dp(12.0))
+            .rounded(dp(md::shape::CARD))
+            .pl(dp(self.inset.unwrap_or(8.0)))
+            .pr(dp(8.0));
         if numbered {
             let index: AnyElement = match (self.playing, v.hovered) {
                 (Some(state), false) => match &self.spot {
                     Some(spot) => spot.marker(state).into_any_element(),
                     None => Equalizer::new(state).into_any_element(),
                 },
-                (_, true) => PixelSprite::new(sprite::ICON_PLAY).tint(ICON_ACTIVE).into_any_element(),
+                (_, true) => {
+                    Icon::new(icons::PLAY_ARROW, md::c(scheme.on_surface)).size(20.0).into_any_element()
+                }
                 (None, false) => div()
-                    .type_role(TYPE_NUMERIC)
-                    .text_color(col(TEXT_TERTIARY))
+                    .md(md::type_::BODY_MEDIUM)
+                    .text_color(md::c(scheme.on_surface_variant))
                     .child(SharedString::from(self.index.unwrap_or_default().to_string()))
                     .into_any_element(),
             };
-            row = row.child(centered(div().w(dp(TRACK_INDEX_W)).flex_none()).child(index));
+            row = row.child(
+                div().w(dp(TRACK_INDEX_W)).flex_none().flex().items_center().justify_center().child(index),
+            );
         }
-        let detail_color = if self.detail_error { TEXT_ERROR } else { TEXT_SECONDARY };
+        let detail_color = if self.detail_error { scheme.error } else { scheme.on_surface_variant };
+        let title_color = if self.playing.is_some() { scheme.primary } else { scheme.on_surface };
         if self.art != RowArt::None {
-            row = row.child(row_art(self.art, ART_ROW));
+            row = row.child(row_art(self.art, ROW_THUMB));
         }
         row = row.child(
             div()
@@ -243,45 +259,41 @@ impl RenderOnce for ListRow {
                     div()
                         .flex()
                         .items_center()
-                        .gap(dp(SPACE_3))
+                        .gap(dp(8.0))
                         .min_w_0()
                         .child(
                             div()
                                 .min_w_0()
-                                .type_role(TYPE_TRACK_TITLE)
-                                .text_color(col(TEXT_PRIMARY))
+                                .md(md::type_::TITLE_SMALL)
+                                .text_color(md::c(title_color))
                                 .truncate()
                                 .child(self.title),
                         )
                         .children(self.badge.map(|(text, kind)| Badge::new(text, kind))),
                 )
                 .child(
-                    div().type_role(TYPE_ARTIST).text_color(col(detail_color)).truncate().child(self.detail),
+                    div()
+                        .md(md::type_::BODY_SMALL)
+                        .text_color(md::c(detail_color))
+                        .truncate()
+                        .child(self.detail),
                 ),
         );
         if let Some(progress) = self.steps {
             row = row.child(div().flex_none().child(DownloadSteps::new(progress)));
         }
-        // Hover actions slide in 2 AP from the right and fade with the hover; the space stays.
         let t = v.hover_t;
         let hover_actions = self.hover_actions.into_iter().map(|button| {
             if t > 0.0 {
-                div()
-                    .relative()
-                    .left(ap.n(ap_round((1.0 - t) * 2.0)))
-                    .opacity(t)
-                    .child(stop_propagation(button))
-                    .into_any_element()
+                div().opacity(t).child(stop_propagation(button)).into_any_element()
             } else {
-                div().size(dp(ICON_BUTTON)).into_any_element()
+                div().size(dp(40.0)).into_any_element()
             }
         });
         let actions = self.actions.into_iter().map(stop_propagation);
-        row = row
-            .child(div().flex().flex_none().items_center().children(actions).children(hover_actions))
-            .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
-        if let Some(color) = fill {
-            row = row.bg(color);
+        row = row.child(div().flex().flex_none().items_center().children(actions).children(hover_actions));
+        if let Some(layer) = layer {
+            row = row.bg(layer);
         }
         with_click(row, self.on_click)
     }

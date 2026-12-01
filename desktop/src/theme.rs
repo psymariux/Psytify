@@ -17,8 +17,14 @@ use psytify_design::scale::art_px;
 use psytify_design::tokens::color::Rgba;
 use psytify_design::tokens::type_::{self, TypeRole};
 
-/// Colour of a token as `Hsla`, the type GPUI uses for fills, borders and text.
+/// Colour of a token as `Hsla`, the type GPUI uses for fills, borders and text. The old monochrome palette is
+/// read through [`material`]: every screen that still names a palette token draws in the reference design's dark scheme.
 pub fn col(token: Rgba) -> Hsla {
+    raw(material(token))
+}
+
+/// The bytes of a colour as `Hsla`, as they are.
+pub fn raw(token: Rgba) -> Hsla {
     let [r, g, b, a] = token.bytes();
     gpui::Rgba {
         r: f32::from(r) / 255.0,
@@ -27,6 +33,28 @@ pub fn col(token: Rgba) -> Hsla {
         a: f32::from(a) / 255.0,
     }
     .into()
+}
+
+/// The Material role that stands for a palette token (its alpha kept); any other colour passes as it is.
+pub fn material(token: Rgba) -> Rgba {
+    use psytify_design::tokens::color as p;
+    let scheme = &psytify_design::m3::DARK;
+    let rgb = |c: Rgba| (c.r(), c.g(), c.b());
+    let role = match rgb(token) {
+        t if t == rgb(p::DEEP_BLACK) || t == rgb(p::NEAR_BLACK) => {
+            psytify_design::m3::color::DESKTOP_PANEL_DARK
+        }
+        t if t == rgb(p::GRAPHITE) => scheme.surface_container_high,
+        t if t == rgb(p::CHARCOAL) => scheme.surface_container_highest,
+        t if t == rgb(p::IRON) => scheme.outline_variant,
+        t if t == rgb(p::STONE) => scheme.outline,
+        t if t == rgb(p::MEDIUM_GREY) || t == rgb(p::SOFT_GREY) => scheme.on_surface_variant,
+        t if t == rgb(p::WARM_WHITE) || t == rgb(p::PURE_WHITE) => scheme.on_surface,
+        t if t == rgb(p::LIME) => scheme.primary,
+        t if t == rgb(p::ERROR) => scheme.error,
+        _ => return token,
+    };
+    role.with_alpha(token.a())
 }
 
 /// `token` with its opacity times `t` (0..=1): a fill that fades in with a hover.
@@ -39,15 +67,13 @@ pub fn fade(token: Rgba, t: f32) -> Hsla {
 /// Between two tokens at `t` (0 = `a`, 1 = `b`), mixed in sRGB: a hover tone that eases.
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Hsla {
     let t = t.clamp(0.0, 1.0);
-    let (a, b) = (a.bytes(), b.bytes());
+    let (a, b) = (material(a).bytes(), material(b).bytes());
     let lerp = |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t) / 255.0;
     gpui::Rgba { r: lerp(0), g: lerp(1), b: lerp(2), a: lerp(3) }.into()
 }
 
 /// The UI zoom (`f32` bits): one for the process, set by the window (`set_zoom`). 1.0 until then.
 static ZOOM: AtomicU32 = AtomicU32::new(0x3f80_0000);
-/// The window's scale factor as last seen (`f32` bits), for the pixel face snapping.
-static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
 /// The UI zoom in effect.
 pub fn zoom() -> f32 {
@@ -59,17 +85,6 @@ pub fn zoom() -> f32 {
 pub fn set_zoom(zoom: f32) -> bool {
     let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
     ZOOM.swap(zoom.to_bits(), Ordering::Relaxed) != zoom.to_bits()
-}
-
-/// Remembers the window's scale factor (called by the root view as it renders).
-pub fn note_scale(scale: f32) {
-    if scale.is_finite() && scale > 0.0 {
-        SCALE.store(scale.to_bits(), Ordering::Relaxed);
-    }
-}
-
-fn scale() -> f32 {
-    f32::from_bits(SCALE.load(Ordering::Relaxed))
 }
 
 /// A token length in dp, times the zoom (a GPUI `Pixels` is a logical pixel).
@@ -123,7 +138,7 @@ impl Ap {
         px((self.device * n) as f32 / self.scale)
     }
 
-    /// The scale times zoom this AP was made for (`SpriteStore::ensure_scale`).
+    /// The scale times zoom this AP was made for .
     pub fn effective(self) -> f32 {
         self.scale * zoom()
     }
@@ -133,11 +148,27 @@ const INTER_REGULAR: &[u8] = include_bytes!("../../design/assets/fonts/Inter-Reg
 const INTER_MEDIUM: &[u8] = include_bytes!("../../design/assets/fonts/Inter-Medium.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../design/assets/fonts/Inter-SemiBold.ttf");
 const DEPARTURE_MONO: &[u8] = include_bytes!("../../design/assets/fonts/DepartureMono-Regular.otf");
+// The Material 3 type (`psytify_design::m3::type_`): Poppins as the reference design ships it, plus the real Bold
+// for weights >= 600 (GPUI does not synthesise bold), and Space Mono for monospaced labels.
+const POPPINS_REGULAR: &[u8] = include_bytes!("../../design/assets/fonts/Poppins-Regular.ttf");
+const POPPINS_MEDIUM: &[u8] = include_bytes!("../../design/assets/fonts/Poppins-Medium.ttf");
+const POPPINS_BOLD: &[u8] = include_bytes!("../../design/assets/fonts/Poppins-Bold.ttf");
+const SPACE_MONO: &[u8] = include_bytes!("../../design/assets/fonts/SpaceMono-Regular.ttf");
 
-/// Registers Inter (400, 500, 600) and Departure Mono. Call at start, before opening a window. A font that
-/// does not load falls back to the system font: the error goes to stderr and the app stays usable.
+/// Registers Inter (400, 500, 600), Departure Mono, Poppins (400, 500, 700) and Space Mono. Call at start,
+/// before opening a window. A font that does not load falls back to the system font: the error goes to
+/// stderr and the app stays usable.
 pub fn install_fonts(cx: &mut App) {
-    let fonts = [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, DEPARTURE_MONO];
+    let fonts = [
+        INTER_REGULAR,
+        INTER_MEDIUM,
+        INTER_SEMIBOLD,
+        DEPARTURE_MONO,
+        POPPINS_REGULAR,
+        POPPINS_MEDIUM,
+        POPPINS_BOLD,
+        SPACE_MONO,
+    ];
     let blobs = fonts.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
     if let Err(error) = cx.text_system().add_fonts(blobs) {
         eprintln!("psytify: font non caricati: {error:#}");
@@ -150,33 +181,25 @@ fn tabular_features() -> FontFeatures {
     FEATURES.get_or_init(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]))).clone()
 }
 
-fn weight(value: u16) -> FontWeight {
-    FontWeight(f32::from(value))
-}
-
-/// Size and line height of a role in logical px: Inter in dp times the zoom; the pixel face snapped to a
-/// whole multiple of 11 device pixels (`type_::pixel_face_device`).
-pub fn role_metrics(role: TypeRole) -> (Pixels, Pixels) {
-    if role.family == type_::FAMILY_PIXEL {
-        let scale = scale();
-        let (size, line) = type_::pixel_face_device(role, scale * zoom());
-        (px(size / scale), px(line / scale))
-    } else {
-        (dp(role.size), dp(role.line_height))
-    }
-}
-
 /// Applies a type role to a text element.
 pub trait TypeStyle: Styled + Sized {
     /// Family, size, line height, weight and tabular figures of the role. Tracking does not exist in GPUI
     /// and is not applied; upper case comes from [`cased`].
     fn type_role(self, role: TypeRole) -> Self {
-        let (size, line) = role_metrics(role);
+        // Every old role is drawn in the reference design's Poppins: Medium under 600, Bold from 600; the pixel display
+        // roles become a bold title at 70 % of their size.
+        let (size, line) = if role.family == type_::FAMILY_PIXEL {
+            let size = (role.size * 0.7).max(12.0);
+            (dp(size), dp(size * 1.3))
+        } else {
+            (dp(role.size), dp(role.line_height))
+        };
+        let bold = role.weight >= 600 || role.family == type_::FAMILY_PIXEL;
         let styled = self
-            .font_family(SharedString::new_static(role.family))
+            .font_family(SharedString::new_static(psytify_design::m3::type_::Family::Poppins.name()))
             .text_size(size)
             .line_height(line)
-            .font_weight(weight(role.weight));
+            .font_weight(if bold { FontWeight::BOLD } else { FontWeight::MEDIUM });
         if role.tabular { styled.font_features(tabular_features()) } else { styled }
     }
 
@@ -190,9 +213,122 @@ impl<T: Styled + Sized> TypeStyle for T {}
 
 /// The text as the role asks (`Upper` and `Sentence` are copy choices; only upper case is applied here).
 pub fn cased(text: &str, role: TypeRole) -> SharedString {
-    match role.case {
-        type_::TextCase::Upper => text.to_uppercase().into(),
-        _ => text.to_owned().into(),
+    // The reference design writes labels as they are (sentence case): the old upper-case roles no longer shout.
+    let _ = role.case;
+    text.to_owned().into()
+}
+
+/// The Material 3 system of the UI (`psytify_design::m3`, the reference design's look) in GPUI's types. Screens and the
+/// `md` kit read colours, type and measures only from here.
+pub mod md {
+    use gpui::{FontWeight, Hsla, SharedString, Styled};
+    use psytify_design::m3::{self, Scheme};
+    pub use psytify_design::m3::{shape, type_};
+    use psytify_design::tokens::color::Rgba;
+
+    use super::dp;
+
+    fn col(token: Rgba) -> Hsla {
+        super::raw(token)
+    }
+
+    /// The app scheme in effect: the dark TonalSpot scheme from the reference design's seed (the desktop is dark first;
+    /// light and AMOLED are the same roles from `m3::LIGHT` / `m3::AMOLED`).
+    pub fn scheme() -> &'static Scheme {
+        &m3::DARK
+    }
+
+    /// A scheme role as `Hsla` (`md::c(scheme().primary)`).
+    pub fn c(token: Rgba) -> Hsla {
+        super::raw(token)
+    }
+
+    /// A colour with its alpha times `alpha`.
+    pub fn alpha(token: Rgba, alpha: f32) -> Hsla {
+        let mut color = col(token);
+        color.a *= alpha.clamp(0.0, 1.0);
+        color
+    }
+
+    /// An `Hsla` between two colours (sRGB), for the 500 ms colour fades.
+    pub fn lerp(a: Rgba, b: Rgba, t: f32) -> Rgba {
+        let t = t.clamp(0.0, 1.0);
+        let (a, b) = (a.bytes(), b.bytes());
+        let mix = |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).round() as u8;
+        Rgba([mix(0), mix(1), mix(2), mix(3)])
+    }
+
+    pub fn on_surface() -> Hsla {
+        col(scheme().on_surface)
+    }
+
+    pub fn on_surface_variant() -> Hsla {
+        col(scheme().on_surface_variant)
+    }
+
+    pub fn primary() -> Hsla {
+        col(scheme().primary)
+    }
+
+    /// The black desktop window behind the panels.
+    pub fn window() -> Hsla {
+        col(m3::color::DESKTOP_WINDOW_DARK)
+    }
+
+    /// The desktop panels (sidebar, content, Now Playing) floating on the window.
+    pub fn panel() -> Hsla {
+        col(m3::color::DESKTOP_PANEL_DARK)
+    }
+
+    /// The hover state layer over `content` (the reference design softens Material's ripples).
+    pub fn hover_layer(content: Rgba, t: f32) -> Hsla {
+        alpha(content, m3::color::RIPPLE_HOVERED * 2.5 * t)
+    }
+
+    /// The pressed state layer.
+    pub fn pressed_layer(content: Rgba) -> Hsla {
+        alpha(content, m3::color::RIPPLE_PRESSED * 3.0)
+    }
+
+    /// Poppins as the reference design draws it: Medium for every weight under 600 (it loads only `poppins_medium`) and
+    /// the real Bold for 600 and 700 (Compose synthesises a bold there, GPUI cannot).
+    fn weight(role: type_::TextRole) -> FontWeight {
+        if role.weight >= type_::SEMI_BOLD { FontWeight::BOLD } else { FontWeight::MEDIUM }
+    }
+
+    /// Applies a Material type role to a text element (family, size, natural line height, weight).
+    pub trait MdText: Styled + Sized {
+        fn md(self, role: type_::TextRole) -> Self {
+            self.font_family(SharedString::new_static(role.family.name()))
+                .text_size(dp(role.size))
+                .line_height(dp(role.line_height))
+                .font_weight(weight(role))
+        }
+
+        /// A role at another size (the reference design's compact chips: 12 sp).
+        fn md_sized(self, role: type_::TextRole, size: f32) -> Self {
+            self.md(role).text_size(dp(size)).line_height(dp(size * role.family.line_factor()))
+        }
+    }
+
+    impl<T: Styled + Sized> MdText for T {}
+
+    /// Title text (`onBackground`) and body text (`onSurfaceVariant`), as `Typo.kt` colours them.
+    pub fn title_color() -> Hsla {
+        col(scheme().on_background)
+    }
+
+    pub fn body_color() -> Hsla {
+        col(scheme().on_surface_variant)
+    }
+
+    /// Immersive (forced dark) screens: white titles, `#A8A8A8` body.
+    pub fn immersive_title() -> Hsla {
+        col(m3::color::IMMERSIVE_TITLE)
+    }
+
+    pub fn immersive_body() -> Hsla {
+        col(m3::color::IMMERSIVE_BODY)
     }
 }
 
@@ -203,11 +339,15 @@ mod tests {
 
     #[test]
     fn tokens_convert_to_the_same_srgb_values() {
-        let rgba: gpui::Rgba = col(WARM_WHITE).into();
+        let rgba: gpui::Rgba = raw(WARM_WHITE).into();
         assert!((rgba.r - 236.0 / 255.0).abs() < 1e-3);
         assert!((rgba.g - 232.0 / 255.0).abs() < 1e-3);
         assert!((rgba.b - 224.0 / 255.0).abs() < 1e-3);
         assert!((rgba.a - 1.0).abs() < 1e-6);
+        // The palette reads as the Material roles; other colours pass untouched.
+        assert_eq!(material(WARM_WHITE), psytify_design::m3::DARK.on_surface);
+        assert_eq!(material(LIME), psytify_design::m3::DARK.primary);
+        assert_eq!(material(Rgba::rgb(1, 2, 3)), Rgba::rgb(1, 2, 3));
         // The one translucent colour stays translucent.
         assert!(col(SCRIM).a < 1.0);
         assert!(col(LIME).a > 0.99);
@@ -236,8 +376,21 @@ mod tests {
     }
 
     #[test]
-    fn upper_case_roles_shout_and_others_keep_the_text() {
-        assert_eq!(cased("lossless", type_::TYPE_LABEL).as_ref(), "LOSSLESS");
+    fn the_material_roles_convert_and_fade() {
+        let primary: gpui::Rgba = md::primary().into();
+        let [r, g, b, _] = md::scheme().primary.bytes();
+        assert!((primary.r - f32::from(r) / 255.0).abs() < 1e-3);
+        assert!((primary.g - f32::from(g) / 255.0).abs() < 1e-3);
+        assert!((primary.b - f32::from(b) / 255.0).abs() < 1e-3);
+        let (a, b) = (Rgba::rgb(0, 0, 0), Rgba::rgb(200, 100, 50));
+        assert_eq!(md::lerp(a, b, 0.0), a);
+        assert_eq!(md::lerp(a, b, 1.0), b);
+        assert_eq!(md::lerp(a, b, 0.5), Rgba::rgb(100, 50, 25));
+    }
+
+    #[test]
+    fn labels_keep_the_text_as_written() {
+        assert_eq!(cased("Lossless", type_::TYPE_LABEL).as_ref(), "Lossless");
         assert_eq!(cased("Ciao", type_::TYPE_BODY).as_ref(), "Ciao");
     }
 }

@@ -4,7 +4,7 @@
 # Do not run `makepkg` here by hand: by default it uses `desktop/src` (the code!) as the working directory.
 # Use `scripts/arch-package.sh`, which moves BUILDDIR and also creates the repository database.
 pkgname=psytify
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Player musicale desktop per il catalogo Psytify"
 arch=('x86_64')
@@ -45,4 +45,6 @@ package() {
   install -Dm644 design/assets/fonts/Inter-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-Inter.txt"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 design/assets/fonts/DepartureMono-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-DepartureMono.txt"
+  install -Dm644 design/assets/fonts/Poppins-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-Poppins.txt"
+  install -Dm644 design/assets/fonts/SpaceMono-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-SpaceMono.txt"
 }

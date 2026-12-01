@@ -5,28 +5,15 @@
 //! when the selection moves), filled icon, primary label, no fill. Tabs: sottolineatura di 2 AP
 //! `WARM_WHITE` sulla linea di base `LINE_SUBTLE`, niente lime.
 
-use gpui::{
-    App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div,
-};
-use psytify_design::tokens::color::{
-    ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, LIME, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_DISABLED,
-    TEXT_PRIMARY, TEXT_SECONDARY, WARM_WHITE,
-};
-use psytify_design::tokens::motion::{MOTION_FAST, STEP_FRAMES};
-use psytify_design::tokens::shape::MARKER_W;
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::tokens::size::NAV_ITEM_H;
-use psytify_design::tokens::space::{SPACE_3, SPACE_4};
-use psytify_design::tokens::type_::TYPE_NAV;
+use psytify_design::tokens::space::SPACE_4;
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click};
-use super::separator::Separator;
 use super::tooltip::with_tooltip;
-use crate::motion::{ap_round, follow, steps};
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, fade, to_dp};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 #[derive(IntoElement)]
 pub struct NavigationItem {
@@ -105,75 +92,53 @@ impl NavigationItem {
 }
 
 impl RenderOnce for NavigationItem {
+    /// The reference design's desktop sidebar row (`SidebarNavRow`): 48 dp, a 24 dp pill, icon and `bodyMedium` label
+    /// 16 dp apart; selected = `primary` content on the flat glass fill (`surfaceContainerHighest` at 80 %).
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
-        let (icon_tint, text) = if self.disabled {
-            (ICON_DISABLED, TEXT_DISABLED)
-        } else if self.selected || v.hovered || v.pressed {
-            (ICON_ACTIVE, TEXT_PRIMARY)
+        let color = if self.disabled {
+            md::alpha(scheme.on_surface, 0.38)
+        } else if self.selected {
+            md::c(scheme.primary)
         } else {
-            (ICON_IDLE, TEXT_SECONDARY)
+            md::c(scheme.on_surface_variant)
         };
-        let fill = if self.selected || self.disabled {
-            None
+        let fill = if self.selected {
+            Some(md::alpha(scheme.surface_container_highest, 0.8))
         } else if v.pressed {
-            Some(col(SURFACE_SELECTED))
+            Some(md::pressed_layer(scheme.on_surface))
         } else if v.hover_t > 0.0 {
-            Some(fade(SURFACE_RAISED, v.hover_t))
+            Some(md::hover_layer(scheme.on_surface, v.hover_t))
         } else {
             None
         };
-        // The selection marker grows from the centre to full height in three frames when the selection
-        // moves here (and shrinks the same way when it leaves).
-        let marker_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "marker".into());
-        let grow = follow(marker_id, if self.selected { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
-        let marker_frames = steps(grow, STEP_FRAMES);
-        // The icon nudges 1 AP right on hover.
-        let nudge = ap.n(ap_round(v.hover_t));
         let icon = if self.selected { self.icon_selected.unwrap_or(self.icon) } else { self.icon };
+        let glyph = crate::md::icons::for_sprite(icon).unwrap_or(crate::md::icons::HOME);
         let mut row = wired
             .element
             .relative()
             .h(dp(self.height))
-            .w_full()
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            .px(dp(SPACE_3))
-            .text_color(col(text))
-            .type_role(TYPE_NAV)
-            .child(div().relative().left(nudge).flex_none().child(PixelSprite::new(icon).tint(icon_tint)));
+            .rounded(dp(md::shape::PILL))
+            .text_color(color)
+            .md(md::type_::BODY_MEDIUM)
+            .child(crate::md::icons::Icon::new(glyph, color));
         let label = self.label.clone();
         if self.rail {
-            row = row.justify_center();
+            row = row.w(dp(self.height)).justify_center();
         } else {
-            row = row.child(div().flex_1().truncate().child(self.label));
+            row = row.w_full().px(dp(12.0)).gap(dp(16.0)).child(div().flex_1().truncate().child(self.label));
             if let Some(count) = self.count {
                 row = row.child(Badge::new(count.to_string(), BadgeKind::Count));
             }
         }
-        if let Some(color) = fill {
-            row = row.bg(color);
+        if let Some(fill) = fill {
+            row = row.bg(fill);
         }
-        if marker_frames > 0 {
-            // A 2 AP lime bar on the left, 1 AP in from the top and bottom at full height, centred.
-            let full = (self.height - 2.0 * to_dp(ap.one())).max(0.0);
-            let h = full * marker_frames as f32 / STEP_FRAMES as f32;
-            row = row.child(
-                div()
-                    .absolute()
-                    .left(dp(0.0))
-                    .top(dp((self.height - h) / 2.0))
-                    .h(dp(h))
-                    .w(ap.n(MARKER_W))
-                    .bg(col(LIME)),
-            );
-        }
-        row = row.child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
         let row = with_click(row, if self.disabled { None } else { self.on_click });
-        // On the rail the label is the tooltip.
         if self.rail { with_tooltip(row, label, None) } else { row }
     }
 }
@@ -228,61 +193,21 @@ impl Tabs {
 }
 
 impl RenderOnce for Tabs {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
-        let mut row = div().flex().items_stretch().h(dp(NAV_ITEM_H));
+    /// The reference design draws every filter and tab strip as a row of chips (`ChipGroup`): the selected one filled.
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut row =
+            div().flex().items_center().gap(dp(8.0)).py(dp(8.0)).px(dp(self.inset - 16.0).max(dp(0.0)));
         for (ix, tab) in self.tabs.iter().enumerate() {
             let preview = self.previews.iter().find(|(i, _)| *i == ix).map_or(Preview::Live, |(_, p)| *p);
-            let wired = wire(&tab.id, tab.disabled, preview, window, cx);
-            let v = wired.visual;
-            let selected = ix == self.selected;
-            let color = if tab.disabled {
-                TEXT_DISABLED
-            } else if selected || v.hovered || v.pressed {
-                TEXT_PRIMARY
-            } else {
-                TEXT_SECONDARY
-            };
-            let mut cell = wired
-                .element
-                .relative()
-                .px(dp(self.inset))
-                .flex()
-                .items_center()
-                .type_role(TYPE_NAV)
-                .text_color(col(color))
-                .child(div().relative().child(tab.label.clone()));
-            // The underline grows from the centre of the label in three frames when the selection moves
-            // here, and shrinks the same way where it leaves (`MOTION_FAST`), like the sidebar marker.
-            let line_id = ElementId::NamedChild(std::sync::Arc::new(tab.id.clone()), "line".into());
-            let grow = follow(line_id, if selected { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
-            let frames = steps(grow, STEP_FRAMES);
-            if frames > 0 {
-                cell = cell.child(
-                    div()
-                        .absolute()
-                        .left(dp(self.inset))
-                        .right(dp(self.inset))
-                        .bottom(-ap.one())
-                        .h(ap.n(2))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(frames as f32 / STEP_FRAMES as f32))
-                                .bg(col(WARM_WHITE)),
-                        ),
-                );
+            let mut chip = crate::md::chip::Chip::new(tab.id.clone(), tab.label.clone())
+                .selected(ix == self.selected)
+                .disabled(tab.disabled)
+                .preview(preview);
+            if let Some(on_select) = self.on_select.clone() {
+                chip = chip.on_click(move |_, w, c| on_select(ix, w, c));
             }
-            cell = cell.child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
-            let on_select = self.on_select.clone();
-            let cell = match (on_select, tab.disabled) {
-                (Some(f), false) => cell.on_click(move |_, w, c| f(ix, w, c)),
-                _ => cell,
-            };
-            row = row.child(cell);
+            row = row.child(chip);
         }
-        div().relative().flex().flex_col().child(row).child(Separator::horizontal())
+        row
     }
 }

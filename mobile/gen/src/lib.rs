@@ -1,10 +1,12 @@
 //! Build-time generators for the Kotlin app. [`kotlin_tokens`] writes the design tokens of
 //! `psytify-design` as Kotlin constants: the values always come from the Rust constants, so the
 //! app never copies a colour or a size by hand. `tests/tokens.rs` fails when the committed file
-//! is stale; `cargo run -p psytify-mobile-gen --bin kotlin-tokens` rewrites it, and the sign-in
-//! providers' marks ([`brand_vectors`]) with it.
+//! is stale; `cargo run -p psytify-mobile-gen --bin kotlin-tokens` rewrites it, the Material 3 tokens
+//! ([`m3::kotlin_m3`], `PsytifyM3.kt`) and the sign-in providers' marks ([`brand_vectors`]) with it.
 
 use std::fmt::Write;
+
+pub mod m3;
 
 use psytify_design::sprite::{SpriteKind, SpriteSheet};
 use psytify_design::tokens::color::{self, Rgba};

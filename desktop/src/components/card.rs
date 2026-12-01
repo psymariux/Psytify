@@ -12,7 +12,7 @@ use psytify_design::tokens::type_::TYPE_LABEL;
 
 use super::control::{OnClick, Preview, wire, with_click};
 use super::separator::Separator;
-use crate::pixel::shape::{focus_ring, notch_box, static_ring};
+use crate::md::shape::{focus_ring, notch_box, static_ring};
 use crate::theme::{Ap, TypeStyle, cased, col, dp, fade};
 
 #[derive(IntoElement)]

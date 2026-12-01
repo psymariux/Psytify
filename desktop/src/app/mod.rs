@@ -55,6 +55,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, Render, StatefulInteractiveElement, StyleRefinement,
@@ -66,12 +67,8 @@ use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SHADOW_HARD, SURFACE_CANVAS, SURFACE_CHROME};
 use psytify_design::tokens::motion::{MOTION_BASE, MOTION_PANEL, TOAST_HOLD_MS};
-use psytify_design::tokens::size::{
-    BP_PANEL_DOCK, BP_RAIL, PLAYER_BAR_H, SIDE_PANEL_W, SIDEBAR_GRIP_W, TITLE_BAR_H,
-};
-use psytify_design::tokens::space::{SPACE_3, SPACE_5};
+use psytify_design::tokens::size::BP_RAIL;
 
 use crate::actions::{
     CycleRepeat, FocusNext, FocusPrev, FocusSearch, GoBack, GoForward, NextTrack, OpenSettings,
@@ -84,12 +81,10 @@ use crate::components::navigation::Tabs;
 use crate::components::overlay::{Toast, scrim};
 use crate::components::playing_spot::{PlayingSpot, overlay as spot_overlay};
 use crate::components::search_field::SearchField;
-use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
-use crate::motion::{Appear, Tween, ap_round};
+use crate::motion::{Appear, Tween};
 use crate::notices::{Notice, Pushed, Seen, Toasts};
-use crate::pixel::shape::hard_shadow;
-use crate::theme::{Ap, col, dp, to_dp};
+use crate::theme::{Ap, dp, to_dp};
 use crate::titlebar::{AccountChip, HistoryButtons, OnClose, TitleBarState, title_row, window_frame};
 use crate::zoom::ZoomPref;
 use album_page::AlbumPage;
@@ -367,6 +362,8 @@ pub struct Shell {
     sidebar: Sidebar,
     /// The sidebar showed the rail at the last draw (for `ChromeKey::Sidebar`).
     sidebar_rail: bool,
+    /// A track is queued: the capsule player shows.
+    has_track: bool,
     /// The opening animation, while it runs (`intro.rs`), and how far it holds the sidebar out of place.
     intro: Option<intro::Intro>,
     intro_nudge: gpui::Pixels,
@@ -379,6 +376,7 @@ impl Shell {
         let initial = launch.search.clone().unwrap_or_default();
         let search = cx.new(|cx| {
             SearchField::new("title-search", "Cerca brani, album, artisti", cx)
+                .large()
                 .with_text(initial)
                 .on_change({
                     let core = core.clone();
@@ -553,6 +551,7 @@ impl Shell {
                 &core.read(cx).jam_view(),
             ),
             sidebar_rail: false,
+            has_track: core.read(cx).snapshot().playback.queue.current().is_some(),
             intro: launch.wants_intro().then(|| intro::Intro::begin(cx)).flatten(),
             intro_nudge: gpui::px(0.0),
             _subscriptions: Vec::new(),
@@ -602,6 +601,13 @@ impl Shell {
                 NowEvent::OpenLyrics => this.toggle_panel(SidePanel::Lyrics, cx),
                 NowEvent::OpenArtist(id) => this.show(Page::Artist(*id), cx),
                 NowEvent::Video(on) => this.set_video_on(*on, cx),
+                NowEvent::OpenQueue => this.select_tab(SidePanel::Queue, cx),
+                NowEvent::Close => {
+                    if let Some(panel) = this.panel {
+                        this.toggle_panel(panel, cx);
+                    }
+                }
+                NowEvent::Menu(menu) => this.open_track_menu(menu, cx),
             },
         ));
         #[cfg(feature = "video")]
@@ -780,6 +786,11 @@ impl Shell {
                 self.playing = playing;
                 cx.notify();
             }
+            let has_track = snapshot.playback.queue.current().is_some();
+            if has_track != self.has_track {
+                self.has_track = has_track;
+                cx.notify();
+            }
             if self.stage_open && snapshot.playback.queue.current().is_none() {
                 // Without a track the stage has nothing to show.
                 self.set_focus(false, cx);
@@ -854,7 +865,7 @@ impl Shell {
         let start_home = matches!(frame, intro::Frame::Exit { .. }) && !intro.entered;
         intro.entered |= start_home;
         if let Some(ms) = intro.next_change_ms(now) {
-            crate::pixel::anim::request_refresh(window, cx, u64::from(ms));
+            crate::md::anim::request_refresh(window, cx, u64::from(ms));
         }
         if start_home {
             self.home_page.update(cx, |page, cx| page.enter(true, cx));
@@ -1104,6 +1115,17 @@ impl Shell {
         }
     }
 
+    /// The «Altro» menu of a track, at the click.
+    fn open_track_menu(&mut self, menu: &TrackMenu, cx: &mut Context<Self>) {
+        let library = Arc::clone(&self.core.read(cx).snapshot().library);
+        let playlists = playlist_items(&library.playlists);
+        let following = library.followed.iter().any(|artist| artist.id == menu.track.artist.id);
+        let downloads = DownloadItems::of(&menu.track, &self.core.read(cx).snapshot().downloads);
+        self.menu =
+            Some(OpenMenu { menu: menu.clone(), level: MenuLevel::Main, playlists, following, downloads });
+        cx.notify();
+    }
+
     /// A page asks to open another one or a dialog.
     fn page_event(&mut self, event: &PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
@@ -1111,18 +1133,7 @@ impl Shell {
             PageEvent::Open(page) => self.show(*page, cx),
             PageEvent::Dialog(request) => self.open_dialog(request.clone(), window, cx),
             PageEvent::TrackMenu(menu) => {
-                let library = Arc::clone(&self.core.read(cx).snapshot().library);
-                let playlists = playlist_items(&library.playlists);
-                let following = library.followed.iter().any(|artist| artist.id == menu.track.artist.id);
-                let downloads = DownloadItems::of(&menu.track, &self.core.read(cx).snapshot().downloads);
-                self.menu = Some(OpenMenu {
-                    menu: (**menu).clone(),
-                    level: MenuLevel::Main,
-                    playlists,
-                    following,
-                    downloads,
-                });
-                cx.notify();
+                self.open_track_menu(menu, cx);
             }
             PageEvent::OpenSource(playlist) => self.open_source((**playlist).clone(), cx),
             PageEvent::SaveSource => {
@@ -1650,7 +1661,9 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .bottom(dp(PLAYER_BAR_H + SPACE_5))
+                .bottom(dp(psytify_design::m3::space::CAPSULE_BOTTOM
+                    + psytify_design::m3::space::CAPSULE_H
+                    + 16.0))
                 .left_0()
                 .w_full()
                 .flex()
@@ -1670,84 +1683,98 @@ impl Shell {
         std::rc::Rc::new(crate::life::close)
     }
 
-    /// The sidebar, the page and the open side panel (beside the page if there is room,
-    /// otherwise over it).
+    /// The reference design's desktop body on the black window: the sidebar and the page as two 12 dp panels with 8 dp
+    /// gutters, the capsule player floating at the bottom centre over them, and the open side panel as a third
+    /// panel on the right (beside them if there is room, otherwise over them).
+    #[allow(clippy::too_many_arguments)]
     fn body(
         &self,
         layout: SidebarLayout,
         width: f32,
+        window_w: f32,
         docked: bool,
         panel_w: f32,
+        panel_full: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let gutter = dp(PANEL_GAP);
+        let radius = dp(psytify_design::m3::shape::PANEL);
+        let panel_bg = crate::theme::md::panel();
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
-        let slot = if layout.overlay.is_some() {
-            div().flex_none().h_full().w(dp(width)).bg(col(SURFACE_CHROME)).into_any_element()
-        } else if self.intro_nudge > gpui::px(0.0) {
-            // The intro slides the sidebar in from the left.
-            div()
-                .relative()
-                .flex_none()
-                .h_full()
-                .w(dp(width))
-                .left(-self.intro_nudge)
-                .child(self.sidebar_view.clone().cached(sidebar_style(width)))
-                .into_any_element()
+        let sidebar = if layout.overlay.is_some() {
+            div().size_full().into_any_element()
         } else {
-            self.sidebar_view.clone().cached(sidebar_style(width)).into_any_element()
+            self.sidebar_view.clone().cached(fill()).into_any_element()
         };
-        let mut body = div()
+        let mut slot = div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(dp(width))
+            .rounded(radius)
+            .bg(panel_bg)
+            .overflow_hidden()
+            .when(self.has_track, |slot| slot.pb(dp(psytify_design::m3::space::CONTENT_BOTTOM_PAD)))
+            .child(sidebar)
+            .child(crate::md::paint::corner_mask(
+                psytify_design::m3::shape::PANEL,
+                PANEL_GAP,
+                crate::theme::md::window(),
+            ));
+        if self.intro_nudge > gpui::px(0.0) {
+            slot = slot.left(-self.intro_nudge);
+        }
+        let page = div()
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
+            .rounded(radius)
+            .bg(panel_bg)
+            .overflow_hidden()
+            // The capsule floats over the panels' foot: their content stops above it, so nothing hides behind.
+            .when(self.has_track, |page| page.pb(dp(psytify_design::m3::space::CONTENT_BOTTOM_PAD)))
+            .child(self.page_with_search())
+            .children(self.page_spot().map(spot_overlay))
+            .child(crate::md::paint::corner_mask(
+                psytify_design::m3::shape::PANEL,
+                PANEL_GAP,
+                crate::theme::md::window(),
+            ));
+        let left_w = window_w - if docked { panel_w } else { 0.0 } - width - 3.0 * PANEL_GAP;
+        let mut left = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
+            .gap(gutter)
+            .px(gutter)
+            .pb(gutter)
             .child(slot)
-            .child(Separator::vertical())
-            // The canvas fills the width between the sidebar and the side panel (no column cap).
-            .child(
+            .child(page);
+        if self.has_track {
+            // The capsule: centred over the sidebar and the page, `CAPSULE_BOTTOM` above the window's edge.
+            let capsule_w = CAPSULE_W.min((left_w + width).max(320.0) - 2.0 * PANEL_GAP);
+            left = left.child(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.page_content())
-                    .children(self.page_spot().map(spot_overlay)),
-            );
-        if panel_w > 0.0 {
-            body = if docked {
-                body.child(self.side_panel(panel_w, cx))
-            } else {
-                body.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .occlude()
-                        .child(self.side_panel(panel_w, cx)),
-                )
-            };
-        }
-        if layout.resizable {
-            // The right edge drags the width (`SIDEBAR_MIN_W` to `SIDEBAR_MAX_W`), saved on release.
-            body = body.child(
-                div()
-                    .id("sidebar-grip")
                     .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(dp(width - SIDEBAR_GRIP_W / 2.0))
-                    .w(dp(SIDEBAR_GRIP_W))
-                    .cursor(gpui::CursorStyle::ResizeLeftRight)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.sidebar.drag = Some((to_dp(event.position.x), this.sidebar.prefs.width));
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ),
+                    .left_0()
+                    .right_0()
+                    .bottom(dp(psytify_design::m3::space::CAPSULE_BOTTOM))
+                    .flex()
+                    .justify_center()
+                    .child(self.bar.clone().cached(bar_style(capsule_w))),
             );
+        }
+        let mut body = div().relative().flex_1().min_h_0().flex().child(left);
+        if panel_w > 0.0 {
+            let side = self.side_panel(panel_w, panel_full, cx);
+            body = if docked {
+                body.child(side)
+            } else {
+                body.child(div().absolute().top_0().bottom_0().right_0().occlude().child(side))
+            };
         }
         if let Some(over) = layout.overlay {
             // A click beside the laid-over sidebar closes it.
@@ -1773,20 +1800,30 @@ impl Shell {
                     div()
                         .absolute()
                         .top_0()
-                        .bottom_0()
-                        .left_0()
+                        .bottom(gutter)
+                        .left(gutter)
                         .w(dp(over))
                         .occlude()
-                        .child(hard_shadow(0, 2, col(SHADOW_HARD)))
+                        .rounded(radius)
+                        .bg(panel_bg)
+                        .overflow_hidden()
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::black().opacity(0.5),
+                            offset: gpui::point(gpui::px(0.), gpui::px(4.)),
+                            blur_radius: gpui::px(16.),
+                            spread_radius: gpui::px(0.),
+                            inset: false,
+                        }])
                         .child(self.sidebar_view.clone().cached(fill())),
                 );
         }
         body
     }
 
-    /// The side panel `width` dp wide (less than `SIDE_PANEL_W` while it slides): the tabs, then the tab's
-    /// view at full width, clipped by the sliding edge so the cached view keeps its size.
-    fn side_panel(&self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
+    /// The right panel, `width` dp of its `full` width while it slides open (the content keeps the full width
+    /// and is clipped, so the cached views keep their size). *In riproduzione* has its own top bar; *Testo*
+    /// and *Coda* show the three chips and a close button above their view.
+    fn side_panel(&self, width: f32, full: f32, cx: &mut Context<Self>) -> gpui::Div {
         let tab = self.panel.unwrap_or(self.panel_last);
         let content = match tab {
             SidePanel::Queue => div()
@@ -1797,41 +1834,61 @@ impl Shell {
             SidePanel::Lyrics => div().size_full().child(self.lyrics.clone().cached(fill())),
             SidePanel::Now => div().size_full().child(self.now_panel.clone().cached(fill())),
         };
-        let shell = cx.entity().downgrade();
-        let tabs = Tabs::new(
-            SidePanel::ALL
-                .iter()
-                .map(|tab| crate::components::navigation::Tab::new(("panel-tab", tab.ix()), tab.label()))
-                .collect(),
-            tab.ix(),
-        )
-        .on_select(move |ix, _, cx| {
-            let tab = SidePanel::ALL.get(ix).copied().unwrap_or(SidePanel::Now);
-            shell.update(cx, |this, cx| this.select_tab(tab, cx)).ok();
-        });
-        let inner =
+        let mut column = div().size_full().flex().flex_col();
+        if tab != SidePanel::Now {
+            let shell = cx.entity().downgrade();
+            let tabs = Tabs::new(
+                SidePanel::ALL
+                    .iter()
+                    .map(|tab| crate::components::navigation::Tab::new(("panel-tab", tab.ix()), tab.label()))
+                    .collect(),
+                tab.ix(),
+            )
+            .on_select(move |ix, _, cx| {
+                let tab = SidePanel::ALL.get(ix).copied().unwrap_or(SidePanel::Now);
+                shell.update(cx, |this, cx| this.select_tab(tab, cx)).ok();
+            });
+            let close = crate::md::tap::Tap::new(
+                "panel-close",
+                crate::md::icons::ARROW_FORWARD_IOS,
+                crate::theme::md::on_surface(),
+            )
+            .sized(22.0, 40.0)
+            .tip("Chiudi")
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.toggle_panel(tab, cx)));
+            column = column.child(
+                div()
+                    .flex_none()
+                    .h(dp(64.0))
+                    .flex()
+                    .items_center()
+                    .gap(dp(4.0))
+                    .px(dp(8.0))
+                    .child(close)
+                    .child(div().flex_1().min_w_0().child(tabs)),
+            );
+        }
+        let column = column.child(
             div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(dp(SIDE_PANEL_W))
-                .flex()
-                .bg(col(SURFACE_CHROME))
-                .child(Separator::vertical().strong())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .child(div().flex_none().px(dp(SPACE_3)).pt(dp(SPACE_3)).child(tabs))
-                        // A tab's content rises 2 AP into place with opacity when the tab changes (`MOTION_BASE`).
-                        .child(div().flex_1().min_h_0().child(
-                            Appear::new(("panel-content", tab.ix()), MOTION_BASE, -2, content).cover(),
-                        )),
-                );
+                .flex_1()
+                .min_h_0()
+                .child(Appear::new(("panel-content", tab.ix()), MOTION_BASE, 0, content).cover()),
+        );
+        let inner = div()
+            .absolute()
+            .top_0()
+            .bottom(dp(PANEL_GAP))
+            .left_0()
+            .w(dp(full - PANEL_GAP))
+            .rounded(dp(psytify_design::m3::shape::PANEL))
+            .bg(crate::theme::md::panel())
+            .overflow_hidden()
+            .child(column)
+            .child(crate::md::paint::corner_mask(
+                psytify_design::m3::shape::PANEL,
+                PANEL_GAP,
+                crate::theme::md::window(),
+            ));
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -1856,6 +1913,21 @@ impl Shell {
             }
         };
         Some(spot.clone())
+    }
+
+    /// The page; on *Cerca* under the reference design's 56 dp search field (the field is `Shell`'s, Ctrl+K focuses it).
+    fn page_with_search(&self) -> gpui::AnyElement {
+        if self.history.current() != Page::Search {
+            return self.page_content();
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(crate::theme::md::panel())
+            .child(div().flex_none().px(dp(15.0)).pt(dp(16.0)).pb(dp(8.0)).child(self.search.clone()))
+            .child(div().flex_1().min_h_0().child(self.page_content()))
+            .into_any_element()
     }
 
     fn page_content(&self) -> gpui::AnyElement {
@@ -1910,24 +1982,26 @@ fn incoming(social: &SocialView) -> usize {
 /// it gives the view the container's size. The view redraws only when it notifies itself, when
 /// its size changes or when the window redraws entirely (`Window::refresh`: resize,
 /// arrival of a cover, mouse over the edges); sprite frames invalidate only the view
-/// that painted them (`pixel::anim`).
+/// that painted them (`md::anim`).
 fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
 
-/// The «in riproduzione» bar in `.cached()`: as wide as the window, `PLAYER_BAR_H` high.
-fn bar_style() -> StyleRefinement {
-    StyleRefinement::default().w_full().h(dp(PLAYER_BAR_H)).flex_none()
+/// The capsule player in `.cached()`: `width` dp wide, `CAPSULE_H` high.
+fn bar_style(width: f32) -> StyleRefinement {
+    StyleRefinement::default().w(dp(width)).h(dp(psytify_design::m3::space::CAPSULE_H)).flex_none()
 }
+
+/// Under this window width the right panel floats over the page instead of narrowing it.
+const PANEL_DOCK_W: f32 = 960.0;
+/// The 8 dp gutter between the window's panels.
+const PANEL_GAP: f32 = psytify_design::m3::space::PANEL_GAP;
+/// The capsule's width when there is room: the reference design's wrap-content row (controls 200, track 300, actions).
+const CAPSULE_W: f32 = 820.0;
 
 /// The title bar row in `.cached()`: as wide as the window, `TITLE_BAR_H` high.
 fn title_style() -> StyleRefinement {
-    StyleRefinement::default().w_full().h(dp(TITLE_BAR_H)).flex_none()
-}
-
-/// The sidebar in `.cached()`, `width` dp wide (it eases between the rail and the expanded width).
-fn sidebar_style(width: f32) -> StyleRefinement {
-    StyleRefinement::default().flex_none().h_full().w(dp(width))
+    StyleRefinement::default().w_full().h(dp(crate::titlebar::TITLE_H)).flex_none()
 }
 
 /// The update banner in `.cached()`: as wide as the window, `BANNER_H` high.
@@ -1943,7 +2017,6 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::theme::note_scale(window.scale_factor());
         let width = to_dp(window.viewport_size().width);
         let layout = self.sidebar.layout(width);
         if layout.rail != self.sidebar_rail {
@@ -1954,12 +2027,11 @@ impl Render for Shell {
         self.intro_nudge = Ap::of(window).n(intro_frame.map_or(0, intro::sidebar_nudge_ap));
         let (side_w, moving) = self.sidebar.width(layout.flow, crate::motion::duration(MOTION_PANEL, cx));
         crate::motion::keep_running(window, moving);
-        // The side panel slides its width in `MOTION_PANEL`, on whole APs.
-        let panel_target = if self.panel.is_some() { SIDE_PANEL_W } else { 0.0 };
+        // The right panel (the reference design: `(width - 80) * 0.35 - 8` plus its 8 dp gutter) slides its width open.
+        let panel_full = psytify_design::m3::space::now_panel_width(width).max(280.0) + PANEL_GAP;
+        let panel_target = if self.panel.is_some() { panel_full } else { 0.0 };
         let panel_w = crate::motion::follow("side-panel-width", panel_target, MOTION_PANEL, window, cx);
-        let ap_dp = to_dp(Ap::of(window).one());
-        let panel_w = if ap_dp > 0.0 { ap_round(panel_w / ap_dp) as f32 * ap_dp } else { panel_w };
-        let panel_w = panel_w.min(SIDE_PANEL_W);
+        let panel_w = panel_w.round().min(panel_full);
         // The stage reveal: while it moves the stage lies over page and bar, uncached.
         let now = std::time::Instant::now();
         let stage_moving = self.stage_t.running(now);
@@ -1973,7 +2045,7 @@ impl Render for Shell {
         self.stage_moving = stage_moving;
         let stage_shown = self.stage_open && !stage_moving;
         // The panel sits beside the page if there is room, otherwise it floats over it.
-        let docked = width >= BP_PANEL_DOCK;
+        let docked = width >= PANEL_DOCK_W;
         // In cache like the pages: they redraw only when what they show changes (`sync_chrome`), not at every
         // frame of the equaliser that `Shell` paints over the pages (BACKLOG 23).
         let bar = self.title_view.clone().cached(title_style());
@@ -1985,7 +2057,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::window())
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
@@ -2039,31 +2111,28 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
                 this.core.read(cx).playback(psytify_core::command::PlaybackCmd::CycleRepeat);
             }))
-            .child(bar)
-            .child(Separator::horizontal());
+            .child(bar);
         #[cfg(feature = "video")]
         {
             root = root.on_action(cx.listener(|this, _: &ToggleVideoFocus, _, cx| this.toggle_video(cx)));
         }
         if self.banner_shown && !stage_shown {
             // Cached at its height: the download loader redraws only the banner.
-            root = root.child(self.banner.clone().cached(banner_style())).child(Separator::horizontal());
+            root = root.child(self.banner.clone().cached(banner_style()));
         }
         root = if stage_shown {
             // The stage takes everything under the title bar: no page, panel or bar.
             root.child(div().flex_1().min_h_0().child(self.stage_view.clone().cached(fill())))
         } else {
+            // The capsule is cached like the pages: redrawn when it notifies itself (its 250 ms tick while playing,
+            // a track or state change), not at every `Shell` draw (BACKLOG 23).
             let mut below = div()
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.body(layout, side_w, docked, panel_w, cx))
-                .child(Separator::horizontal())
-                // Cached like the pages: redrawn when it notifies itself (its 250 ms tick while playing, a track
-                // or state change), not at every `Shell` draw (BACKLOG 23).
-                .child(self.bar.clone().cached(bar_style()));
+                .child(self.body(layout, side_w, width, docked, panel_w, panel_full, cx));
             if stage_moving {
                 below = below.child(
                     div().absolute().top_0().left_0().size_full().occlude().child(self.stage_view.clone()),

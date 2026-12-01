@@ -29,6 +29,11 @@ use crate::update::UpdateLine;
 pub(crate) const MOTION_KEY: &str = "motion";
 /// The older switch (`true` is «Ridotto»), read when the new key is missing.
 const LEGACY_REDUCE_MOTION_KEY: &str = "reduce_motion";
+/// The interface style among the frontend keys of `config.json` (phone only).
+pub(crate) const STYLE_KEY: &str = "phone_style";
+/// The accent colour among the frontend keys of `config.json` (phone only): `cover` (the default), `system`
+/// (Material You) or the key of a fixed colour of `psytify_design::m3::accent`.
+pub(crate) const ACCENT_KEY: &str = "phone_accent";
 /// «Video» on the full player's media slot: the clip shows whenever the track has one.
 pub(crate) const CLIP_KEY: &str = "phone_clip";
 
@@ -96,6 +101,61 @@ impl MotionChoice {
         let mut prefs = Map::new();
         prefs.insert(MOTION_KEY.to_owned(), Value::String(self.key().to_owned()));
         prefs.insert(LEGACY_REDUCE_MOTION_KEY.to_owned(), Value::Null);
+        prefs
+    }
+}
+
+/// The saved accent key, `cover` when missing or unknown.
+pub(crate) fn read_accent(ui: &Map<String, Value>) -> String {
+    ui.get(ACCENT_KEY)
+        .and_then(Value::as_str)
+        .filter(|key| matches!(*key, "cover" | "system") || psytify_design::m3::accent::by_key(key).is_some())
+        .unwrap_or("cover")
+        .to_owned()
+}
+
+/// «Stile»: how the phone app is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum StyleChoice {
+    /// Today's flat Material look.
+    #[default]
+    Material,
+    /// Glass on the bars, the mini player, the sheets and the dialogs.
+    LiquidGlass,
+    /// True black, no glow from the artwork.
+    Amoled,
+}
+
+impl StyleChoice {
+    const ALL: [Self; 3] = [Self::Material, Self::LiquidGlass, Self::Amoled];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Material => "material",
+            Self::LiquidGlass => "liquid-glass",
+            Self::Amoled => "amoled",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Material => "Material",
+            Self::LiquidGlass => "Liquid Glass",
+            Self::Amoled => "AMOLED",
+        }
+    }
+
+    /// The saved choice, «Material» when missing or unknown.
+    pub(crate) fn read(ui: &Map<String, Value>) -> Self {
+        ui.get(STYLE_KEY)
+            .and_then(Value::as_str)
+            .and_then(|key| Self::ALL.into_iter().find(|choice| choice.key() == key))
+            .unwrap_or_default()
+    }
+
+    fn prefs(self) -> Map<String, Value> {
+        let mut prefs = Map::new();
+        prefs.insert(STYLE_KEY.to_owned(), Value::String(self.key().to_owned()));
         prefs
     }
 }
@@ -176,6 +236,10 @@ pub struct SettingsSnapshot {
     pub sleep: Select,
     pub motion: MotionChoice,
     pub motion_options: Vec<String>,
+    pub style: StyleChoice,
+    pub style_options: Vec<String>,
+    /// «Colore»: `cover`, `system` or a fixed colour's key (see `accent_swatches`).
+    pub accent: String,
     pub eq_enabled: bool,
     /// The presets, «Personalizzato» when none matches.
     pub eq_preset: Select,
@@ -270,6 +334,9 @@ impl SettingsSnapshot {
             sleep: Select { options: sleep, chosen: index(Some(sleep_at)) },
             motion: MotionChoice::read(&snapshot.settings.ui),
             motion_options: MotionChoice::ALL.iter().map(|c| c.label().to_owned()).collect(),
+            style: StyleChoice::read(&snapshot.settings.ui),
+            style_options: StyleChoice::ALL.iter().map(|c| c.label().to_owned()).collect(),
+            accent: read_accent(&snapshot.settings.ui),
             eq_enabled: playback.equalizer.enabled,
             eq_preset: Select { options: presets, chosen: index(Some(preset.unwrap_or(custom))) },
             bands: BAND_LABELS
@@ -324,6 +391,14 @@ pub enum SettingsAction {
     },
     Motion {
         choice: MotionChoice,
+    },
+    /// «Stile» of the interface.
+    Style {
+        choice: StyleChoice,
+    },
+    /// «Colore»: `cover`, `system` or a fixed colour's key; anything else is ignored.
+    Accent {
+        key: String,
     },
     EqEnabled {
         on: bool,
@@ -380,6 +455,18 @@ pub(crate) fn apply(action: &SettingsAction, snapshot: &Snapshot) -> (Vec<Comman
         }
         SettingsAction::Motion { choice } => {
             (vec![Command::Settings(SettingsCmd::SaveUiPrefs(choice.prefs()))], None)
+        }
+        SettingsAction::Style { choice } => {
+            (vec![Command::Settings(SettingsCmd::SaveUiPrefs(choice.prefs()))], None)
+        }
+        SettingsAction::Accent { ref key } => {
+            let mut prefs = Map::new();
+            prefs.insert(ACCENT_KEY.to_owned(), Value::String(key.clone()));
+            if read_accent(&prefs) == *key {
+                (vec![Command::Settings(SettingsCmd::SaveUiPrefs(prefs))], None)
+            } else {
+                (Vec::new(), None)
+            }
         }
         SettingsAction::EqEnabled { on } => (playback(PlaybackCmd::EqualizerEnabled(on)), None),
         SettingsAction::EqPreset { index } => match PRESETS.get(at(index)) {
@@ -463,6 +550,8 @@ mod tests {
         send(&mut core, SettingsAction::Motion { choice: MotionChoice::Reduce });
         assert!(!shown.clip, "the cover until the person picks «Video»");
         send(&mut core, SettingsAction::Clip { on: true });
+        assert_eq!(shown.style, StyleChoice::Material, "Material until the person picks another");
+        send(&mut core, SettingsAction::Style { choice: StyleChoice::LiquidGlass });
 
         let shown = SettingsSnapshot::of(&core.snapshot(), Some(1 << 30));
         assert_eq!(shown.quality.chosen, Some(1));
@@ -472,6 +561,14 @@ mod tests {
         assert_eq!(shown.sleep.chosen, Some(3));
         assert_eq!(shown.motion, MotionChoice::Reduce);
         assert!(shown.clip);
+        assert_eq!(shown.style, StyleChoice::LiquidGlass);
+        assert_eq!(shown.style_options, ["Material", "Liquid Glass", "AMOLED"]);
+        assert_eq!(shown.accent, "cover");
+        send(&mut core, SettingsAction::Accent { key: "violet".into() });
+        send(&mut core, SettingsAction::Accent { key: "magenta".into() });
+        assert_eq!(SettingsSnapshot::of(&core.snapshot(), None).accent, "violet", "unknown keys are ignored");
+        send(&mut core, SettingsAction::Accent { key: "system".into() });
+        assert_eq!(SettingsSnapshot::of(&core.snapshot(), None).accent, "system");
         assert!(shown.space.contains("Liberi sul telefono"), "{}", shown.space);
 
         send(&mut core, SettingsAction::EqBand { band: 0, gain_db: -3.3 });

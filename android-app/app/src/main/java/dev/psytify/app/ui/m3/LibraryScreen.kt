@@ -9,6 +9,7 @@
 // cards under it), with an icon in place of the fanned artwork.
 package dev.psytify.app.ui.m3
 
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -93,12 +94,13 @@ fun LibraryScreen(
     }
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     val chips = view?.rows?.firstOrNull() as? PageRow.Chips
+    val pageGlass = rememberPageGlass()
     Box(modifier) {
         M3PageList(
             page,
             onTap,
             onMenu,
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize().pageSource(pageGlass),
             state = list,
             chipsInHeader = true,
             hide = { row -> row.isTile() },
@@ -115,9 +117,9 @@ fun LibraryScreen(
                 }
             },
         )
-        Column(
+        OverPage(pageGlass) { Column(
             Modifier
-                .background(if (atTop) Color.Transparent else MaterialTheme.colorScheme.background.copy(alpha = 0.95f))
+                .then(if (atTop) Modifier else Modifier.glass(RectangleShape, MaterialTheme.colorScheme.background.copy(alpha = 0.95f), GlassLook.Frosted))
                 .onGloballyPositioned { headerHeightPx = it.size.height },
         ) {
             TopAppBar(
@@ -168,7 +170,7 @@ fun LibraryScreen(
                     }
                 }
             }
-        }
+        } }
     }
 }
 

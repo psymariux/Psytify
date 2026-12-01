@@ -6,6 +6,7 @@
 // screens that come after plan domains 4.3 and 4.4.
 #![allow(dead_code)]
 
+pub mod auth_kit;
 pub mod badge;
 pub mod button;
 pub mod card;
@@ -34,6 +35,7 @@ pub mod shelf;
 pub mod shortcut;
 pub mod slider;
 pub mod source_row;
+pub mod swatches;
 pub mod tile;
 pub mod toggle;
 pub mod tooltip;

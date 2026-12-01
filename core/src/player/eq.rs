@@ -4,6 +4,10 @@
 //! The settings sit in an [`EqControl`] shared with the UI: changing them while it plays is
 //! immediate, because the filter checks the version on every sample and recomputes the coefficients
 //! only when it changes. With the equalizer off the signal passes through untouched.
+//!
+//! Boosts get headroom: the input is lowered by the peak of the whole curve, so a band at +6 dB does
+//! not push a master already at 0 dBFS to +4.5 dBFS (measured with `examples/audio_harness.rs` on
+//! the «Bassi» preset), where the sound card clips it.
 
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,6 +102,16 @@ impl Coefficients {
     /// A filter that does not change the signal.
     const IDENTITY: Self = Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
 
+    /// Magnitude of the response at `omega` radians per sample.
+    fn magnitude(&self, omega: f64) -> f64 {
+        let (c1, s1) = (omega.cos(), omega.sin());
+        let (c2, s2) = ((2.0 * omega).cos(), (2.0 * omega).sin());
+        let [b0, b1, b2, a1, a2] = [self.b0, self.b1, self.b2, self.a1, self.a2].map(f64::from);
+        let num = (b0 + b1 * c1 + b2 * c2).hypot(b1 * s1 + b2 * s2);
+        let den = (1.0 + a1 * c1 + a2 * c2).hypot(a1 * s1 + a2 * s2);
+        num / den
+    }
+
     /// Gain bell `gain_db` around `frequency`. Above the Nyquist frequency, or at
     /// zero gain, the filter is neutral.
     fn peaking(frequency: f32, gain_db: f32, sample_rate: f32) -> Self {
@@ -117,6 +131,21 @@ impl Coefficients {
             a2: (1.0 - alpha / amplitude) / a0,
         }
     }
+}
+
+/// Largest gain of the cascade, read on a twelfth-of-an-octave grid from 20 Hz to Nyquist (only
+/// when the settings change: about a hundred points).
+fn peak_gain(filters: &[Coefficients], sample_rate: f32) -> f64 {
+    let nyquist = f64::from(sample_rate) / 2.0;
+    let mut peak: f64 = 1.0;
+    let mut frequency = 20.0;
+    while frequency < nyquist.min(20_000.0) {
+        let omega = 2.0 * std::f64::consts::PI * frequency / f64::from(sample_rate);
+        let gain: f64 = filters.iter().map(|c| c.magnitude(omega)).product();
+        peak = peak.max(gain);
+        frequency *= 2f64.powf(1.0 / 12.0);
+    }
+    peak
 }
 
 /// Memory of a filter: the last two input and output samples of a channel.
@@ -149,6 +178,8 @@ pub struct Equalized<S> {
     enabled: bool,
     sample_rate: f32,
     coefficients: [Coefficients; BANDS],
+    /// Gain applied before the filters, at most 1: the inverse of the curve's peak.
+    preamp: f32,
     /// Memory per channel and per band.
     states: Vec<[State; BANDS]>,
     /// Channel of the next sample (the samples are interleaved).
@@ -167,6 +198,7 @@ impl<S: Source<Item = f32>> Equalized<S> {
             enabled: false,
             sample_rate,
             coefficients: [Coefficients::IDENTITY; BANDS],
+            preamp: 1.0,
             states: vec![[State::default(); BANDS]; channels],
             channel: 0,
         };
@@ -187,6 +219,7 @@ impl<S: Source<Item = f32>> Equalized<S> {
             *coefficients =
                 Coefficients::peaking(BAND_FREQUENCIES[band], settings.gains[band], self.sample_rate);
         }
+        self.preamp = (1.0 / peak_gain(&self.coefficients, self.sample_rate)).min(1.0) as f32;
     }
 }
 
@@ -202,7 +235,7 @@ impl<S: Source<Item = f32>> Iterator for Equalized<S> {
             return Some(sample);
         }
         let states = &mut self.states[channel];
-        let mut out = sample;
+        let mut out = sample * self.preamp;
         for (state, coefficients) in states.iter_mut().zip(&self.coefficients) {
             out = state.apply(coefficients, out);
         }
@@ -290,41 +323,74 @@ mod tests {
         assert!(out.iter().all(|s| (s - 0.5).abs() < 1e-6));
     }
 
+    /// Samples at 44.1 kHz in a single channel.
+    struct Samples(std::vec::IntoIter<f32>);
+
+    impl Iterator for Samples {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.0.next()
+        }
+    }
+
+    impl Source for Samples {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> ChannelCount {
+            ChannelCount::MIN
+        }
+        fn sample_rate(&self) -> SampleRate {
+            SampleRate::new(44_100).expect("a non-zero rate")
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    /// A tone of `frequency` and `amplitude` through the equalizer, without the filters' start.
+    fn equalize(gains: [f32; BANDS], frequency: f32, amplitude: f32) -> Vec<f32> {
+        let tone = |n: usize| (2.0 * PI * frequency * n as f32 / 44_100.0).sin() * amplitude;
+        let samples: Vec<f32> = (0..16_384).map(tone).collect();
+        let control = EqControl::new(Settings { enabled: true, gains });
+        let out: Vec<f32> = Equalized::new(Samples(samples.into_iter()), control).collect();
+        out[8192..].to_vec()
+    }
+
+    fn peak_of(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()))
+    }
+
     #[test]
-    fn a_boost_at_the_signal_frequency_raises_its_level() {
-        // A 1 kHz tone passes through the 1 kHz band: with +12 dB the level rises.
-        let tone = |n: usize| (2.0 * PI * 1000.0 * n as f32 / 44_100.0).sin() * 0.1;
-        let samples: Vec<f32> = (0..8192).map(tone).collect();
-        let flat = EqControl::new(Settings { enabled: true, gains: [0.0; BANDS] });
+    fn a_boosted_band_rises_against_the_others() {
+        // +12 dB at 1 kHz: a 1 kHz tone ends up about four times a 125 Hz one.
         let mut gains = [0.0; BANDS];
         gains[5] = 12.0;
-        let boosted = EqControl::new(Settings { enabled: true, gains });
-        struct Samples(std::vec::IntoIter<f32>);
-        impl Iterator for Samples {
-            type Item = f32;
-            fn next(&mut self) -> Option<f32> {
-                self.0.next()
+        let (boosted, other) = (rms_of(&equalize(gains, 1000.0, 0.1)), rms_of(&equalize(gains, 125.0, 0.1)));
+        assert!(boosted > other * 3.5, "boosted {boosted} should be about 4x the rest {other}");
+    }
+
+    #[test]
+    fn a_boost_does_not_push_a_full_scale_signal_past_full_scale() {
+        // Without headroom a +12 dB band turns a tone at 0.99 into one at 3.9, which the sound card clips.
+        let mut gains = [0.0; BANDS];
+        gains[5] = 12.0;
+        let peak = peak_of(&equalize(gains, 1000.0, 0.99));
+        assert!(peak <= 1.0, "peak {peak}");
+        for (name, gains) in PRESETS {
+            for frequency in [31.0, 62.0, 125.0, 1000.0, 3000.0, 8000.0, 14_000.0] {
+                let peak = peak_of(&equalize(gains, frequency, 0.99));
+                assert!(peak <= 1.0, "{name}: {frequency} Hz peaks at {peak}");
             }
         }
-        impl Source for Samples {
-            fn current_span_len(&self) -> Option<usize> {
-                None
-            }
-            fn channels(&self) -> ChannelCount {
-                ChannelCount::MIN
-            }
-            fn sample_rate(&self) -> SampleRate {
-                SampleRate::new(44_100).expect("a non-zero rate")
-            }
-            fn total_duration(&self) -> Option<Duration> {
-                None
-            }
-        }
-        let flat_out: Vec<f32> = Equalized::new(Samples(samples.clone().into_iter()), flat).collect();
-        let boosted_out: Vec<f32> = Equalized::new(Samples(samples.into_iter()), boosted).collect();
-        // The initial transient of the filter is skipped.
-        let (a, b) = (rms_of(&flat_out[4096..]), rms_of(&boosted_out[4096..]));
-        assert!(b > a * 3.0, "boosted {b} should be about 4x the flat {a}");
+    }
+
+    #[test]
+    fn cuts_need_no_headroom() {
+        let gains = [-6.0; BANDS];
+        let control = EqControl::new(Settings { enabled: true, gains });
+        let eq = Equalized::new(Dc { left: 1 }, control);
+        assert_eq!(eq.preamp, 1.0);
     }
 
     #[test]

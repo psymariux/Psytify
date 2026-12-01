@@ -37,7 +37,9 @@ use uuid::Uuid;
 use crate::notices::Notice;
 
 /// I nomi accettati da `--fixture`.
-pub const NAMES: [&str; 18] = [
+pub const NAMES: [&str; 20] = [
+    "signin-form",
+    "signin-success",
     "signin-code",
     "signin-waiting",
     "signin-error",
@@ -205,11 +207,24 @@ fn signed_in(open: Option<(String, Load<Arc<OpenProfile>>)>, friends: Arc<Friend
     }
 }
 
+/// A social view that replaces the first one after a delay (`signin-success`: the session becomes signed in
+/// while the sign-in page is open, for the confirmation).
+pub fn later_social(name: &str) -> Option<(std::time::Duration, Arc<SocialView>)> {
+    match name {
+        "signin-success" => Some((
+            std::time::Duration::from_millis(2500),
+            Arc::new(signed_in(None, Arc::new(Friends::default()))),
+        )),
+        _ => None,
+    }
+}
+
 /// La vista sociale di prova `name`, se esiste.
 pub fn social(name: &str) -> Option<Arc<SocialView>> {
     let signed_out =
         |auth: AuthView| SocialView { account: Account::SignedOut, auth, ..SocialView::default() };
     let view = match name {
+        "signin-form" | "signin-success" => signed_out(AuthView::default()),
         "signin-code" => signed_out(AuthView {
             step: Some(CodeHint { sent_to: "p***@example.com".to_owned() }),
             ..AuthView::default()

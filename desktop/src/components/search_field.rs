@@ -158,6 +158,8 @@ pub struct SearchField {
     large: bool,
     sanitize: Option<fn(&str) -> String>,
     max_chars: Option<usize>,
+    /// A form field's icon at the start (an SVG mask).
+    leading_svg: Option<&'static [u8]>,
 }
 
 impl std::fmt::Debug for SearchField {
@@ -201,7 +203,14 @@ impl SearchField {
             large: false,
             sanitize: None,
             max_chars: None,
+            leading_svg: None,
         }
+    }
+
+    /// An icon at the start of a `plain` or `masked` field (the sign-in form's mail, lock…).
+    pub fn leading(mut self, svg: &'static [u8]) -> Self {
+        self.leading_svg = Some(svg);
+        self
     }
 
     /// Without the `Ctrl K` hint, which belongs only to the title bar's search.
@@ -927,7 +936,10 @@ impl Render for SearchField {
         let focused = self.focus_handle.is_focused(window) && !self.disabled;
         let icon_tint =
             if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface_variant) };
-        let leading = if self.plain {
+        let leading = if let Some(svg) = self.leading_svg.filter(|_| self.plain) {
+            let tint = if focused { md::c(scheme.primary) } else { icon_tint };
+            Some(super::auth_kit::icon(svg, 22.0, tint).into_any_element())
+        } else if self.plain {
             None
         } else if self.loading {
             Some(crate::md::progress::Spinner::new().into_any_element())

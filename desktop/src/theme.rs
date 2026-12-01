@@ -38,12 +38,10 @@ pub fn raw(token: Rgba) -> Hsla {
 /// The Material role that stands for a palette token (its alpha kept); any other colour passes as it is.
 pub fn material(token: Rgba) -> Rgba {
     use psytify_design::tokens::color as p;
-    let scheme = &psytify_design::m3::DARK;
+    let scheme = md::scheme();
     let rgb = |c: Rgba| (c.r(), c.g(), c.b());
     let role = match rgb(token) {
-        t if t == rgb(p::DEEP_BLACK) || t == rgb(p::NEAR_BLACK) => {
-            psytify_design::m3::color::DESKTOP_PANEL_DARK
-        }
+        t if t == rgb(p::DEEP_BLACK) || t == rgb(p::NEAR_BLACK) => md::solid_panel(),
         t if t == rgb(p::GRAPHITE) => scheme.surface_container_high,
         t if t == rgb(p::CHARCOAL) => scheme.surface_container_highest,
         t if t == rgb(p::IRON) => scheme.outline_variant,
@@ -227,15 +225,44 @@ pub mod md {
     use psytify_design::tokens::color::Rgba;
 
     use super::dp;
+    use crate::style::{Style, current};
 
     fn col(token: Rgba) -> Hsla {
         super::raw(token)
     }
 
-    /// The app scheme in effect: the dark TonalSpot scheme from the reference design's seed (the desktop is dark first;
-    /// light and AMOLED are the same roles from `m3::LIGHT` / `m3::AMOLED`).
+    /// The app scheme in effect: the dark TonalSpot scheme from the reference design's seed (the desktop is dark
+    /// first), its glass variant (translucent containers) or the AMOLED one, after the style (`crate::style`).
     pub fn scheme() -> &'static Scheme {
-        &m3::DARK
+        crate::accent::scheme(current())
+    }
+
+    /// An opaque panel colour, for what must stay solid in every style (text on light fills, shadows).
+    pub fn solid_panel() -> Rgba {
+        match current() {
+            Style::Material => m3::color::DESKTOP_PANEL_DARK,
+            Style::Glass => m3::glass::WINDOW,
+            Style::Amoled => m3::color::DESKTOP_WINDOW_DARK,
+        }
+    }
+
+    /// A corner radius token (`md::shape`) in the style: glass rounds panels, menus, cards and artwork more.
+    pub fn round(token: f32) -> f32 {
+        if current() != Style::Glass {
+            return token;
+        }
+        match token {
+            t if t == shape::PANEL => m3::glass::RADIUS_PANEL,
+            t if t == shape::MENU => m3::glass::RADIUS_MENU,
+            t if t == shape::CARD => m3::glass::RADIUS_CARD,
+            t if t == shape::ARTWORK => m3::glass::RADIUS_ARTWORK,
+            t => t,
+        }
+    }
+
+    /// The artwork glow (Home, the Now panel's cover colour, the object headers) is drawn: not in AMOLED.
+    pub fn artwork_glow() -> bool {
+        current() != Style::Amoled
     }
 
     /// A scheme role as `Hsla` (`md::c(scheme().primary)`).
@@ -270,14 +297,31 @@ pub mod md {
         col(scheme().primary)
     }
 
-    /// The black desktop window behind the panels.
+    /// The black desktop window behind the panels; in glass it is clear, the backdrop shows through (the
+    /// window itself paints [`window_base`] and the backdrop).
     pub fn window() -> Hsla {
-        col(m3::color::DESKTOP_WINDOW_DARK)
+        match current() {
+            Style::Glass => gpui::transparent_black(),
+            _ => col(m3::color::DESKTOP_WINDOW_DARK),
+        }
     }
 
-    /// The desktop panels (sidebar, content, Now Playing) floating on the window.
+    /// The window's own fill, under everything (glass: under the backdrop).
+    pub fn window_base() -> Hsla {
+        match current() {
+            Style::Glass => col(m3::glass::WINDOW),
+            _ => col(m3::color::DESKTOP_WINDOW_DARK),
+        }
+    }
+
+    /// The background a page paints (sidebar, content, Now Playing): the panel colour, black in AMOLED, clear
+    /// in glass (the panel's glass is drawn by the window around the page).
     pub fn panel() -> Hsla {
-        col(m3::color::DESKTOP_PANEL_DARK)
+        match current() {
+            Style::Material => col(m3::color::DESKTOP_PANEL_DARK),
+            Style::Glass => gpui::transparent_black(),
+            Style::Amoled => col(m3::color::DESKTOP_WINDOW_DARK),
+        }
     }
 
     /// The hover state layer over `content` (the reference design softens Material's ripples).

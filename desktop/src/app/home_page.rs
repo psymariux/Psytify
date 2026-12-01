@@ -829,7 +829,7 @@ impl HomePage {
             .bg(md::c(scheme.surface_container_high))
             .cursor_pointer()
             .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Settings))))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Settings(None)))))
             .child(Icon::new(icons::SETTINGS, md::on_surface()).size(20.0))
             .child(div().md(md::type_::LABEL_SMALL).text_color(md::on_surface()).child("Impostazioni"));
         div()
@@ -1399,19 +1399,20 @@ impl Render for HomePage {
         .size_full();
         // The ambient glow: 360 dp of the cover colour fading into the page, in solid bands (a gradient this
         // large cost about 7 % of a core per second while playing under a software renderer).
-        let glow_url = self.library.feed.releases.first().and_then(|release| release.cover_url.clone());
-        let core = self.core.clone();
-        self.glow.follow(glow_url.as_deref(), &core, |page: &mut Self| &mut page.glow, cx);
-        let tint = self.glow.tint(window);
+        // Only in Material: glass already lies over the playing cover, AMOLED has no glow.
         let page_bg = crate::theme::md::panel();
-        let glow = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(dp(360.0))
-            .child(crate::md::paint::banded_vertical(crate::theme::md::c(tint.glow), page_bg, 40));
-        div().relative().size_full().bg(page_bg).child(glow).child(measure).child(
+        let glow = (crate::style::current() == crate::style::Style::Material).then(|| {
+            let glow_url = self.library.feed.releases.first().and_then(|release| release.cover_url.clone());
+            let core = self.core.clone();
+            self.glow.follow(glow_url.as_deref(), &core, |page: &mut Self| &mut page.glow, cx);
+            let tint = self.glow.tint(window);
+            div().absolute().top_0().left_0().right_0().h(dp(360.0)).child(crate::md::paint::banded_vertical(
+                crate::theme::md::c(tint.glow),
+                page_bg,
+                40,
+            ))
+        });
+        div().relative().size_full().bg(page_bg).children(glow).child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),

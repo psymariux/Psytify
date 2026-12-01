@@ -1,11 +1,15 @@
-//! «Accedi a Psytify» (`Page::SignIn`), as in `PSYTIFY_ART_DIRECTION.md` («Sign-in / social») and the
-//! The column of `SIGN_IN_W` (360 dp) on the canvas, Nastro
-//! (`nastro_idle`) above the wordmark and a line that changes with the step; the tabs Accedi / Crea un account;
-//! the 40 dp fields; the GitHub, Google and Discord buttons (secondary, with the monochrome mark of the
-//! provider at 20 dp, the only vector exception); the errors in `TEXT_ERROR` under the button, never in a
-//! notice. The email code step (`AuthView::step`) and the wait for the browser (`AuthView::waiting`, with
-//! «Annulla» → `CancelSignIn`) take the place of the fields. No lime: the art direction does not want it
-//! on sign-in.
+//! «Accedi a Psytify» (`Page::SignIn`) in the Material 3 look of the rest of the app: the lava-lamp P and the
+//! wordmark over a soft glow in the brand colours, a short line, and one `surfaceContainer` card (400 dp)
+//! with the segmented tabs Accedi / Crea un account, the filled rounded fields with their icons, the large
+//! primary button (the loading state is its spinner), «oppure» and the GitHub, Google and Discord tonal
+//! buttons with the monochrome mark of the provider (the only vector exception); the errors sit inline under
+//! the button, never in a notice. The email code step (`AuthView::step`) and the wait for the browser
+//! (`AuthView::waiting`, with «Annulla» → `CancelSignIn`) take the place of the fields.
+//!
+//! When the session becomes signed in while the page is open, `Shell` calls [`SignInPage::celebrate`]: the card
+//! turns into the confirmation (a check that draws itself, «Accesso effettuato», «Ciao NOME» with the avatar
+//! and «Continua»). A one-shot timer of `CONFIRM_MS`, or «Continua», ends it with `PageEvent::SignInDone` and
+//! `Shell` leaves the page; nothing runs while the page is idle.
 //!
 //! The password and the code stay only in their fields (masked): on submit the text is taken and the field
 //! is emptied at the same moment (`SearchField::take`), then it goes to the core wrapped in `Secret`. None of it
@@ -16,30 +20,49 @@
 //! does not read the snapshot.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div,
 };
 use psytify_core::auth::{Provider, Secret};
 use psytify_core::command::SocialCmd;
 use psytify_core::snapshot::{Account, SocialView};
 use psytify_design::brand;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::size::SIGN_IN_W;
-use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_6, SPACE_9};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 
 use super::PageEvent;
 use super::page_frame::PageFrame;
 use super::people::{TEXT_MAX, code_chars, handle_chars, line_chars};
+use crate::components::auth_kit::{self, CheckMark, ProviderButton, Segmented};
 use crate::components::button::Button;
-use crate::components::navigation::{Tab, Tabs};
 use crate::components::search_field::SearchField;
-use crate::components::separator::Separator;
+use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
+
+/// The card's width, and the width of what it holds (24 dp of padding each side).
+const CARD_W: f32 = 400.0;
+const INNER_W: f32 = CARD_W - 48.0;
+/// How long the confirmation stays before the page is left by itself.
+const CONFIRM_MS: u64 = 1600;
+
+/// The brand colours of the logo (`design/assets/brand/LOGO.md`: amber, hot pink, violet), the glow's.
+const GLOW_AMBER: (u8, u8, u8) = (0xFF, 0xB0, 0x2E);
+const GLOW_PINK: (u8, u8, u8) = (0xFF, 0x4F, 0x7B);
+const GLOW_VIOLET: (u8, u8, u8) = (0x9B, 0x3D, 0xFF);
+
+fn glow(color: (u8, u8, u8), alpha: f32) -> Hsla {
+    let rgba = gpui::Rgba {
+        r: f32::from(color.0) / 255.0,
+        g: f32::from(color.1) / 255.0,
+        b: f32::from(color.2) / 255.0,
+        a: alpha,
+    };
+    rgba.into()
+}
 
 /// The form's tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,6 +182,17 @@ fn line(mode: Mode, stage: &Stage) -> &'static str {
     }
 }
 
+/// «Ciao NOME» for the confirmation: the display name, else the username, else nothing personal.
+fn greeting(view: &SocialView) -> String {
+    match view.account.profile() {
+        Some(profile) if !profile.display_name.trim().is_empty() => {
+            format!("Ciao {}", profile.display_name.trim())
+        }
+        Some(profile) if !profile.handle.trim().is_empty() => format!("Ciao {}", profile.handle.trim()),
+        _ => "Ciao".to_owned(),
+    }
+}
+
 /// A provider's mark.
 fn mark(provider: Provider) -> &'static [u8] {
     match provider {
@@ -166,6 +200,14 @@ fn mark(provider: Provider) -> &'static [u8] {
         Provider::Google => brand::GOOGLE,
         Provider::Discord => brand::DISCORD,
     }
+}
+
+/// The confirmation on screen.
+#[derive(Clone, Debug)]
+struct Done {
+    greeting: SharedString,
+    avatar: Option<SharedString>,
+    since: Instant,
 }
 
 /// The form's fields.
@@ -188,26 +230,29 @@ pub struct SignInPage {
     /// At the next chance focus goes to the step's first field (the page has opened, the step has
     /// changed).
     focus_first: bool,
+    /// The confirmation, from the moment the session is signed in until the page is left.
+    done: Option<Done>,
     focus: FocusHandle,
-    /// Only the enter: the 360 dp column stays centred on any width.
+    /// Only the enter: the card stays centred on any width.
     frame: PageFrame,
     _changes: Subscription,
 }
 
 impl EventEmitter<PageEvent> for SignInPage {}
 
-/// A form field: 40 dp, no icons; every key and Enter return to the page after the field has
-/// finished its update (`App::defer`: the field is still borrowed while it calls).
+/// A form field: 56 dp filled and rounded, with its icon; every key and Enter return to the page after the field
+/// has finished its update (`App::defer`: the field is still borrowed while it calls).
 fn field(
     page: &WeakEntity<SignInPage>,
     id: &'static str,
     placeholder: &'static str,
+    icon: &'static [u8],
     cx: &mut Context<SignInPage>,
     shape: impl FnOnce(SearchField) -> SearchField,
 ) -> Entity<SearchField> {
     let (edited, submitted) = (page.clone(), page.clone());
     cx.new(|cx| {
-        shape(SearchField::new(id, placeholder, cx).plain().large())
+        shape(SearchField::new(id, placeholder, cx).plain().large().leading(icon))
             .on_change(move |_, _, cx| {
                 let page = edited.clone();
                 cx.defer(move |cx| {
@@ -227,18 +272,32 @@ impl SignInPage {
     pub fn new(core: Entity<CoreModel>, cx: &mut Context<Self>) -> Self {
         let page = cx.entity().downgrade();
         let fields = Fields {
-            identifier: field(&page, "signin-identifier", "Email o nome utente", cx, |f| {
+            identifier: field(&page, "signin-identifier", "Email o nome utente", auth_kit::PERSON, cx, |f| {
                 f.sanitize(line_chars).max_chars(TEXT_MAX)
             }),
-            password: field(&page, "signin-password", "Password", cx, |f| f.masked().max_chars(TEXT_MAX)),
-            email: field(&page, "signup-email", "Email", cx, |f| f.sanitize(line_chars).max_chars(TEXT_MAX)),
-            username: field(&page, "signup-username", "Nome utente (facoltativo)", cx, |f| {
-                f.sanitize(handle_chars).max_chars(super::people::HANDLE_MAX)
-            }),
-            new_password: field(&page, "signup-password", "Password, almeno 8 caratteri", cx, |f| {
+            password: field(&page, "signin-password", "Password", auth_kit::LOCK, cx, |f| {
                 f.masked().max_chars(TEXT_MAX)
             }),
-            code: field(&page, "signin-code", "Codice di 6 cifre", cx, |f| {
+            email: field(&page, "signup-email", "Email", auth_kit::MAIL, cx, |f| {
+                f.sanitize(line_chars).max_chars(TEXT_MAX)
+            }),
+            username: field(
+                &page,
+                "signup-username",
+                "Nome utente (facoltativo)",
+                auth_kit::PERSON,
+                cx,
+                |f| f.sanitize(handle_chars).max_chars(super::people::HANDLE_MAX),
+            ),
+            new_password: field(
+                &page,
+                "signup-password",
+                "Password, almeno 8 caratteri",
+                auth_kit::LOCK,
+                cx,
+                |f| f.masked().max_chars(TEXT_MAX),
+            ),
+            code: field(&page, "signin-code", "Codice di 6 cifre", auth_kit::SHIELD, cx, |f| {
                 f.masked().sanitize(code_chars).max_chars(6)
             }),
         };
@@ -256,15 +315,17 @@ impl SignInPage {
             fields,
             ready: false,
             focus_first: true,
+            done: None,
             frame: PageFrame::default(),
             focus: cx.focus_handle(),
             _changes: changes,
         }
     }
 
-    /// The page opens: focus will go to the first field.
+    /// The page opens: focus will go to the first field, and an old confirmation is gone.
     pub fn show(&mut self, cx: &mut Context<Self>) {
         self.focus_first = true;
+        self.done = None;
         cx.notify();
     }
 
@@ -272,6 +333,38 @@ impl SignInPage {
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
         self.frame.enter(rise, cx);
         cx.notify();
+    }
+
+    /// The session became signed in while this page is open: shows the confirmation and arms the one-shot timer
+    /// that ends it. Asked again while it is on screen it does nothing. `true` if the page now holds the
+    /// confirmation (`Shell` waits for `PageEvent::SignInDone` before leaving).
+    pub fn celebrate(&mut self, view: &SocialView, cx: &mut Context<Self>) -> bool {
+        if self.done.is_some() {
+            return true;
+        }
+        let profile = view.account.profile();
+        let since = Instant::now();
+        self.done = Some(Done {
+            greeting: greeting(view).into(),
+            avatar: profile.and_then(|p| p.avatar_url.clone()).map(Into::into),
+            since,
+        });
+        // The password fields are already empty (taken on submit); the page is not reused signed in.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(CONFIRM_MS)).await;
+            this.update(cx, |page, cx| page.finish(since, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    /// The timer or «Continua»: tells `Shell` to leave, once (`since` names the confirmation the timer was
+    /// armed for).
+    fn finish(&mut self, since: Instant, cx: &mut Context<Self>) {
+        if self.done.as_ref().is_some_and(|done| done.since == since) {
+            cx.emit(PageEvent::SignInDone);
+        }
     }
 
     fn take(&mut self, view: &Arc<SocialView>, cx: &mut Context<Self>) {
@@ -367,32 +460,47 @@ impl SignInPage {
         Button::new("signin-submit", label)
             .primary()
             .large()
-            .width(SIGN_IN_W)
+            .width(INNER_W)
             .loading(self.mirror.busy)
             .disabled(!self.ready && !self.mirror.busy)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx)))
     }
 
+    /// The error of the last attempt, inline under the button: an `errorContainer` pill with its icon.
     fn error(&self) -> Option<gpui::Div> {
-        self.mirror
-            .error
-            .clone()
-            .map(|error| div().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(error))
+        let scheme = md::scheme();
+        self.mirror.error.clone().map(|error| {
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(dp(10.0))
+                .px(dp(14.0))
+                .py(dp(10.0))
+                .rounded(dp(16.0))
+                .bg(md::c(scheme.error_container))
+                .text_color(md::c(scheme.on_error_container))
+                .md(md::type_::BODY_MEDIUM)
+                .child(
+                    crate::md::icons::Icon::new(crate::md::icons::ERROR, md::c(scheme.on_error_container))
+                        .size(20.0),
+                )
+                .child(div().flex_1().min_w_0().child(error))
+        })
     }
 
     fn form(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let scheme = md::scheme();
         let selected = usize::from(self.mode == Mode::SignUp);
-        let tabs = Tabs::new(
-            vec![Tab::new("signin-tab-in", "Accedi"), Tab::new("signin-tab-up", "Crea un account")],
-            selected,
-        )
-        .on_select({
-            let page = cx.entity().downgrade();
-            move |ix, _, cx| {
-                let mode = if ix == 0 { Mode::SignIn } else { Mode::SignUp };
-                page.update(cx, |page, cx| page.select(mode, cx)).ok();
-            }
-        });
+        let tabs = Segmented::new("signin-tabs", vec!["Accedi".into(), "Crea un account".into()], selected)
+            .disabled(self.mirror.busy)
+            .on_select({
+                let page = cx.entity().downgrade();
+                move |ix, _, cx| {
+                    let mode = if ix == 0 { Mode::SignIn } else { Mode::SignUp };
+                    page.update(cx, |page, cx| page.select(mode, cx)).ok();
+                }
+            });
         let (fields, label): (Vec<Entity<SearchField>>, _) = match self.mode {
             Mode::SignIn => (vec![self.fields.identifier.clone(), self.fields.password.clone()], "Accedi"),
             Mode::SignUp => (
@@ -405,109 +513,213 @@ impl SignInPage {
             ),
         };
         let busy = self.mirror.busy;
-        let providers = Provider::ALL.iter().copied().enumerate().map(|(ix, provider)| {
-            Button::new(("signin-provider", ix), format!("Continua con {}", provider.label()))
-                .secondary()
-                .large()
-                .width(SIGN_IN_W)
-                .mark(mark(provider))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.core.read(cx).social(SocialCmd::SignInWith(provider));
-                }))
-        });
-        let providers: Vec<Button> = providers.collect();
+        let providers: Vec<ProviderButton> = Provider::ALL
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(ix, provider)| {
+                ProviderButton::new(("signin-provider", ix), provider.label(), mark(provider))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).social(SocialCmd::SignInWith(provider));
+                    }))
+            })
+            .collect();
         let mut column = div()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_5))
+            .gap(dp(16.0))
             .child(tabs)
-            .child(div().flex().flex_col().gap(dp(SPACE_3)).children(fields))
+            .child(div().flex().flex_col().gap(dp(12.0)).children(fields))
             .child(self.primary(label, cx))
             .children(self.error());
         if self.mode == Mode::SignUp {
             column = column.child(
                 div()
-                    .type_role(TYPE_META)
-                    .text_color(col(TEXT_TERTIARY))
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(md::c(scheme.on_surface_variant))
                     .child("Ti mandiamo un codice per confermare l'email."),
             );
         }
+        let rule = || div().flex_1().h(dp(1.0)).bg(md::c(scheme.outline_variant));
         column
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(div().flex_1().child(Separator::horizontal()))
-                    .child(div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child("oppure"))
-                    .child(div().flex_1().child(Separator::horizontal())),
+                    .gap(dp(12.0))
+                    .child(rule())
+                    .child(
+                        div()
+                            .md(md::type_::BODY_SMALL)
+                            .text_color(md::c(scheme.on_surface_variant))
+                            .child("oppure continua con"),
+                    )
+                    .child(rule()),
             )
-            .child(div().flex().flex_col().gap(dp(SPACE_3)).children(providers))
+            .child(div().flex().gap(dp(8.0)).children(providers))
+    }
+
+    /// A round tonal badge with an icon, the head of the code and browser steps.
+    fn badge(icon: impl IntoElement) -> gpui::Div {
+        div()
+            .size(dp(64.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(md::c(md::scheme().primary_container))
+            .child(icon)
     }
 
     fn code(&self, sent_to: &SharedString, cx: &mut Context<Self>) -> gpui::Div {
+        let scheme = md::scheme();
         div()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_5))
+            .items_center()
+            .gap(dp(16.0))
+            .child(Self::badge(auth_kit::icon(auth_kit::MAIL, 30.0, md::c(scheme.on_primary_container))))
             .child(
                 div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child(format!("Abbiamo mandato un codice a {sent_to}. Scrivilo qui sotto.")),
+                    .text_center()
+                    .md(md::type_::BODY_MEDIUM)
+                    .text_color(md::c(scheme.on_surface_variant))
+                    .child(format!("Abbiamo mandato un codice di 6 cifre a {sent_to}. Scrivilo qui sotto.")),
             )
-            .child(self.fields.code.clone())
+            .child(div().w_full().child(self.fields.code.clone()))
             .child(self.primary("Conferma", cx))
             .children(self.error())
             .child(
                 div()
                     .flex()
-                    .gap(dp(SPACE_3))
+                    .gap(dp(8.0))
+                    .child(Button::new("signin-back", "Indietro").ghost().on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.core.read(cx).social(SocialCmd::CancelSignIn),
+                    )))
                     .child(
                         Button::new("signin-resend", "Invia di nuovo")
-                            .secondary()
+                            .ghost()
                             .disabled(self.mirror.busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.core.read(cx).social(SocialCmd::ResendCode);
                             })),
-                    )
-                    .child(Button::new("signin-back", "Indietro").ghost().on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.core.read(cx).social(SocialCmd::CancelSignIn),
-                    ))),
+                    ),
             )
     }
 
     fn waiting(&self, provider: Provider, cx: &mut Context<Self>) -> gpui::Div {
+        let scheme = md::scheme();
         div()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_5))
+            .items_center()
+            .gap(dp(16.0))
+            .child(Self::badge(crate::md::progress::Spinner::new().side(32.0)))
+            .child(
+                div()
+                    .md(md::type_::TITLE_MEDIUM)
+                    .text_color(md::c(scheme.on_surface))
+                    .text_center()
+                    .child(format!("Continua su {}", provider.label())),
+            )
+            .child(
+                div()
+                    .text_center()
+                    .md(md::type_::BODY_MEDIUM)
+                    .text_color(md::c(scheme.on_surface_variant))
+                    .child(
+                        "Completa l'accesso nel browser: l'app ti aspetta qui. \
+                         Se l'hai chiuso, annulla e riprova.",
+                    ),
+            )
+            .child(Button::new("signin-cancel", "Annulla").secondary().large().width(INNER_W).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.core.read(cx).social(SocialCmd::CancelSignIn)),
+            ))
+            .children(self.error())
+    }
+
+    /// The confirmation: the check, «Accesso effettuato», «Ciao NOME» with the avatar, «Continua».
+    fn confirmation(&self, done: &Done, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let scheme = md::scheme();
+        let still = crate::motion::reduced(cx);
+        let _ = window;
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(dp(16.0))
+            .child(CheckMark::new(88.0, done.since, still))
+            .child(
+                div()
+                    .md(md::type_::HEADLINE_MEDIUM)
+                    .text_color(md::c(scheme.on_surface))
+                    .text_center()
+                    .child("Accesso effettuato"),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(div().flex_none().child(crate::md::progress::Spinner::new()))
+                    .gap(dp(12.0))
+                    .child(Cover::new(48.0).url(done.avatar.clone()).circle())
                     .child(
-                        div().flex_1().min_w_0().type_role(TYPE_BODY).text_color(col(TEXT_PRIMARY)).child(
-                            format!(
-                                "Completa l'accesso con {} nel browser: l'app ti aspetta qui.",
-                                provider.label()
-                            ),
-                        ),
+                        div()
+                            .md(md::type_::BODY_LARGE)
+                            .text_color(md::c(scheme.on_surface_variant))
+                            .child(done.greeting.clone()),
                     ),
             )
-            .child(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Hai chiuso il browser? Annulla qui sotto, o torna fra qualche minuto."),
-            )
-            .child(Button::new("signin-cancel", "Annulla").secondary().large().width(SIGN_IN_W).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.core.read(cx).social(SocialCmd::CancelSignIn)),
+            .child(Button::new("signin-continue", "Continua").primary().large().width(INNER_W).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let since = this.done.as_ref().map(|done| done.since);
+                    if let Some(since) = since {
+                        this.finish(since, cx);
+                    }
+                }),
             ))
-            .children(self.error())
+    }
+
+    /// The soft brand glow behind everything: violet fading down from the top edge, amber and pink blobs in the top
+    /// corners. Solid layers only (bands and stacked discs of a low alpha: GPUI's two-stop gradients to transparent
+    /// do not fade out cleanly); no image, no timer, painted once per page redraw.
+    fn backdrop() -> gpui::Div {
+        const BANDS: u32 = 40;
+        const BAND_H: f32 = 12.0;
+        let violet =
+            (0..BANDS).fold(div().absolute().top_0().left_0().w_full().flex().flex_col(), |col, i| {
+                let t = (i as f32 + 0.5) / BANDS as f32;
+                let ease = 1.0 - t * t * (3.0 - 2.0 * t);
+                col.child(div().w_full().h(dp(BAND_H)).bg(glow(GLOW_VIOLET, 0.22 * ease)))
+            });
+        // A disc of `radius` dp made of `steps` nested discs, each adding `peak / steps` of alpha.
+        let blob = |color: (u8, u8, u8), radius: f32, peak: f32| {
+            const STEPS: u32 = 48;
+            let mut disc = div().relative().size(dp(radius * 2.0));
+            for i in 0..STEPS {
+                let r = radius * (1.0 - i as f32 / STEPS as f32);
+                disc = disc.child(
+                    div()
+                        .absolute()
+                        .top(dp(radius - r))
+                        .left(dp(radius - r))
+                        .size(dp(r * 2.0))
+                        .rounded_full()
+                        .bg(glow(color, peak / STEPS as f32)),
+                );
+            }
+            disc
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .child(violet)
+            .child(div().absolute().top(dp(-260.0)).left(dp(-220.0)).child(blob(GLOW_AMBER, 380.0, 0.13)))
+            .child(div().absolute().top(dp(-300.0)).right(dp(-260.0)).child(blob(GLOW_PINK, 420.0, 0.22)))
     }
 }
 
@@ -519,20 +731,24 @@ impl Focusable for SignInPage {
 
 impl Render for SignInPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scheme = md::scheme();
         self.frame.begin(window, None);
         if self.focus_first {
             // Focus on the step's first field, when the page opens or the step changes (while waiting
             // for the browser there is no field).
             self.focus_first = false;
-            if self.mirror.available && !matches!(self.mirror.stage, Stage::Waiting(_)) {
+            if self.mirror.available && self.done.is_none() && !matches!(self.mirror.stage, Stage::Waiting(_))
+            {
                 let handle = self.first_field().read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
             }
         }
-        let body = if !self.mirror.available {
+        let body = if let Some(done) = self.done.clone() {
+            self.confirmation(&done, window, cx)
+        } else if !self.mirror.available {
             div()
-                .type_role(TYPE_BODY)
-                .text_color(col(TEXT_SECONDARY))
+                .md(md::type_::BODY_MEDIUM)
+                .text_color(md::c(scheme.on_surface_variant))
                 .child("L'accesso non è disponibile: il login non è configurato su questo computer.")
         } else {
             match self.mirror.stage.clone() {
@@ -541,34 +757,45 @@ impl Render for SignInPage {
                 Stage::Waiting(provider) => self.waiting(provider, cx),
             }
         };
+        let tagline =
+            if self.done.is_some() { "Benvenuto in Psytify" } else { line(self.mode, &self.mirror.stage) };
         let column = div()
-            .w(dp(SIGN_IN_W))
+            .w(dp(CARD_W))
             .flex_none()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_6))
-            .pt(dp(SPACE_9))
-            .pb(dp(SPACE_9))
+            .items_center()
+            .gap(dp(24.0))
+            .pt(dp(48.0))
+            .pb(dp(48.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(gpui::img(crate::md::brand::mark()).size(dp(72.0)))
-                    .child(div().pixel_type(false).text_color(col(TEXT_PRIMARY)).child("Psytify"))
+                    .gap(dp(8.0))
+                    .child(gpui::img(crate::md::brand::mark()).size(dp(88.0)))
                     .child(
                         div()
-                            .type_role(TYPE_BODY)
-                            .text_color(col(TEXT_SECONDARY))
-                            .child(line(self.mode, &self.mirror.stage)),
+                            .md(md::type_::TITLE_LARGE)
+                            .text_color(md::c(scheme.on_surface))
+                            .child("Psytify"),
+                    )
+                    .child(
+                        div()
+                            .md(md::type_::BODY_LARGE)
+                            .text_color(md::c(scheme.on_surface_variant))
+                            .text_center()
+                            .child(tagline),
                     ),
             )
-            .child(body)
+            .child(
+                div().w_full().p(dp(24.0)).rounded(dp(28.0)).bg(md::c(scheme.surface_container)).child(body),
+            )
             .child(
                 div()
-                    .type_role(TYPE_META)
-                    .text_color(col(TEXT_TERTIARY))
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(md::c(scheme.on_surface_variant))
                     .text_center()
                     .child("Catalogo e ascolto restano liberi anche senza account."),
             );
@@ -576,12 +803,19 @@ impl Render for SignInPage {
             .id("signin-page")
             .track_focus(&self.focus)
             .size_full()
-            .overflow_y_scroll()
-            .bg(crate::theme::md::panel())
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(self.frame.wrap(column.into_any_element(), 0, window))
+            .relative()
+            .bg(md::panel())
+            .child(Self::backdrop())
+            .child(
+                div()
+                    .id("signin-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(self.frame.wrap(column.into_any_element(), 0, window)),
+            )
     }
 }
 

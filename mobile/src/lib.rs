@@ -59,9 +59,11 @@ pub use pages::{
 pub use playback::{PlaybackAction, PlaybackSnapshot, PlayerState, RepeatMode, TrackItem};
 use queue::QueueModel;
 pub use queue::{QueueEntry, QueuePage};
-pub use settings::{AccountLine, Band, Credit, MotionChoice, Select, SettingsAction, SettingsSnapshot};
+pub use settings::{
+    AccountLine, Band, Credit, MotionChoice, Select, SettingsAction, SettingsSnapshot, StyleChoice,
+};
 pub use social::SocialMarks;
-pub use theme::{ArtPalette, ArtworkTheme, M3Scheme};
+pub use theme::{AccentSwatch, ArtPalette, ArtworkTheme, M3Scheme};
 pub use update::{UpdateControl, UpdateLine};
 pub use video::{ClipStatus, VideoAdjust, VideoMeasure, VideoSnapshot, VideoSync};
 

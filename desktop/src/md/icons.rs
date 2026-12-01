@@ -75,6 +75,7 @@ glyphs! {
     NOTIFICATIONS => "notifications",
     OPEN_IN_FULL => "open_in_full",
     OPEN_IN_NEW => "open_in_new",
+    PALETTE => "palette",
     PAUSE => "pause",
     PAUSE_CIRCLE => "pause_circle",
     PEOPLE_ALT => "people_alt",

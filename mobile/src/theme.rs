@@ -31,6 +31,30 @@ macro_rules! scheme_record {
 
 psytify_design::m3_roles!(scheme_record);
 
+/// One fixed accent colour of Settings › Aspetto › Colore.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccentSwatch {
+    pub key: String,
+    pub label: String,
+    pub seed: u32,
+    /// The dark scheme generated from the seed (`Scheme::from_seed`, TonalSpot).
+    pub dark: M3Scheme,
+}
+
+/// The fixed accents with their schemes. Built on each call: the app asks once and keeps the answer.
+#[uniffi::export]
+pub fn accent_swatches() -> Vec<AccentSwatch> {
+    psytify_design::m3::accent::ACCENTS
+        .iter()
+        .map(|a| AccentSwatch {
+            key: a.key.to_owned(),
+            label: a.label.to_owned(),
+            seed: argb(a.seed),
+            dark: (&a.dark()).into(),
+        })
+        .collect()
+}
+
 /// The kmpalette swatches of a cover; a target the cover has no colour for is `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct ArtPalette {
@@ -109,6 +133,18 @@ mod tests {
             record.on_tertiary_fixed_variant,
             argb(psytify_design::m3::DARK.on_tertiary_fixed_variant)
         );
+    }
+
+    #[test]
+    fn every_accent_carries_its_own_scheme() {
+        let swatches = accent_swatches();
+        assert_eq!(swatches.len(), psytify_design::m3::accent::ACCENTS.len());
+        assert_eq!(
+            swatches[0].dark,
+            M3Scheme::from(&psytify_design::m3::DARK),
+            "the first is the base scheme"
+        );
+        assert_ne!(swatches[1].dark.primary, swatches[0].dark.primary);
     }
 
     #[test]

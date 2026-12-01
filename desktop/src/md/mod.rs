@@ -6,6 +6,7 @@
 pub mod anim;
 pub mod brand;
 pub mod chip;
+pub mod glass;
 pub mod icons;
 pub mod paint;
 pub mod progress;

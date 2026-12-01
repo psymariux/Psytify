@@ -98,10 +98,12 @@ fun M3Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) 
         scrimColor = Color.Black.copy(alpha = .5f),
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
+        val corner = if (isGlass()) 28.dp else 8.dp
+        val shape = RoundedCornerShape(topStart = corner, topEnd = corner)
         Card(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            Modifier.fillMaxWidth().glass(shape, MaterialTheme.colorScheme.surfaceContainerLow, GlassLook.Sheet),
+            shape = shape,
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(8.dp))
@@ -253,6 +255,9 @@ fun PlaylistDialog(dialog: DialogView, onConfirm: (String?) -> Unit, onCancel: (
     val confirm = { onConfirm(dialog.field?.let { text.text }) }
     AlertDialog(
         onDismissRequest = onCancel,
+        modifier = Modifier.glassDialog(),
+        shape = DialogShape,
+        containerColor = dialogContainer(),
         title = { Text(dialog.title, style = MaterialTheme.typography.titleSmall) },
         text = {
             Column {
@@ -312,6 +317,9 @@ fun ImportPlaylistDialog(link: String, onImport: (String) -> String?, onClose: (
     }
     AlertDialog(
         onDismissRequest = onClose,
+        modifier = Modifier.glassDialog(),
+        shape = DialogShape,
+        containerColor = dialogContainer(),
         title = { Text("Importa playlist", style = MaterialTheme.typography.titleSmall) },
         text = {
             Column {

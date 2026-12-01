@@ -2,7 +2,7 @@
 name = "psytify-core"
 # Same version as the client: `CARGO_PKG_VERSION` ends up in the user agent of requests to the
 # backend and to Clerk (`psytify/<version>`), which must not change when the code moves here.
-version = "0.3.0"
+version = "0.4.0"
 description = "Il core di Psytify senza UI: API, riproduzione, configurazione e stato condivisi dai frontend"
 edition.workspace = true
 rust-version.workspace = true
@@ -114,3 +114,8 @@ unsafe_code = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# Offline audio harness (development only): renders a file through the player's chain into a WAV.
+[[example]]
+name = "audio_harness"
+required-features = ["test-support"]

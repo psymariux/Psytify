@@ -1,6 +1,6 @@
 //! The right panel's Now Playing (the reference design's default «Spotify» style, `NowPlayingContentSpotify.kt`, as the
 //! desktop shows it expanded beside the content): the cover's blurred backdrop under a gradient from the
-//! cover colour to `PLAYER_BACKDROP`, a top bar (close, «NOW PLAYING» and the album, more), the square cover
+//! cover colour to `PLAYER_BACKDROP`, a top bar (close, «IN RIPRODUZIONE» and the album, more), the square cover
 //! (or the clip at 16:9 in the same slot), title and artist with the heart, the seek slider with the times,
 //! the transport (shuffle, previous, the 72 dp play, next, repeat), the lyrics / clip and playlist / queue
 //! buttons, then the lyrics card and «Prossimo».
@@ -76,7 +76,7 @@ pub struct NowTrack {
     pub artist_id: Uuid,
     pub cover_url: Option<SharedString>,
     pub has_video: bool,
-    /// The album, under the «NOW PLAYING» kicker.
+    /// The album, under the «IN RIPRODUZIONE» kicker.
     pub album: Option<SharedString>,
     pub total: SharedString,
     pub duration: Duration,
@@ -286,19 +286,33 @@ impl Render for NowPanel {
         let top = md::c(tint.player);
         let backdrop_color = md::c(m3::color::PLAYER_BACKDROP);
 
-        // The colour backdrop: the blurred cover, under the gradient from the cover colour to black.
-        let mut background =
-            div().absolute().top_0().left_0().size_full().overflow_hidden().bg(backdrop_color);
-        if let Some(image) = self.tinted.backdrop() {
-            background = background.child(
-                img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover).opacity(0.55),
-            );
+        // The colour backdrop: the blurred cover, under the gradient from the cover colour to black. In glass
+        // the panel is glass over the window's backdrop (the same cover); in AMOLED it is black.
+        let mut background = div().absolute().top_0().left_0().size_full().overflow_hidden();
+        match crate::style::current() {
+            crate::style::Style::Material => {
+                background = background.bg(backdrop_color);
+                if let Some(image) = self.tinted.backdrop() {
+                    background = background.child(
+                        img(image)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(0.55),
+                    );
+                }
+                background =
+                    background.child(div().absolute().top_0().left_0().size_full().child(smooth_vertical(
+                        top.opacity(0.78),
+                        backdrop_color,
+                        12,
+                    )));
+            }
+            crate::style::Style::Glass => {}
+            crate::style::Style::Amoled => background = background.bg(md::panel()),
         }
-        background = background.child(div().absolute().top_0().left_0().size_full().child(smooth_vertical(
-            top.opacity(0.78),
-            backdrop_color,
-            12,
-        )));
 
         let close = Tap::new("now-close", icons::ARROW_FORWARD_IOS, white)
             .sized(22.0, 40.0)
@@ -325,7 +339,10 @@ impl Render for NowPanel {
                     .flex_col()
                     .items_center()
                     .child(
-                        div().md_sized(m3::type_::BODY_MEDIUM, 12.0).text_color(white).child("NOW PLAYING"),
+                        div()
+                            .md_sized(m3::type_::BODY_MEDIUM, 12.0)
+                            .text_color(white)
+                            .child("IN RIPRODUZIONE"),
                     )
                     .child(div().md(m3::type_::LABEL_SMALL).text_color(white).truncate().child(album)),
             )
@@ -554,7 +571,12 @@ impl Render for NowPanel {
             );
 
         // The cards under the player: lyrics, then «Prossimo».
-        let card_bg = md::c(md::lerp(tint.player, m3::color::PLAYER_BACKDROP, 0.35));
+        let card_bg = match crate::style::current() {
+            crate::style::Style::Material => md::c(md::lerp(tint.player, m3::color::PLAYER_BACKDROP, 0.35)),
+            // Glass: frosted like the other cards; AMOLED: no colour from the cover.
+            crate::style::Style::Glass => md::c(md::scheme().surface_container_high),
+            crate::style::Style::Amoled => md::c(md::scheme().surface_container),
+        };
         let card = |title: &'static str| {
             div()
                 .mx(dp(GUTTER))

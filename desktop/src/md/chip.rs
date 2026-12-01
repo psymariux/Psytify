@@ -91,9 +91,11 @@ impl RenderOnce for Chip {
         } else {
             chip.md_sized(md::type_::LABEL_SMALL, 13.0)
         };
-        match fill {
-            Some(fill) => chip = chip.bg(fill),
-            None => chip = chip.border_1().border_color(md::c(scheme.outline_variant)),
+        match (fill, crate::md::glass::chip_fill()) {
+            (Some(fill), _) => chip = chip.bg(fill),
+            // Glass: a frosted chip with the rim.
+            (None, Some((frost, rim))) => chip = chip.bg(frost).border_1().border_color(rim),
+            (None, None) => chip = chip.border_1().border_color(md::c(scheme.outline_variant)),
         }
         let content = if self.selected { scheme.on_primary } else { scheme.on_surface };
         if v.pressed {

@@ -24,6 +24,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import android.os.Build
+import androidx.compose.material3.dynamicDarkColorScheme
+import dev.psytify.app.rust.AccentSwatch
+import dev.psytify.app.rust.accentSwatches
 import dev.psytify.app.core.CoreHub
 import dev.psytify.app.rust.ArtworkTheme
 
@@ -41,6 +46,34 @@ val LocalForceDarkText = staticCompositionLocalOf { false }
 
 /** The dark scheme immersive screens use while the app is light; null only outside [PsytifyM3Theme]. */
 val LocalForcedDarkColorScheme = staticCompositionLocalOf<ColorScheme?> { null }
+
+/**
+ * The accent colour chosen in Settings («Colore»): `cover` (the artwork tints the player and the panels),
+ * `system` (Material You) or a fixed colour's key. Provided at the root so a change applies live.
+ */
+val LocalAccent = staticCompositionLocalOf { ACCENT_COVER }
+
+const val ACCENT_COVER = "cover"
+const val ACCENT_SYSTEM = "system"
+
+/** True when a fixed colour or the wallpaper colours the app and the artwork tints nothing. */
+@Composable
+fun artworkTintsApp(): Boolean = LocalAccent.current == ACCENT_COVER
+
+/** The fixed accents with their dark schemes, built once by the core (`accentSwatches`). */
+val AccentSwatches: List<AccentSwatch> by lazy { accentSwatches() }
+
+/** The dark scheme of the accent [key]: a fixed colour's, Material You's on Android 12+, else null (the cover). */
+@Composable
+fun accentScheme(key: String): ColorScheme? {
+    val context = LocalContext.current
+    return remember(key) {
+        when {
+            key == ACCENT_SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> dynamicDarkColorScheme(context)
+            else -> AccentSwatches.firstOrNull { it.key == key }?.dark?.toColorScheme()
+        }
+    }
+}
 
 /** The theme of the cover the app is coloured by (null: the static seed scheme). */
 val LocalArtworkTheme = staticCompositionLocalOf<ArtworkTheme?> { null }
@@ -62,12 +95,14 @@ fun isDarkTheme(mode: ThemeMode): Boolean = when (mode) {
 fun PsytifyM3Theme(
     mode: ThemeMode = ThemeMode.DARK,
     artwork: ArtworkTheme? = null,
+    accent: ColorScheme? = null,
     content: @Composable () -> Unit,
 ) {
     val dark = isDarkTheme(mode)
     // Built once per cover and mode, not at every recomposition.
-    val target = remember(artwork, dark, mode) {
+    val target = remember(artwork, dark, mode, accent) {
         when {
+            accent != null && dark -> accent
             artwork != null && dark -> artwork.dark.toColorScheme()
             artwork != null -> artwork.light.toColorScheme()
             dark -> PsytifySchemes.DARK
@@ -76,7 +111,7 @@ fun PsytifyM3Theme(
     }
     val scheme = animateColorScheme(target, tween(PsytifyM3Motion.COLOR_FADE_MS))
     // Immersive screens stay dark at the light theme (see ForceDarkContent).
-    val lightForcedDark = remember(artwork) { artwork?.dark?.toColorScheme() ?: PsytifySchemes.DARK }
+    val lightForcedDark = remember(artwork, accent) { accent ?: artwork?.dark?.toColorScheme() ?: PsytifySchemes.DARK }
     val forcedDark = if (dark) scheme else lightForcedDark
     MaterialTheme(colorScheme = scheme, typography = psytifyTypography(scheme.onBackground, scheme.onSurfaceVariant)) {
         CompositionLocalProvider(
@@ -118,8 +153,10 @@ fun ForceDarkContent(content: @Composable () -> Unit) {
 @Composable
 fun rememberArtworkTheme(url: String?): ArtworkTheme? {
     var held by remember { mutableStateOf<ArtworkTheme?>(null) }
-    LaunchedEffect(url) {
-        if (url == null) {
+    // A fixed colour or Material You colours the app: the cover tints nothing.
+    val tints = artworkTintsApp()
+    LaunchedEffect(url, tints) {
+        if (url == null || !tints) {
             held = null
             return@LaunchedEffect
         }
@@ -131,12 +168,17 @@ fun rememberArtworkTheme(url: String?): ArtworkTheme? {
 /** `0xAARRGGBB` from the core as a Compose colour. */
 fun argbColor(value: UInt): Color = Color(value.toInt())
 
-/** MaterialKolor's AMOLED: black page, white text on it. */
+/** MaterialKolor's AMOLED: black page, white text on it; the cards step up from black, not from blue-grey. */
 fun ColorScheme.amoled(): ColorScheme = copy(
     background = Color.Black,
     onBackground = Color.White,
     surface = Color.Black,
     onSurface = Color.White,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF080808),
+    surfaceContainer = Color(0xFF101010),
+    surfaceContainerHigh = Color(0xFF181818),
+    surfaceContainerHighest = Color(0xFF212121),
 )
 
 /** The reference design's softer ripple (`SoftRippleConfiguration`): Material's alphas read as a grey flash on black. */

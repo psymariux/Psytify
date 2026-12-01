@@ -8,6 +8,9 @@
 // Psytify's profile and settings.
 package dev.psytify.app.ui.m3
 
+import androidx.compose.ui.graphics.RectangleShape
+import dev.psytify.app.design.LocalUiStyle
+import dev.psytify.app.rust.StyleChoice
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -77,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
 import dev.psytify.app.design.LocalIsDarkTheme
 import dev.psytify.app.design.argbColor
+import dev.psytify.app.design.artworkTintsApp
 import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.HomeSnapshot
@@ -127,11 +131,14 @@ fun HomeScreen(
     val firstCover = shelves.firstOrNull()?.tiles?.firstOrNull()?.coverUrl
     val theme = rememberArtworkTheme(firstCover)
     // The core computes the reference design's glow (dominant colour, darkened or whitened) once per cover.
-    val glow = theme?.let { if (dark) it.glowDark else it.glowLight }?.let(::argbColor) ?: pageBackground
+    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
+    val glow = theme?.takeIf { !amoled }?.let { if (dark) it.glowDark else it.glowLight }?.let(::argbColor)
+        ?: if (!amoled && !artworkTintsApp()) MaterialTheme.colorScheme.primaryContainer else pageBackground
     val animatedColor by animateColorAsState(glow, tween(500), label = "homeGlow")
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(home?.version, status) { if (status != HomeStatus.Loading) refreshing = false }
 
+    val pageGlass = rememberPageGlass()
     Box(modifier) {
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -139,7 +146,7 @@ fun HomeScreen(
                 refreshing = true
                 onRetry()
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().pageSource(pageGlass),
         ) {
             when {
                 status is HomeStatus.Failed && shelves.isEmpty() -> Column(Modifier.fillMaxSize().padding(top = with(density) { topAppBarHeightPx.toDp() })) {
@@ -198,9 +205,9 @@ fun HomeScreen(
             transitionSpec = { fadeIn(tween(300)).togetherWith(fadeOut(tween(300))) },
             label = "homeHeader",
         ) { top ->
-            Column(
+            OverPage(pageGlass) { Column(
                 Modifier
-                    .background(if (top) Color.Transparent else pageBackground.copy(alpha = 0.95f))
+                    .then(if (top) Modifier else Modifier.glass(RectangleShape, pageBackground.copy(alpha = 0.95f), GlassLook.Frosted))
                     .onGloballyPositioned { topAppBarHeightPx = it.size.height },
             ) {
                 Spacer(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars))
@@ -222,7 +229,7 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
+            } }
         }
     }
 }

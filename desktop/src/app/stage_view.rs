@@ -65,6 +65,8 @@ const UNDER_MEDIA: f32 = 44.0 + 28.0 + 24.0 + 28.0 + 56.0 + 4.0 * SPACE_4 + SPAC
 /// The smallest media slot and the narrowest info column (the transport row must fit).
 const MEDIA_MIN: f32 = 160.0;
 const INFO_MIN: f32 = 360.0;
+/// How long the full-screen clip's controls stay after the last mouse move.
+const OVERLAY_HIDE: Duration = Duration::from_secs(3);
 /// The play button on the stage.
 const PLAY_SIDE: f32 = 56.0;
 
@@ -121,11 +123,20 @@ fn step(a: f32, b: f32, t: f32, ap_dp: f32) -> f32 {
     if ap_dp > 0.0 { ap_round(value / ap_dp) as f32 * ap_dp } else { value }
 }
 
+/// The 16:9 clip's size in a `width` x `height` dp box, centred on black. Pure.
+#[cfg(feature = "video")]
+fn letterbox(width: f32, height: f32) -> (f32, f32) {
+    let w = width.min(height * 16.0 / 9.0).max(MEDIA_MIN);
+    (w, slot_height(w, true))
+}
+
 /// What the stage asks of the window.
 pub enum StageViewEvent {
     Close,
     /// The Cover / Video switch.
     Video(bool),
+    /// The full-screen clip on or off.
+    Full(bool),
 }
 
 impl EventEmitter<StageViewEvent> for StageView {}
@@ -142,6 +153,13 @@ pub struct StageView {
     open: bool,
     /// The clip is on in the media slot.
     video: bool,
+    /// The clip fills the stage (letterboxed on black, controls on top).
+    full: bool,
+    /// The full-screen controls show; they hide `OVERLAY_HIDE` after the last mouse move.
+    overlay: bool,
+    last_move: Instant,
+    /// The single timer that hides the controls, alive only while they show.
+    hide: Option<Task<()>>,
     reveal: Reveal,
     /// The stage's top-left corner in the window, measured in prepaint (for the cover's flight).
     origin: Rc<Cell<(f32, f32)>>,
@@ -199,6 +217,10 @@ impl StageView {
             lyrics,
             open: false,
             video: false,
+            full: false,
+            overlay: false,
+            last_move: Instant::now(),
+            hide: None,
             reveal,
             origin: Rc::new(Cell::new((0.0, 0.0))),
             tick: None,
@@ -250,6 +272,48 @@ impl StageView {
         }
     }
 
+    /// The clip fills the stage or not; entering it shows the controls first.
+    pub fn set_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        if self.full != full {
+            self.full = full;
+            self.hide = None;
+            self.overlay = false;
+            if full {
+                self.show_overlay(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// A mouse move in the full-screen clip: the controls show and their hide deadline moves.
+    fn show_overlay(&mut self, cx: &mut Context<Self>) {
+        self.last_move = Instant::now();
+        if self.overlay && self.hide.is_some() {
+            return;
+        }
+        self.overlay = true;
+        cx.notify();
+        self.hide = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(left) =
+                    this.update(cx, |this, _| OVERLAY_HIDE.saturating_sub(this.last_move.elapsed()))
+                else {
+                    break;
+                };
+                if left.is_zero() {
+                    this.update(cx, |this, cx| {
+                        this.overlay = false;
+                        this.hide = None;
+                        cx.notify();
+                    })
+                    .ok();
+                    break;
+                }
+                cx.background_executor().timer(left).await;
+            }
+        }));
+    }
+
     fn sync_tick(&mut self, cx: &mut Context<Self>) {
         if !self.open || !self.view.is_playing() {
             self.tick = None;
@@ -290,6 +354,34 @@ impl StageView {
 
     /// Title, artist, seek bar and transport under the slot.
     fn info(&mut self, now: &NowTrack, width: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let entity = cx.entity().downgrade();
+        let full = now.has_video.then(|| {
+            IconButton::new("stage-full", sprite::ICON_FULLSCREEN)
+                .tooltip("Video a schermo intero", Some("V"))
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(true))).ok();
+                })
+        });
+        let (title, seek, controls) = self.parts(
+            now,
+            div().flex().items_center().gap(dp(SPACE_2)).children(full).children(self.switch(now, cx)),
+        );
+        div().w(dp(width)).flex().flex_col().gap(dp(SPACE_4)).child(title).child(seek).child(controls)
+    }
+
+    /// The Cover / Video switch, for a track with a clip.
+    fn switch(&self, now: &NowTrack, cx: &mut Context<Self>) -> Option<MediaSwitch> {
+        now.has_video.then(|| {
+            let entity = cx.entity().downgrade();
+            MediaSwitch::new("stage-switch", self.video && now.has_video).on_toggle(move |video, _, cx| {
+                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(video))).ok();
+            })
+        })
+    }
+
+    /// The title block, the seek bar with its times and the transport row (`extra` on its right), shared by
+    /// the stage and the full-screen clip's controls.
+    fn parts(&mut self, now: &NowTrack, extra: impl IntoElement) -> (gpui::Div, gpui::Div, gpui::Div) {
         let view = Arc::clone(&self.view);
         let active = view.is_active();
         let duration = self.duration;
@@ -316,85 +408,159 @@ impl StageView {
         let like_core = self.core.clone();
         let track = self.queue.current().cloned();
         let seek_core = self.core.clone();
-        let switch = now.has_video.then(|| {
-            let entity = cx.entity().downgrade();
-            MediaSwitch::new("stage-switch", self.video && now.has_video).on_toggle(move |video, _, cx| {
-                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(video))).ok();
-            })
-        });
-        div()
-            .w(dp(width))
+        let title = div()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_4))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .type_role(TYPE_DISPLAY)
-                            .text_color(col(TEXT_PRIMARY))
-                            .truncate()
-                            .child(now.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .type_role(TITLE.weight(500))
-                            .text_color(col(TEXT_SECONDARY))
-                            .truncate()
-                            .child(now.artist.clone()),
-                    ),
+                    .type_role(TYPE_DISPLAY)
+                    .text_color(col(TEXT_PRIMARY))
+                    .truncate()
+                    .child(now.title.clone()),
+            )
+            .child(
+                div()
+                    .type_role(TITLE.weight(500))
+                    .text_color(col(TEXT_SECONDARY))
+                    .truncate()
+                    .child(now.artist.clone()),
+            );
+        let seek = div()
+            .flex()
+            .flex_col()
+            .gap(dp(SPACE_2))
+            .child(
+                ProgressBar::new("stage-seek", fraction)
+                    .width_out(self.line_px.clone())
+                    .disabled(!active)
+                    .label(move |fraction| format::clock(duration.mul_f32(fraction)))
+                    .on_change(move |fraction, _, cx| {
+                        seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+                    }),
             )
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(dp(SPACE_2))
-                    .child(
-                        ProgressBar::new("stage-seek", fraction)
-                            .width_out(self.line_px.clone())
-                            .disabled(!active)
-                            .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                            .on_change(move |fraction, _, cx| {
-                                seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .pixel_type(true)
-                            .text_color(col(TEXT_TERTIARY))
-                            .child(elapsed)
-                            .child(remaining),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
                     .justify_between()
-                    .child(LikeButton::new("stage-like", liked).on_click(move |_, _, cx| {
-                        if let Some(track) = track.clone() {
-                            like_core.read(cx).library(LibraryCmd::ToggleLike(track));
-                        }
-                    }))
-                    .child(
-                        PlayerControl::new("stage-transport")
-                            .transport(transport)
-                            .play_size(PLAY_SIDE)
-                            .shuffle(queue.shuffle())
-                            .repeat(repeat)
-                            .disabled(queue.is_empty())
-                            .on_play(command(PlaybackCmd::Toggle))
-                            .on_previous(command(PlaybackCmd::Previous))
-                            .on_next(command(PlaybackCmd::Next))
-                            .on_shuffle(command(PlaybackCmd::ToggleShuffle))
-                            .on_repeat(command(PlaybackCmd::CycleRepeat)),
-                    )
-                    .child(div().w(dp(96.0)).flex().justify_end().children(switch)),
+                    .pixel_type(true)
+                    .text_color(col(TEXT_TERTIARY))
+                    .child(elapsed)
+                    .child(remaining),
+            );
+        let controls = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(LikeButton::new("stage-like", liked).on_click(move |_, _, cx| {
+                if let Some(track) = track.clone() {
+                    like_core.read(cx).library(LibraryCmd::ToggleLike(track));
+                }
+            }))
+            .child(
+                PlayerControl::new("stage-transport")
+                    .transport(transport)
+                    .play_size(PLAY_SIDE)
+                    .shuffle(queue.shuffle())
+                    .repeat(repeat)
+                    .disabled(queue.is_empty())
+                    .on_play(command(PlaybackCmd::Toggle))
+                    .on_previous(command(PlaybackCmd::Previous))
+                    .on_next(command(PlaybackCmd::Next))
+                    .on_shuffle(command(PlaybackCmd::ToggleShuffle))
+                    .on_repeat(command(PlaybackCmd::CycleRepeat)),
             )
+            .child(div().min_w(dp(96.0)).flex().justify_end().child(extra));
+        (title, seek, controls)
+    }
+
+    /// The clip fills the stage at 16:9 on black. Its controls are `full_overlay`, drawn by `Shell` after the
+    /// clip's frame.
+    #[cfg(feature = "video")]
+    fn full_view(
+        &mut self,
+        (width, height): (f32, f32),
+        measure: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (w, h) = letterbox(width, height);
+        let scale = window.scale_factor() * crate::theme::zoom();
+        self.stage.update(cx, |stage, _| stage.set_surface_px(crate::video::size::device(w, h, scale)));
+        let well = self.stage.read(cx).well(Surface::Stage, w, h, 0);
+        let status = super::media::video_status(&self.stage, "stage-video-retry", cx);
+        let root = div()
+            .id("stage-full")
+            .relative()
+            .size_full()
+            .bg(col(SURFACE_CANVAS))
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.show_overlay(cx)))
+            .child(measure)
+            .child(div().size_full().flex().items_center().justify_center().child(well))
+            .children(status.map(|line| {
+                div().absolute().bottom(dp(SPACE_6)).left_0().right_0().flex().justify_center().child(line)
+            }));
+        root.into_any_element()
+    }
+
+    /// The full-screen clip's controls (title, seek bar, transport, exit): they show while the mouse moves and
+    /// for `OVERLAY_HIDE` after. `Shell` draws them after `VideoStage`, which paints the frame over the cached
+    /// stage, so they stay on top of it.
+    #[cfg(feature = "video")]
+    pub fn full_overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !(self.full && self.overlay && self.open && self.reveal.get() >= 1.0) {
+            return None;
+        }
+        let now = self.now.clone().filter(|now| now.has_video)?;
+        let (ox, oy) = self.origin.get();
+        let viewport = window.viewport_size();
+        let width = to_dp(viewport.width) - ox;
+        let margin = frame_margin(width);
+        let entity = cx.entity().downgrade();
+        let (title, seek, controls) = self.parts(&now, div());
+        let exit = IconButton::new("stage-full-exit", sprite::ICON_FULLSCREEN_EXIT)
+            .tooltip("Esci dallo schermo intero", Some("Esc"))
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(false))).ok();
+            });
+        let scrim = || col(SURFACE_CANVAS).opacity(0.72);
+        Some(
+            div()
+                .absolute()
+                .left(dp(ox))
+                .top(dp(oy))
+                .right_0()
+                .bottom_0()
+                .on_mouse_move(cx.listener(|this, _, _, cx| this.show_overlay(cx)))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .p(dp(SPACE_3))
+                        .flex()
+                        .justify_end()
+                        .bg(scrim())
+                        .child(exit),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .px(dp(margin))
+                        .py(dp(SPACE_4))
+                        .flex()
+                        .flex_col()
+                        .gap(dp(SPACE_4))
+                        .bg(scrim())
+                        .child(title)
+                        .child(seek)
+                        .child(controls),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The 72 dp «Prossimo» strip.
@@ -462,6 +628,10 @@ impl Render for StageView {
         .absolute()
         .size_full();
 
+        #[cfg(feature = "video")]
+        if self.full && video && !moving {
+            return self.full_view((width, height), measure, window, cx);
+        }
         let entity = cx.entity().downgrade();
         let media = if moving {
             // The flying cover stands in for the slot while the stage moves.
@@ -596,6 +766,15 @@ mod tests {
             assert!((layout.media_w / layout.media_h - 16.0 / 9.0).abs() < 0.02, "{w} x {h}");
             assert!(layout.media_w <= layout.left_w - 2.0 * layout.margin + 0.01);
         }
+    }
+
+    #[cfg(feature = "video")]
+    #[test]
+    fn the_full_clip_is_letterboxed_in_the_box() {
+        // Wider than 16:9: bars at the sides; taller: bars above and below; exact: fills.
+        assert_eq!(letterbox(2000.0, 720.0), (1280.0, 720.0));
+        assert_eq!(letterbox(640.0, 900.0), (640.0, 360.0));
+        assert_eq!(letterbox(1280.0, 720.0), (1280.0, 720.0));
     }
 
     #[test]

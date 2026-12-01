@@ -103,9 +103,11 @@ import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ArtworkShape
 import dev.psytify.app.design.ForceDarkContent
 import dev.psytify.app.design.LocalReduceMotion
+import dev.psytify.app.design.LocalUiStyle
 import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyM3Motion
 import dev.psytify.app.design.argbColor
+import dev.psytify.app.design.artworkTintsApp
 import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.LyricLine
 import dev.psytify.app.rust.LyricsCursor
@@ -116,9 +118,11 @@ import dev.psytify.app.rust.PlaybackAction
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.RepeatMode
+import dev.psytify.app.rust.StyleChoice
 import dev.psytify.app.rust.formatClock
 import dev.psytify.app.ui.MediaSlot
 import dev.psytify.app.ui.QueueList
+import dev.psytify.app.ui.icon.Fullscreen
 import dev.psytify.app.ui.icon.Info
 import dev.psytify.app.ui.icon.KeyboardArrowDown
 import dev.psytify.app.ui.icon.MoreVert
@@ -191,13 +195,24 @@ private fun NowPlayingContentSpotify(
         onStopOrDispose { core.showLyrics(false) }
     }
     val theme = rememberArtworkTheme(track.coverUrl)
+    // AMOLED is true black: no artwork glow.
+    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
     val startColor by animateColorAsState(
-        theme?.let { argbColor(it.player) } ?: Color.Black,
+        theme?.takeIf { !amoled }?.let { argbColor(it.player) }
+            ?: if (amoled) {
+                PsytifyM3Colors.PLAYER_BACKDROP
+            } else if (!artworkTintsApp()) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                Color.Black
+            },
         animationSpec = if (still) snap() else tween(PsytifyM3Motion.COLOR_FADE_MS),
         label = "playerGradient",
     )
     val endColor = PsytifyM3Colors.PLAYER_BACKDROP
     var showQueue by remember { mutableStateOf(false) }
+    var fullLyrics by remember { mutableStateOf(false) }
+    var fullVideo by remember { mutableStateOf(false) }
     val cursor = rememberLyricsCursor(lyrics, playback, core)
 
     val screenHeightPx = LocalWindowInfo.current.containerSize.height
@@ -339,6 +354,7 @@ private fun NowPlayingContentSpotify(
                                         if (clipOn) SimpIcons.MovieOff else SimpIcons.Movie,
                                         if (clipOn) "Mostra la copertina" else "Mostra il video",
                                     ) { onClipOn(!clipOn) }
+                                    SmallIcon(SimpIcons.Fullscreen, "Video a schermo intero") { fullVideo = true }
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -349,8 +365,18 @@ private fun NowPlayingContentSpotify(
                     }
                 }
             }
-            LyricsCard(lyrics, cursor, startColor, core)
+            LyricsCard(lyrics, cursor, startColor, core, onExpand = { fullLyrics = true })
             Spacer(Modifier.navigationBarsPadding().height(16.dp))
+        }
+    }
+    if (fullLyrics) FullscreenLyrics(playback, core, lyrics, cursor, startColor) { fullLyrics = false }
+    if (fullVideo) {
+        // The slot under the sheet gives the clip up: the core's video request is one switch.
+        val before = remember { clipOn }
+        LaunchedEffect(Unit) { onClipOn(false) }
+        FullscreenVideo(playback, core) {
+            fullVideo = false
+            onClipOn(before)
         }
     }
     if (showQueue) QueueSheet(core, snapshot.queueVersion, snapshot.state is PlayerState.Playing, onMenu) { showQueue = false }
@@ -476,7 +502,7 @@ private fun TrackInfoRow(title: String, artist: String, liked: Boolean, onLike: 
 /** The seek slider over its loading line, and the two times under it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlaybackControls(playback: Playback, core: PsytifyCore) {
+internal fun PlaybackControls(playback: Playback, core: PsytifyCore) {
     val snapshot = playback.snapshot
     val duration = snapshot.track?.durationMs?.toLong() ?: 0L
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -574,7 +600,7 @@ private fun SmallIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
  * snapshot or a pause starts over. In the background nothing wakes.
  */
 @Composable
-private fun rememberLyricsCursor(lyrics: LyricsSnapshot?, playback: Playback, core: PsytifyCore): LyricsCursor {
+internal fun rememberLyricsCursor(lyrics: LyricsSnapshot?, playback: Playback, core: PsytifyCore): LyricsCursor {
     val version = lyrics?.version ?: 0UL
     val synced = lyrics?.status is LyricsStatus.Synced
     var cursor by remember(version) { mutableStateOf(LyricsCursor(null, 0u, null)) }
@@ -593,14 +619,17 @@ private fun rememberLyricsCursor(lyrics: LyricsSnapshot?, playback: Playback, co
 
 /** The reference design's lyrics card under the controls, on the palette colour. */
 @Composable
-private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, color: Color, core: PsytifyCore) {
+private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, color: Color, core: PsytifyCore, onExpand: () -> Unit) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 15.dp),
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = color),
     ) {
         Column(Modifier.padding(15.dp)) {
-            Text("Testo", style = MaterialTheme.typography.labelMedium, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Testo", style = MaterialTheme.typography.labelMedium, color = Color.White, modifier = Modifier.weight(1f))
+                SmallIcon(SimpIcons.Fullscreen, "Testo a schermo intero", onExpand)
+            }
             Box(Modifier.fillMaxWidth().height(300.dp)) {
                 when (val status = lyrics?.status) {
                     null, LyricsStatus.Loading -> LyricsNote("Carico il testo…")
@@ -624,7 +653,7 @@ private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, color: Col
 }
 
 @Composable
-private fun LyricsNote(text: String) {
+internal fun LyricsNote(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f))
 }
 
@@ -643,11 +672,7 @@ private fun SyncedLines(version: ULong, lines: List<LyricLine>, cursor: LyricsCu
             Text(
                 if (line.pause) "…" else line.text,
                 style = MaterialTheme.typography.headlineMedium,
-                color = when {
-                    active -> PsytifyM3Colors.LYRIC_ACTIVE
-                    current != null && index < current -> Color.White.copy(alpha = 0.5f)
-                    else -> Color.White.copy(alpha = 0.7f)
-                },
+                color = if (active) Color.White else Color.White.copy(alpha = 0.5f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClickLabel = "Vai a questo verso") { core.lyricsSeek(version, index.toUInt()) }

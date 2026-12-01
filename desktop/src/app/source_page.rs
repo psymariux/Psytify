@@ -186,7 +186,11 @@ impl SourcePage {
         }
         let imports_changed = external.imports != self.external.imports;
         self.external = Arc::clone(&external);
+        let loading = self.body == Body::Loading;
         let rebuild = self.take(&external);
+        if loading && self.body == Body::Items {
+            self.frame.land(cx);
+        }
         let queued = external.queued();
         if queued != self.queued {
             self.queued = queued;
@@ -265,7 +269,8 @@ impl SourcePage {
             _ => self.row(ix - 2, cx),
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
-        self.frame.wrap(element, ix.min(2), window)
+        let element = self.frame.wrap(element, ix.min(2), window);
+        self.frame.fade(element, ix)
     }
 
     fn header(&self, playlist: &SourcePlaylist, cx: &mut Context<Self>) -> PageHeader {

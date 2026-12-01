@@ -132,9 +132,6 @@ pub struct TitleBarState {
     pub search: Entity<SearchField>,
     pub playing: bool,
     pub history: HistoryButtons,
-    pub account: AccountChip,
-    /// Whoever opens the sign-in or the profile (a click on the account).
-    pub on_account: Option<OnClose>,
     pub on_close: OnClose,
     /// Ctrl+B: the sidebar between expanded and rail.
     pub on_sidebar: Option<OnClose>,
@@ -228,7 +225,7 @@ pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> D
                 }
             },
         );
-    let _ = (state.search, state.playing, state.account, state.on_account, state.on_sidebar);
+    let _ = (state.search, state.playing, state.on_sidebar);
     div()
         .relative()
         .w_full()

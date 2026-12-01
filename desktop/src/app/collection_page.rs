@@ -247,9 +247,13 @@ impl CollectionPage {
         if changed.social {
             let social = core.read(cx).social_view();
             let moved = public_key(&social) != public_key(&self.social);
+            let was_ready = public_key(&self.social).0 == 4;
             self.social = social;
             if moved && matches!(self.collection, Collection::Public(_)) {
                 self.rebuild();
+                if !was_ready && self.found.is_some() {
+                    self.frame.land(cx);
+                }
                 dirty = true;
             }
         }
@@ -335,7 +339,8 @@ impl CollectionPage {
             Some(row) => self.row(row, self.frame.frame.inner >= ALBUM_COLUMN_MIN, cx),
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
-        self.frame.wrap(element, usize::from(ix > 0), window)
+        let element = self.frame.wrap(element, usize::from(ix > 0), window);
+        self.frame.fade(element, ix)
     }
 
     fn row(&self, ix: usize, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {

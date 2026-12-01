@@ -217,7 +217,11 @@ impl AlbumPage {
         let snapshot = core.read(cx).snapshot();
         let mut dirty = false;
         if changed.catalog {
+            let loading = self.shown == Shown::Loading;
             dirty |= self.take(&snapshot.catalog);
+            if loading && self.shown == Shown::Ready {
+                self.frame.land(cx);
+            }
         }
         if changed.library && !Arc::ptr_eq(&snapshot.library, &self.library) {
             self.library = Arc::clone(&snapshot.library);
@@ -326,7 +330,8 @@ impl AlbumPage {
             Some(Row::CreditsHeading | Row::Credit(_)) => 2,
             Some(_) => 1,
         };
-        self.frame.wrap(element, section, window)
+        let element = self.frame.wrap(element, section, window);
+        self.frame.fade(element, ix)
     }
 
     fn header(&self, album: &Album, cx: &mut Context<Self>) -> PageHeader {

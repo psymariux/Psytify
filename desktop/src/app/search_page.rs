@@ -596,7 +596,11 @@ impl SearchPage {
             let same = same_search(&snapshot.catalog.search, &self.catalog.search);
             self.catalog = Arc::clone(&snapshot.catalog);
             if !same {
+                let empty = self.rows.is_empty();
                 self.rebuild_rows();
+                if empty && !self.rows.is_empty() {
+                    self.frame.land(cx);
+                }
                 self.autoplay(cx);
                 dirty = true;
             }
@@ -755,7 +759,8 @@ impl SearchPage {
         let row = self.row_at(ix, cx)?;
         // A fixed height: the uniform list measures only the first row.
         let row = div().h(dp(crate::md::ROW_H)).w_full().child(row).into_any_element();
-        Some(self.frame.wrap(row, self.sections.get(ix).copied().unwrap_or(0), window))
+        let row = self.frame.wrap(row, self.sections.get(ix).copied().unwrap_or(0), window);
+        Some(self.frame.fade(row, ix))
     }
 
     fn row_at(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1002,6 +1007,7 @@ impl Render for SearchPage {
                             if this.kind != kind {
                                 this.kind = kind;
                                 this.rebuild_rows();
+                                this.frame.swapped(cx);
                                 cx.notify();
                             }
                         }))

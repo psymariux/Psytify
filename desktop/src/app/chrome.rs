@@ -24,8 +24,19 @@ pub enum Part {
 /// What a part shows of `Shell`: until it changes, the part is reused from the cache.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
-    TitleBar { playing: bool, back: bool, forward: bool, account: AccountChip },
-    Sidebar { current: Page, counts: [usize; 4], rail: bool, rev: u64, tab: Option<Tab> },
+    TitleBar {
+        playing: bool,
+        back: bool,
+        forward: bool,
+    },
+    Sidebar {
+        current: Page,
+        counts: [usize; 4],
+        rail: bool,
+        rev: u64,
+        tab: Option<Tab>,
+        account: AccountChip,
+    },
 }
 
 pub struct Chrome {

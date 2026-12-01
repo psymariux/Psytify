@@ -780,111 +780,40 @@ impl HomePage {
         }
     }
 
-    /// The reference design's Home top row (56 dp): the account avatar, the chip strip, then Novità and the settings
-    /// pill on the right; the greeting under it.
+    /// The reference design's Home top row (56 dp): the chip strip; the greeting under it.
     fn top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::md::icons::{self, Icon};
-        use crate::md::tap::Tap;
         use crate::theme::md::{self, MdText};
-        use gpui::{InteractiveElement, StatefulInteractiveElement};
-        let scheme = md::scheme();
-        let avatar = div()
-            .id("home-account")
-            .flex_none()
-            .size(dp(44.0))
-            .rounded_full()
-            .bg(md::c(scheme.surface_container_highest))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)))
-            .child(Icon::new(icons::PERSON, md::on_surface_variant()).size(26.0));
-        let unread = self.library.unread_news;
-        let mut news = div().relative().child(
-            Tap::new("home-news-bell", icons::NOTIFICATIONS, md::on_surface())
-                .tip("Novità")
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News)))),
-        );
-        if unread > 0 {
-            news = news.child(
-                div()
-                    .absolute()
-                    .top(dp(8.0))
-                    .right(dp(8.0))
-                    .size(dp(8.0))
-                    .rounded_full()
-                    .bg(md::c(scheme.error)),
-            );
-        }
-        // The row sheds what does not fit: the settings label first, then the chips, so nothing is cut.
+        // The account, the bell and the settings live at the top of the sidebar; the row keeps the chips and
+        // sheds the last ones when the page is narrow, so nothing is cut.
         let page_w = self.frame.inner + 2.0 * self.frame.margin;
-        let (labelled, library_chip, news_chip) = (page_w >= 720.0, page_w >= 560.0, page_w >= 440.0);
-        let mut settings = div()
-            .id("home-settings")
-            .flex_none()
-            .h(dp(40.0))
-            .px(dp(if labelled { 16.0 } else { 10.0 }))
-            .flex()
-            .items_center()
-            .gap(dp(8.0))
-            .rounded_full()
-            .bg(md::c(scheme.surface_container_high))
-            .cursor_pointer()
-            .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Settings(None)))))
-            .child(Icon::new(icons::SETTINGS, md::on_surface()).size(20.0));
-        if labelled {
-            settings = settings
-                .child(div().md(md::type_::LABEL_SMALL).text_color(md::on_surface()).child("Impostazioni"));
-        }
-        let settings = if labelled {
-            settings.into_any_element()
-        } else {
-            crate::components::tooltip::with_tooltip(settings, "Impostazioni", None).into_any_element()
-        };
+        let (library_chip, news_chip) = (page_w >= 360.0, page_w >= 280.0);
         div()
             .flex()
             .flex_col()
             .px(dp(self.frame.margin))
             .pt(dp(8.0))
             .pb(dp(8.0))
-            .child(
-                div()
-                    .h(dp(56.0))
+            .child(div().h(dp(56.0)).flex().items_center().gap(dp(12.0)).child({
+                let mut chips = div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
-                    .items_center()
-                    .gap(dp(12.0))
-                    .child(avatar)
-                    .child({
-                        let mut chips = div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .gap(dp(8.0))
-                            .child(crate::md::chip::Chip::new("home-chip-all", "Tutto").selected(true));
-                        if news_chip {
-                            chips = chips.child(
-                                crate::md::chip::Chip::new("home-chip-news", "Novità").on_click(cx.listener(
-                                    |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News)),
-                                )),
-                            );
-                        }
-                        if library_chip {
-                            chips = chips.child(
-                                crate::md::chip::Chip::new("home-chip-library", "Libreria").on_click(
-                                    cx.listener(|_, _: &ClickEvent, _, cx| {
-                                        cx.emit(PageEvent::Open(Page::Library))
-                                    }),
-                                ),
-                            );
-                        }
-                        chips
-                    })
-                    .child(news)
-                    .child(settings),
-            )
+                    .gap(dp(8.0))
+                    .child(crate::md::chip::Chip::new("home-chip-all", "Tutto").selected(true));
+                if news_chip {
+                    chips = chips.child(crate::md::chip::Chip::new("home-chip-news", "Novità").on_click(
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News))),
+                    ));
+                }
+                if library_chip {
+                    chips =
+                        chips.child(crate::md::chip::Chip::new("home-chip-library", "Libreria").on_click(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Library))),
+                        ));
+                }
+                chips
+            }))
             .child(
                 div()
                     .pt(dp(8.0))

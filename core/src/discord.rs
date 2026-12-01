@@ -451,6 +451,7 @@ mod tests {
         assert!(Presence::start("not-a-number", |_| {}).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_unix_search_covers_runtime_flatpak_and_snap_folders() {
         let dirs = system_dirs();

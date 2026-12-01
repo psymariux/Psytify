@@ -144,20 +144,30 @@ pub fn appear(id: impl Into<ElementId>, motion: Motion, window: &mut Window, cx:
 }
 
 /// A floating element that appears: opacity 0 to 1 while it moves `from_ap` APs into place (positive: it
-/// falls from above, negative: it rises from below), on whole APs, in `motion`. Leaving is a cut (exits are
-/// faster than entrances).
+/// falls from above, negative: it rises from below), on whole APs, in `motion`. Leaving is a cut unless the
+/// owner keeps the thing for an [`Exit`] (exits are
+/// faster than entrances); a surface that is closed leaves through [`Exit`] and [`Appear::exiting`].
 #[derive(IntoElement)]
 pub struct Appear {
     id: ElementId,
     motion: Motion,
     from_ap: i32,
     cover: bool,
+    /// Leaving at this progress (0 just left, 1 gone): the move played backwards.
+    exiting: Option<f32>,
     child: AnyElement,
 }
 
 impl Appear {
     pub fn new(id: impl Into<ElementId>, motion: Motion, from_ap: i32, child: impl IntoElement) -> Self {
-        Self { id: id.into(), motion, from_ap, cover: false, child: child.into_any_element() }
+        Self { id: id.into(), motion, from_ap, cover: false, exiting: None, child: child.into_any_element() }
+    }
+
+    /// The element is on its way out at `progress` (from [`Exit::progress`]): it fades and goes back to where
+    /// it came from.
+    pub fn exiting(mut self, progress: f32) -> Self {
+        self.exiting = Some(progress.clamp(0.0, 1.0));
+        self
     }
 
     /// Covers its parent (a scrim, a panel's content): absolute, full size, a column its children can fill.
@@ -169,7 +179,10 @@ impl Appear {
 
 impl RenderOnce for Appear {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = appear(self.id, self.motion, window, cx);
+        let t = match self.exiting {
+            Some(progress) => 1.0 - ease_out(progress),
+            None => appear(self.id, self.motion, window, cx),
+        };
         let ap = Ap::of(window);
         // A few APs: the cast is exact.
         #[allow(clippy::cast_precision_loss)]
@@ -186,6 +199,47 @@ impl RenderOnce for Appear {
             wrap = if self.from_ap > 0 { wrap.top(-ap.n(off)) } else { wrap.top(ap.n(off)) };
         }
         wrap.child(self.child)
+    }
+}
+
+/// What a surface that has just closed is kept as, so it can play its exit: the last value it showed and when
+/// it left. Pure state: the owner draws it with [`Appear::exiting`] and asks for frames while it runs.
+#[derive(Debug)]
+pub struct Exit<T> {
+    held: Option<(T, Instant)>,
+}
+
+impl<T> Default for Exit<T> {
+    fn default() -> Self {
+        Self { held: None }
+    }
+}
+
+impl<T> Exit<T> {
+    /// The surface closed now. With reduced motion nothing is kept: it is a cut.
+    pub fn start(&mut self, value: T, reduced: bool, now: Instant) {
+        self.held = (!reduced).then_some((value, now));
+    }
+
+    /// The surface is back (or was replaced): no exit.
+    pub fn cancel(&mut self) {
+        self.held = None;
+    }
+
+    /// How far the exit is, 0 to 1, in `ms`; `None` at rest, and when it ends the value is dropped.
+    pub fn progress(&mut self, ms: u32, now: Instant) -> Option<f32> {
+        let (_, left) = self.held.as_ref()?;
+        let elapsed = now.saturating_duration_since(*left).as_secs_f32() * 1000.0;
+        if ms == 0 || elapsed >= ms as f32 {
+            self.held = None;
+            return None;
+        }
+        Some(elapsed / ms as f32)
+    }
+
+    /// The value that is leaving.
+    pub fn value(&self) -> Option<&T> {
+        self.held.as_ref().map(|(value, _)| value)
     }
 }
 
@@ -313,6 +367,26 @@ mod tests {
         cut.set(1.0, 0, t0);
         assert_eq!(cut.value(t0), 1.0);
         assert!(!cut.running(t0));
+    }
+
+    #[test]
+    fn a_closed_surface_leaves_for_its_duration_and_then_goes() {
+        let t0 = Instant::now();
+        let mut exit = Exit::default();
+        assert_eq!(exit.progress(100, t0), None, "nothing leaving at rest");
+        exit.start("menu", false, t0);
+        assert_eq!(exit.value(), Some(&"menu"));
+        let half = exit.progress(100, t0 + MS(50));
+        assert!(half.is_some_and(|p| (p - 0.5).abs() < 0.01), "{half:?}");
+        assert_eq!(exit.progress(100, t0 + MS(100)), None, "done: dropped");
+        assert_eq!(exit.value(), None);
+        // Reduced motion: a cut, nothing is kept.
+        exit.start("menu", true, t0);
+        assert_eq!(exit.value(), None);
+        // Back before it ended: no exit.
+        exit.start("menu", false, t0);
+        exit.cancel();
+        assert_eq!(exit.progress(100, t0 + MS(10)), None);
     }
 
     #[test]

@@ -10,8 +10,11 @@ use std::sync::LazyLock;
 use bytes::Bytes;
 use tokio::sync::Semaphore;
 
+pub mod disk;
 pub mod palette;
 pub mod theme;
+
+pub use disk::DiskCovers;
 
 pub use theme::{ArtworkTheme, theme_of};
 
@@ -61,24 +64,47 @@ impl std::fmt::Debug for CoverPixels {
 
 /// Downloads the cover `url` from the backend (`/v1/cover`, never directly from the source) and decodes it.
 /// `None` if the address is not allowed, if the backend does not answer or if the image is not valid: the
-/// frontend stays on the drawn cover. At most [`MAX_FETCHES`] requests at once.
-pub async fn fetch(api: &crate::api::ApiClient, url: &str) -> Option<CoverPixels> {
-    fetch_side(api, url, COVER_SIDE).await
+/// frontend stays on the drawn cover. At most [`MAX_FETCHES`] requests at once. With `disk` the bytes are
+/// read from there first and kept there after a download.
+pub async fn fetch(api: &crate::api::ApiClient, disk: Option<&DiskCovers>, url: &str) -> Option<CoverPixels> {
+    fetch_side(api, disk, url, COVER_SIDE).await
 }
 
-/// [`fetch`] reduced to at most `side` pixels (clamped to [`COVER_SIDE_MAX`]).
-pub async fn fetch_side(api: &crate::api::ApiClient, url: &str, side: u32) -> Option<CoverPixels> {
+/// [`fetch`] reduced to at most `side` pixels (clamped to [`COVER_SIDE_MAX`]). The backend is asked for
+/// that side, so a small tile never downloads nor decodes the 1000 px original.
+pub async fn fetch_side(
+    api: &crate::api::ApiClient,
+    disk: Option<&DiskCovers>,
+    url: &str,
+    side: u32,
+) -> Option<CoverPixels> {
+    let side = side.clamp(1, COVER_SIDE_MAX);
+    if let Some(disk) = disk
+        && let Some(bytes) = disk.get(url, side).await
+    {
+        match decode_side(bytes, side).await {
+            Some(pixels) => return Some(pixels),
+            None => disk.forget(url, side).await,
+        }
+    }
     let bytes = {
         let _permit = FETCHES.acquire().await.ok()?;
-        api.cover(url).await.ok()?
+        api.cover(url, side).await.ok()?
     };
+    if let Some(disk) = disk {
+        disk.put(url, side, &bytes).await;
+    }
     decode_side(bytes, side).await
 }
 
 /// Downloads the cover `url` and computes its [`ArtworkTheme`] (palette, schemes, blurred backdrop) on a
 /// blocking thread. `None` as for [`fetch`].
-pub async fn fetch_theme(api: &crate::api::ApiClient, url: &str) -> Option<ArtworkTheme> {
-    let cover = fetch(api, url).await?;
+pub async fn fetch_theme(
+    api: &crate::api::ApiClient,
+    disk: Option<&DiskCovers>,
+    url: &str,
+) -> Option<ArtworkTheme> {
+    let cover = fetch(api, disk, url).await?;
     let _permit = DECODES.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || theme_of(&cover)).await.ok()
 }

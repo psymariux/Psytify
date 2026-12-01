@@ -514,6 +514,7 @@ impl Launch {
                 audio: AudioChoice::System,
                 system: SystemChoice::Desktop,
                 downloads_dir: Some(downloads_dir),
+                covers_dir: Some(data_dir.join("covers")),
                 data_dir: Some(data_dir),
             },
             system_media: cfg!(target_os = "android"),

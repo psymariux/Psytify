@@ -1,18 +1,23 @@
-//! «Liquid Glass», the desktop's translucent style: the panels and the floating surfaces are glass over the
-//! playing cover, blurred and darkened under the whole window. GPUI has no live backdrop blur, so the glass
-//! is made of what is cheap to draw: the core's pre-blurred 96 px backdrop toned here once per cover, a
-//! translucent fill, a light rim and a specular top edge.
+//! «Liquid Glass», the desktop's translucent style, after Apple's (iOS 26, macOS Tahoe): clear panes over the
+//! playing cover, blurred, vivid and softly lit under the whole window. GPUI has no live backdrop blur, so
+//! the glass is made of what is cheap to draw: the core's pre-blurred 96 px backdrop toned here once per
+//! cover, a light tint, and the pane's edge light ([`edge_light`]): a specular rim brighter where it faces
+//! the light (top left), a fainter one opposite, and a soft refraction band just inside the edge, computed
+//! once per corner radius and drawn as a nine-slice.
 //!
 //! Text stays readable by construction: [`tone`] caps the backdrop's luminance at [`BACKDROP_MAX_LUMINANCE`],
-//! and the fills over it are light enough that body text keeps 4.5:1 on the brightest glass (tests below).
+//! and the tints over it keep body text at 4.5:1 on the brightest glass (tests below). The colour carries
+//! the brightness: a saturated pixel reaches the cap with far more light in its own hue than a grey one.
 
 use super::scheme::{DARK, Scheme};
 use crate::tokens::color::Rgba;
 
 /// The backdrop's luminance cap (relative luminance, 0..1): above it a pixel is scaled down, hue kept.
-pub const BACKDROP_MAX_LUMINANCE: f32 = 0.028;
+pub const BACKDROP_MAX_LUMINANCE: f32 = 0.058;
 /// The saturation boost before the cap (1 = as it is): the glass's vibrancy.
-pub const BACKDROP_SATURATION: f32 = 1.45;
+pub const BACKDROP_SATURATION: f32 = 1.9;
+/// Lift of the dark pixels (linear light added before the cap): a lit backdrop, never a murky one.
+pub const BACKDROP_LIFT: f32 = 0.012;
 /// Side of the toned backdrop texture: the core's 96 px backdrop upscaled, so the window and the surfaces
 /// cropped from it meet within a few pixels.
 pub const BACKDROP_SIDE: u32 = 192;
@@ -20,27 +25,25 @@ pub const BACKDROP_SIDE: u32 = 192;
 /// The window under the backdrop (and the whole window before a cover arrives).
 pub const WINDOW: Rgba = Rgba::rgb(0x0A, 0x0E, 0x13);
 
-/// The page panel: barely frosted, the backdrop shows through.
-pub const PAGE_FILL: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x08]);
-/// Sidebar and side panel: regular glass.
-pub const PANEL_FILL: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x14]);
-/// Floating surfaces over the content (capsule player, menus, dialogs, notices): a darker tint over the
+/// The page panel: clear glass, the backdrop shows through as it is.
+pub const PAGE_FILL: Rgba = Rgba([0x00, 0x00, 0x00, 0x00]);
+/// Sidebar and side panel: clear glass, a touch dimmer than the window so they read as panes over it.
+pub const PANEL_FILL: Rgba = Rgba([0x00, 0x00, 0x00, 0x12]);
+/// Floating surfaces over the content (capsule player, menus, dialogs, notices): a deeper dim over the
 /// cropped backdrop, then a light frost, so the content under them never shows through.
-pub const FLOAT_SHADE: Rgba = Rgba([0x00, 0x00, 0x00, 0x38]);
-pub const FLOAT_FILL: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x1A]);
-/// The rim all around a pane.
-pub const RIM: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x2B]);
-/// The specular top edge (light from above), over the rim.
-pub const SPECULAR: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x80]);
+pub const FLOAT_SHADE: Rgba = Rgba([0x00, 0x00, 0x00, 0x40]);
+pub const FLOAT_FILL: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x10]);
+/// A chip at rest: frosted, with its rim.
+pub const CHIP_FILL: Rgba = Rgba([0xFF, 0xFF, 0xFF, 0x12]);
 /// The soft shadow under floating surfaces.
-pub const SHADOW: Rgba = Rgba([0x00, 0x00, 0x00, 0x66]);
-pub const SHADOW_BLUR: f32 = 24.0;
-pub const SHADOW_Y: f32 = 8.0;
+pub const SHADOW: Rgba = Rgba([0x00, 0x00, 0x00, 0x59]);
+pub const SHADOW_BLUR: f32 = 32.0;
+pub const SHADOW_Y: f32 = 10.0;
 
 /// Radii (dp): softer and larger than Material's.
-pub const RADIUS_PANEL: f32 = 22.0;
-pub const RADIUS_MENU: f32 = 20.0;
-pub const RADIUS_CARD: f32 = 14.0;
+pub const RADIUS_PANEL: f32 = 26.0;
+pub const RADIUS_MENU: f32 = 22.0;
+pub const RADIUS_CARD: f32 = 16.0;
 pub const RADIUS_ARTWORK: f32 = 8.0;
 pub const RADIUS_DIALOG: f32 = 32.0;
 
@@ -53,10 +56,10 @@ pub const fn scheme_over(base: Scheme) -> Scheme {
     Scheme {
         surface_container_lowest: Rgba([0xFF, 0xFF, 0xFF, 0x05]),
         surface_container_low: Rgba([0xFF, 0xFF, 0xFF, 0x08]),
-        surface_container: Rgba([0xFF, 0xFF, 0xFF, 0x0D]),
-        surface_container_high: Rgba([0xFF, 0xFF, 0xFF, 0x14]),
-        surface_container_highest: Rgba([0xFF, 0xFF, 0xFF, 0x1A]),
-        surface_variant: Rgba([0xFF, 0xFF, 0xFF, 0x17]),
+        surface_container: Rgba([0xFF, 0xFF, 0xFF, 0x0B]),
+        surface_container_high: Rgba([0xFF, 0xFF, 0xFF, 0x10]),
+        surface_container_highest: Rgba([0xFF, 0xFF, 0xFF, 0x14]),
+        surface_variant: Rgba([0xFF, 0xFF, 0xFF, 0x12]),
         outline_variant: Rgba([0xFF, 0xFF, 0xFF, 0x2E]),
         on_surface: Rgba::rgb(0xF4, 0xF6, 0xF8),
         on_background: Rgba::rgb(0xF4, 0xF6, 0xF8),
@@ -76,10 +79,11 @@ fn encode(linear: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// One backdrop pixel toned for the glass: saturation times [`BACKDROP_SATURATION`] (in linear light,
-/// around its luminance), then the luminance capped at [`BACKDROP_MAX_LUMINANCE`] with the hue kept.
+/// One backdrop pixel toned for the glass: lifted by [`BACKDROP_LIFT`], saturation times
+/// [`BACKDROP_SATURATION`] (in linear light, around its luminance), then the luminance capped at
+/// [`BACKDROP_MAX_LUMINANCE`] with the hue kept.
 pub fn tone([r, g, b]: [u8; 3]) -> [u8; 3] {
-    let lin = [linear(r), linear(g), linear(b)];
+    let lin = [linear(r), linear(g), linear(b)].map(|c| c + BACKDROP_LIFT * (1.0 - c));
     let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let y = luma(lin);
     let vivid = lin.map(|c| (y + (c - y) * BACKDROP_SATURATION).max(0.0));
@@ -168,6 +172,77 @@ pub fn fallback() -> Vec<u8> {
     upscale(SIDE, &rgb)
 }
 
+/// The specular rim's width (dp): Apple's hairline, a little wider so it holds at 1x.
+pub const RIM_WIDTH: f32 = 1.0;
+/// How far the rim fades inwards past its width (dp).
+pub const RIM_SOFT: f32 = 0.75;
+/// The refraction band just inside the edge (dp, at most the corner radius): the light the curved edge
+/// gathers and bends towards the eye.
+pub const LENS_BAND: f32 = 12.0;
+/// Where the light comes from: above, a little from the left (y grows downwards).
+const LIGHT: [f32; 2] = [-0.5, -0.866];
+/// The rim's alpha all around, where it faces the light, and on the far side (the light passing through).
+const RIM_BASE: f32 = 0.14;
+const RIM_KEY: f32 = 0.66;
+const RIM_BACK: f32 = 0.30;
+/// The lens band's alpha at the edge, all around and where it faces the light.
+const LENS_BASE: f32 = 0.05;
+const LENS_KEY: f32 = 0.11;
+
+/// The edge light of a glass pane: a square straight-alpha white RGBA image whose four quadrants are the
+/// pane's corners and whose two middle rows and columns are its straight edges, so one image serves every
+/// pane with that corner radius at any size (drawn as a nine-slice).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeLight {
+    /// Side of the image (px).
+    pub side: u32,
+    /// Side of each corner piece (px); the straight edges are the two rows or columns after it.
+    pub corner: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The edge light for a `radius` dp corner at `scale` physical px per dp, its alpha times `strength`.
+/// About (2 r + 6)² pixels: computed once per radius and scale, never per frame.
+pub fn edge_light(radius: f32, scale: f32, strength: f32) -> EdgeLight {
+    let scale = scale.max(0.5);
+    let r = (radius * scale).max(1.0);
+    let band = (LENS_BAND * scale).min(r);
+    let (rim_w, rim_soft) = (RIM_WIDTH * scale, (RIM_SOFT * scale).max(0.5));
+    let corner = r.ceil() as u32 + 2;
+    let side = 2 * corner + 2;
+    let half = side as f32 / 2.0;
+    let straight = half - r;
+    let len = (LIGHT[0] * LIGHT[0] + LIGHT[1] * LIGHT[1]).sqrt();
+    let light = [LIGHT[0] / len, LIGHT[1] / len];
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let (px, py) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
+            let (qx, qy) = (px.abs() - straight, py.abs() - straight);
+            let out = (qx.max(0.0).hypot(qy.max(0.0))).max(0.0);
+            let d = out + qx.max(qy).min(0.0) - r;
+            let (nx, ny) = if qx > 0.0 && qy > 0.0 {
+                (qx / out.max(1e-6), qy / out.max(1e-6))
+            } else if qx > qy {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            };
+            let n = [nx * px.signum(), ny * py.signum()];
+            let facing = n[0] * light[0] + n[1] * light[1];
+            let coverage = (0.5 - d).clamp(0.0, 1.0);
+            let depth = -d;
+            let rim = if depth <= rim_w { 1.0 } else { (1.0 - (depth - rim_w) / rim_soft).clamp(0.0, 1.0) };
+            let rim_a = RIM_BASE + RIM_KEY * facing.max(0.0).powi(2) + RIM_BACK * (-facing).max(0.0).powi(2);
+            let t = (1.0 - depth.max(0.0) / band).clamp(0.0, 1.0);
+            let lens = t * t * (LENS_BASE + LENS_KEY * facing.max(0.0));
+            let a = (coverage * (rim * rim_a + lens).min(1.0) * strength).clamp(0.0, 1.0);
+            rgba.extend_from_slice(&[255, 255, 255, (a * 255.0).round() as u8]);
+        }
+    }
+    EdgeLight { side, corner, rgba }
+}
+
 /// `top` over `bottom` with `top`'s alpha, blended in sRGB as the desktop renderer does; opaque result.
 pub fn over(top: Rgba, bottom: Rgba) -> Rgba {
     let a = f32::from(top.a()) / 255.0;
@@ -215,7 +290,10 @@ mod tests {
             let float = over(FLOAT_FILL, over(FLOAT_SHADE, backdrop));
             // A card or a selected row on the panel: the brightest container over the panel glass.
             let card = over(SCHEME.surface_container_highest, panel);
-            for bg in [backdrop, page, panel, float, card] {
+            // The same on the clear page, and a chip at rest.
+            let page_card = over(SCHEME.surface_container_highest, page);
+            let chip = over(CHIP_FILL, page);
+            for bg in [backdrop, page, panel, float, card, page_card, chip] {
                 for fg in [SCHEME.on_surface, SCHEME.on_surface_variant, SCHEME.primary] {
                     let ratio = contrast_ratio(fg, bg);
                     assert!(ratio >= AA_TEXT, "{fg:?} on {bg:?} (from {px:?}): {ratio:.2}");
@@ -236,7 +314,8 @@ mod tests {
         let out = backdrop_tinted(side, &rgba, tint);
         let px = |i: usize| &out[i * 4..i * 4 + 3];
         let (dark, light) = (px(0), px((BACKDROP_SIDE * (BACKDROP_SIDE - 1)) as usize));
-        assert!(light.iter().sum::<u8>() > dark.iter().sum::<u8>(), "the light follows the cover");
+        let sum = |p: &[u8]| p.iter().map(|c| u32::from(*c)).sum::<u32>();
+        assert!(sum(light) > sum(dark), "the light follows the cover");
         assert!(light[2] > light[1], "violet stays blue-leaning: {light:?}");
     }
 
@@ -259,5 +338,22 @@ mod tests {
         assert_eq!(over(Rgba([255, 255, 255, 0]), Rgba::rgb(10, 20, 30)), Rgba::rgb(10, 20, 30));
         assert_eq!(over(Rgba([255, 255, 255, 255]), Rgba::rgb(10, 20, 30)), Rgba::rgb(255, 255, 255));
         assert_eq!(over(Rgba([0, 0, 0, 128]), Rgba::rgb(200, 200, 200)), Rgba::rgb(100, 100, 100));
+    }
+    #[test]
+    fn the_edge_light_is_bright_on_top_clear_inside_and_nothing_outside() {
+        let light = edge_light(20.0, 1.5, 1.0);
+        let side = light.side as usize;
+        assert_eq!(light.rgba.len(), side * side * 4);
+        assert_eq!(light.side, 2 * light.corner + 2);
+        let alpha = |x: usize, y: usize| light.rgba[(y * side + x) * 4 + 3];
+        let mid = side / 2;
+        assert_eq!(alpha(mid, mid), 0, "the middle is clear");
+        assert!(alpha(mid, 0) > alpha(mid, side - 1), "the top rim is brighter than the bottom one");
+        assert!(alpha(0, mid) > alpha(side - 1, mid), "the left rim is brighter than the right one");
+        assert_eq!(alpha(0, 0), 0, "nothing outside the rounded corner");
+        // The straight edges: the two middle columns are the same.
+        for y in 0..side {
+            assert_eq!(alpha(light.corner as usize, y), alpha(light.corner as usize + 1, y));
+        }
     }
 }

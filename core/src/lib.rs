@@ -10,7 +10,8 @@ pub mod auth;
 pub mod catalog;
 pub mod command;
 pub mod config;
-#[cfg(not(target_os = "android"))]
+// Compiled everywhere: its status type is in the core's views; the IPC thread only runs off Android.
+#[allow(dead_code)]
 pub mod discord;
 mod effect;
 pub mod error;

@@ -817,11 +817,14 @@ impl HomePage {
                     .bg(md::c(scheme.error)),
             );
         }
-        let settings = div()
+        // The row sheds what does not fit: the settings label first, then the chips, so nothing is cut.
+        let page_w = self.frame.inner + 2.0 * self.frame.margin;
+        let (labelled, library_chip, news_chip) = (page_w >= 720.0, page_w >= 560.0, page_w >= 440.0);
+        let mut settings = div()
             .id("home-settings")
             .flex_none()
             .h(dp(40.0))
-            .px(dp(16.0))
+            .px(dp(if labelled { 16.0 } else { 10.0 }))
             .flex()
             .items_center()
             .gap(dp(8.0))
@@ -830,8 +833,16 @@ impl HomePage {
             .cursor_pointer()
             .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Settings(None)))))
-            .child(Icon::new(icons::SETTINGS, md::on_surface()).size(20.0))
-            .child(div().md(md::type_::LABEL_SMALL).text_color(md::on_surface()).child("Impostazioni"));
+            .child(Icon::new(icons::SETTINGS, md::on_surface()).size(20.0));
+        if labelled {
+            settings = settings
+                .child(div().md(md::type_::LABEL_SMALL).text_color(md::on_surface()).child("Impostazioni"));
+        }
+        let settings = if labelled {
+            settings.into_any_element()
+        } else {
+            crate::components::tooltip::with_tooltip(settings, "Impostazioni", None).into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -845,22 +856,32 @@ impl HomePage {
                     .items_center()
                     .gap(dp(12.0))
                     .child(avatar)
-                    .child(
-                        div()
+                    .child({
+                        let mut chips = div()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .gap(dp(8.0))
-                            .child(crate::md::chip::Chip::new("home-chip-all", "Tutto").selected(true))
-                            .child(crate::md::chip::Chip::new("home-chip-news", "Novità").on_click(
-                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News))),
-                            ))
-                            .child(crate::md::chip::Chip::new("home-chip-library", "Libreria").on_click(
-                                cx.listener(|_, _: &ClickEvent, _, cx| {
-                                    cx.emit(PageEvent::Open(Page::Library))
-                                }),
-                            )),
-                    )
+                            .child(crate::md::chip::Chip::new("home-chip-all", "Tutto").selected(true));
+                        if news_chip {
+                            chips = chips.child(
+                                crate::md::chip::Chip::new("home-chip-news", "Novità").on_click(cx.listener(
+                                    |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News)),
+                                )),
+                            );
+                        }
+                        if library_chip {
+                            chips = chips.child(
+                                crate::md::chip::Chip::new("home-chip-library", "Libreria").on_click(
+                                    cx.listener(|_, _: &ClickEvent, _, cx| {
+                                        cx.emit(PageEvent::Open(Page::Library))
+                                    }),
+                                ),
+                            );
+                        }
+                        chips
+                    })
                     .child(news)
                     .child(settings),
             )

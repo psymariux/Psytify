@@ -29,6 +29,7 @@ use gpui::{
 use psytify_core::api::{DownloadQuality, Quality, base_host};
 use psytify_core::command::{DownloadsCmd, PlaybackCmd, SettingsCmd, SleepChoice, SocialCmd, UpdateCheck};
 use psytify_core::config::{self, CoreConfig, DEFAULT_DISCORD_APP_ID};
+use psytify_core::discord::DiscordStatus;
 use psytify_core::player::eq::{self, PRESETS};
 use psytify_core::snapshot::{Account, Snapshot, SocialView, UpdateView};
 use psytify_core::system_motion::{Reason, SystemMotion};
@@ -274,6 +275,7 @@ enum Row {
     SaveProfile,
     ShareActivity,
     Discord,
+    DiscordId,
     About,
     Server,
     Update,
@@ -282,7 +284,7 @@ enum Row {
 }
 
 /// The rows of the category list (`None`) or of a category, in display order. Pure.
-fn plan(section: Option<Section>, discord: bool, profile: ProfileForm) -> Vec<Row> {
+fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
     let Some(section) = section else { return Section::ALL.iter().copied().map(Row::Category).collect() };
     match section {
         Section::Appearance => vec![
@@ -323,10 +325,11 @@ fn plan(section: Option<Section>, discord: bool, profile: ProfileForm) -> Vec<Ro
         }
         Section::System => {
             let mut rows = vec![Row::Heading("Finestra"), Row::CloseToTray];
-            if discord {
-                rows.extend([Row::Gap, Row::Heading("Discord"), Row::Discord]);
-            }
             rows.extend([
+                Row::Gap,
+                Row::Heading("Discord"),
+                Row::Discord,
+                Row::DiscordId,
                 Row::Gap,
                 Row::Heading("Server e aggiornamenti"),
                 Row::Server,
@@ -410,7 +413,8 @@ struct Mirror {
     profile_saving: bool,
     server: Option<String>,
     discord: bool,
-    discord_available: bool,
+    discord_id: String,
+    discord_status: DiscordStatus,
     motion: MotionPref,
     system_motion: SystemMotion,
     zoom: ZoomPref,
@@ -448,7 +452,8 @@ impl Mirror {
             profile_saving: social.profile_saving,
             server: config.server.clone(),
             discord: config.discord_presence,
-            discord_available: discord_available(config),
+            discord_id: config.discord_app_id.trim().to_owned(),
+            discord_status: snapshot.settings.discord.clone(),
             motion: MotionPref::read(&snapshot.settings.ui),
             system_motion: snapshot.settings.system_motion,
             zoom: ZoomPref::read(&snapshot.settings.ui),
@@ -459,10 +464,42 @@ impl Mirror {
     }
 }
 
-/// The switch is there only if the build or the configuration has a Discord app.
-fn discord_available(config: &CoreConfig) -> bool {
-    let chosen = config.discord_app_id.trim();
-    !(if chosen.is_empty() { DEFAULT_DISCORD_APP_ID } else { chosen }).is_empty()
+/// A Discord Application ID is a snowflake: at most 20 digits.
+const DISCORD_ID_MAX: usize = 20;
+
+fn digits(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// The field's placeholder: the build's app, or a hint when the build has none.
+fn discord_hint() -> &'static str {
+    if DEFAULT_DISCORD_APP_ID.is_empty() { "ID applicazione" } else { DEFAULT_DISCORD_APP_ID }
+}
+
+/// The Application ID in use: the one chosen here, else the build's.
+fn discord_app_id(chosen: &str) -> &str {
+    if chosen.is_empty() { DEFAULT_DISCORD_APP_ID } else { chosen }
+}
+
+/// The state line under the Discord switch. Pure.
+fn discord_line(on: bool, chosen_id: &str, status: &DiscordStatus) -> String {
+    if !on {
+        return "Spento: il tuo profilo Discord non dice cosa ascolti.".to_owned();
+    }
+    let id = discord_app_id(chosen_id);
+    if id.is_empty() {
+        return "Discord non configurato · ID applicazione mancante".to_owned();
+    }
+    if !id.bytes().all(|b| b.is_ascii_digit()) {
+        return "ID applicazione non valido: sono solo cifre".to_owned();
+    }
+    match status {
+        DiscordStatus::Searching => "Mi collego a Discord…".to_owned(),
+        DiscordStatus::NotRunning => "Discord non è aperto su questo computer".to_owned(),
+        DiscordStatus::Connected(Some(user)) => format!("Connesso a Discord come {user}"),
+        DiscordStatus::Connected(None) => "Connesso a Discord".to_owned(),
+        DiscordStatus::Rejected => "Discord non riconosce questo ID applicazione".to_owned(),
+    }
 }
 
 /// The sleep timer choices: «Spento» and then the core's.
@@ -543,6 +580,7 @@ struct Texts {
     space: SharedString,
     update_detail: SharedString,
     server_detail: SharedString,
+    discord_detail: SharedString,
     motion_detail: SharedString,
     band_values: Vec<f32>,
     band_texts: Vec<SharedString>,
@@ -571,6 +609,7 @@ impl Texts {
             },
             update_detail: update.clone().into(),
             server_detail: server_detail(&host_in_use(mirror.server.as_deref()), mirror.server.is_some()).into(),
+            discord_detail: discord_line(mirror.discord, &mirror.discord_id, &mirror.discord_status).into(),
             motion_detail: motion_detail(mirror.motion, mirror.system_motion).into(),
             band_values: mirror.eq.gains.iter().copied().map(band_fraction).collect(),
             band_texts: mirror.eq.gains.iter().map(|gain| SharedString::from(gain_label(*gain))).collect(),
@@ -621,11 +660,7 @@ fn summary(section: Section, m: &Mirror, update: &str) -> String {
             AccountShown::SignedIn(who) => who.clone(),
         },
         Section::System => {
-            let what = if m.discord_available {
-                "Barra di sistema, Discord, server e scorciatoie"
-            } else {
-                "Barra di sistema, server e scorciatoie"
-            };
+            let what = "Barra di sistema, Discord, server e scorciatoie";
             // Only an update to take is worth the line; otherwise what is inside.
             let offered = matches!(
                 update_line(&m.update, Place::Settings).and_then(|line| line.control),
@@ -653,6 +688,8 @@ pub struct SettingsPage {
     frame: PageFrame,
     /// The server address field.
     server: Entity<SearchField>,
+    /// The Discord Application ID field.
+    discord_id: Entity<SearchField>,
     /// The profile fields: username and name.
     handle: Entity<SearchField>,
     name: Entity<SearchField>,
@@ -686,6 +723,18 @@ impl SettingsPage {
                     submit.update(cx, |page, cx| page.apply_server(&text, cx)).ok();
                 })
         });
+        let submit_id = page.clone();
+        let discord_id = cx.new(|cx| {
+            SearchField::new("settings-discord-id", discord_hint(), cx)
+                .plain()
+                .sanitize(digits)
+                .max_chars(DISCORD_ID_MAX)
+                .with_text(mirror.discord_id.clone())
+                .on_submit(move |text, _, cx| {
+                    let text = text.to_owned();
+                    submit_id.update(cx, |page, cx| page.apply_discord_id(&text, cx)).ok();
+                })
+        });
         let saved = mirror.profile.clone().unwrap_or_default();
         let (save_handle, save_name) = (page.clone(), page.clone());
         let handle = cx.new(|cx| {
@@ -716,7 +765,7 @@ impl SettingsPage {
                     });
                 })
         });
-        let rows = plan(None, mirror.discord_available, mirror.profile_form);
+        let rows = plan(None, mirror.profile_form);
         let list = new_list(rows.len());
         let texts = Texts::of(&mirror);
         let _ = page;
@@ -729,6 +778,7 @@ impl SettingsPage {
             frame: PageFrame::default(),
             rows,
             server,
+            discord_id,
             handle,
             name,
             quality_options: vec!["Lossless".into(), "Standard".into()],
@@ -771,6 +821,10 @@ impl SettingsPage {
             let text = mirror.server.clone().unwrap_or_default();
             self.server.update(cx, |field, cx| field.set_text(text, cx));
         }
+        if mirror.discord_id != self.mirror.discord_id {
+            let text = mirror.discord_id.clone();
+            self.discord_id.update(cx, |field, cx| field.set_text(text, cx));
+        }
         if mirror.profile != self.mirror.profile {
             // The saved profile (or the one that arrived with sign-in) fills the fields again.
             let saved = mirror.profile.clone().unwrap_or_default();
@@ -779,7 +833,7 @@ impl SettingsPage {
         }
         self.texts = Texts::of(&mirror);
         self.mirror = mirror;
-        self.rows = plan(self.section, self.mirror.discord_available, self.mirror.profile_form);
+        self.rows = plan(self.section, self.mirror.profile_form);
         // The rows are all measured again (there are few): a changed explanation can change the height.
         set_rows(&self.list, self.rows.len());
         cx.notify();
@@ -802,7 +856,7 @@ impl SettingsPage {
     pub fn show(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
         if section != self.section {
             self.section = section;
-            self.rows = plan(section, self.mirror.discord_available, self.mirror.profile_form);
+            self.rows = plan(section, self.mirror.profile_form);
             set_rows(&self.list, self.rows.len());
             to_top(&self.list);
             cx.notify();
@@ -899,6 +953,15 @@ impl SettingsPage {
                 self.store(move |config| config.server = server, cx);
             }
         }
+    }
+
+    /// «Usa» or Enter in the Discord ID field: empty goes back to the build's app.
+    fn apply_discord_id(&mut self, text: &str, cx: &mut Context<Self>) {
+        let id = text.trim().to_owned();
+        if id == self.mirror.discord_id {
+            return;
+        }
+        self.store(move |config| config.discord_app_id = id, cx);
     }
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1213,9 +1276,7 @@ impl SettingsPage {
                     .into_any_element()
             }
             Row::Discord => SettingRow::new("Mostra su Discord cosa ascolti")
-                .description(
-                    "Con Discord aperto su questo computer, il tuo profilo dice «Sta ascoltando Psytify» con il brano.",
-                )
+                .description(self.texts.discord_detail.clone())
                 .control(Toggle::new("set-discord", m.discord).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         let on = !this.mirror.discord;
@@ -1223,6 +1284,7 @@ impl SettingsPage {
                     },
                 )))
                 .into_any_element(),
+            Row::DiscordId => self.discord_id_row(cx),
             Row::About => self.about(window),
             Row::Server => self.server_row(cx),
             Row::Update => self.update(cx),
@@ -1357,6 +1419,33 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn discord_id_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(dp(SPACE_3))
+            .child(div().w(dp(MENU_W)).h(dp(CONTROL_H)).child(self.discord_id.clone()))
+            .child(Button::new("set-discord-id-use", "Usa").secondary().on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    let text = this.discord_id.read(cx).text().to_owned();
+                    this.apply_discord_id(&text, cx);
+                },
+            )));
+        if !self.mirror.discord_id.is_empty() {
+            actions = actions.child(
+                Button::new("set-discord-id-reset", "Predefinito")
+                    .secondary()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_discord_id("", cx))),
+            );
+        }
+        SettingRow::new("ID applicazione Discord")
+            .description(
+                "Di solito non serve: Psytify usa la sua app Discord. Il pulsante «Scarica Psytify» lo vedono gli altri sul tuo profilo, non tu.",
+            )
+            .control(actions)
+            .into_any_element()
+    }
+
     fn update(&self, cx: &mut Context<Self>) -> AnyElement {
         let control = update_line(&self.mirror.update, Place::Settings).and_then(|line| line.control);
         let control: AnyElement = match control.unwrap_or(UpdateControl::Check { checking: false }) {
@@ -1453,10 +1542,10 @@ mod tests {
 
     #[test]
     fn the_list_has_every_category_and_each_category_its_groups() {
-        let list = plan(None, true, ProfileForm::Saved);
+        let list = plan(None, ProfileForm::Saved);
         assert_eq!(list, Section::ALL.iter().copied().map(Row::Category).collect::<Vec<_>>());
         assert_eq!(
-            plan(Some(Section::Appearance), false, ProfileForm::None),
+            plan(Some(Section::Appearance), ProfileForm::None),
             vec![
                 Row::Heading("Interfaccia"),
                 Row::Style,
@@ -1469,14 +1558,14 @@ mod tests {
                 Row::Zoom,
             ]
         );
-        assert_eq!(plan(Some(Section::Playback), false, ProfileForm::None)[1], Row::Quality);
-        assert_eq!(plan(Some(Section::Sound), false, ProfileForm::None).last(), Some(&Row::EqBands));
-        assert_eq!(plan(Some(Section::Downloads), false, ProfileForm::None)[1], Row::DownloadQuality);
-        let system = plan(Some(Section::System), false, ProfileForm::None);
+        assert_eq!(plan(Some(Section::Playback), ProfileForm::None)[1], Row::Quality);
+        assert_eq!(plan(Some(Section::Sound), ProfileForm::None).last(), Some(&Row::EqBands));
+        assert_eq!(plan(Some(Section::Downloads), ProfileForm::None)[1], Row::DownloadQuality);
+        let system = plan(Some(Section::System), ProfileForm::None);
         assert_eq!(&system[..2], &[Row::Heading("Finestra"), Row::CloseToTray]);
         assert!(system.contains(&Row::Server) && system.contains(&Row::Update));
         assert_eq!(system.iter().filter(|row| matches!(row, Row::Shortcut(_))).count(), SHORTCUTS.len());
-        let about = plan(Some(Section::About), false, ProfileForm::None);
+        let about = plan(Some(Section::About), ProfileForm::None);
         assert_eq!(about[0], Row::About);
         assert_eq!(about.last(), Some(&Row::Credit(CREDITS.len() - 1)));
     }
@@ -1485,7 +1574,7 @@ mod tests {
     fn every_setting_is_reachable_from_one_category() {
         let all: Vec<Row> = Section::ALL
             .iter()
-            .flat_map(|section| plan(Some(*section), true, ProfileForm::Saved))
+            .flat_map(|section| plan(Some(*section), ProfileForm::Saved))
             .filter(|row| !matches!(row, Row::Heading(_) | Row::Gap | Row::Shortcut(_) | Row::Credit(_)))
             .collect();
         for row in [
@@ -1531,16 +1620,26 @@ mod tests {
     }
 
     #[test]
-    fn discord_is_there_only_when_the_build_or_the_config_has_an_app() {
-        assert!(!plan(Some(Section::System), false, ProfileForm::None).contains(&Row::Discord));
+    fn the_discord_rows_are_always_there_and_the_line_follows_the_link() {
+        let system = plan(Some(Section::System), ProfileForm::None);
+        assert!(system.contains(&Row::Discord) && system.contains(&Row::DiscordId));
+        let line = |on, id: &str, status| discord_line(on, id, &status);
+        assert!(line(false, "1", DiscordStatus::NotRunning).starts_with("Spento"));
         assert_eq!(
-            plan(Some(Section::System), true, ProfileForm::None)[2..5],
-            [Row::Gap, Row::Heading("Discord"), Row::Discord]
+            line(true, "12x", DiscordStatus::Searching),
+            "ID applicazione non valido: sono solo cifre"
         );
-        let mut config = CoreConfig { discord_app_id: "123".into(), ..CoreConfig::default() };
-        assert!(discord_available(&config));
-        config.discord_app_id = "  ".into();
-        assert_eq!(discord_available(&config), !DEFAULT_DISCORD_APP_ID.is_empty());
+        assert_eq!(line(true, "123", DiscordStatus::NotRunning), "Discord non è aperto su questo computer");
+        assert_eq!(
+            line(true, "123", DiscordStatus::Connected(Some("marea".into()))),
+            "Connesso a Discord come marea"
+        );
+        assert_eq!(
+            line(true, "123", DiscordStatus::Rejected),
+            "Discord non riconosce questo ID applicazione"
+        );
+        assert_eq!(discord_app_id("5"), "5");
+        assert_eq!(discord_app_id(""), DEFAULT_DISCORD_APP_ID);
     }
 
     #[test]
@@ -1580,7 +1679,7 @@ mod tests {
 
     #[test]
     fn the_profile_form_comes_with_the_sign_in() {
-        let account = plan(Some(Section::Account), true, ProfileForm::Saved);
+        let account = plan(Some(Section::Account), ProfileForm::Saved);
         assert_eq!(
             account,
             vec![
@@ -1596,7 +1695,7 @@ mod tests {
             ]
         );
         // Without a username: only the fields to choose one.
-        let new = plan(Some(Section::Account), false, ProfileForm::New);
+        let new = plan(Some(Section::Account), ProfileForm::New);
         assert!(
             new.contains(&Row::Handle)
                 && !new.contains(&Row::OwnProfile)

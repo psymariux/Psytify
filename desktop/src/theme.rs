@@ -35,7 +35,9 @@ pub fn raw(token: Rgba) -> Hsla {
     .into()
 }
 
-/// The Material role that stands for a palette token (its alpha kept); any other colour passes as it is.
+/// The Material role that stands for a palette token; any other colour passes as it is. The token's
+/// alpha multiplies the role's: the glass containers are translucent by design, and a palette token is
+/// almost always opaque, so keeping the token's alpha alone would make them solid white.
 pub fn material(token: Rgba) -> Rgba {
     use psytify_design::tokens::color as p;
     let scheme = md::scheme();
@@ -52,7 +54,8 @@ pub fn material(token: Rgba) -> Rgba {
         t if t == rgb(p::ERROR) => scheme.error,
         _ => return token,
     };
-    role.with_alpha(token.a())
+    let alpha = u16::from(role.a()) * u16::from(token.a()) / 255;
+    role.with_alpha(u8::try_from(alpha).unwrap_or(u8::MAX))
 }
 
 /// `token` with its opacity times `t` (0..=1): a fill that fades in with a hover.

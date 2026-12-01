@@ -7,7 +7,7 @@
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Div, Entity, HitboxBehavior, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Point, ResizeEdge, SharedString, Size, StatefulInteractiveElement,
-    Styled, Window, canvas, div, point, px,
+    Styled, Window, WindowControlArea, canvas, div, point, px,
 };
 use psytify_design::sprite;
 use psytify_design::tokens::color::{SURFACE_CHROME, TEXT_TERTIARY};
@@ -55,6 +55,11 @@ fn resize_cursor(edge: ResizeEdge) -> CursorStyle {
 
 /// Wraps the window's content with the edges that resize (only with client decorations).
 pub fn window_frame(content: impl IntoElement) -> AnyElement {
+    // Windows resizes through its own frame hit test and ignores `start_window_resize`: a band of ours
+    // would only swallow the clicks along the edges.
+    if cfg!(windows) {
+        return div().relative().size_full().child(content).into_any_element();
+    }
     let edges = canvas(
         |_, window, _| {
             window.insert_hitbox(
@@ -208,16 +213,21 @@ pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> D
             None => button,
         }
     };
-    let drag = div().id("title-drag").absolute().top_0().left_0().size_full().on_mouse_down(
-        MouseButton::Left,
-        |event, window, _| {
-            if event.click_count >= 2 {
-                window.zoom_window();
-            } else {
-                window.start_window_move();
-            }
-        },
-    );
+    // The empty stretch between the history and the window buttons moves the window. It must not sit under
+    // the buttons: on Windows a drag area answers `HTCAPTION` to the system hit test, which would swallow
+    // their clicks. Windows ignores `start_window_move` and moves through `WindowControlArea::Drag`
+    // (double click maximises natively); Linux and macOS use the mouse-down handler.
+    let drag =
+        div().id("title-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag).on_mouse_down(
+            MouseButton::Left,
+            |event, window, _| {
+                if event.click_count >= 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            },
+        );
     let _ = (state.search, state.playing, state.account, state.on_account, state.on_sidebar);
     div()
         .relative()
@@ -229,7 +239,6 @@ pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> D
         .items_center()
         .gap(dp(4.0))
         .px(dp(12.0))
-        .child(drag)
         .child(
             div()
                 .absolute()
@@ -243,10 +252,10 @@ pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> D
                 .text_color(md::c(md::scheme().on_surface))
                 .child("Psytify"),
         )
-        .child(gpui::img(crate::md::brand::mark()).flex_none().size(dp(20.0)).mr(dp(8.0)))
+        .child(gpui::img(crate::md::brand::mark_small()).flex_none().size(dp(24.0)).mr(dp(8.0)))
         .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
         .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
-        .child(div().flex_1())
+        .child(drag)
         .child(
             bar_button("win-min", sprite::ICON_MINIMIZE, "Riduci a icona", None)
                 .on_click(|_, window, _| window.minimize_window()),

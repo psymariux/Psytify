@@ -6,6 +6,33 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
+### Fixed
+
+- Windows: the window can be moved again and edge clicks work; no double border on any platform.
+- Flaky tests.
+
+### Changed
+
+- Liquid Glass on the desktop redone (brighter backdrop, specular edge light, softer shadows).
+- A redesigned player capsule that adapts to the window width and sits only in the page column.
+- Centred, width-limited pages; artist banner; crisper title-bar logo.
+- Sidebar compression and exit animations for menus, dialogs and toasts.
+- Fullscreen Stage as two centred columns; lyric lines measured in the right font.
+
+### Added
+
+- Discord Rich Presence reworked (reconnects, state line in Settings, «Scarica Psytify» button).
+- Real music videos only (official video search, no still-image "Topic" clips).
+- Faster playback start and clip fetch.
+- Covers cached on disk and requested at the right size.
+
+### Note
+
+- The server needs the 0022 migration and a current yt-dlp for the faster, real-video features; Discord needs an
+  application ID with the `psytify` asset.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added

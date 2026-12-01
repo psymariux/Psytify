@@ -126,6 +126,7 @@ fn launch_with(
             system: SystemChoice::None,
             data_dir: Some(dir.to_path_buf()),
             downloads_dir: Some(dir.join("Download")),
+            covers_dir: None,
         },
         system_media: false,
         idle_stop,

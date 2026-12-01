@@ -91,6 +91,7 @@ pub struct ProgressBar {
     on_change: Option<OnValue>,
     on_commit: Option<OnValue>,
     width_out: Option<LineWidth>,
+    thumb: bool,
 }
 
 impl ProgressBar {
@@ -109,7 +110,20 @@ impl ProgressBar {
             on_change: None,
             on_commit: None,
             width_out: None,
+            thumb: false,
         }
+    }
+
+    /// A fixed width in dp.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The round thumb always shown, not only under the mouse.
+    pub fn thumb(mut self) -> Self {
+        self.thumb = true;
+        self
     }
 
     /// Slider (volume): `VOLUME_W` wide, commits at every movement, step 5 %.
@@ -233,6 +247,7 @@ impl RenderOnce for ProgressBar {
         let track_ap = 1 + ap_round(grow);
         let head = if hovered || dragging { PURE_WHITE } else { WARM_WHITE };
         let disabled = self.disabled;
+        let always_thumb = self.thumb;
         let buffered = self.buffered;
         let paint_state = state.clone();
         let width_out = self.width_out.clone();
@@ -244,7 +259,17 @@ impl RenderOnce for ProgressBar {
                     width.set(f32::from(bounds.size.width) * window.scale_factor());
                 }
                 let ap = Ap::of(window);
-                paint_track(window, bounds, ap, shown, buffered, head, track_ap, track_ap > 1, disabled);
+                paint_track(
+                    window,
+                    bounds,
+                    ap,
+                    shown,
+                    buffered,
+                    head,
+                    track_ap,
+                    always_thumb || track_ap > 1,
+                    disabled,
+                );
             },
         )
         .absolute()

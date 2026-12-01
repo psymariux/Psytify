@@ -520,7 +520,7 @@ mod tests {
         assert!(!results.tracks.is_empty(), "{typo}: {results:?}");
         api.albums(client::Sort::Recent, 10, 0).await.unwrap();
         if let Some(url) = results.tracks.iter().find_map(|t| t.cover_url.clone()) {
-            assert!(!api.cover(&url).await.unwrap().is_empty());
+            assert!(!api.cover(&url, 256).await.unwrap().is_empty());
         }
     }
 

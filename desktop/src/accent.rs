@@ -82,11 +82,39 @@ impl Choice {
     }
 }
 
+#[cfg(not(test))]
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+// Tests run in parallel threads: each keeps its own choice, so one test changing it cannot repaint another's
+// expectations.
+#[cfg(test)]
+thread_local! {
+    static CURRENT: AtomicU8 = const { AtomicU8::new(0) };
+}
+
+#[cfg(not(test))]
+fn current_load() -> u8 {
+    CURRENT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn current_load() -> u8 {
+    CURRENT.with(|cell| cell.load(Ordering::Relaxed))
+}
+
+#[cfg(not(test))]
+fn current_swap(value: u8) -> u8 {
+    CURRENT.swap(value, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn current_swap(value: u8) -> u8 {
+    CURRENT.with(|cell| cell.swap(value, Ordering::Relaxed))
+}
 
 /// The choice in effect.
 pub fn current() -> Choice {
-    match CURRENT.load(Ordering::Relaxed) {
+    match current_load() {
         0 => Choice::Cover,
         n => Choice::Fixed(n - 1),
     }
@@ -99,7 +127,7 @@ pub fn fixed() -> Option<Accent> {
 
 /// Sets the choice; `true` if it changed.
 pub fn set(choice: Choice) -> bool {
-    CURRENT.swap(choice.index(), Ordering::Relaxed) != choice.index()
+    current_swap(choice.index()) != choice.index()
 }
 
 /// Applies `choice` to the whole app: every window redraws once, the cached views included.

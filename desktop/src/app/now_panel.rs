@@ -370,7 +370,7 @@ impl Render for NowPanel {
                 .into_any_element();
         };
 
-        let panel_w = m3::space::now_panel_width(to_dp(window.viewport_size().width)).max(240.0);
+        let panel_w = m3::space::now_panel_width(to_dp(window.viewport_size().width)).max(280.0);
         let art_w = (panel_w - 2.0 * GUTTER).max(120.0);
         let entity = cx.entity().downgrade();
         let video = self.video && now.has_video;

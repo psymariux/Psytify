@@ -66,6 +66,17 @@ pub fn button_look(kind: ButtonKind, v: Visual, disabled: bool, selected: bool, 
             if disabled {
                 return Look { border: Some(LINE_STRONG), text: Some(TEXT_DISABLED), ..Look::default() };
             }
+            // Glass has no hairline outlines: the control is a frosted chip that brightens under the mouse.
+            if crate::style::glass() {
+                let fill = if pressed || hovered || selected { SURFACE_SELECTED } else { SURFACE_RAISED };
+                return Look {
+                    fill: Some(fill),
+                    border: None,
+                    text: Some(TEXT_PRIMARY),
+                    ledge: None,
+                    shifted: pressed,
+                };
+            }
             let border = if hovered || selected { CONTROL_BORDER_HOVER } else { CONTROL_BORDER };
             let fill = if pressed {
                 Some(SURFACE_SELECTED)

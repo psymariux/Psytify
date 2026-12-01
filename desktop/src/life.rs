@@ -176,6 +176,8 @@ fn open(launch: Launch, cx: &mut App) -> gpui::Result<()> {
     let core = cx.global::<Life>().core.clone();
     let options = window_options(cx);
     let handle = cx.open_window(options, move |window, cx| {
+        #[cfg(windows)]
+        crate::win_frame::drop_system_border(window);
         let shell = cx.new(|cx| Shell::new(core, launch, window, cx));
         // Closing from the window manager goes through the same path as the button.
         window.on_window_should_close(cx, move |window, cx| {

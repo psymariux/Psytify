@@ -26,7 +26,7 @@ use psytify_core::jam::{self, CODE_LEN, MAX_MEMBERS, MAX_NAME_CHARS};
 use psytify_core::snapshot::{Account, JamEvent, JamPhase, JamView, SocialEvent, SocialView};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::size::{SEARCH_FIELD_MAX_W, cover::ART_ROW};
+use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_META};
 
@@ -326,11 +326,21 @@ pub struct JamPage {
     /// The last social event read (for «inviti mandati», which empties the choice).
     social_seen: u64,
     list: ListState,
+    /// The second column on a wide page (the friends to invite); empty otherwise.
+    right: ListState,
+    /// Rows before `right` starts: all of them while the page is narrow.
+    split: usize,
     frame: PageFrame,
     _changes: Subscription,
 }
 
 impl EventEmitter<PageEvent> for JamPage {}
+
+/// From this page width (dp) a room lays its cards in two columns.
+const WIDE_PAGE: f32 = 1200.0;
+/// The widest column of a room, and of the start and connecting stages (a form).
+const WIDE_COLUMN: f32 = 1240.0;
+const FORM_COLUMN: f32 = 760.0;
 
 /// A form field: 40 dp, no icons; every key and Enter return to the page after the field has
 /// finished its update (`App::defer`: the field is still borrowed while it calls).
@@ -380,6 +390,7 @@ impl JamPage {
         let (jam, social) = (core.read(cx).jam_view(), core.read(cx).social_view());
         let model = model(&jam, &social, 0);
         let rows = rows(&model);
+        let rows_len = rows.len();
         let list = ListState::new(rows.len(), ListAlignment::Top, px(4.0 * crate::md::ROW_H));
         Self {
             core,
@@ -393,6 +404,8 @@ impl JamPage {
             dismissed: 0,
             social_seen: social.events.back().map_or(0, |raised| raised.seq),
             list,
+            right: ListState::new(0, ListAlignment::Top, px(4.0 * crate::md::ROW_H)),
+            split: rows_len,
             frame: PageFrame::default(),
             _changes: changes,
         }
@@ -407,7 +420,28 @@ impl JamPage {
     fn set_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
         if frame != self.frame.frame {
             self.frame.frame = frame;
+            self.relist();
             cx.notify();
+        }
+    }
+
+    /// Two columns on a wide page in a room: the room and its people on the left, the friends to invite on
+    /// the right.
+    fn wide(&self) -> bool {
+        self.model.stage == Stage::Open && self.frame.frame.inner + 2.0 * self.frame.margin() >= WIDE_PAGE
+    }
+
+    /// Splits the rows into the columns for the width and measures both lists again.
+    fn relist(&mut self) {
+        let split = if self.wide() {
+            self.rows.iter().position(|row| matches!(row, Row::InviteHeading)).unwrap_or(self.rows.len())
+        } else {
+            self.rows.len()
+        };
+        if split != self.split || self.right.item_count() != self.rows.len() - split {
+            self.split = split;
+            self.list.reset(split);
+            self.right.reset(self.rows.len() - split);
         }
     }
 
@@ -444,18 +478,31 @@ impl JamPage {
         }
         let same_stage = model.stage == self.model.stage;
         self.model = model;
-        let old = self.rows.len();
+        let (old_split, old_right) = (self.split, self.right.item_count());
         self.rows = rows(&self.model);
         if same_stage {
-            // The same state (a friend changes track, a person comes in): the list is measured again and
-            // stays where it was scrolled.
-            let top = self.list.logical_scroll_top();
-            self.list.splice(0..old, self.rows.len());
-            if top.item_ix < self.rows.len() {
+            // The same state (a friend changes track, a person comes in): the lists are measured again and
+            // stay where they were scrolled.
+            let split = if self.wide() {
+                self.rows.iter().position(|row| matches!(row, Row::InviteHeading)).unwrap_or(self.rows.len())
+            } else {
+                self.rows.len()
+            };
+            let (top, right_top) = (self.list.logical_scroll_top(), self.right.logical_scroll_top());
+            self.split = split;
+            self.list.splice(0..old_split, split);
+            self.right.splice(0..old_right, self.rows.len() - split);
+            if top.item_ix < split {
                 self.list.scroll_to(top);
             }
+            if right_top.item_ix < self.rows.len() - split {
+                self.right.scroll_to(right_top);
+            }
         } else {
+            self.split = self.rows.len();
             self.list.reset(self.rows.len());
+            self.right.reset(0);
+            self.relist();
         }
         true
     }
@@ -774,9 +821,9 @@ impl JamPage {
     }
 }
 
-/// A card of the page at the frame margin, at most as wide as a search field.
+/// A card of the page at the frame margin (the page's own column limits its width).
 fn padded(card: Card, margin: f32) -> gpui::Div {
-    div().w_full().px(dp(margin)).py(dp(SPACE_3)).child(div().max_w(dp(SEARCH_FIELD_MAX_W)).child(card))
+    div().w_full().px(dp(margin)).py(dp(SPACE_3)).child(card)
 }
 
 impl Render for JamPage {
@@ -794,20 +841,57 @@ impl Render for JamPage {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.core.read(cx).jam(JamCmd::Leave)),
                 ));
         }
-        let list = list(
-            self.list.clone(),
-            cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
+        let lists = if self.wide() {
+            let split = self.split;
+            // Each column keeps its own margin, so the gutter between them is two margins.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(
+                    div().flex_1().min_w_0().h_full().child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
+                        )
+                        .size_full(),
+                    ),
+                )
+                .child(
+                    div().flex_1().min_w_0().h_full().child(
+                        list(
+                            self.right.clone(),
+                            cx.processor(move |this: &mut Self, ix: usize, window, cx| {
+                                this.item(split + ix, window, cx)
+                            }),
+                        )
+                        .size_full(),
+                    ),
+                )
+        } else {
+            div().flex_1().min_h_0().child(
+                list(
+                    self.list.clone(),
+                    cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
+                )
+                .size_full(),
+            )
+        };
+        // Title and cards share one centred column: a room opens up to two columns, the other stages stay
+        // as wide as a form.
+        let max_w = if self.model.stage == Stage::Open { WIDE_COLUMN } else { FORM_COLUMN };
+        div().size_full().flex().justify_center().bg(crate::theme::md::panel()).child(
+            div()
+                .relative()
+                .h_full()
+                .w_full()
+                .max_w(dp(max_w))
+                .flex()
+                .flex_col()
+                .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
+                .child(self.frame.wrap(title.into_any_element(), 0, window))
+                .child(lists),
         )
-        .size_full();
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(crate::theme::md::panel())
-            .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
-            .child(self.frame.wrap(title.into_any_element(), 0, window))
-            .child(div().flex_1().min_h_0().child(list))
     }
 }
 

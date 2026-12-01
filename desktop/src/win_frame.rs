@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSet
 
 /// Removes the system border of `window` (best effort: any failure leaves the default border).
 pub fn drop_system_border(window: &gpui::Window) {
-    let Ok(handle) = window.window_handle() else { return };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
     let RawWindowHandle::Win32(win32) = handle.as_raw() else { return };
     let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
     let none: u32 = DWMWA_COLOR_NONE;

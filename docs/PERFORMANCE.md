@@ -1077,6 +1077,75 @@ FLAC), `android-quick` builds without the profile feature, runs alternated befor
   (its painted width, `ProgressBar::width_out`) changes. Nothing on screen changes: the skipped ticks would
   have painted the same pixels.
 
+#### Interface styles: Material against Liquid Glass (1 December 2026)
+
+Same harness (private Xvfb 2560 x 1600, `GPUI_X11_SCALE_FACTOR=1.5`, lavapipe, mock catalogue, Home, silent
+FLAC), one `android-quick` binary of `feat/style-desktop`, the style set in `config.json`, runs alternated
+Material / Glass, round 1 / round 2.
+
+| Date | Scenario | Style | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 1 December 2026 | Playing FLAC, Home (Xvfb, lavapipe) | Material | 24.1 / 25.0% | 319 / 320 MB | 108 |
+| 1 December 2026 | Playing FLAC, Home (Xvfb, lavapipe) | Liquid Glass | 43.3 / 41.6% | 320 / 324 MB | 108 |
+
+- **Glass costs about 18 points of a core more under lavapipe, not the 10% asked.** The frame count is the
+  same (2.1 to 3 draws per second, `PSYTIFY_FRAME_STATS`); the UI thread spends about 1 ms more per draw. The
+  cost is the software renderer filling the backdrop: one linearly sampled sprite as large as the window.
+  One run each with a layer switched off: no window backdrop 27.6%, no floating panes 37.5%, all 42.4%,
+  Material 25.4%.
+- **Tried and dropped**: the backdrop as a mosaic of solid quads (no sampling). Cells of 12 dp cost the same
+  (43.6 / 45.4%: 12,600 quads, 10.6 ms of paint per draw on the UI thread, even in a `.cached()` view, as
+  GPUI replays each primitive into its bounds tree); 24 dp 35.1%, 32 dp 32.9%, 48 dp 32.5%, but from 24 dp
+  the cells show as tiles over the gradient. The first build also drew a second full-window quad for the
+  rim and the specular edge and the window fill under the opaque backdrop; both are gone (the gain is
+  within the start-to-start noise).
+- **On a GPU** one textured quad per frame is negligible; not measured here (no access to the owner's session).
+  Material and AMOLED are unchanged; idle is unchanged (nothing asks for frames at rest; a new cover asks for
+  one redraw and its 500 ms cross-fade for frames only while it runs).
+
+#### Audio quality: rate conversion and equaliser headroom (1 December 2026)
+
+Offline harness `core/examples/audio_harness.rs` (`--features test-support`): a file through the real chain
+(Symphonia, equaliser, volume, rodio mixer) into a WAV at the output's rate, compared with ffmpeg (soxr,
+precision 28). `audio_harness probe` prints the format cpal opens: 48 kHz F32 here (cpal 0.18 prefers 48 kHz on
+ALSA and AAudio; WASAPI shared uses the mix format), so every 44.1 kHz track is converted.
+
+| Check (44.1 kHz FLAC on a 48 kHz output unless stated) | rodio's linear converter | windowed sinc |
+|---|---|---|
+| 15 kHz tone: image at 18.9 kHz | -11.7 dBc | -84.9 dBc |
+| 15 kHz tone: level against 1 kHz | -2.9 dB | +0.5 dB (window scalloping of the analysis) |
+| 96 kHz FLAC, 30 kHz tone: alias at 18 kHz | +0.5 dBc | -100.0 dBc |
+| Log sweep, null against soxr | 17.0 dB | 109.4 dB |
+| 48 kHz FLAC (no conversion), null | 269.9 dB | 269.9 dB (bit exact) |
+| Loud master, preset Bassi / Rock / Acustico: peak | +4.45 / +3.12 / +2.88 dBFS | -2.47 / -1.03 / -0.39 dBFS (equaliser headroom) |
+| Loud master (-4.8 LUFS, sample peak -0.1 dBFS), equaliser off: peak | -0.11 dBFS (linear never overshoots) | +1.29 dBFS, 2,392 samples over; with 1.5 dB of headroom on every track -0.21 dBFS, none over |
+| Pause on a 1150 Hz tone at -3.6 dBFS: largest sample step | 0.655 (cut) | 0.0997 (the tone's own; 8 ms fade) |
+
+Same harness as above (private Xvfb, lavapipe, mock catalogue, Home, the 44.1 kHz silent FLAC, volume 0, output
+through PipeWire at 48 kHz), `android-quick` builds of the base `2d2823f` and of the fix, runs alternated, four
+rounds; the audio thread is `cpal_alsa_out`:
+
+| Date | Scenario | Binary | Total CPU | Audio thread | RSS |
+|---|---|---|---|---|---|
+| 1 December 2026 | Playing FLAC 44.1 kHz on 48 kHz, Home | before | 18.4 / 16.2 / 16.5 / 16.2% | 0.53 / 0.50% | 322 / 323 / 322 / 304 MB |
+| 1 December 2026 | Playing FLAC 44.1 kHz on 48 kHz, Home | after | 19.2 / 16.5 / 15.7 / 15.9% | 0.70 / 0.70% | 320 / 322 / 317 / 311 MB |
+
+- The 96-tap filter costs about 0.2 points of a core on the audio thread; the total is within the noise.
+  No allocation in the callback: the table and the window are sized when the track opens.
+- Intersample overs: a fixed gain on every track (`player::fade::HEADROOM`) was preferred to a soft clip above -0.5 dBFS. On the loud
+  master -1 dB still left 14 samples over (+0.29 dBFS), -1.5 dB none; the soft clip kept everything under
+  0 dBFS but changed 0.87% of the samples (error 46.1 dB under the signal, against 47.1 dB for the card's hard
+  clip). It applies to every track, converted or not: the DAC reconstructs the same overs, and all tracks keep
+  the same level.
+- Pause, resume and stop ramp the gain over 8 ms (`player::fade`) instead of rodio's cut; a stopped track fades
+  out in the mixer while the next one starts. Measured offline only (no run with sound).
+- **Follow-up, not done**: decoding and the wait for network bytes run inside the cpal callback
+  (`SymphoniaSource` reads `StreamReader`, which blocks up to 30 s, and a seek runs there too). A slow network
+  or a far seek is an underrun of the whole output, not only silence of the track. The fix is a decode
+  thread filling a fixed ring buffer that the callback only copies from. On Linux the download's writes hold
+  the buffer's lock at most 0.2 ms (40 MB in 16 KB blocks, glibc `mremap`); on Android and Windows the growth
+  of a large `Vec` may copy and hold it longer, not measured.
+
 ## To do
 
 - **FLAC**: in the local catalogue all 52 tracks are m4a with an external licence; Internet Archive's FLAC

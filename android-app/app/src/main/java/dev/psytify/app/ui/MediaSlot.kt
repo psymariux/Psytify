@@ -146,7 +146,7 @@ fun MediaSlot(
 
 /** While the clip is on its way, or after it failed: a line on the slot. */
 @Composable
-private fun ClipNote(status: ClipStatus?, framed: Boolean, core: PsytifyCore, modifier: Modifier) {
+internal fun ClipNote(status: ClipStatus?, framed: Boolean, core: PsytifyCore, modifier: Modifier) {
     val failed = status as? ClipStatus.Failed
     if (failed == null && framed) return
     if (failed == null && status !is ClipStatus.Loading && status !is ClipStatus.Ready) return
@@ -176,7 +176,7 @@ private fun ClipNote(status: ClipStatus?, framed: Boolean, core: PsytifyCore, mo
  * publishes again.
  */
 @Composable
-private fun ClipPlayer(
+internal fun ClipPlayer(
     core: PsytifyCore,
     seq: ULong,
     playback: Playback,

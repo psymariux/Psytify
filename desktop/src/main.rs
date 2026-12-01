@@ -5,6 +5,7 @@
 // for the logs and `--help`.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod accent;
 mod actions;
 mod app;
 mod components;
@@ -20,6 +21,7 @@ mod life;
 mod md;
 mod motion;
 mod notices;
+mod style;
 mod theme;
 mod titlebar;
 mod tray;
@@ -55,7 +57,7 @@ const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--ly
                      album (the first saved album), artist (the first followed artist), settings, signin,\n\
                      friends, profile (your own) or jam\n\
     --fixture NAME   only with the `fixtures` feature: fake social, jam or update data in place of the\n\
-                     core's (signin-code, signin-waiting, signin-error, signin-busy, social,\n\
+                     core's (signin-form, signin-success, signin-code, signin-waiting, signin-error, signin-busy, social,\n\
                      social-own, social-private, social-empty, jam-invites, jam-connecting, jam-host,\n\
                      jam-guest, jam-error, update-offered, update-downloading, update-ready, update-error,\n\
                      update-check-failed; with the `video` feature also video-loading, video-ready (the file\n\
@@ -147,6 +149,18 @@ fn main() {
                     core.update(cx, |model, _| model.set_social_fixture(view));
                 }
                 #[cfg(feature = "fixtures")]
+                if let Some((delay, view)) = launch.fixture.as_deref().and_then(fixtures::later_social) {
+                    let core = core.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        core.update(cx, |model, cx| {
+                            model.set_social_fixture(view);
+                            cx.emit(core_model::Changed { social: true, ..core_model::Changed::default() });
+                        });
+                    })
+                    .detach();
+                }
+                #[cfg(feature = "fixtures")]
                 if let Some(view) = launch.fixture.as_deref().and_then(fixtures::jam) {
                     core.update(cx, |model, _| model.set_jam_fixture(view));
                 }
@@ -165,6 +179,10 @@ fn main() {
                 }
                 covers::Covers::install(cx, core.clone());
                 md::tint::ThemeCache::install(cx, core.clone());
+                // The interface style (Material, Liquid Glass, AMOLED), before the first draw and then live.
+                style::follow_style(&core, cx);
+                // The accent colour (the cover or a fixed one), likewise.
+                accent::follow_accent(&core, cx);
                 // The settings' «Riduci il movimento», before the first draw, and then live when
                 // what the system asks changes.
                 app::settings_page::follow_motion(&core, cx);

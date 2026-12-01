@@ -15,7 +15,7 @@ val rust = layout.buildDirectory.dir("generated/rust")
 val release = providers.environmentVariable("PSYTIFY_BUILD_TAG").orNull
     ?.removePrefix("v")
     ?.takeIf { Regex("""\d{1,3}\.\d{1,3}\.\d{1,3}""").matches(it) }
-    ?: "0.3.0"
+    ?: "0.4.0"
 val releaseCode = release.split('.').map(String::toInt).let { (major, minor, patch) ->
     (2 shl 24) + (major shl 16) + (minor.coerceAtMost(255) shl 8) + patch.coerceAtMost(255)
 }
@@ -150,6 +150,8 @@ dependencies {
     // the session, so one copy of media3-common; GStreamer has no maintained Android build.
     implementation(libs.media3.exoplayer)
     implementation(libs.coroutines.android)
+    // Liquid Glass style: backdrop blur, lens and highlight (libs.versions.toml).
+    implementation(libs.backdrop)
     implementation("${libs.jna.get()}@aar")
     testImplementation(libs.junit)
 }

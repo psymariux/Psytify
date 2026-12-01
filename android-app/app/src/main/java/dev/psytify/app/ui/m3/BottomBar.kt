@@ -3,7 +3,7 @@
 // (FlatTabBar, FlatSearchButton, unfoldingTabs, foldedCircle) and
 // composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/ui/component/LiquidGlassAppBottomNavigationBar.android.kt
 // (the folding phone bar with the mini player).
-// Changes: flat material only (no liquid glass); the ConstraintLayout morph between the two
+// Changes: the glass is `Modifier.glass` (flat in Material and AMOLED); the ConstraintLayout morph between the two
 // constraint sets is a Layout driven by one animated fold fraction (constraintlayout-compose is not a
 // dependency here); tabs are Psytify's (Home, Libreria, Profilo) with Search as the round button.
 package dev.psytify.app.ui.m3
@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -226,7 +227,7 @@ private fun FlatTabBar(
 ) {
     val tabs = CapsuleTabs
     val capsuleColor = MaterialTheme.colorScheme.surfaceContainer
-    val indicatorColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val indicatorColor = if (isGlass()) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHighest
     val tabWidth = flatTabWidth(tabs.size, availableWidth)
     val fullWidth = tabWidth * tabs.size + CapsuleInset * 2
     val selectedPosition = tabs.indexOf(selected)
@@ -243,8 +244,8 @@ private fun FlatTabBar(
         Modifier
             .height(FlatBarHeight)
             .width(fullWidth)
-            .clip(RoundedCornerShape(FlatBarHeight / 2))
-            .background(capsuleColor),
+            .glass(RoundedCornerShape(FlatBarHeight / 2), capsuleColor)
+            .clip(RoundedCornerShape(FlatBarHeight / 2)),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.matchParentSize().unfoldingTabs(fullWidth)) {
@@ -321,8 +322,8 @@ private fun FlatSearchButton(selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(FlatIndicatorHeight)
+            .glass(CircleShape, if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer)
             .clip(CircleShape)
-            .background(if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick)
             .semantics {
                 contentDescription = "Cerca"

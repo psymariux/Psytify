@@ -2,6 +2,7 @@
 //! of `SURFACE_RAISED` with a `LINE_STRONG` border and a 2 AP hard shadow; the placement and the duration
 //! (4 s, sospesa in hover) spettano a chi li mostra.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
     Window, div, px,
@@ -41,13 +42,18 @@ impl Toast {
 impl RenderOnce for Toast {
     /// Material 3 snackbar: `inverseSurface`, 4 dp corners, `bodyMedium` in `inverseOnSurface`, the action
     /// as a text button; errors in `errorContainer`.
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
+        // Glass: a notice is a glass pane with light text; an error keeps its colour.
+        let glass = crate::style::glass() && !self.error;
         let (fill, text) = if self.error {
             (scheme.error_container, scheme.on_error_container)
+        } else if glass {
+            (psytify_design::tokens::color::Rgba([0, 0, 0, 0]), scheme.on_surface)
         } else {
             (scheme.inverse_surface, scheme.inverse_on_surface)
         };
+        let radius = if glass { psytify_design::m3::glass::RADIUS_MENU } else { 4.0 };
         div()
             .relative()
             .w(dp(TOAST_W))
@@ -58,8 +64,11 @@ impl RenderOnce for Toast {
             .items_center()
             .justify_between()
             .gap(dp(12.0))
-            .rounded(dp(4.0))
+            .rounded(dp(radius))
             .bg(md::c(fill))
+            .when(glass, |toast| {
+                toast.child(crate::md::glass::pane(crate::md::glass::Pane::Float, radius, cx))
+            })
             .child(
                 div()
                     .relative()
@@ -107,8 +116,8 @@ impl Dialog {
 impl RenderOnce for Dialog {
     /// Material 3 `AlertDialog` as the reference design shows it: `surfaceContainerHigh`, 28 dp corners, 24 dp padding,
     /// the title in `headlineMedium`, the text in `bodyMedium`, buttons at the end.
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        dialog_surface()
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        dialog_surface(cx)
             .child(
                 div()
                     .relative()
@@ -122,17 +131,16 @@ impl RenderOnce for Dialog {
     }
 }
 
-/// The surface of a Material dialog, for dialogs that lay out their own content.
-pub fn dialog_surface() -> gpui::Div {
-    div()
-        .relative()
-        .w(dp(DIALOG_W))
-        .p(dp(24.0))
-        .flex()
-        .flex_col()
-        .gap(dp(16.0))
-        .rounded(dp(28.0))
-        .bg(md::c(md::scheme().surface_container_high))
+/// The surface of a Material dialog, for dialogs that lay out their own content (in glass, a glass pane:
+/// the content goes over it).
+pub fn dialog_surface(cx: &App) -> gpui::Div {
+    let surface = div().relative().w(dp(DIALOG_W)).p(dp(24.0)).flex().flex_col().gap(dp(16.0));
+    if crate::style::glass() {
+        let radius = psytify_design::m3::glass::RADIUS_DIALOG;
+        surface.rounded(dp(radius)).child(crate::md::glass::pane(crate::md::glass::Pane::Float, radius, cx))
+    } else {
+        surface.rounded(dp(28.0)).bg(md::c(md::scheme().surface_container_high))
+    }
 }
 
 /// Empty state: mascot or illustration, title, one phrase and a single action.

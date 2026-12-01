@@ -4,15 +4,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(any(test, feature = "test-support"))]
+use rodio::ChannelCount;
 use rodio::mixer::Mixer;
 #[cfg(any(test, feature = "test-support"))]
 use rodio::mixer::MixerSource;
-#[cfg(any(test, feature = "test-support"))]
-use rodio::{ChannelCount, SampleRate};
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate};
 
 use super::decoder::SymphoniaSource;
 use super::eq::{EqControl, Equalized, Settings};
+use super::fade::{FadeControl, Faded};
+use super::resample::Resampled;
 use super::stream::StreamBuffer;
 use crate::error::AppError;
 
@@ -34,7 +36,11 @@ pub struct AudioOutput {
     _device: Option<MixerDeviceSink>,
     /// The mixer each track goes into: the sound card's, or that of a detached output.
     mixer: Mixer,
+    /// The mixer's rate: each track is converted to it before rodio, whose converter is linear.
+    rate: SampleRate,
     sink: Option<Arc<Player>>,
+    /// Pause, resume and stop of the track playing, with a short fade, and its position.
+    fade: Option<Arc<FadeControl>>,
     /// Seek in progress, off the interface's thread: `Player::try_seek` waits for the audio thread to run it,
     /// and in a FLAC still arriving that means waiting for the network.
     seeking: Arc<Seeking>,
@@ -46,7 +52,8 @@ impl AudioOutput {
     pub fn open() -> Result<Self, AppError> {
         let device = DeviceSinkBuilder::open_default_sink().map_err(|_| AppError::AudioDevice)?;
         let mixer = device.mixer().clone();
-        Ok(Self::with_mixer(Some(device), mixer))
+        let rate = device.config().sample_rate();
+        Ok(Self::with_mixer(Some(device), mixer, rate))
     }
 
     /// An output without a sound card, for the tests: the samples do not go to a device but come out of the
@@ -54,15 +61,23 @@ impl AudioOutput {
     /// the whole track is read, [`Self::finished`] becomes true.
     #[cfg(any(test, feature = "test-support"))]
     pub fn detached() -> (Self, MixerSource) {
-        let (mixer, source) = rodio::mixer::mixer(DETACHED_CHANNELS, DETACHED_RATE);
-        (Self::with_mixer(None, mixer), source)
+        Self::detached_at(DETACHED_CHANNELS, DETACHED_RATE)
     }
 
-    fn with_mixer(device: Option<MixerDeviceSink>, mixer: Mixer) -> Self {
+    /// A detached output in the format of a given sound card (the offline audio harness renders at 48 kHz).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn detached_at(channels: ChannelCount, rate: SampleRate) -> (Self, MixerSource) {
+        let (mixer, source) = rodio::mixer::mixer(channels, rate);
+        (Self::with_mixer(None, mixer, rate), source)
+    }
+
+    fn with_mixer(device: Option<MixerDeviceSink>, mixer: Mixer, rate: SampleRate) -> Self {
         Self {
             _device: device,
             mixer,
+            rate,
             sink: None,
+            fade: None,
             seeking: Arc::default(),
             eq: EqControl::new(Settings::default()),
         }
@@ -80,26 +95,36 @@ impl AudioOutput {
         sink.set_volume(amplitude(volume));
         let eq = Arc::clone(&self.eq);
         let source = SymphoniaSource::open(Box::new(stream.reader())).map_err(|_| AppError::AudioDecode)?;
-        sink.append(Equalized::new(source, eq));
+        let fade = Arc::new(FadeControl::default());
+        sink.append(Faded::new(Resampled::new(Equalized::new(source, eq), self.rate), Arc::clone(&fade)));
         self.sink = Some(Arc::new(sink));
+        self.fade = Some(fade);
         Ok(())
     }
 
     pub fn pause(&self) {
-        if let Some(sink) = &self.sink {
-            sink.pause();
+        if let Some(fade) = &self.fade {
+            fade.pause();
         }
     }
 
     pub fn resume(&self) {
-        if let Some(sink) = &self.sink {
-            sink.play();
+        if let Some(fade) = &self.fade {
+            fade.resume();
         }
     }
 
+    /// The track fades out and leaves the mixer by itself, also while the next one starts.
     pub fn stop(&mut self) {
+        if let Some(fade) = self.fade.take() {
+            fade.stop();
+        }
         if let Some(sink) = self.sink.take() {
-            sink.stop();
+            // A seek still running holds the player: then it stops at once.
+            match Arc::try_unwrap(sink) {
+                Ok(player) => player.detach(),
+                Err(sink) => sink.stop(),
+            }
         }
         // A seek still in progress concerns the stopped track: the position goes back to the new one's.
         self.seeking.reset();
@@ -110,7 +135,7 @@ impl AudioOutput {
         if let Some(target) = self.seeking.target() {
             return target;
         }
-        self.sink.as_deref().map_or(Duration::ZERO, Player::get_pos)
+        self.fade.as_deref().map_or(Duration::ZERO, FadeControl::position)
     }
 
     /// Starts the seek and returns at once. A failure is read afterwards with [`Self::take_seek_failure`].
@@ -206,6 +231,46 @@ mod tests {
 
     fn near(actual: Duration, expected: Duration) -> bool {
         actual.abs_diff(expected) <= Duration::from_millis(50)
+    }
+
+    /// One second of a 15 kHz sine at 0.5, stereo 16-bit WAV at 44.1 kHz.
+    fn high_tone_wav() -> Vec<u8> {
+        let frames: u32 = 44_100;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        for field in
+            [16u32.to_le_bytes(), [1, 0, 2, 0], 44_100u32.to_le_bytes(), (44_100u32 * 4).to_le_bytes()]
+        {
+            bytes.extend_from_slice(&field);
+        }
+        bytes.extend_from_slice(&[4, 0, 16, 0]);
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(frames * 4).to_le_bytes());
+        for n in 0..frames {
+            let value = (2.0 * std::f64::consts::PI * 15_000.0 * f64::from(n) / 44_100.0).sin() * 0.5;
+            let sample = ((value * 32_767.0).round() as i16).to_le_bytes();
+            bytes.extend_from_slice(&sample);
+            bytes.extend_from_slice(&sample);
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_track_at_another_rate_reaches_the_card_without_images() {
+        // 44.1 kHz on a 48 kHz card, the usual case: rodio's linear converter left the image of a
+        // 15 kHz tone at 18.9 kHz only 12 dB down and lost 3 dB of the tone.
+        let rate = SampleRate::new(48_000).unwrap();
+        let (mut output, mut mixer) = AudioOutput::detached_at(DETACHED_CHANNELS, rate);
+        output.play(&StreamBuffer::from_bytes(high_tone_wav()), 1.0).unwrap();
+        let left: Vec<f32> = mixer.by_ref().take(2 * 48_000).step_by(2).collect();
+        let middle = &left[4_800..43_200];
+        let tone = crate::player::resample::level_db(middle, 48_000, 15_000.0);
+        let image = crate::player::resample::level_db(middle, 48_000, 18_900.0);
+        // A 0.5 sine (-6.02 dBFS) less the 1.5 dB of headroom of every track.
+        assert!((tone + 7.52).abs() < 0.2, "15 kHz at {tone:.2} dBFS");
+        assert!(image - tone < -80.0, "image at {:.1} dBc", image - tone);
     }
 
     #[test]

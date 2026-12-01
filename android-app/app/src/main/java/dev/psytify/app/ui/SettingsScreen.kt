@@ -2,17 +2,32 @@
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/home/SettingScreen.kt (the top bar, the
 // groups, the select-one dialog with radio buttons) and ui/component/SettingItem.kt (SettingItem: title,
 // subtitle, switch, the hairline between rows; SettingGroup: the small upper-case header over a rounded card).
-// Changes: Psytify's settings (quality, autoplay, sleep timer, motion, the ten-band equalizer, downloads,
-// account, updates, credits), every value from the core's snapshot and every change a `SettingsAction`;
-// no settings search.
+// Changes: Psytify's settings (style, motion, quality, autoplay, sleep timer, the ten-band equalizer, downloads,
+// account, updates, credits) in categories that open a sub-screen, every value from the core's snapshot and
+// every change a `SettingsAction`; no settings search.
 package dev.psytify.app.ui
 
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import dev.psytify.app.design.ACCENT_COVER
+import dev.psytify.app.design.ACCENT_SYSTEM
+import dev.psytify.app.design.AccentSwatches
+import dev.psytify.app.design.argbColor
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -53,17 +68,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -71,6 +84,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,18 +97,44 @@ import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.Select
 import dev.psytify.app.rust.SettingsAction
 import dev.psytify.app.rust.SettingsSnapshot
+import dev.psytify.app.rust.StyleChoice
 import dev.psytify.app.rust.UpdateControl
 import dev.psytify.app.rust.motionDetail
 import dev.psytify.app.ui.icon.ArrowBackIosNew
+import dev.psytify.app.ui.icon.ArrowForwardIos
+import dev.psytify.app.ui.icon.Download
+import dev.psytify.app.ui.icon.GraphicEq
+import dev.psytify.app.ui.icon.Info
+import dev.psytify.app.ui.icon.PlayCircle
+import dev.psytify.app.ui.icon.Person
+import dev.psytify.app.ui.icon.Smartphone
+import dev.psytify.app.ui.icon.Update
+import dev.psytify.app.ui.icon.Album
+import dev.psytify.app.ui.icon.Check
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.m3.BottomBarClearance
+import dev.psytify.app.ui.m3.DialogShape
+import dev.psytify.app.ui.m3.dialogContainer
+import dev.psytify.app.ui.m3.glassDialog
 
 /** A choice list open in the select-one dialog: its title, the options, what to send. */
 private class Choosing(val title: String, val select: Select, val onChoose: (Int) -> Unit)
 
+/** The settings categories, in the order the list shows them. */
+private enum class Category(val title: String, val icon: ImageVector) {
+    LOOK("Aspetto", SimpIcons.Smartphone),
+    PLAYBACK("Riproduzione", SimpIcons.PlayCircle),
+    SOUND("Suono", SimpIcons.GraphicEq),
+    DOWNLOADS("Download", SimpIcons.Download),
+    ACCOUNT("Account", SimpIcons.Person),
+    SYSTEM("Sistema", SimpIcons.Update),
+    ABOUT("Informazioni", SimpIcons.Info),
+}
+
 /**
- * «Impostazioni», from the Profilo tab: the reference design's grouped cards. Every value comes from the core's
- * snapshot and every change goes back as a `SettingsAction`; nothing is kept here but a band while it
+ * «Impostazioni», from the Profilo tab: a list of categories, each opening a sub-screen of the reference design's
+ * grouped cards (back, system back too, returns to the list). Every value comes from the core's snapshot and
+ * every change goes back as a `SettingsAction`; nothing is kept here but the open category, a band while it
  * is dragged and the open dialog.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,12 +144,15 @@ fun SettingsScreen(core: PsytifyCore, onBack: () -> Unit, modifier: Modifier = M
     val system = rememberSystemMotion()
     val shown = settings
     var choosing by remember { mutableStateOf<Choosing?>(null) }
+    var openName by rememberSaveable { mutableStateOf<String?>(null) }
+    val open = Category.entries.find { it.name == openName }
+    BackHandler(enabled = open != null) { openName = null }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
         TopAppBar(
-            title = { Text("Impostazioni", style = MaterialTheme.typography.titleMedium) },
+            title = { Text(open?.title ?: "Impostazioni", style = MaterialTheme.typography.titleMedium) },
             navigationIcon = {
                 Box(Modifier.padding(horizontal = 5.dp)) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (open != null) openName = null else onBack() }) {
                         Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Indietro", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
                     }
                 }
@@ -122,25 +165,163 @@ fun SettingsScreen(core: PsytifyCore, onBack: () -> Unit, modifier: Modifier = M
         val send: (SettingsAction) -> Unit = { core.settings(it) }
         val choose = { title: String, select: Select, onChoose: (Int) -> Unit -> choosing = Choosing(title, select, onChoose) }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = BottomBarClearance)) {
-            playback(shown, system, send, choose)
-            sound(shown, send, choose)
-            downloads(shown, send, choose)
-            account(shown, send)
-            about(shown, core, send)
+            when (open) {
+                null -> categories(shown) { openName = it.name }
+                Category.LOOK -> look(shown, system, send, choose)
+                Category.PLAYBACK -> playback(shown, send, choose)
+                Category.SOUND -> sound(shown, send, choose)
+                Category.DOWNLOADS -> downloads(shown, send, choose)
+                Category.ACCOUNT -> account(shown, send)
+                Category.SYSTEM -> systemGroup(shown, core, send)
+                Category.ABOUT -> about(shown)
+            }
         }
     }
-    choosing?.let { open ->
-        SelectDialog(open) { choosing = null }
+    choosing?.let { picking ->
+        SelectDialog(picking) { choosing = null }
     }
 }
 
-private fun LazyListScope.playback(
+/** The one-line summary under a category's title. */
+private fun summary(category: Category, shown: SettingsSnapshot): String = when (category) {
+    Category.LOOK -> shown.style.label(shown) + " · " + motionLabel(shown)
+    Category.PLAYBACK -> shown.quality.label() + (if (shown.autoplay) " · riproduzione automatica" else "")
+    Category.SOUND -> if (shown.eqEnabled) "Equalizzatore attivo · " + shown.eqPreset.label() else "Equalizzatore spento"
+    Category.DOWNLOADS -> "Qualità " + shown.downloadQuality.label().lowercase()
+    Category.ACCOUNT -> when (val line = shown.account) {
+        is AccountLine.SignedIn -> line.text
+        AccountLine.SignedOut -> "Non hai fatto l'accesso"
+        AccountLine.Working -> "Accesso in corso…"
+        AccountLine.Unavailable -> "Accesso non disponibile"
+    }
+    Category.SYSTEM -> shown.update.text
+    Category.ABOUT -> shown.version
+}
+
+private fun motionLabel(shown: SettingsSnapshot): String = shown.motionOptions.getOrNull(MotionChoice.entries.indexOf(shown.motion)).orEmpty()
+
+/** The chosen style's name. */
+private fun StyleChoice.label(shown: SettingsSnapshot): String = shown.styleOptions.getOrNull(StyleChoice.entries.indexOf(this)).orEmpty()
+
+private fun LazyListScope.categories(shown: SettingsSnapshot, onOpen: (Category) -> Unit) {
+    group("categories", null) {
+        Category.entries.forEachIndexed { index, category ->
+            CategoryRow(category, summary(category, shown), first = index == 0) { onOpen(category) }
+        }
+    }
+}
+
+/** A category: its icon, the title, one line of what is set, and the arrow. */
+@Composable
+private fun CategoryRow(category: Category, summary: String, first: Boolean, onClick: () -> Unit) {
+    Column {
+        if (!first) HorizontalDivider(Modifier.padding(start = 72.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp, horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(category.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(category.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(2.dp))
+                Text(summary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(SimpIcons.ArrowForwardIos, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+private fun LazyListScope.look(
     shown: SettingsSnapshot,
     system: SystemMotion,
     send: (SettingsAction) -> Unit,
     choose: (String, Select, (Int) -> Unit) -> Unit,
 ) {
-    group("playback", "Riproduzione") {
+    group("look", null) {
+        val styles = StyleChoice.entries
+        val styleSelect = Select(shown.styleOptions, styles.indexOf(shown.style).toUInt())
+        SettingItem("Stile", shown.style.label(shown) + " • " + styleDetail(shown.style), first = true, onClick = {
+            choose("Stile", styleSelect) { index -> styles.getOrNull(index)?.let { send(SettingsAction.Style(it)) } }
+        })
+        AccentItem(shown.accent) { send(SettingsAction.Accent(it)) }
+        val choices = MotionChoice.entries
+        val select = Select(shown.motionOptions, choices.indexOf(shown.motion).toUInt())
+        SettingItem("Riduci il movimento", motionDetail(shown.motion, system.animationsOff, system.powerSaver), onClick = {
+            choose("Riduci il movimento", select) { index -> choices.getOrNull(index)?.let { send(SettingsAction.Motion(it)) } }
+        })
+    }
+}
+
+/** «Colore»: a row of round swatches (the cover, Material You on Android 12+, then the fixed colours). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccentItem(chosen: String, onChoose: (String) -> Unit) {
+    val context = LocalContext.current
+    val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val system = remember(dynamic) { if (dynamic) dynamicDarkColorScheme(context).primary else null }
+    val scheme = MaterialTheme.colorScheme
+    val name = when (chosen) {
+        ACCENT_COVER -> "Dalla copertina"
+        ACCENT_SYSTEM -> "Dal sistema"
+        else -> AccentSwatches.firstOrNull { it.key == chosen }?.label ?: "Dalla copertina"
+    }
+    val detail = if (chosen == ACCENT_COVER) {
+        "$name: il player e i pannelli prendono il colore del brano in ascolto."
+    } else {
+        "$name: tutta l'app, player compreso, usa questo colore."
+    }
+    SettingItem("Colore", detail, otherView = {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Swatch("Dalla copertina", scheme.surfaceContainerHighest, chosen == ACCENT_COVER, SimpIcons.Album) { onChoose(ACCENT_COVER) }
+            system?.let { Swatch("Dal sistema", it, chosen == ACCENT_SYSTEM, null) { onChoose(ACCENT_SYSTEM) } }
+            for (accent in AccentSwatches) {
+                Swatch(accent.label, argbColor(accent.dark.primary), chosen == accent.key, null) { onChoose(accent.key) }
+            }
+        }
+    })
+}
+
+@Composable
+private fun Swatch(label: String, fill: Color, selected: Boolean, glyph: ImageVector?, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .size(44.dp)
+            .border(if (selected) 2.dp else 0.dp, if (selected) scheme.onSurface else Color.Transparent, CircleShape)
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            selected -> Icon(SimpIcons.Check, contentDescription = null, tint = if (glyph == null) scheme.surface else scheme.onSurface, modifier = Modifier.size(22.dp))
+            glyph != null -> Icon(glyph, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+/** What a style does; Liquid Glass says so when the phone cannot blur (before Android 12). */
+private fun styleDetail(style: StyleChoice): String = when (style) {
+    StyleChoice.MATERIAL -> "Il look di sempre."
+    StyleChoice.LIQUID_GLASS ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            "Vetro sulla barra, sul mini player, sulle barre in alto, sui fogli e sui dialoghi."
+        } else {
+            "Su questa versione di Android il vetro è una trasparenza, senza sfocatura."
+        }
+    StyleChoice.AMOLED -> "Nero vero, senza il bagliore delle copertine."
+}
+
+private fun LazyListScope.playback(shown: SettingsSnapshot, send: (SettingsAction) -> Unit, choose: (String, Select, (Int) -> Unit) -> Unit) {
+    group("playback", null) {
         SettingItem("Qualità d'ascolto", shown.quality.label() + " • " + shown.qualityDetail, first = true, onClick = {
             choose("Qualità d'ascolto", shown.quality) { send(SettingsAction.Quality(it.toUInt())) }
         })
@@ -153,17 +334,10 @@ private fun LazyListScope.playback(
             choose("Timer di spegnimento", shown.sleep) { send(SettingsAction.Sleep(it.toUInt())) }
         })
     }
-    group("interface", "Interfaccia") {
-        val choices = MotionChoice.entries
-        val select = Select(shown.motionOptions, choices.indexOf(shown.motion).toUInt())
-        SettingItem("Riduci il movimento", motionDetail(shown.motion, system.animationsOff, system.powerSaver), first = true, onClick = {
-            choose("Riduci il movimento", select) { index -> choices.getOrNull(index)?.let { send(SettingsAction.Motion(it)) } }
-        })
-    }
 }
 
 private fun LazyListScope.sound(shown: SettingsSnapshot, send: (SettingsAction) -> Unit, choose: (String, Select, (Int) -> Unit) -> Unit) {
-    group("sound", "Audio") {
+    group("sound", null) {
         SettingItem(
             "Equalizzatore",
             "Dieci bande da 31 Hz a 16 kHz, applicate prima dell'uscita audio.",
@@ -183,7 +357,7 @@ private fun LazyListScope.sound(shown: SettingsSnapshot, send: (SettingsAction) 
 }
 
 private fun LazyListScope.downloads(shown: SettingsSnapshot, send: (SettingsAction) -> Unit, choose: (String, Select, (Int) -> Unit) -> Unit) {
-    group("downloads", "Download") {
+    group("downloads", null) {
         SettingItem("Qualità dei download", shown.downloadQuality.label() + " • " + shown.downloadDetail, first = true, onClick = {
             choose("Qualità dei download", shown.downloadQuality) { send(SettingsAction.DownloadQuality(it.toUInt())) }
         })
@@ -193,7 +367,7 @@ private fun LazyListScope.downloads(shown: SettingsSnapshot, send: (SettingsActi
 }
 
 private fun LazyListScope.account(shown: SettingsSnapshot, send: (SettingsAction) -> Unit) {
-    group("account", "Account") {
+    group("account", null) {
         when (val line = shown.account) {
             is AccountLine.SignedIn -> SettingItem("Account", line.text, first = true) {
                 FilledTonalButton(onClick = { send(SettingsAction.SignOut) }) {
@@ -214,8 +388,12 @@ private fun LazyListScope.account(shown: SettingsSnapshot, send: (SettingsAction
     }
 }
 
-private fun LazyListScope.about(shown: SettingsSnapshot, core: PsytifyCore, send: (SettingsAction) -> Unit) {
-    group("about", "Informazioni") {
+private fun LazyListScope.systemGroup(shown: SettingsSnapshot, core: PsytifyCore, send: (SettingsAction) -> Unit) {
+    group("system", null) { UpdateRow(shown, core, send, first = true) }
+}
+
+private fun LazyListScope.about(shown: SettingsSnapshot) {
+    group("about", null) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(56.dp).clip(CircleShape).background(colorResource(R.color.ic_launcher_background))) {
                 Image(painterResource(R.mipmap.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(56.dp))
@@ -226,7 +404,6 @@ private fun LazyListScope.about(shown: SettingsSnapshot, core: PsytifyCore, send
                 Text(shown.version, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        UpdateRow(shown, core, send)
     }
     group("credits", "Crediti e licenze") {
         shown.credits.forEachIndexed { index, credit -> SettingItem(credit.title, credit.text, first = index == 0, small = true) }
@@ -237,14 +414,16 @@ private fun LazyListScope.about(shown: SettingsSnapshot, core: PsytifyCore, send
 private fun Select.label(): String = chosen?.toInt()?.let { options.getOrNull(it) }.orEmpty()
 
 /** The reference design's `SettingGroup`: the small upper-case header, then the rows on one rounded card. */
-private fun LazyListScope.group(key: String, title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun LazyListScope.group(key: String, title: String?, content: @Composable ColumnScope.() -> Unit) {
     item(key = key) {
-        Column(Modifier.padding(top = 24.dp)) {
-            Text(
-                title.uppercase(),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).semantics { heading() },
-            )
+        Column(Modifier.padding(top = if (title == null) 8.dp else 24.dp)) {
+            if (title != null) {
+                Text(
+                    title.uppercase(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).semantics { heading() },
+                )
+            }
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -310,6 +489,9 @@ private fun SelectDialog(open: Choosing, onClose: () -> Unit) {
     var picked by remember(open) { mutableStateOf(open.select.chosen?.toInt()) }
     AlertDialog(
         onDismissRequest = onClose,
+        modifier = Modifier.glassDialog(),
+        shape = DialogShape,
+        containerColor = dialogContainer(),
         title = { Text(open.title, style = MaterialTheme.typography.titleSmall) },
         text = {
             Column(Modifier.selectableGroup().padding(vertical = 6.dp)) {
@@ -345,10 +527,10 @@ private fun SelectDialog(open: Choosing, onClose: () -> Unit) {
  * package downloads, «Installa» once it is in the app's files (Android asks to confirm).
  */
 @Composable
-private fun UpdateRow(shown: SettingsSnapshot, core: PsytifyCore, send: (SettingsAction) -> Unit) {
+private fun UpdateRow(shown: SettingsSnapshot, core: PsytifyCore, send: (SettingsAction) -> Unit, first: Boolean = false) {
     val line = shown.update
     val context = LocalContext.current
-    SettingItem("Aggiornamento", line.text) {
+    SettingItem("Aggiornamento", line.text, first = first) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             when (val control = line.control) {
                 is UpdateControl.Check -> FilledTonalButton(onClick = { send(SettingsAction.CheckUpdate) }, enabled = !control.checking) {

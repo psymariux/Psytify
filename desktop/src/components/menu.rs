@@ -175,17 +175,17 @@ impl Default for MenuPanel {
 impl RenderOnce for MenuPanel {
     /// Material 3 menu surface: `surfaceContainer`, 4 dp corners (the reference design's account menu: 16), 8 dp
     /// vertical padding, tonal elevation only (no shadow).
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
-        div()
-            .relative()
-            .w(dp(MENU_W))
-            .py(dp(8.0))
-            .flex()
-            .flex_col()
-            .rounded(dp(md::shape::CARD))
-            .bg(md::c(scheme.surface_container_high))
-            .children(self.children)
+        let menu = div().relative().w(dp(MENU_W)).py(dp(8.0)).flex().flex_col();
+        let menu = if crate::style::glass() {
+            // Glass: the pane first, the entries over it.
+            let radius = psytify_design::m3::glass::RADIUS_MENU;
+            menu.rounded(dp(radius)).child(crate::md::glass::pane(crate::md::glass::Pane::Float, radius, cx))
+        } else {
+            menu.rounded(dp(md::shape::CARD)).bg(md::c(scheme.surface_container_high))
+        };
+        menu.children(self.children)
     }
 }
 

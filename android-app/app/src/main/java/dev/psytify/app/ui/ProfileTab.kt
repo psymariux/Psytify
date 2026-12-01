@@ -71,8 +71,9 @@ fun ProfileTab(
     val marks by CoreHub.marks.collectAsStateWithLifecycle()
     val now = account
     val handle = now?.handle
+    val confirmed = rememberSignInDone(now)
     when {
-        now != null && now.state == AccountState.SIGNED_IN && handle != null -> PageScreen(
+        now != null && now.state == AccountState.SIGNED_IN && handle != null && confirmed.done == null -> PageScreen(
             rememberPage(core, Route.Profile(handle)),
             onTap,
             modifier,
@@ -85,6 +86,7 @@ fun ProfileTab(
             Ways(marks, onOpen)
             val rest = Modifier.weight(1f)
             when {
+                confirmed.done != null -> SignInSuccess(confirmed.done, confirmed.dismiss, rest)
                 now == null -> Loading(rest)
                 now.state == AccountState.UNAVAILABLE -> Message("L'accesso non è configurato in questa versione dell'app.", rest)
                 now.state == AccountState.SIGNED_IN -> ChooseHandle(core, now, rest)

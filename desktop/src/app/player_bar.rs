@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
@@ -62,6 +63,9 @@ pub enum BarEvent {
     /// «Videoclip»: the clip in the media slot, `video` feature only.
     #[cfg(feature = "video")]
     ToggleVideo,
+    /// «Videoclip» with Shift: the clip fills the stage.
+    #[cfg(feature = "video")]
+    FullVideo,
 }
 
 /// The jam sign in the bar.
@@ -104,8 +108,14 @@ impl PlayerBar {
             IconButton::new("video-toggle", sprite::ICON_VIDEO)
                 .selected(self.video_shown)
                 .on_style(OnStyle::Active)
-                .tooltip("Videoclip", Some("V"))
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleVideo))),
+                .tooltip("Videoclip · Maiusc: schermo intero", Some("V"))
+                .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+                    cx.emit(if event.modifiers().shift {
+                        BarEvent::FullVideo
+                    } else {
+                        BarEvent::ToggleVideo
+                    });
+                })),
         )
     }
 
@@ -601,9 +611,13 @@ impl Render for PlayerBar {
             .id("capsule")
             .size_full()
             .rounded_full()
-            .bg(md::c(scheme.surface_container))
-            .border_1()
-            .border_color(md::alpha(scheme.outline_variant, 0.4))
+            // In glass the window draws the capsule's pane under this view.
+            .when(!crate::style::glass(), |capsule| {
+                capsule
+                    .bg(md::c(scheme.surface_container))
+                    .border_1()
+                    .border_color(md::alpha(scheme.outline_variant, 0.4))
+            })
             .flex()
             .items_center()
             .px(dp(16.0))

@@ -6,6 +6,30 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+### Added
+
+- Interface styles in Settings: Material (default), Liquid Glass (glass panels, with real refraction on
+  Android 12+) and AMOLED (true black).
+- A colour choice: from the artwork (default), eight fixed colours and, on Android, the system's Material You.
+- Settings organised in categories.
+- A new sign-in with a confirmation screen.
+- Android: fullscreen lyrics (cover on the left and lyrics on the right in landscape) and fullscreen music video.
+- Desktop: fullscreen music video with auto-hiding controls.
+
+### Fixed
+
+- Audio quality: 44.1 kHz tracks are now converted to the output rate with a high-quality resampler (before,
+  linear interpolation caused audible artefacts in the highs).
+- The equaliser presets no longer clip.
+- No more clicks on pause, resume, stop and skip.
+- Every track gets 1.5 dB of headroom against intersample overs, which makes playback slightly quieter.
+
+### Changed
+
+- On the software renderer, Liquid Glass on the desktop costs more CPU than Material; Material stays the default.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

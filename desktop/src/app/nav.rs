@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use psytify_design::sprite;
 use uuid::Uuid;
 
+pub use super::settings_page::Section;
+
 /// Pages kept behind the current one: beyond that, the oldest falls off.
 pub const HISTORY_CAP: usize = 50;
 
@@ -33,8 +35,8 @@ pub enum Page {
     /// An album or a playlist from the official catalogue (or from Bandcamp, YouTube): the tab is kept by
     /// `Shell`, here there is only its fingerprint, so the page stays `Copy`.
     Source(SourceKey),
-    /// Settings.
-    Settings,
+    /// Settings: the list of categories (`None`) or one category's page.
+    Settings(Option<Section>),
     /// «Accedi a Psytify»: password, email code, GitHub, Google, Discord.
     SignIn,
     /// Amici: searching for people, requests, friends with the track they are listening to.
@@ -141,7 +143,7 @@ impl Nav {
             Self::Downloads => Page::Downloads,
             Self::Jam => Page::Jam,
             Self::Friends => Page::Friends,
-            Self::Settings => Page::Settings,
+            Self::Settings => Page::Settings(None),
         }
     }
 }
@@ -159,7 +161,7 @@ impl Page {
             }
             Self::Downloads => Nav::Downloads,
             Self::News => Nav::News,
-            Self::Settings => Nav::Settings,
+            Self::Settings(_) => Nav::Settings,
             Self::Jam => Nav::Jam,
             Self::SignIn | Self::Friends | Self::Profile(_) | Self::FriendPlaylist(..) => Nav::Friends,
         }
@@ -176,7 +178,7 @@ impl Page {
             "liked" => PageArg::Page(Self::Liked),
             "downloads" => PageArg::Page(Self::Downloads),
             "news" => PageArg::Page(Self::News),
-            "settings" => PageArg::Page(Self::Settings),
+            "settings" => PageArg::Page(Self::Settings(None)),
             "signin" => PageArg::Page(Self::SignIn),
             "friends" => PageArg::Page(Self::Friends),
             "jam" => PageArg::Page(Self::Jam),
@@ -184,7 +186,9 @@ impl Page {
             "playlist" => PageArg::FirstPlaylist,
             "album" => PageArg::FirstAlbum,
             "artist" => PageArg::FirstArtist,
-            _ => return None,
+            other => PageArg::Page(Self::Settings(Some(
+                other.strip_prefix("settings-").and_then(Section::from_arg)?,
+            ))),
         })
     }
 }
@@ -258,6 +262,11 @@ impl History {
         }
         self.current = next;
         Some(next)
+    }
+
+    /// The page «Indietro» leads to, if any.
+    pub fn previous(&self) -> Option<Page> {
+        self.back.back().copied()
     }
 
     /// The pages in the history, the current one included.
@@ -453,7 +462,12 @@ mod tests {
     fn pages_have_a_command_line_name() {
         assert_eq!(Page::from_arg("liked"), Some(PageArg::Page(Page::Liked)));
         assert_eq!(Page::from_arg("downloads"), Some(PageArg::Page(Page::Downloads)));
-        assert_eq!(Page::from_arg("settings"), Some(PageArg::Page(Page::Settings)));
+        assert_eq!(Page::from_arg("settings"), Some(PageArg::Page(Page::Settings(None))));
+        assert_eq!(
+            Page::from_arg("settings-appearance"),
+            Some(PageArg::Page(Page::Settings(Some(Section::Appearance))))
+        );
+        assert_eq!(Page::from_arg("settings-nope"), None);
         assert_eq!(Page::from_arg("playlist"), Some(PageArg::FirstPlaylist));
         assert_eq!(Page::from_arg("album"), Some(PageArg::FirstAlbum));
         assert_eq!(Page::from_arg("artist"), Some(PageArg::FirstArtist));

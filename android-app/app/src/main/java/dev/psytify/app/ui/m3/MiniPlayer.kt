@@ -1,7 +1,7 @@
 // Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/MiniPlayer.kt (the flat Android card).
 // Changes: data from Psytify's `PlaybackSnapshot` instead of the SharedViewModel; the wavy progress ring
-// (Material3 1.4 expressive) is the stable CircularProgressIndicator; no liquid glass, explicit badge,
+// (Material3 1.4 expressive) is the stable CircularProgressIndicator; glass through `Modifier.glass`, no explicit badge,
 // or desktop bar; the jam's LIVE mark is Psytify's own.
 package dev.psytify.app.ui.m3
 
@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -105,13 +106,12 @@ fun MiniPlayer(
 
     Card(
         shape = CircleShape,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
+        // The flat colour is painted by `glass` (a translucent glass in Liquid Glass).
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent, disabledContainerColor = Color.Transparent),
         modifier = modifier
-            .clip(CircleShape)
             .offset { IntOffset(0, offsetY.value.roundToInt()) }
+            .glass(CircleShape, MaterialTheme.colorScheme.surfaceContainer)
+            .clip(CircleShape)
             .clickable(onClickLabel = "Apri In riproduzione", onClick = onOpen)
             .semantics {
                 customActions = listOf(

@@ -39,6 +39,17 @@ impl Tint {
         }
     }
 
+    /// A fixed accent colours the app: the same everywhere, whatever plays (computed from the cached scheme).
+    fn fixed() -> Self {
+        let scheme = md::scheme();
+        Self {
+            player: md::lerp(scheme.primary_container, scheme.primary, 0.4),
+            immersive: scheme.primary_container,
+            glow: scheme.primary_container,
+            primary: scheme.primary,
+        }
+    }
+
     fn of(theme: &ArtworkTheme) -> Self {
         Self {
             player: theme.player,
@@ -161,6 +172,13 @@ impl Tinted {
 
     /// The colours to draw now; while the fade runs it asks the window for the next frame.
     pub fn tint(&mut self, window: &mut Window) -> Tint {
+        // A fixed accent: the cover tints nothing, no fade.
+        if crate::accent::fixed().is_some() {
+            for image in self.retired.drain(..) {
+                let _ = window.drop_image(image);
+            }
+            return Tint::fixed();
+        }
         let now = Instant::now();
         if let Some(since) = self.since {
             if now.saturating_duration_since(since).as_millis() >= u128::from(m3::motion::COLOR_FADE_MS) {
@@ -177,6 +195,10 @@ impl Tinted {
 
     /// The blurred cover, once it has arrived.
     pub fn backdrop(&self) -> Option<Arc<RenderImage>> {
+        // A fixed accent: no cover shows through.
+        if crate::accent::fixed().is_some() {
+            return None;
+        }
         self.backdrop.clone()
     }
 }
@@ -258,6 +280,12 @@ pub fn header_tint(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Option<(Rgba, f32)> {
+    // A fixed accent colours every header the same.
+    if crate::accent::fixed().is_some() && md::artwork_glow() {
+        return Some((Tint::fixed().immersive, 1.0));
+    }
+    // AMOLED: no colour from the artwork.
+    let url = url.filter(|_| md::artwork_glow());
     let tint = url.and_then(|url| ThemeCache::lookup(url, cx));
     let elapsed = crate::motion::since_change(id, tint.is_some(), m3::motion::COLOR_FADE_MS, window, cx);
     let tint = tint?;

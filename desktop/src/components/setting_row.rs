@@ -138,3 +138,146 @@ pub fn shortcut_row(what: impl Into<SharedString>, keys: &[&'static str]) -> gpu
                 .children(keys.iter().map(|key| key_cap(*key))),
         )
 }
+
+/// Where a row sits in its card: the card rounds only the outer corners of the first and the last row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardPlace {
+    pub first: bool,
+    pub last: bool,
+}
+
+/// A category of Settings: the icon in a tonal circle, the name, a one-line summary of what is set and the
+/// chevron. The rows of the list together form one card (`place`); a click opens the category.
+#[derive(IntoElement)]
+pub struct SettingCategory {
+    id: gpui::ElementId,
+    icon: crate::md::icons::Glyph,
+    title: SharedString,
+    summary: SharedString,
+    place: CardPlace,
+    margin: f32,
+    on_click: Option<super::control::OnClick>,
+}
+
+/// The height of a category row.
+pub const CATEGORY_ROW_H: f32 = 72.0;
+
+impl SettingCategory {
+    pub fn new(
+        id: impl Into<gpui::ElementId>,
+        icon: crate::md::icons::Glyph,
+        title: impl Into<SharedString>,
+        summary: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            title: title.into(),
+            summary: summary.into(),
+            place: CardPlace { first: true, last: true },
+            margin: SPACE_6,
+            on_click: None,
+        }
+    }
+
+    pub fn place(mut self, place: CardPlace) -> Self {
+        self.place = place;
+        self
+    }
+
+    /// The page's canvas margin: the card sits inside it.
+    pub fn margin(mut self, margin: f32) -> Self {
+        self.margin = margin;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(std::rc::Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SettingCategory {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui::prelude::FluentBuilder as _;
+
+        use crate::md::icons::{self, Icon};
+        use crate::theme::md::{self, MdText};
+        let scheme = md::scheme();
+        let wired = super::control::wire(&self.id, false, super::control::Preview::Live, window, cx);
+        let v = wired.visual;
+        let radius = dp(md::round(md::shape::MENU));
+        let layer = if v.pressed {
+            Some(md::pressed_layer(scheme.on_surface))
+        } else if v.hover_t > 0.0 {
+            Some(md::hover_layer(scheme.on_surface, v.hover_t * 2.0))
+        } else {
+            None
+        };
+        let badge = div()
+            .flex_none()
+            .size(dp(40.0))
+            .rounded_full()
+            .bg(md::c(scheme.secondary_container))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(self.icon, md::c(scheme.on_secondary_container)).size(22.0));
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(dp(2.0))
+            .child(
+                div().md(md::type_::TITLE_MEDIUM).text_color(md::on_surface()).truncate().child(self.title),
+            )
+            .child(
+                div()
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(md::on_surface_variant())
+                    .truncate()
+                    .child(self.summary),
+            );
+        let mut row = wired
+            .element
+            .relative()
+            .w_full()
+            .h(dp(CATEGORY_ROW_H))
+            .flex()
+            .items_center()
+            .gap(dp(16.0))
+            .px(dp(16.0))
+            .bg(md::c(scheme.surface_container_low))
+            .when(self.place.first, |row| row.rounded_t(radius))
+            .when(self.place.last, |row| row.rounded_b(radius))
+            .child(badge)
+            .child(text)
+            .child(Icon::new(icons::ARROW_FORWARD_IOS, md::on_surface_variant()).size(16.0));
+        if let Some(layer) = layer {
+            row = row.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .when(self.place.first, |l| l.rounded_t(radius))
+                    .when(self.place.last, |l| l.rounded_b(radius))
+                    .bg(layer),
+            );
+        }
+        if !self.place.last {
+            // The hairline between two rows, from the text's edge.
+            row = row.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(dp(72.0))
+                    .right_0()
+                    .h(dp(1.0))
+                    .bg(md::c(scheme.outline_variant).opacity(0.5)),
+            );
+        }
+        div().w_full().px(dp(self.margin)).child(super::control::with_click(row, self.on_click))
+    }
+}

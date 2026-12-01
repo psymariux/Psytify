@@ -10,15 +10,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import dev.psytify.app.core.CoreHub
+import dev.psytify.app.design.ACCENT_COVER
+import dev.psytify.app.design.LocalAccent
 import dev.psytify.app.design.PsytifyM3Theme
+import dev.psytify.app.design.accentScheme
+import dev.psytify.app.design.LocalUiStyle
 import dev.psytify.app.design.ThemeMode
+import dev.psytify.app.rust.StyleChoice
 import dev.psytify.app.playback.PlaybackService
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.ui.PsytifyApp
@@ -41,7 +49,18 @@ class MainActivity : ComponentActivity() {
         )
         // Debug builds only (src/debug): `--es fixture NAME` shows fake social and jam views.
         DebugHooks.fixture(intent)
-        setContent { PsytifyM3Theme(ThemeMode.DARK) { PsytifyApp() } }
+        setContent {
+            val settings by CoreHub.settings.collectAsStateWithLifecycle()
+            val style = settings?.style ?: StyleChoice.MATERIAL
+            // AMOLED is the dark theme with a black page; the style reaches every screen through a local.
+            val accent = settings?.accent ?: ACCENT_COVER
+            PsytifyM3Theme(
+                mode = if (style == StyleChoice.AMOLED) ThemeMode.AMOLED else ThemeMode.DARK,
+                accent = accentScheme(accent),
+            ) {
+                CompositionLocalProvider(LocalUiStyle provides style, LocalAccent provides accent) { PsytifyApp() }
+            }
+        }
         askNotificationsAtFirstPlay()
     }
 

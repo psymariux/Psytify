@@ -6,6 +6,8 @@
 // source, profile, downloads); the buttons come from the core's `Header`; no liquid glass (flat fallback).
 package dev.psytify.app.ui
 
+import dev.psytify.app.design.LocalUiStyle
+import dev.psytify.app.rust.StyleChoice
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.design.argbColor
+import dev.psytify.app.design.artworkTintsApp
 import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.Header
@@ -195,12 +198,14 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
         else -> null
     }
     val theme = rememberArtworkTheme(url)
-    val glow = theme?.let { argbColor(it.player) } ?: MaterialTheme.colorScheme.surfaceContainerHighest
+    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
+    val glow = theme?.takeIf { !amoled }?.let { argbColor(it.player) } ?: if (artworkTintsApp()) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primaryContainer
     val page = MaterialTheme.colorScheme.background
+    val flatGlow = if (amoled) page else glow
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(0f to glow.copy(alpha = 0.85f), 0.75f to page, 1f to page))
+            .background(Brush.verticalGradient(0f to flatGlow.copy(alpha = 0.85f), 0.75f to page, 1f to page))
             .windowInsetsPadding(WindowInsets.statusBars)
             .padding(top = if (back) 48.dp else 16.dp),
     ) {

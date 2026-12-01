@@ -1,22 +1,24 @@
-//! Settings, with the tabs of the
-//! art direction: Riproduzione, Suono, Download, Account, Informazioni. Groups of rows with the name and
-//! the explanation on the left and the control on the right (`SettingRow`), a separator between one group and the next.
+//! Settings: a list of categories (icon, name, a one-line summary of what is set), each opening its own
+//! page with «back» (`Page::Settings(Some(section))`, so the history's Back and Forward work too): Aspetto,
+//! Riproduzione, Suono, Download, Account, Sistema, Informazioni. A category's page has groups of rows with
+//! the name and the explanation on the left and the control on the right (`SettingRow`), a separator between
+//! one group and the next.
 //!
 //! Each choice is a command to the core that already existed: quality and autoplay, sleep
 //! timer and equaliser are `PlaybackCmd`; download quality and folder and updates are
 //! `DownloadsCmd`; signing out is `SocialCmd::SignOut`; Discord and the server are among the core's fields
-//! that the frontend writes with `SettingsCmd::Store`; motion is a preference of this
+//! that the frontend writes with `SettingsCmd::Store`; the interface style (`crate::style`) and motion are preferences of this
 //! interface (`SettingsCmd::SaveUiPrefs`, key [`MOTION_KEY`]: follow the system, reduced or full) and
 //! applies at once to the sprite store; when following the system, the core listens to what it asks
 //! (`SettingsCmd::WatchSystemMotion`, `SettingsView::system_motion`) and [`follow_motion`] applies it live. What the
 //! desktop cannot do yet is not there (neither off nor grey): the video on the video tab, the shortcut list.
-//! On the Account tab, once signed in, there is the profile: username and name
+//! On the Account page, once signed in, there is the profile: username and name
 //! (`SocialCmd::SaveProfile`; the core's notice says if a name is taken or too short),
 //! «Condividi cosa ascolti» and «Il tuo profilo»; without sign-in, «Accedi».
 //!
 //! The page keeps a mirror of the values it shows ([`Mirror`]) and the texts ready: it rebuilds them only when
-//! a value really changes, and only then does it redraw. The list is GPUI's `list` (`page_list`): the
-//! header with title and tabs is item 0, the plan's rows ([`plan`]) come after.
+//! a value really changes, and only then does it redraw (the summaries too). The list is GPUI's `list`
+//! (`page_list`): the header is item 0, the plan's rows ([`plan`]) come after.
 
 use std::sync::Arc;
 
@@ -40,20 +42,23 @@ use super::page_frame::PageFrame;
 use super::page_list::{new_list, set_rows, to_top};
 use super::update_banner::{Place, UpdateControl, update_line};
 use super::{Page, PageEvent};
+use crate::accent::Choice;
 use crate::components::button::Button;
 use crate::components::frame::Frame;
 use crate::components::indicators::DownloadSteps;
-use crate::components::navigation::{Tab as TabItem, Tabs};
 use crate::components::search_field::SearchField;
 use crate::components::section::PageTitle;
 use crate::components::select::Select;
-use crate::components::setting_row::{SettingRow, setting_gap, shortcut_row};
+use crate::components::setting_row::{CardPlace, SettingCategory, SettingRow, setting_gap, shortcut_row};
 use crate::components::slider::SliderBank;
+use crate::components::swatches::{Fill, Swatch, Swatches};
 use crate::components::toggle::Toggle;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::anim::MotionClock;
+use crate::md::icons::{self, Glyph};
 use crate::notices::Notice;
+use crate::style::Style;
 use crate::theme::{TypeStyle, col, dp};
 use crate::zoom::ZoomPref;
 
@@ -172,37 +177,78 @@ const CREDITS: [(&str, &str); 3] = [
     ),
 ];
 
-/// The tabs, in the order of the art direction.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
+/// The categories of Settings, in the list's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
+    Appearance,
     Playback,
     Sound,
     Downloads,
-    Appearance,
     Account,
+    /// The window and the system: tray, Discord, server, updates, shortcuts.
+    System,
     About,
 }
 
-impl Tab {
-    const ALL: [Self; 6] =
-        [Self::Playback, Self::Sound, Self::Downloads, Self::Appearance, Self::Account, Self::About];
+impl Section {
+    pub const ALL: [Self; 7] = [
+        Self::Appearance,
+        Self::Playback,
+        Self::Sound,
+        Self::Downloads,
+        Self::Account,
+        Self::System,
+        Self::About,
+    ];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
+            Self::Appearance => "Aspetto",
             Self::Playback => "Riproduzione",
             Self::Sound => "Suono",
             Self::Downloads => "Download",
-            Self::Appearance => "Aspetto",
             Self::Account => "Account",
+            Self::System => "Sistema",
             Self::About => "Informazioni",
         }
+    }
+
+    fn icon(self) -> Glyph {
+        match self {
+            Self::Appearance => icons::PALETTE,
+            Self::Playback => icons::PLAY_CIRCLE,
+            Self::Sound => icons::TUNE,
+            Self::Downloads => icons::DOWNLOAD_FOR_OFFLINE,
+            Self::Account => icons::PERSON,
+            Self::System => icons::SETTINGS,
+            Self::About => icons::INFO,
+        }
+    }
+
+    /// The name on the command line, after `settings-` (`--page settings-appearance`).
+    pub fn from_arg(name: &str) -> Option<Self> {
+        Some(match name {
+            "appearance" => Self::Appearance,
+            "playback" => Self::Playback,
+            "sound" => Self::Sound,
+            "downloads" => Self::Downloads,
+            "account" => Self::Account,
+            "system" => Self::System,
+            "about" => Self::About,
+            _ => return None,
+        })
+    }
+
+    fn ix(self) -> usize {
+        Self::ALL.iter().position(|section| *section == self).unwrap_or(0)
     }
 }
 
 /// A list row after the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
+    /// A category in the list.
+    Category(Section),
     Heading(&'static str),
     /// The separator between two groups.
     Gap,
@@ -211,6 +257,8 @@ enum Row {
     Sleep,
     CloseToTray,
     Zoom,
+    Style,
+    Colour,
     ReduceMotion,
     EqEnabled,
     EqPreset,
@@ -233,34 +281,34 @@ enum Row {
     Credit(usize),
 }
 
-/// The rows of a tab, in display order. Pure.
-fn plan(tab: Tab, discord: bool, profile: ProfileForm) -> Vec<Row> {
-    match tab {
-        Tab::Playback => vec![
+/// The rows of the category list (`None`) or of a category, in display order. Pure.
+fn plan(section: Option<Section>, discord: bool, profile: ProfileForm) -> Vec<Row> {
+    let Some(section) = section else { return Section::ALL.iter().copied().map(Row::Category).collect() };
+    match section {
+        Section::Appearance => vec![
+            Row::Heading("Interfaccia"),
+            Row::Style,
+            Row::Colour,
+            Row::Gap,
+            Row::Heading("Movimento"),
+            Row::ReduceMotion,
+            Row::Gap,
+            Row::Heading("Dimensioni"),
+            Row::Zoom,
+        ],
+        Section::Playback => vec![
             Row::Heading("Qualità"),
             Row::Quality,
             Row::Gap,
             Row::Heading("Riproduzione"),
             Row::Autoplay,
             Row::Sleep,
-            Row::Gap,
-            Row::Heading("Finestra"),
-            Row::CloseToTray,
         ],
-        Tab::Appearance => {
-            vec![
-                Row::Heading("Dimensioni"),
-                Row::Zoom,
-                Row::Gap,
-                Row::Heading("Movimento"),
-                Row::ReduceMotion,
-            ]
-        }
-        Tab::Sound => vec![Row::Heading("Equalizzatore"), Row::EqEnabled, Row::EqPreset, Row::EqBands],
-        Tab::Downloads => {
+        Section::Sound => vec![Row::Heading("Equalizzatore"), Row::EqEnabled, Row::EqPreset, Row::EqBands],
+        Section::Downloads => {
             vec![Row::Heading("Download"), Row::DownloadQuality, Row::Folder, Row::Space]
         }
-        Tab::Account => {
+        Section::Account => {
             let mut rows = vec![Row::Heading("Account"), Row::Account];
             if profile != ProfileForm::None {
                 if profile == ProfileForm::Saved {
@@ -271,24 +319,33 @@ fn plan(tab: Tab, discord: bool, profile: ProfileForm) -> Vec<Row> {
                     rows.push(Row::ShareActivity);
                 }
             }
+            rows
+        }
+        Section::System => {
+            let mut rows = vec![Row::Heading("Finestra"), Row::CloseToTray];
             if discord {
                 rows.extend([Row::Gap, Row::Heading("Discord"), Row::Discord]);
             }
-            rows
-        }
-        Tab::About => {
-            let mut rows =
-                vec![Row::About, Row::Heading("Server e aggiornamenti"), Row::Server, Row::Update, Row::Gap];
+            rows.extend([
+                Row::Gap,
+                Row::Heading("Server e aggiornamenti"),
+                Row::Server,
+                Row::Update,
+                Row::Gap,
+            ]);
             rows.push(Row::Heading("Scorciatoie"));
             rows.extend((0..SHORTCUTS.len()).map(Row::Shortcut));
-            rows.extend([Row::Gap, Row::Heading("Crediti")]);
+            rows
+        }
+        Section::About => {
+            let mut rows = vec![Row::About, Row::Gap, Row::Heading("Crediti")];
             rows.extend((0..CREDITS.len()).map(Row::Credit));
             rows
         }
     }
 }
 
-/// The profile form on the Account tab.
+/// The profile form on the Account page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ProfileForm {
     /// Without sign-in: no form.
@@ -358,6 +415,8 @@ struct Mirror {
     system_motion: SystemMotion,
     zoom: ZoomPref,
     close_to_tray: bool,
+    style: Style,
+    accent: Choice,
 }
 
 impl Mirror {
@@ -394,6 +453,8 @@ impl Mirror {
             system_motion: snapshot.settings.system_motion,
             zoom: ZoomPref::read(&snapshot.settings.ui),
             close_to_tray: crate::life::close_to_tray(&snapshot.settings.ui),
+            style: Style::read(&snapshot.settings.ui),
+            accent: Choice::read(&snapshot.settings.ui),
         }
     }
 }
@@ -485,11 +546,15 @@ struct Texts {
     motion_detail: SharedString,
     band_values: Vec<f32>,
     band_texts: Vec<SharedString>,
+    /// One line for each category, in `Section::ALL` order.
+    summaries: Vec<SharedString>,
 }
 
 impl Texts {
     fn of(mirror: &Mirror) -> Self {
-        let update = update_line(&mirror.update, Place::Settings).map(|line| line.text).unwrap_or_default();
+        let update: String = update_line(&mirror.update, Place::Settings)
+            .map(|line| line.text.to_string())
+            .unwrap_or_default();
         Self {
             download_detail: format!(
                 "{}. Dal menu «Altro» di un brano («Scarica in…») si sceglie caso per caso. Un file con perdita \
@@ -504,25 +569,88 @@ impl Texts {
                 format!("{} · {}, suonano anche senza rete.", format::tracks(mirror.saved), format::size(mirror.used_bytes))
                     .into()
             },
-            update_detail: update.into(),
+            update_detail: update.clone().into(),
             server_detail: server_detail(&host_in_use(mirror.server.as_deref()), mirror.server.is_some()).into(),
             motion_detail: motion_detail(mirror.motion, mirror.system_motion).into(),
             band_values: mirror.eq.gains.iter().copied().map(band_fraction).collect(),
             band_texts: mirror.eq.gains.iter().map(|gain| SharedString::from(gain_label(*gain))).collect(),
+            summaries: Section::ALL.iter().map(|section| summary(*section, mirror, &update).into()).collect(),
+        }
+    }
+}
+
+/// The one-line summary of what a category has set. Pure.
+fn summary(section: Section, m: &Mirror, update: &str) -> String {
+    match section {
+        Section::Appearance => {
+            let motion = match m.motion {
+                MotionPref::System => "come il sistema",
+                MotionPref::Reduce => "ridotto",
+                MotionPref::Full => "completo",
+            };
+            format!("{} · movimento {motion} · dimensione {}", m.style.label(), m.zoom.label().to_lowercase())
+        }
+        Section::Playback => {
+            let auto = if m.autoplay { "riproduzione automatica" } else { "si ferma a fine coda" };
+            let mut line = format!("{} · {auto}", m.quality.label());
+            if let Some(sleep) = m.sleep {
+                line.push_str(&format!(" · timer {}", sleep.label().to_lowercase()));
+            }
+            line
+        }
+        Section::Sound => {
+            if !m.eq.enabled {
+                "Equalizzatore spento".to_owned()
+            } else {
+                let preset = preset_index(&m.eq.gains).and_then(|ix| PRESETS.get(ix)).map(|(name, _)| *name);
+                format!("Equalizzatore acceso · {}", preset.unwrap_or("personalizzato"))
+            }
+        }
+        Section::Downloads => {
+            let saved = if m.saved == 0 {
+                "nessun brano sul dispositivo".to_owned()
+            } else {
+                format!("{} · {}", format::tracks(m.saved), format::size(m.used_bytes))
+            };
+            format!("{} · {saved}", m.download_quality.label())
+        }
+        Section::Account => match &m.account {
+            AccountShown::Unavailable => "Accesso non configurato".to_owned(),
+            AccountShown::SignedOut => "Non sei collegato · facoltativo".to_owned(),
+            AccountShown::Working => "Accesso in corso…".to_owned(),
+            AccountShown::SignedIn(who) => who.clone(),
+        },
+        Section::System => {
+            let what = if m.discord_available {
+                "Barra di sistema, Discord, server e scorciatoie"
+            } else {
+                "Barra di sistema, server e scorciatoie"
+            };
+            // Only an update to take is worth the line; otherwise what is inside.
+            let offered = matches!(
+                update_line(&m.update, Place::Settings).and_then(|line| line.control),
+                Some(UpdateControl::Download | UpdateControl::Reveal | UpdateControl::Steps(_))
+            );
+            if offered { format!("{update} · {what}") } else { what.to_owned() }
+        }
+        Section::About => {
+            format!(
+                "Psytify {} · crediti",
+                psytify_core::api::update::BUILD_TAG.unwrap_or(env!("CARGO_PKG_VERSION"))
+            )
         }
     }
 }
 
 pub struct SettingsPage {
     core: Entity<CoreModel>,
-    tab: Tab,
+    /// The category open, `None` on the list.
+    section: Option<Section>,
     mirror: Mirror,
     texts: Texts,
     rows: Vec<Row>,
     list: ListState,
     frame: PageFrame,
-    /// The enter in progress is a tab switch: the header with the tabs stays still, the rows enter.
-    tab_switch: bool,
     /// The server address field.
     server: Entity<SearchField>,
     /// The profile fields: username and name.
@@ -534,6 +662,7 @@ pub struct SettingsPage {
     preset_options: Vec<SharedString>,
     motion_options: Vec<SharedString>,
     zoom_options: Vec<SharedString>,
+    style_options: Vec<SharedString>,
     version: SharedString,
     _changes: Subscription,
 }
@@ -587,18 +716,17 @@ impl SettingsPage {
                     });
                 })
         });
-        let rows = plan(Tab::default(), mirror.discord_available, mirror.profile_form);
+        let rows = plan(None, mirror.discord_available, mirror.profile_form);
         let list = new_list(rows.len());
         let texts = Texts::of(&mirror);
         let _ = page;
         Self {
             core,
-            tab: Tab::default(),
+            section: None,
             texts,
             mirror,
             list,
             frame: PageFrame::default(),
-            tab_switch: false,
             rows,
             server,
             handle,
@@ -615,6 +743,7 @@ impl SettingsPage {
                 .into_iter()
                 .map(|pref| SharedString::from(pref.label()))
                 .collect(),
+            style_options: Style::ALL.iter().map(|style| SharedString::from(style.label())).collect(),
             version: format!(
                 "Versione {}",
                 psytify_core::api::update::BUILD_TAG.unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -650,15 +779,10 @@ impl SettingsPage {
         }
         self.texts = Texts::of(&mirror);
         self.mirror = mirror;
-        self.rows = plan(self.tab, self.mirror.discord_available, self.mirror.profile_form);
+        self.rows = plan(self.section, self.mirror.discord_available, self.mirror.profile_form);
         // The rows are all measured again (there are few): a changed explanation can change the height.
         set_rows(&self.list, self.rows.len());
         cx.notify();
-    }
-
-    /// Opens the Account tab (from «Modifica profilo» or from Amici without a username).
-    pub fn show_account(&mut self, cx: &mut Context<Self>) {
-        self.select_tab(Tab::Account, cx);
     }
 
     /// «Salva il profilo» or Enter in a field; with `share` it also changes the sharing of the activity (which uses
@@ -674,15 +798,13 @@ impl SettingsPage {
         self.core.read(cx).social(SocialCmd::SaveProfile { handle, display_name, share_activity: share });
     }
 
-    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if tab != self.tab {
-            self.tab = tab;
-            self.rows = plan(tab, self.mirror.discord_available, self.mirror.profile_form);
+    /// Shows the category list (`None`) or a category (`Shell::page_shown`; the enter comes after).
+    pub fn show(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
+        if section != self.section {
+            self.section = section;
+            self.rows = plan(section, self.mirror.discord_available, self.mirror.profile_form);
             set_rows(&self.list, self.rows.len());
             to_top(&self.list);
-            // The new tab's rows enter like a page's sections; the header stays.
-            self.frame.enter(true, cx);
-            self.tab_switch = true;
             cx.notify();
         }
     }
@@ -731,6 +853,31 @@ impl SettingsPage {
         self.take(mirror, cx);
     }
 
+    /// «Stile»: saved with the frontend preferences and applied at once (the publication applies it again,
+    /// which changes nothing).
+    fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
+        if style == self.mirror.style {
+            return;
+        }
+        self.core.read(cx).settings(SettingsCmd::SaveUiPrefs(style.prefs()));
+        crate::style::apply(style, cx);
+        let mut mirror = self.mirror.clone();
+        mirror.style = style;
+        self.take(mirror, cx);
+    }
+
+    /// «Colore»: saved with the frontend preferences and applied at once.
+    fn set_accent(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if choice == self.mirror.accent {
+            return;
+        }
+        self.core.read(cx).settings(SettingsCmd::SaveUiPrefs(choice.prefs()));
+        crate::accent::apply(choice, cx);
+        let mut mirror = self.mirror.clone();
+        mirror.accent = choice;
+        self.take(mirror, cx);
+    }
+
     /// The UI zoom: saved with the frontend preferences; the window applies it when the core publishes.
     fn set_zoom(&mut self, pref: ZoomPref, cx: &mut Context<Self>) {
         if pref != self.mirror.zoom {
@@ -755,36 +902,46 @@ impl SettingsPage {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected = Tab::ALL.iter().position(|tab| *tab == self.tab).unwrap_or(0);
-        let tabs = Tabs::new(
-            Tab::ALL
-                .iter()
-                .enumerate()
-                .map(|(ix, tab)| TabItem::new(("settings-tab", ix), tab.label()))
-                .collect(),
-            selected,
-        )
-        .on_select({
-            let pick = cx.listener(|this, ix: &usize, _, cx| {
-                if let Some(tab) = Tab::ALL.get(*ix) {
-                    this.select_tab(*tab, cx);
-                }
-            });
-            move |ix, window, cx| pick(&ix, window, cx)
-        });
+        let margin = self.frame.margin();
+        let Some(section) = self.section else {
+            return div()
+                .w_full()
+                .pb(dp(SPACE_5))
+                .child(PageTitle::screen("Impostazioni").margin(margin))
+                .into_any_element();
+        };
+        use crate::theme::md::{self, MdText};
+        let back = crate::md::tap::Tap::new("settings-back", icons::ARROW_BACK_IOS_NEW, md::on_surface())
+            .sized(20.0, 40.0)
+            .tip("Impostazioni")
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Up(Page::Settings(None)))));
         div()
             .w_full()
             .flex()
             .flex_col()
-            .child(PageTitle::screen("Impostazioni").margin(self.frame.margin()))
-            .child(div().px(dp(self.frame.margin())).pt(dp(SPACE_3)).child(tabs))
+            .pb(dp(SPACE_3))
+            .child(
+                div()
+                    .pl(dp((margin - 12.0).max(0.0)))
+                    .pt(dp(SPACE_3))
+                    .flex()
+                    .items_center()
+                    .gap(dp(4.0))
+                    .child(back)
+                    .child(
+                        div()
+                            .md(md::type_::BODY_MEDIUM)
+                            .text_color(md::on_surface_variant())
+                            .child("Impostazioni"),
+                    ),
+            )
+            .child(PageTitle::screen(section.label()).margin(margin))
             .into_any_element()
     }
 
     /// The page comes into view (`Shell::page_shown`).
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
         self.frame.enter(rise, cx);
-        self.tab_switch = false;
         cx.notify();
     }
 
@@ -798,14 +955,11 @@ impl SettingsPage {
     fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if ix == 0 {
             let header = self.header(cx);
-            if self.tab_switch {
-                return header;
-            }
             return self.frame.wrap(header, 0, window);
         }
         let element = match self.rows.get(ix - 1).copied() {
             // Rows carry `SPACE_6` each side: the rest of the frame margin goes around them.
-            Some(row @ Row::Heading(_)) => self.row(row, window, cx),
+            Some(row @ (Row::Heading(_) | Row::Category(_))) => self.row(row, window, cx),
             Some(row) => div()
                 .w_full()
                 .px(dp((self.frame.margin() - SPACE_6).max(0.0)))
@@ -814,8 +968,6 @@ impl SettingsPage {
             None => div().into_any_element(),
         };
         let section = 1 + self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_))).count();
-        // A tab switch starts its stagger from the first row.
-        let section = if self.tab_switch { section - 1 } else { section };
         self.frame.wrap(element, section, window)
     }
 
@@ -823,6 +975,65 @@ impl SettingsPage {
         let margin = self.frame.margin();
         let m = &self.mirror;
         match row {
+            Row::Category(section) => {
+                let ix = section.ix();
+                SettingCategory::new(
+                    ("settings-category", ix),
+                    section.icon(),
+                    section.label(),
+                    self.texts.summaries.get(ix).cloned().unwrap_or_default(),
+                )
+                .place(CardPlace { first: ix == 0, last: ix + 1 == Section::ALL.len() })
+                .margin(margin)
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::Open(Page::Settings(Some(section))))
+                }))
+                .into_any_element()
+            }
+            Row::Style => {
+                let current = Style::ALL.iter().position(|style| *style == m.style);
+                SettingRow::new("Stile")
+                    .description(m.style.detail())
+                    .control(
+                        Select::new("set-style", self.style_options.clone(), current)
+                            .min_width(MENU_W / 2.0)
+                            .on_select(self.select(|this, ix, cx| {
+                                if let Some(style) = Style::ALL.get(ix) {
+                                    this.set_style(*style, cx);
+                                }
+                            }, cx)),
+                    )
+                    .into_any_element()
+            }
+            Row::Colour => {
+                let choices: Vec<Choice> = Choice::all().collect();
+                let items = choices
+                    .iter()
+                    .map(|choice| Swatch {
+                        label: choice.label().into(),
+                        fill: match choice {
+                            Choice::Fixed(i) => crate::accent::swatch(*i)
+                                .map_or(Fill::Glyph(icons::ALBUM), Fill::Colour),
+                            Choice::Cover => Fill::Glyph(icons::ALBUM),
+                        },
+                    })
+                    .collect();
+                let current = choices.iter().position(|choice| *choice == m.accent);
+                SettingRow::new("Colore")
+                    .description(match m.accent {
+                        Choice::Cover => "Dalla copertina: il player e i pannelli prendono il colore del brano in ascolto.".to_owned(),
+                        fixed => format!("{}: tutta l'app, player compreso, usa questo colore.", fixed.label()),
+                    })
+                    .control(Swatches::new("set-accent", items, current).on_select(self.select(
+                        move |this, ix, cx| {
+                            if let Some(choice) = choices.get(ix) {
+                                this.set_accent(*choice, cx);
+                            }
+                        },
+                        cx,
+                    )))
+                    .into_any_element()
+            }
             Row::Heading(title) => {
                 crate::components::setting_row::setting_label(title.into(), margin).into_any_element()
             }
@@ -1241,47 +1452,89 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_tab_lists_its_groups_in_the_iced_order() {
+    fn the_list_has_every_category_and_each_category_its_groups() {
+        let list = plan(None, true, ProfileForm::Saved);
+        assert_eq!(list, Section::ALL.iter().copied().map(Row::Category).collect::<Vec<_>>());
         assert_eq!(
-            plan(Tab::Playback, false, ProfileForm::None),
+            plan(Some(Section::Appearance), false, ProfileForm::None),
             vec![
-                Row::Heading("Qualità"),
-                Row::Quality,
-                Row::Gap,
-                Row::Heading("Riproduzione"),
-                Row::Autoplay,
-                Row::Sleep,
-                Row::Gap,
-                Row::Heading("Finestra"),
-                Row::CloseToTray,
-            ]
-        );
-        assert_eq!(
-            plan(Tab::Appearance, false, ProfileForm::None),
-            vec![
-                Row::Heading("Dimensioni"),
-                Row::Zoom,
+                Row::Heading("Interfaccia"),
+                Row::Style,
+                Row::Colour,
                 Row::Gap,
                 Row::Heading("Movimento"),
-                Row::ReduceMotion
+                Row::ReduceMotion,
+                Row::Gap,
+                Row::Heading("Dimensioni"),
+                Row::Zoom,
             ]
         );
-        assert_eq!(plan(Tab::Sound, false, ProfileForm::None).last(), Some(&Row::EqBands));
-        assert_eq!(plan(Tab::Downloads, false, ProfileForm::None)[1], Row::DownloadQuality);
-        let about = plan(Tab::About, false, ProfileForm::None);
-        assert_eq!(
-            &about[..4],
-            &[Row::About, Row::Heading("Server e aggiornamenti"), Row::Server, Row::Update]
-        );
-        assert_eq!(about.iter().filter(|row| matches!(row, Row::Shortcut(_))).count(), SHORTCUTS.len());
+        assert_eq!(plan(Some(Section::Playback), false, ProfileForm::None)[1], Row::Quality);
+        assert_eq!(plan(Some(Section::Sound), false, ProfileForm::None).last(), Some(&Row::EqBands));
+        assert_eq!(plan(Some(Section::Downloads), false, ProfileForm::None)[1], Row::DownloadQuality);
+        let system = plan(Some(Section::System), false, ProfileForm::None);
+        assert_eq!(&system[..2], &[Row::Heading("Finestra"), Row::CloseToTray]);
+        assert!(system.contains(&Row::Server) && system.contains(&Row::Update));
+        assert_eq!(system.iter().filter(|row| matches!(row, Row::Shortcut(_))).count(), SHORTCUTS.len());
+        let about = plan(Some(Section::About), false, ProfileForm::None);
+        assert_eq!(about[0], Row::About);
         assert_eq!(about.last(), Some(&Row::Credit(CREDITS.len() - 1)));
     }
 
     #[test]
+    fn every_setting_is_reachable_from_one_category() {
+        let all: Vec<Row> = Section::ALL
+            .iter()
+            .flat_map(|section| plan(Some(*section), true, ProfileForm::Saved))
+            .filter(|row| !matches!(row, Row::Heading(_) | Row::Gap | Row::Shortcut(_) | Row::Credit(_)))
+            .collect();
+        for row in [
+            Row::Quality,
+            Row::Autoplay,
+            Row::Sleep,
+            Row::CloseToTray,
+            Row::Zoom,
+            Row::Style,
+            Row::Colour,
+            Row::ReduceMotion,
+            Row::EqEnabled,
+            Row::EqPreset,
+            Row::EqBands,
+            Row::DownloadQuality,
+            Row::Folder,
+            Row::Space,
+            Row::Account,
+            Row::OwnProfile,
+            Row::Handle,
+            Row::Name,
+            Row::SaveProfile,
+            Row::ShareActivity,
+            Row::Discord,
+            Row::About,
+            Row::Server,
+            Row::Update,
+        ] {
+            assert_eq!(all.iter().filter(|r| **r == row).count(), 1, "{row:?} once");
+        }
+        for section in Section::ALL {
+            let key = match section {
+                Section::Appearance => "appearance",
+                Section::Playback => "playback",
+                Section::Sound => "sound",
+                Section::Downloads => "downloads",
+                Section::Account => "account",
+                Section::System => "system",
+                Section::About => "about",
+            };
+            assert_eq!(Section::from_arg(key), Some(section));
+        }
+    }
+
+    #[test]
     fn discord_is_there_only_when_the_build_or_the_config_has_an_app() {
-        assert!(!plan(Tab::Account, false, ProfileForm::None).contains(&Row::Discord));
+        assert!(!plan(Some(Section::System), false, ProfileForm::None).contains(&Row::Discord));
         assert_eq!(
-            plan(Tab::Account, true, ProfileForm::None)[2..],
+            plan(Some(Section::System), true, ProfileForm::None)[2..5],
             [Row::Gap, Row::Heading("Discord"), Row::Discord]
         );
         let mut config = CoreConfig { discord_app_id: "123".into(), ..CoreConfig::default() };
@@ -1327,7 +1580,7 @@ mod tests {
 
     #[test]
     fn the_profile_form_comes_with_the_sign_in() {
-        let account = plan(Tab::Account, true, ProfileForm::Saved);
+        let account = plan(Some(Section::Account), true, ProfileForm::Saved);
         assert_eq!(
             account,
             vec![
@@ -1340,13 +1593,10 @@ mod tests {
                 Row::Name,
                 Row::SaveProfile,
                 Row::ShareActivity,
-                Row::Gap,
-                Row::Heading("Discord"),
-                Row::Discord,
             ]
         );
         // Without a username: only the fields to choose one.
-        let new = plan(Tab::Account, false, ProfileForm::New);
+        let new = plan(Some(Section::Account), false, ProfileForm::New);
         assert!(
             new.contains(&Row::Handle)
                 && !new.contains(&Row::OwnProfile)

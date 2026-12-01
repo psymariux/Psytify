@@ -1,7 +1,7 @@
 // Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/component/ChipGroup.kt (Chip, ChipBody) and
 // ui/component/Shimmer.kt (HomeShimmer, QuickPicksShimmer, HomeItemShimmer, ShimmerSearchItem).
-// Changes: no liquid glass and no loading ring around the chip (flat fallback); shimmer colours from the
+// Changes: glass through `Modifier.glass` and no loading ring around the chip; shimmer colours from the
 // Psytify tokens.
 package dev.psytify.app.ui.m3
 
@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 fun Chip(isSelected: Boolean, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         ElevatedFilterChip(
-            modifier = modifier.padding(1.dp),
+            modifier = modifier.padding(1.dp).then(if (isSelected) Modifier else Modifier.glass(CircleShape, Color.Transparent, GlassLook.Frosted)),
             shape = CircleShape,
             elevation = FilterChipDefaults.elevatedFilterChipElevation(elevation = 0.dp),
             colors = FilterChipDefaults.elevatedFilterChipColors(

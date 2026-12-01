@@ -27,6 +27,8 @@ mod titlebar;
 mod tray;
 #[cfg(feature = "video")]
 mod video;
+#[cfg(windows)]
+mod win_frame;
 mod zoom;
 
 use gpui::{App, AppContext};

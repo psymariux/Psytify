@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::config::{self, Config, CoreConfig, DownloadsFields, LibraryFields, PlaybackFields};
+use crate::discord::DiscordStatus;
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::system_motion::SystemMotion;
@@ -59,6 +60,8 @@ pub struct SettingsView {
     /// What the system asks about motion (accessibility, power saving), for as long as a
     /// frontend listens with [`SettingsCmd::WatchSystemMotion`]. It is not saved: it belongs to the system.
     pub system_motion: SystemMotion,
+    /// What the Discord link last reported. Not saved; meaningful only while the setting is on.
+    pub discord: DiscordStatus,
 }
 
 /// The domain's timers.
@@ -123,6 +126,7 @@ impl Settings {
             ui: Arc::new(config.ui),
             save_error: None,
             system_motion: SystemMotion::default(),
+            discord: DiscordStatus::default(),
         };
         Self { view: Arc::new(view), path, ..Self::default() }
     }
@@ -162,6 +166,13 @@ impl Settings {
     pub(crate) fn system_motion(&mut self, motion: SystemMotion) {
         if self.watching_motion && self.view.system_motion != motion {
             Arc::make_mut(&mut self.view).system_motion = motion;
+        }
+    }
+
+    /// The Discord thread's report; published only if it differs.
+    pub(crate) fn discord_status(&mut self, status: DiscordStatus) {
+        if self.view.discord != status {
+            Arc::make_mut(&mut self.view).discord = status;
         }
     }
 
@@ -362,6 +373,16 @@ mod tests {
 
     /// The system's motion: listening is turned on and off once, a reading changes
     /// the view only if it is different and only while listening, and none of this is saved.
+    #[test]
+    fn the_discord_status_is_published_only_on_a_real_change() {
+        let mut settings = Settings::default();
+        let before = Arc::clone(&settings.view);
+        settings.discord_status(DiscordStatus::Searching);
+        assert!(Arc::ptr_eq(&before, &settings.view), "same status: no new view");
+        settings.discord_status(DiscordStatus::Connected(Some("marea".into())));
+        assert_eq!(settings.view.discord, DiscordStatus::Connected(Some("marea".into())));
+    }
+
     #[test]
     fn the_system_motion_is_published_only_on_a_real_change_while_watched() {
         let reduced = SystemMotion { reduced_motion: Some(false), power_saver: Some(true) };

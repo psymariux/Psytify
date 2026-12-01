@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
 };
 use psytify_core::api::Track;
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
@@ -95,6 +95,45 @@ pub fn jam_chip(view: &JamView) -> JamChip {
             JamChip::Live { tip: format!("Jam {code} · {people}").into() }
         }
     }
+}
+
+/// What the capsule shows at a width: controls drop in the reverse of this order as it narrows (the volume
+/// slider first, then the jam and clip buttons, shuffle and repeat, lyrics, queue, the seek line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub slider: bool,
+    pub extras: bool,
+    pub lyrics: bool,
+    pub queue: bool,
+    pub shuffle_repeat: bool,
+    pub seek: bool,
+}
+
+/// Space of the parts in dp: padding, dividers, transport, cover and a short title.
+const BASE_W: f32 = 32.0 + 124.0 + 50.0 + 120.0;
+const BUTTON_W: f32 = 40.0;
+
+/// Which controls fit in `width` dp. Pure. `extras` counts the jam and clip buttons that exist.
+pub fn plan(width: f32, extras: usize) -> Plan {
+    // Heart, stage and mute are always there.
+    let mut left = width - BASE_W - 3.0 * BUTTON_W;
+    let mut take = |cost: f32| {
+        if left >= cost {
+            left -= cost;
+            true
+        } else {
+            left = -1.0;
+            false
+        }
+    };
+    let seek = take(240.0);
+    let queue = take(BUTTON_W);
+    let lyrics = take(BUTTON_W);
+    let shuffle_repeat = take(72.0);
+    let extras_cost = extras as f32 * BUTTON_W;
+    let extras_fit = extras == 0 || take(extras_cost);
+    let slider = take(112.0);
+    Plan { slider, extras: extras_fit, lyrics, queue, shuffle_repeat, seek }
 }
 
 impl EventEmitter<BarEvent> for PlayerBar {}
@@ -170,6 +209,8 @@ pub struct PlayerBar {
     elapsed: (u64, SharedString),
     /// The jam sign.
     jam: JamChip,
+    /// The capsule's width in dp (the window sets it): which controls fit.
+    width: f32,
     _changes: Subscription,
 }
 
@@ -192,12 +233,21 @@ impl PlayerBar {
             line_px: LineWidth::default(),
             elapsed: (u64::MAX, SharedString::default()),
             jam: JamChip::None,
+            width: crate::app::CAPSULE_MAX,
             _changes: changes,
         };
         bar.jam = jam_chip(&bar.core.read(cx).jam_view());
         bar.rebuild_now(false);
         bar.sync_tick(cx);
         bar
+    }
+
+    /// The window says how wide the capsule is; the controls that do not fit give way.
+    pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if (self.width - width).abs() > 0.5 {
+            self.width = width;
+            cx.notify();
+        }
     }
 
     /// The window says which panel is open (its button lights up).
@@ -357,61 +407,91 @@ impl Render for PlayerBar {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| core.read(cx).playback(command.clone())
         };
 
+        // The capsule reads its own width at each draw and redraws once if the plan changes.
+        let probe = {
+            let bar = cx.entity().downgrade();
+            let known = self.width;
+            canvas(
+                move |bounds, _, cx| {
+                    let width = crate::theme::to_dp(bounds.size.width);
+                    if (width - known).abs() > 0.5 {
+                        cx.defer(move |cx| {
+                            bar.update(cx, |bar, cx| bar.set_width(width, cx)).ok();
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+        let video = self.video_button(cx);
+        let extras = usize::from(self.jam != JamChip::None) + usize::from(video.is_some());
+        let plan = plan(self.width, extras);
+
         let controls = div()
-            .w(dp(200.0))
             .flex_none()
+            .h_full()
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                Tap::new("bar-shuffle", icons::SHUFFLE, if queue.shuffle() { accent } else { on })
-                    .sized(20.0, 28.0)
-                    .tip("Casuale")
-                    .disabled(empty)
-                    .on_click(command(PlaybackCmd::ToggleShuffle)),
-            )
+            .gap(dp(2.0))
+            .when(plan.shuffle_repeat, |row| {
+                row.child(
+                    Tap::new("bar-shuffle", icons::SHUFFLE, if queue.shuffle() { accent } else { on })
+                        .sized(22.0, 36.0)
+                        .tip("Casuale")
+                        .disabled(empty)
+                        .on_click(command(PlaybackCmd::ToggleShuffle)),
+                )
+            })
             .child(
                 Tap::new("bar-prev", icons::SKIP_PREVIOUS, on)
-                    .sized(28.0, 38.0)
+                    .sized(28.0, 40.0)
                     .tip("Precedente")
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Previous)),
             )
             .child(
                 Tap::new("bar-play", if playing { icons::PAUSE } else { icons::PLAY_ARROW }, on)
-                    .sized(38.0, 48.0)
+                    .sized(34.0, 48.0)
                     .tip(if playing { "Pausa" } else { "Riproduci" })
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Toggle)),
             )
             .child(
                 Tap::new("bar-next", icons::SKIP_NEXT, on)
-                    .sized(28.0, 38.0)
+                    .sized(28.0, 40.0)
                     .tip("Successivo")
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Next)),
             )
-            .child(
-                Tap::new("bar-repeat", repeat_glyph, if repeat_on { accent } else { on })
-                    .sized(20.0, 28.0)
-                    .tip("Ripeti")
-                    .disabled(empty)
-                    .on_click(command(PlaybackCmd::CycleRepeat)),
-            );
+            .when(plan.shuffle_repeat, |row| {
+                row.child(
+                    Tap::new("bar-repeat", repeat_glyph, if repeat_on { accent } else { on })
+                        .sized(22.0, 36.0)
+                        .tip("Ripeti")
+                        .disabled(empty)
+                        .on_click(command(PlaybackCmd::CycleRepeat)),
+                )
+            });
         let divider =
-            || div().flex_none().mx(dp(14.0)).w(dp(1.0)).h(dp(28.0)).bg(md::alpha(scheme.on_surface, 0.2));
+            || div().flex_none().mx(dp(12.0)).w(dp(1.0)).h(dp(28.0)).bg(md::alpha(scheme.on_surface, 0.2));
 
-        // The track: cover, texts and the progress line.
+        // The track: cover, title and artist. With the seek line it has a fixed share of the width.
         let open_now = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow));
-        let mut track =
-            div().relative().flex_1().min_w_0().max_w(dp(300.0)).h_full().flex().items_center().gap(dp(10.0));
+        let mut track = div().relative().min_w_0().h_full().flex().items_center().gap(dp(10.0));
+        track = if plan.seek {
+            track.flex_none().w(dp((self.width * 0.2).clamp(150.0, 250.0)))
+        } else {
+            track.flex_1()
+        };
         match &self.now {
             Some(now) => {
                 let mut cover = div()
                     .id("bar-cover")
                     .relative()
                     .flex_none()
-                    .size(dp(m3::space::CAPSULE_COVER))
+                    .size(dp(COVER))
                     .cursor_pointer()
                     .on_click(open_now);
                 let fade = swap.unwrap_or(1.0);
@@ -422,7 +502,7 @@ impl Render for PlayerBar {
                             .top_0()
                             .left_0()
                             .opacity(1.0 - t)
-                            .child(Cover::new(m3::space::CAPSULE_COVER).url(old.clone())),
+                            .child(Cover::new(COVER).url(old.clone())),
                     );
                 }
                 cover = cover.child(
@@ -431,7 +511,7 @@ impl Render for PlayerBar {
                         .top_0()
                         .left_0()
                         .opacity(fade)
-                        .child(Cover::new(m3::space::CAPSULE_COVER).url(now.cover_url.clone())),
+                        .child(Cover::new(COVER).url(now.cover_url.clone())),
                 );
                 let status: gpui::AnyElement = match &view.state {
                     PlaybackState::Error(message) => div()
@@ -472,31 +552,17 @@ impl Render for PlayerBar {
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow)))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(dp(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .md_sized(m3::type_::LABEL_SMALL, 12.0)
-                                        .text_color(on)
-                                        .truncate()
-                                        .child(now.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .md_sized(m3::type_::BODY_SMALL, 10.0)
-                                        .text_color(md::alpha(scheme.on_surface, 0.7))
-                                        .child(format!("{elapsed} / {total}")),
-                                ),
+                                .min_w_0()
+                                .md_sized(m3::type_::LABEL_SMALL, 13.0)
+                                .text_color(on)
+                                .truncate()
+                                .child(now.title.clone()),
                         )
                         .child(status),
                 );
             }
             None => {
-                track = track.child(Cover::new(m3::space::CAPSULE_COVER)).child(
+                track = track.child(Cover::new(COVER)).child(
                     div()
                         .md(m3::type_::BODY_SMALL)
                         .text_color(md::c(scheme.on_surface_variant))
@@ -504,18 +570,39 @@ impl Render for PlayerBar {
                 );
             }
         }
+
+        // The seek line between its two times, in one row.
         let seek_core = self.core.clone();
-        track = track.child(
-            div().absolute().left_0().right_0().bottom(dp(-2.0)).child(
-                ProgressBar::new("seek", fraction)
-                    .width_out(self.line_px.clone())
-                    .disabled(!active)
-                    .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                    .on_change(move |fraction, _, cx| {
-                        seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                    }),
-            ),
-        );
+        let time = |text: SharedString, right: bool| {
+            let cell = div()
+                .flex_none()
+                .w(dp(42.0))
+                .md_sized(m3::type_::BODY_SMALL, 11.0)
+                .text_color(md::alpha(scheme.on_surface, 0.7))
+                .child(text);
+            if right { cell.text_right() } else { cell }
+        };
+        let seek = plan.seek.then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(dp(8.0))
+                .child(time(elapsed.clone(), true))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        ProgressBar::new("seek", fraction)
+                            .width_out(self.line_px.clone())
+                            .disabled(!active)
+                            .label(move |fraction| format::clock(duration.mul_f32(fraction)))
+                            .on_change(move |fraction, _, cx| {
+                                seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+                            }),
+                    ),
+                )
+                .child(time(total.clone(), false))
+        });
 
         let jam = match &self.jam {
             JamChip::None => None,
@@ -557,48 +644,56 @@ impl Render for PlayerBar {
         let mute_core = self.core.clone();
         let actions = div()
             .flex_none()
+            .h_full()
             .flex()
             .items_center()
             .gap(dp(2.0))
             .children(heart)
-            .children(jam)
-            .children(self.video_button(cx))
-            .child(
-                Tap::new(
-                    "lyrics-toggle",
-                    icons::LYRICS,
-                    if self.panel == Some(SidePanel::Lyrics) { accent } else { on },
+            .when(plan.extras, |row| row.children(jam).children(video))
+            .when(plan.lyrics, |row| {
+                row.child(
+                    Tap::new(
+                        "lyrics-toggle",
+                        icons::LYRICS,
+                        if self.panel == Some(SidePanel::Lyrics) { accent } else { on },
+                    )
+                    .sized(22.0, 40.0)
+                    .tip("Testo")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
                 )
-                .sized(22.0, 40.0)
-                .tip("Testo")
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
-            )
-            .child(
-                Tap::new(
-                    "queue-toggle",
-                    icons::QUEUE_MUSIC,
-                    if self.panel == Some(SidePanel::Queue) { accent } else { on },
+            })
+            .when(plan.queue, |row| {
+                row.child(
+                    Tap::new(
+                        "queue-toggle",
+                        icons::QUEUE_MUSIC,
+                        if self.panel == Some(SidePanel::Queue) { accent } else { on },
+                    )
+                    .sized(22.0, 40.0)
+                    .tip("Coda")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
                 )
-                .sized(22.0, 40.0)
-                .tip("Coda")
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
-            )
+            })
             .child(
                 Tap::new("mute", volume_glyph, on)
                     .sized(22.0, 40.0)
                     .tip(if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" })
                     .on_click(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
             )
-            .child(
-                div().w(dp(72.0)).flex_none().child(
-                    ProgressBar::slider("volume", volume)
-                        .label(|fraction| format!("{}%", (fraction * 100.0).round()))
-                        .on_change(move |level, _, cx| {
-                            volume_core.read(cx).playback(PlaybackCmd::Volume(level))
-                        })
-                        .on_commit(move |_, _, cx| commit_core.read(cx).playback(PlaybackCmd::Save)),
-                ),
-            )
+            .when(plan.slider, |row| {
+                row.child(
+                    div().flex_none().mr(dp(6.0)).child(
+                        ProgressBar::slider("volume", volume)
+                            .width(96.0)
+                            .thumb()
+                            .label(|fraction| format!("{}%", (fraction * 100.0).round()))
+                            .on_change(move |level, _, cx| {
+                                volume_core.read(cx).playback(PlaybackCmd::Volume(level))
+                            })
+                            .on_commit(move |_, _, cx| commit_core.read(cx).playback(PlaybackCmd::Save)),
+                    ),
+                )
+            })
             .child(
                 Tap::new("focus-toggle", icons::OPEN_IN_FULL, on)
                     .sized(20.0, 40.0)
@@ -621,13 +716,23 @@ impl Render for PlayerBar {
             .flex()
             .items_center()
             .px(dp(16.0))
+            .overflow_hidden()
+            .child(probe)
             .child(controls)
             .child(divider())
             .child(track)
+            .children(
+                seek.map(|seek| {
+                    div().flex_1().min_w_0().h_full().flex().items_center().px(dp(8.0)).child(seek)
+                }),
+            )
             .child(divider())
             .child(actions)
     }
 }
+
+/// The capsule's cover side in dp.
+const COVER: f32 = 40.0;
 
 #[cfg(test)]
 mod tests {
@@ -635,6 +740,25 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[test]
+    fn controls_give_way_as_the_capsule_narrows() {
+        let wide = plan(1100.0, 2);
+        assert!(wide.slider && wide.extras && wide.lyrics && wide.queue && wide.seek && wide.shuffle_repeat);
+        let mut last = plan(1100.0, 2);
+        let count = |p: Plan| {
+            [p.slider, p.extras, p.lyrics, p.queue, p.shuffle_repeat, p.seek].iter().filter(|b| **b).count()
+        };
+        let mut w = 1100.0;
+        while w > 320.0 {
+            w -= 10.0;
+            let p = plan(w, 2);
+            assert!(count(p) <= count(last), "monotone at {w}");
+            last = p;
+        }
+        assert!(!plan(560.0, 2).slider);
+        assert!(!plan(320.0, 0).seek && !plan(320.0, 0).queue);
+    }
 
     #[test]
     fn the_jam_mark_follows_the_phase_of_the_jam() {

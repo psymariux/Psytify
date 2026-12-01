@@ -1,6 +1,6 @@
 [package]
 name = "psytify-design"
-version = "0.4.0"
+version = "0.4.1"
 description = "Psytify design tokens (Material 3 schemes, type, shapes, spacing, motion), artwork colour science and the legacy pixel sprites, as plain data"
 edition.workspace = true
 rust-version.workspace = true

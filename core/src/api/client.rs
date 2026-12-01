@@ -376,8 +376,9 @@ impl ApiClient {
 
     /// Bytes of a cover, from the backend (`/v1/cover`): the client opens no connections to Deezer
     /// or Internet Archive. The original address is checked anyway before asking for it, at most
-    /// `MAX_COVER_BYTES`.
-    pub async fn cover(&self, url: &str) -> Result<Vec<u8>, AppError> {
+    /// `MAX_COVER_BYTES`. `side` asks a Deezer cover at that size (a 256 px tile is 6 KB instead of the
+    /// 48-90 KB of the 1000 px original, and decodes in 0.5 ms instead of 15).
+    pub async fn cover(&self, url: &str, side: u32) -> Result<Vec<u8>, AppError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| AppError::InvalidResponse)?;
         if !is_allowed_cover_url(&parsed) {
             return Err(AppError::InvalidResponse);
@@ -385,7 +386,7 @@ impl ApiClient {
         let mut response = self
             .covers
             .get(format!("{}/v1/cover", self.base))
-            .query(&[("url", parsed.as_str())])
+            .query(&[("url", parsed.as_str()), ("size", &side.to_string())])
             .send()
             .await
             .map_err(|e| AppError::from_http(&e))?;

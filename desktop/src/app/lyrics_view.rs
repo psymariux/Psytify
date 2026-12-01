@@ -79,9 +79,13 @@ impl Look {
         }
     }
 
-    /// Where the current line sits, from the top, as a fraction of the height: the upper third.
+    /// Where the current line sits, from the top, as a fraction of the height: the upper third in the
+    /// panel, 40 % on the stage.
     fn anchor(self) -> f32 {
-        1.0 / 3.0
+        match self {
+            Look::Stage => 0.4,
+            Look::Panel | Look::Excerpt => 1.0 / 3.0,
+        }
     }
 }
 
@@ -191,6 +195,23 @@ pub fn focus_y(tops: &[f32], heights: &[f32], position: f32) -> f32 {
     let next = (first + 1).min(last);
     let t = (position - first as f32).clamp(0.0, 1.0);
     center(first) + (center(next) - center(first)) * t
+}
+
+/// How far the text is moved up so that the verse at `position` (in verses, may be between two) sits with its
+/// centre at `anchor` (a fraction of the frame `height`), on physical pixels (`scale` per dp) so the text never
+/// blurs while it glides. Pure: it depends only on the measured heights, so a wrap change or a resize moves
+/// the text to the same verse again.
+pub fn anchor_offset(
+    tops: &[f32],
+    heights: &[f32],
+    position: f32,
+    height: f32,
+    anchor: f32,
+    scale: f32,
+) -> f32 {
+    let focus = focus_y(tops, heights, position);
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    ((focus - height * anchor) * scale).round() / scale
 }
 
 /// The whole verses inside a frame `height` tall with the text moved up by `offset` (a verse cut by the edge
@@ -454,10 +475,12 @@ impl LyricsView {
             return;
         }
         let role = self.look.role();
+        // The face `type_role` draws with, so a verse measures the rows it will wrap into.
+        let family = psytify_design::m3::type_::Family::Poppins.name();
         let font = gpui::Font {
-            family: SharedString::new_static(role.family),
-            weight: FontWeight(f32::from(role.weight)),
-            ..gpui::font(role.family)
+            family: SharedString::new_static(family),
+            weight: if role.weight >= 600 { FontWeight::BOLD } else { FontWeight::MEDIUM },
+            ..gpui::font(family)
         };
         let heights: Vec<f32> = self
             .verses
@@ -500,9 +523,14 @@ impl LyricsView {
         let role = self.look.role();
         let now = Instant::now();
         // Before the first verse the text starts at the anchor too.
-        let focus = focus_y(&layout.tops, &layout.heights, self.scroll.value(now).max(0.0));
-        // On physical pixels, so the text never blurs while it glides.
-        let offset = ((focus - height * self.look.anchor()) * scale).round() / scale;
+        let offset = anchor_offset(
+            &layout.tops,
+            &layout.heights,
+            self.scroll.value(now).max(0.0),
+            height,
+            self.look.anchor(),
+            scale,
+        );
         let playing = self.view.is_playing();
         let range = visible(&layout.tops, &layout.heights, offset, height);
         let mut verses = Vec::with_capacity(range.len());
@@ -834,6 +862,29 @@ mod tests {
         assert_eq!(focus_y(&tops, &heights, 0.5), 62.5);
         assert_eq!(focus_y(&tops, &heights, -1.0), -25.0);
         assert_eq!(focus_y(&tops, &heights, 7.0), 175.0);
+    }
+
+    #[test]
+    fn the_current_verse_lands_on_the_anchor_whatever_the_wrap() {
+        // Verse 2 wraps into three rows, then into two when the column gets wider.
+        for heights in [[40.0, 40.0, 120.0, 40.0, 40.0, 40.0], [40.0, 40.0, 80.0, 40.0, 40.0, 40.0]] {
+            let tops = tops(&heights);
+            for height in [300.0, 480.0, 800.0] {
+                for look_anchor in [1.0 / 3.0, 0.4] {
+                    let offset = anchor_offset(&tops, &heights, 2.0, height, look_anchor, 1.5);
+                    let centre = tops[2] + heights[2] / 2.0 - offset;
+                    assert!((centre - height * look_anchor).abs() <= 0.5, "{centre} at {height}");
+                    // Every verse that is drawn is whole inside the frame.
+                    for ix in visible(&tops, &heights, offset, height) {
+                        assert!(tops[ix] - offset >= -0.5 && tops[ix] + heights[ix] - offset <= height + 0.5);
+                    }
+                }
+            }
+        }
+        // Between two verses it sits between their centres; a zero scale does not divide by zero.
+        let (heights, tops) = ([40.0; 4], tops(&[40.0; 4]));
+        let mid = anchor_offset(&tops, &heights, 1.5, 400.0, 0.4, 0.0);
+        assert_eq!(mid, -80.0, "centre 80 minus 40 % of 400");
     }
 
     #[test]

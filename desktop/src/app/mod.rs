@@ -67,7 +67,7 @@ use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::motion::{MOTION_BASE, MOTION_PANEL, TOAST_HOLD_MS};
+use psytify_design::tokens::motion::{MOTION_BASE, MOTION_ENTER, MOTION_FAST, MOTION_PANEL, TOAST_HOLD_MS};
 use psytify_design::tokens::size::BP_RAIL;
 
 use crate::actions::{
@@ -341,6 +341,12 @@ pub struct Shell {
     chrome_keys: Option<(ChromeKey, ChromeKey)>,
     /// The playlist dialog, above everything, if it is open; with whoever had the focus before.
     dialog: Option<(Entity<PlaylistDialog>, Option<FocusHandle>, Subscription)>,
+    /// The surfaces that just closed, kept for their exit.
+    dialog_exit: crate::motion::Exit<Entity<PlaylistDialog>>,
+    menu_exit: crate::motion::Exit<OpenMenu>,
+    toast_exit: crate::motion::Exit<(u64, Notice)>,
+    /// The notice on the display at the last draw (it becomes `toast_exit` when it goes).
+    toast_last: Option<(u64, Notice)>,
     /// The playlist just created: it opens when the core publishes it.
     pending_playlist: Option<uuid::Uuid>,
     /// The open «Altro» menu: the track, the panel and the playlists (id and name) taken on opening.
@@ -533,6 +539,10 @@ impl Shell {
             sidebar_view,
             chrome_keys: None,
             dialog: None,
+            dialog_exit: crate::motion::Exit::default(),
+            menu_exit: crate::motion::Exit::default(),
+            toast_exit: crate::motion::Exit::default(),
+            toast_last: None,
             pending_playlist: None,
             menu: None,
             busy_downloads: snapshot.downloads.busy_count(),
@@ -1164,6 +1174,7 @@ impl Shell {
         let playlists = playlist_items(&library.playlists);
         let following = library.followed.iter().any(|artist| artist.id == menu.track.artist.id);
         let downloads = DownloadItems::of(&menu.track, &self.core.read(cx).snapshot().downloads);
+        self.menu_exit.cancel();
         self.menu =
             Some(OpenMenu { menu: menu.clone(), level: MenuLevel::Main, playlists, following, downloads });
         cx.notify();
@@ -1230,7 +1241,8 @@ impl Shell {
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if let Some(open) = self.menu.take() {
+            self.menu_exit.start(open, crate::motion::reduced(cx), std::time::Instant::now());
             cx.notify();
         }
     }
@@ -1250,7 +1262,9 @@ impl Shell {
             }
             _ => {}
         }
-        let Some(OpenMenu { menu, .. }) = self.menu.take() else { return };
+        let Some(open) = self.menu.take() else { return };
+        let menu = open.menu.clone();
+        self.menu_exit.start(open, crate::motion::reduced(cx), std::time::Instant::now());
         cx.notify();
         let snapshot = self.core.read(cx).snapshot();
         if let Some(notice) = choice_notice(choice, &menu.track, &snapshot.library.playlists) {
@@ -1448,13 +1462,15 @@ impl Shell {
         let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &DialogEvent, window, cx| {
             this.dialog_done(event.clone(), window, cx);
         });
+        self.dialog_exit.cancel();
         self.dialog = Some((dialog, before, subscription));
         cx.notify();
     }
 
     /// The dialog is over: it closes, focus returns to where it was and what the outcome says is done.
     fn dialog_done(&mut self, event: DialogEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, before, _)) = self.dialog.take() {
+        if let Some((dialog, before, _)) = self.dialog.take() {
+            self.dialog_exit.start(dialog, crate::motion::reduced(cx), std::time::Instant::now());
             let target = before.unwrap_or_else(|| self.focus.clone());
             window.focus(&target, cx);
         }
@@ -1734,9 +1750,34 @@ impl Shell {
         }
     }
 
-    /// The notice on the display, above everything (also the video).
-    fn toast(&self) -> Option<gpui::Div> {
-        let notice = self.toasts.current()?;
+    /// The notice on the display, above everything (also the video); a notice that just went fades out.
+    fn toast(&mut self, window: &mut Window, cx: &mut App) -> Option<gpui::Div> {
+        let now = std::time::Instant::now();
+        let ms = crate::motion::duration(MOTION_FAST, cx);
+        let current = self.toasts.current().map(|notice| (self.toasts.turn(), notice.clone()));
+        let mut exiting = None;
+        if current.is_some() {
+            self.toast_exit.cancel();
+        } else {
+            if let Some(last) = self.toast_last.take() {
+                self.toast_exit.start(last, crate::motion::reduced(cx), now);
+            }
+            exiting = self.toast_exit.progress(ms, now);
+        }
+        self.toast_last = current.clone();
+        crate::motion::keep_running(window, exiting.is_some());
+        let (turn, notice) = current.or_else(|| self.toast_exit.value().cloned())?;
+        // Each notice rises 4 AP into place with opacity (`MOTION_BASE`) and leaves the same way backwards.
+        let appear = Appear::new(
+            ("toast", turn),
+            MOTION_BASE,
+            -4,
+            Toast::new(notice.text.clone()).error(notice.error),
+        );
+        let appear = match exiting {
+            Some(progress) => appear.exiting(progress),
+            None => appear,
+        };
         Some(
             div()
                 .absolute()
@@ -1747,13 +1788,7 @@ impl Shell {
                 .w_full()
                 .flex()
                 .justify_center()
-                // Each notice rises 4 AP into place with opacity (`MOTION_BASE`); it leaves with a cut.
-                .child(Appear::new(
-                    ("toast", self.toasts.turn()),
-                    MOTION_BASE,
-                    -4,
-                    Toast::new(notice.text.clone()).error(notice.error),
-                )),
+                .child(appear),
         )
     }
 
@@ -1783,7 +1818,22 @@ impl Shell {
         let sidebar = if layout.overlay.is_some() {
             div().size_full().into_any_element()
         } else {
-            self.sidebar_view.clone().cached(fill()).into_any_element()
+            let view = if self.sidebar_rail {
+                self.sidebar_view.clone().cached(fill()).into_any_element()
+            } else {
+                // Expanded content keeps its width while the slot eases open or shut.
+                div()
+                    .w(dp(sidebar::EXPANDED_W))
+                    .h_full()
+                    .child(self.sidebar_view.clone().cached(fill()))
+                    .into_any_element()
+            };
+            if !self.sidebar_rail && width < sidebar::EXPANDED_W {
+                let t = ((width - sidebar::RAIL_W) / (sidebar::EXPANDED_W - sidebar::RAIL_W)).clamp(0.0, 1.0);
+                div().size_full().opacity(0.35 + 0.65 * t).child(view).into_any_element()
+            } else {
+                view
+            }
         };
         let mut slot = div()
             .relative()
@@ -1793,10 +1843,8 @@ impl Shell {
             .rounded(radius)
             .bg(panel_bg)
             .overflow_hidden()
-            .when(self.has_track, |slot| slot.pb(dp(psytify_design::m3::space::CONTENT_BOTTOM_PAD)))
-            .when(crate::style::glass(), glass_rim)
             .child(sidebar)
-            .child(panel_edges());
+            .children(panel_corners());
         if self.intro_nudge > gpui::px(0.0) {
             slot = slot.left(-self.intro_nudge);
         }
@@ -1804,18 +1852,53 @@ impl Shell {
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .rounded(radius)
             .bg(panel_fill(true))
-            .when(crate::style::glass(), glass_rim)
             .overflow_hidden()
-            // The capsule floats over the panels' foot: their content stops above it, so nothing hides behind.
-            .when(self.has_track, |page| page.pb(dp(psytify_design::m3::space::CONTENT_BOTTOM_PAD)))
             .child(self.page_with_search())
             .children(self.page_spot().map(spot_overlay))
-            .child(panel_edges());
-        let left_w = window_w - if docked { panel_w } else { 0.0 } - width - 3.0 * PANEL_GAP;
-        let mut left = div()
+            .children(panel_corners());
+        // The page column: the page, then the capsule in a row of its own under it, so the page's lists end
+        // above the capsule and the capsule never sits under the sidebar or over a floating side panel.
+        let mut column =
+            div().relative().flex_1().min_w_0().h_full().flex().flex_col().gap(gutter).child(page);
+        if self.has_track {
+            let column_w = window_w - if docked { panel_w } else { 0.0 } - width - 4.0 * PANEL_GAP;
+            let over_panel = if docked { 0.0 } else { panel_w };
+            let capsule_w = CAPSULE_MAX.min((column_w - over_panel).max(320.0));
+            column = column.child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(dp(psytify_design::m3::space::CAPSULE_H))
+                    .pr(dp(over_panel))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        // It rises 6 AP into place with opacity the first time a track is there.
+                        Appear::new(
+                            "capsule",
+                            MOTION_ENTER,
+                            -6,
+                            // In glass the capsule's pane is drawn here, around the cached bar.
+                            div()
+                                .relative()
+                                .rounded_full()
+                                .when(crate::style::glass(), |capsule| {
+                                    capsule.child(crate::md::glass::pane(
+                                        crate::md::glass::Pane::Float,
+                                        psytify_design::m3::space::CAPSULE_H / 2.0,
+                                        cx,
+                                    ))
+                                })
+                                .child(self.bar.clone().cached(bar_style(capsule_w))),
+                        ),
+                    ),
+            );
+        }
+        let left = div()
             .relative()
             .flex_1()
             .min_w_0()
@@ -1825,34 +1908,7 @@ impl Shell {
             .px(gutter)
             .pb(gutter)
             .child(slot)
-            .child(page);
-        if self.has_track {
-            // The capsule: centred over the sidebar and the page, `CAPSULE_BOTTOM` above the window's edge.
-            let capsule_w = CAPSULE_W.min((left_w + width).max(320.0) - 2.0 * PANEL_GAP);
-            left = left.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(dp(psytify_design::m3::space::CAPSULE_BOTTOM))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        // In glass the capsule's pane is drawn here, around the cached bar.
-                        div()
-                            .relative()
-                            .rounded_full()
-                            .when(crate::style::glass(), |capsule| {
-                                capsule.child(crate::md::glass::pane(
-                                    crate::md::glass::Pane::Float,
-                                    psytify_design::m3::space::CAPSULE_H / 2.0,
-                                    cx,
-                                ))
-                            })
-                            .child(self.bar.clone().cached(bar_style(capsule_w))),
-                    ),
-            );
-        }
+            .child(column);
         let mut body = div().relative().flex_1().min_h_0().flex().child(left);
         if panel_w > 0.0 {
             let side = self.side_panel(panel_w, panel_full, cx);
@@ -1976,10 +2032,9 @@ impl Shell {
             .w(dp(full - PANEL_GAP))
             .rounded(dp(crate::theme::md::round(psytify_design::m3::shape::PANEL)))
             .bg(panel_fill(false))
-            .when(crate::style::glass(), glass_rim)
             .overflow_hidden()
             .child(column)
-            .child(panel_edges());
+            .children(panel_corners());
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -2024,23 +2079,34 @@ impl Shell {
     fn page_content(&self) -> gpui::AnyElement {
         match self.history.current() {
             Page::Home => self.home_page.clone().cached(fill()).into_any_element(),
-            Page::News => self.news_page.clone().cached(fill()).into_any_element(),
+            Page::News => column(self.news_page.clone().cached(fill()).into_any_element(), 1000.0),
             Page::Search => self.search_page.clone().cached(fill()).into_any_element(),
-            Page::Downloads => self.downloads_page.clone().cached(fill()).into_any_element(),
-            Page::Library => self.library_page.clone().cached(fill()).into_any_element(),
+            Page::Downloads => column(self.downloads_page.clone().cached(fill()).into_any_element(), 1000.0),
+            Page::Library => column(self.library_page.clone().cached(fill()).into_any_element(), 1040.0),
             Page::Liked | Page::Playlist(_) | Page::FriendPlaylist(..) => {
                 self.collection_page.clone().cached(fill()).into_any_element()
             }
             Page::Album(_) => self.album_page.clone().cached(fill()).into_any_element(),
             Page::Artist(_) => self.artist_page.clone().cached(fill()).into_any_element(),
             Page::Source(_) => self.source_page.clone().cached(fill()).into_any_element(),
-            Page::Settings(_) => self.settings_page.clone().cached(fill()).into_any_element(),
+            Page::Settings(_) => column(self.settings_page.clone().cached(fill()).into_any_element(), 900.0),
             Page::SignIn => self.sign_in_page.clone().cached(fill()).into_any_element(),
-            Page::Friends => self.friends_page.clone().cached(fill()).into_any_element(),
+            Page::Friends => column(self.friends_page.clone().cached(fill()).into_any_element(), 840.0),
             Page::Profile(_) => self.profile_page.clone().cached(fill()).into_any_element(),
             Page::Jam => self.jam_page.clone().cached(fill()).into_any_element(),
         }
     }
+}
+
+/// A page of text and lists in a centred column of at most `max_w` dp: on a wide window the content stays
+/// readable instead of hugging the left edge (pages made of grids and banners keep the full width).
+fn column(page: gpui::AnyElement, max_w: f32) -> gpui::AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .justify_center()
+        .child(div().h_full().w_full().max_w(dp(max_w)).child(page))
+        .into_any_element()
 }
 
 /// The account as the title bar shows it.
@@ -2064,19 +2130,19 @@ fn panel_fill(page: bool) -> gpui::Hsla {
     if crate::style::glass() { crate::md::glass::panel_fill(page) } else { crate::theme::md::panel() }
 }
 
-/// A glass panel's rim: the border of its own fill, no extra quad.
-fn glass_rim(panel: gpui::Div) -> gpui::Div {
-    panel.border(dp(1.0)).border_color(crate::md::glass::rim())
-}
-
-/// Laid over a window panel's content: the corner masks that round it (GPUI clips to rectangles), or in glass
-/// the specular top edge (there the page paints nothing at its corners, and a mask would show).
-fn panel_edges() -> gpui::Div {
+/// Laid over a window panel's content: the corner masks that round it (GPUI clips to rectangles). In glass
+/// the panels paint nothing at their corners (a mask would show the window behind): their edge light instead.
+fn panel_corners() -> Option<gpui::AnyElement> {
     if crate::style::glass() {
-        crate::md::glass::specular(crate::theme::md::round(psytify_design::m3::shape::PANEL))
-    } else {
-        crate::md::paint::corner_mask(psytify_design::m3::shape::PANEL, PANEL_GAP, crate::theme::md::window())
+        let radius = crate::theme::md::round(psytify_design::m3::shape::PANEL);
+        return crate::md::glass::panel_edge(radius).map(IntoElement::into_any_element);
     }
+    let mask = crate::md::paint::corner_mask(
+        psytify_design::m3::shape::PANEL,
+        PANEL_GAP,
+        crate::theme::md::window(),
+    );
+    Some(mask.into_any_element())
 }
 
 /// The cover of the queued track.
@@ -2112,8 +2178,8 @@ fn bar_style(width: f32) -> StyleRefinement {
 const PANEL_DOCK_W: f32 = 960.0;
 /// The 8 dp gutter between the window's panels.
 const PANEL_GAP: f32 = psytify_design::m3::space::PANEL_GAP;
-/// The capsule's width when there is room: the reference design's wrap-content row (controls 200, track 300, actions).
-const CAPSULE_W: f32 = 820.0;
+/// The capsule's width when there is room: controls, the track and the actions, with air between them.
+pub(crate) const CAPSULE_MAX: f32 = 1120.0;
 
 /// The title bar row in `.cached()`: as wide as the window, `TITLE_BAR_H` high.
 fn title_style() -> StyleRefinement {
@@ -2135,14 +2201,17 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = to_dp(window.viewport_size().width);
         let layout = self.sidebar.layout(width);
-        if layout.rail != self.sidebar_rail {
-            self.sidebar_rail = layout.rail;
-            self.sidebar_view.update(cx, |_, cx| cx.notify());
-        }
         let intro_frame = self.intro_frame(window, cx);
         self.intro_nudge = Ap::of(window).n(intro_frame.map_or(0, intro::sidebar_nudge_ap));
         let (side_w, moving) = self.sidebar.width(layout.flow, crate::motion::duration(MOTION_PANEL, cx));
         crate::motion::keep_running(window, moving);
+        // The rail's icons only once the width has settled: while it moves the expanded content stays at its
+        // full width, clipped and faded by the slot, so nothing jumps (expanding or collapsing).
+        let shown_rail = layout.rail && !moving;
+        if shown_rail != self.sidebar_rail {
+            self.sidebar_rail = shown_rail;
+            self.sidebar_view.update(cx, |_, cx| cx.notify());
+        }
         // The right panel (the reference design: `(width - 80) * 0.35 - 8` plus its 8 dp gutter) slides its width open.
         let panel_full = psytify_design::m3::space::now_panel_width(width).max(280.0) + PANEL_GAP;
         let panel_target = if self.panel.is_some() { panel_full } else { 0.0 };
@@ -2244,9 +2313,19 @@ impl Render for Shell {
         {
             root = root.on_action(cx.listener(|this, _: &ToggleVideoFocus, _, cx| this.toggle_video(cx)));
         }
-        if self.banner_shown && !stage_shown {
-            // Cached at its height: the download loader redraws only the banner.
-            root = root.child(self.banner.clone().cached(banner_style()));
+        // The update strip slides open and shut (its height eases in `MOTION_BASE`); cached at its own height,
+        // so the download loader redraws only the banner.
+        let banner_target = if self.banner_shown && !stage_shown { BANNER_H } else { 0.0 };
+        let banner_h = crate::motion::follow("banner-height", banner_target, MOTION_BASE, window, cx);
+        if banner_h > 0.5 {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(dp(banner_h.min(BANNER_H)))
+                    .overflow_hidden()
+                    .child(self.banner.clone().cached(banner_style())),
+            );
         }
         root = if stage_shown {
             // The stage takes everything under the title bar: no page, panel or bar.
@@ -2319,13 +2398,42 @@ impl Render for Shell {
             // The panel covers the scrim: a click on an entry does not reach the scrim (which closes).
             let panel = div().occlude().child(self.menu_panel(open, cx));
             root = root.child(popup("track-menu", open.menu.at, panel));
+        } else {
+            let exit =
+                self.menu_exit.progress(crate::motion::duration(MOTION_FAST, cx), std::time::Instant::now());
+            crate::motion::keep_running(window, exit.is_some());
+            if let (Some(progress), Some(open)) = (exit, self.menu_exit.value()) {
+                let panel = div().child(self.menu_panel(open, cx));
+                root = root.child(crate::components::menu::popup_leaving(
+                    "track-menu",
+                    open.menu.at,
+                    panel,
+                    Some(progress),
+                ));
+            }
         }
-        if let Some((dialog, ..)) = &self.dialog {
-            // The scrim covers the whole window; a click on the scrim closes it, like «Annulla».
-            let veil = scrim().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.dialog_done(DialogEvent::Cancelled, window, cx)),
-            );
+        let dialog_exit =
+            self.dialog_exit.progress(crate::motion::duration(MOTION_BASE, cx), std::time::Instant::now());
+        crate::motion::keep_running(window, dialog_exit.is_some());
+        let dialog_shown = match (&self.dialog, self.dialog_exit.value()) {
+            (Some((dialog, ..)), _) => Some((dialog.clone(), None)),
+            (None, Some(dialog)) => dialog_exit.map(|progress| (dialog.clone(), Some(progress))),
+            _ => None,
+        };
+        if let Some((dialog, leaving)) = dialog_shown {
+            // The scrim covers the whole window; a click on the scrim closes it, like «Annulla». While it leaves
+            // it takes no click.
+            let veil = match leaving {
+                None => scrim().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.dialog_done(DialogEvent::Cancelled, window, cx)),
+                ),
+                Some(_) => scrim(),
+            };
+            let fade = |appear: Appear| match leaving {
+                Some(progress) => appear.exiting(progress),
+                None => appear,
+            };
             root = root.child(deferred(
                 div()
                     .absolute()
@@ -2335,8 +2443,8 @@ impl Render for Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Appear::new("dialog-veil", MOTION_BASE, 0, veil).cover())
-                    .child(Appear::new("dialog", MOTION_BASE, -4, dialog.clone())),
+                    .child(fade(Appear::new("dialog-veil", MOTION_BASE, 0, veil).cover()))
+                    .child(fade(Appear::new("dialog", MOTION_BASE, -4, dialog))),
             ));
         }
         if let Some(frame) = intro_frame {
@@ -2350,7 +2458,7 @@ impl Render for Shell {
                     .on_mouse_down(MouseButton::Right, cx.listener(skip)),
             ));
         }
-        window_frame(root.children(self.toast()))
+        window_frame(root.children(self.toast(window, cx)))
     }
 }
 

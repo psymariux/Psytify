@@ -2,7 +2,7 @@
 # From step 7 this is the Psytify desktop: package and binary `psytify`, the one the PKGBUILD
 # (`desktop/PKGBUILD`) and the releases install.
 name = "psytify"
-version = "0.4.0"
+version = "0.4.1"
 description = "Player musicale desktop per il catalogo Psytify (GPUI)"
 edition.workspace = true
 rust-version.workspace = true
@@ -86,9 +86,11 @@ ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 # The system tray (`src/tray/windows.rs`: `Shell_NotifyIconW`, a hidden window, `TrackPopupMenu`) and, with the
 # `video` feature, the video (`src/video/pipeline/mf.rs`): Media Foundation's source reader decodes and scales to
 # BGRA, no extra runtime to ship. The same 0.62 that GPUI and the core already bring into the graph: no new crate,
-# only these API features.
+# only these API features. `Win32_Graphics_Dwm` removes the 1 px border Windows 11 draws around the
+# window (`src/win_frame.rs`), which doubled the panels' edge under client decorations.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
@@ -98,6 +100,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
 ] }
+# The window's HWND for `src/win_frame.rs`: the same 0.6.2 GPUI already uses (Cargo.lock), no new crate.
+raw-window-handle = "0.6"
 
 [build-dependencies]
 # Embeds `psytify.rc` (the app icon, ID 1, no manifest) in the Windows .exe. The same 3.0.12 that GPUI already

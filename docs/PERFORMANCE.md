@@ -128,6 +128,28 @@ format; `-N 8` (fragments in parallel) is not useful, the audio is a single file
   disk (~0.9 s of download and correction). YouTube's m4a is fragmented and yt-dlp rewrites it
   at the end: serving it halfway requires skipping the correction and a decoder that reads the fragments.
 
+### 1 December 2026: resolve, music video and covers (yt-dlp 2026.11.23)
+
+Local server (release, throwaway PostgreSQL, moto S3) against the real Deezer, Archive and YouTube, six
+catalogue tracks resolved with `video=true`, old and new binary alternated, twice each:
+
+| Measure | Before | After |
+|---|---|---|
+| `resolve` (12 runs each) | 9.5–25.7 s, median 11.2 s | **3.0–12.8 s, median 4.4 s** |
+| First clip answer after play | 9.5–27.7 s, and a 500 (lock past the 5 s statement timeout) | **4.1–6.2 s** |
+| Video shown | the audio's own upload (art tracks, a lyric video) | the official video, or `has_video: false` |
+
+Where the time went: yt-dlp's default clients solve a JS challenge with deno (1.2–4.5 s) and then sleep
+"as required by the site" (2–19 s). The `visionos` client (`YTDLP_FAST_CLIENT`) skips both: audio 9.1–26 s
+became 2.4–4.9 s, a 360p clip 10–12 s (7.3 MB progressive) became 2.4–3.9 s (2.9 MB video only). It
+answered 403 on the stream in 2 of 22 runs; one more fast run is tried before the defaults (11–12 s).
+Archive now gets 1.5 s after the other source is ready instead of up to 8 s, and a track with no source is
+remembered for 10 minutes.
+
+Covers: a Deezer original is 1000 px (48–91 KB, 13.6–15.5 ms to decode to 256 px); `size=256` gives 5.9 KB
+and 0.5 ms. The core keeps the bytes on disk (64 MiB at most): with the mock server under Xvfb the first
+launch asked 10 covers, the second none (50 files, 4.3 MB).
+
 ### Discarded attempts
 
 - **mimalloc** as the global allocator: RSS 522–540 MB against 344 (it keeps the pages, and the C libraries
@@ -1102,6 +1124,34 @@ Material / Glass, round 1 / round 2.
 - **On a GPU** one textured quad per frame is negligible; not measured here (no access to the owner's session).
   Material and AMOLED are unchanged; idle is unchanged (nothing asks for frames at rest; a new cover asks for
   one redraw and its 500 ms cross-fade for frames only while it runs).
+
+#### Liquid Glass after Apple's: edge light as a nine-slice (1 December 2026)
+
+Same harness, `feat/0.4` release binaries with the style set to `liquid-glass` in `config.json`, playing
+FLAC on Home, runs alternated before / after, round 1 / round 2.
+
+| Date | Scenario | Build | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 1 December 2026 | Playing FLAC, Home, Liquid Glass (Xvfb, lavapipe) | before (border rim, specular strip) | 47.7 / 47.6% | 348 / 345 MB | 108 |
+| 1 December 2026 | Playing FLAC, Home, Liquid Glass (Xvfb, lavapipe) | after (edge light, brighter backdrop) | 46.0 / 46.4% | 352 / 343 MB | 108 |
+
+- The edge light is one small texture per corner radius and scale ((2 r + 6)² px, made on first use, LRU
+  of 12) painted as eight sprites along the edges: nothing is shaded over the pane's middle, unlike the
+  border quad it replaces, which a software renderer shades over its whole area. Same frames, no new timer.
+- The brighter backdrop is the same texture toned differently: no cost.
+
+#### 0.4.1 gate: v0.4.0 against the merged layout, motion, Discord and media-speed work (1 December 2026)
+
+Same harness (Xvfb, lavapipe, mock server, silent FLAC), Material, playing on Home, release binaries with
+`--features fixtures`, alternated v0.4.0 / 0.4.1, round 1 / round 2.
+
+| Date | Scenario | Build | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 1 December 2026 | Playing FLAC, Home, Material (Xvfb, lavapipe) | v0.4.0 | 19.4 / 20.4% | 316 / 317 MB | 108 |
+| 1 December 2026 | Playing FLAC, Home, Material (Xvfb, lavapipe) | 0.4.1 | 15.6 / 15.7% | 308 / 308 MB | 108 |
+
+- 0.4.1 is about 20 % lighter while playing in this harness (cause not investigated); no new timer: exits and
+  the sidebar settle draw frames only while they run.
 
 #### Audio quality: rate conversion and equaliser headroom (1 December 2026)
 

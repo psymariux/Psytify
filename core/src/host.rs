@@ -95,6 +95,9 @@ pub struct CoreOptions {
     /// temporary folder (a test core never writes to the Download folder of whoever
     /// tries it). The update packages sit in `data_dir/updates`.
     pub downloads_dir: Option<PathBuf>,
+    /// Where the covers are kept between launches ([`artwork::DiskCovers`], at most
+    /// [`artwork::disk::MAX_BYTES`]). Without it they are fetched again at each launch.
+    pub covers_dir: Option<PathBuf>,
 }
 
 /// The core did not start, or did not save before stopping.
@@ -136,17 +139,20 @@ pub struct Core {
     covers: Mutex<Option<ApiClient>>,
     /// The last cover themes ([`Core::artwork_theme`]), bounded LRU.
     themes: Arc<Mutex<ThemeCache>>,
+    /// The covers kept on disk, if the frontend gave a folder.
+    disk: Option<Arc<artwork::DiskCovers>>,
 }
 
 impl Core {
     /// Starts the core's thread and waits until it is ready: on return the first snapshot is already there.
     pub fn start(options: CoreOptions) -> Result<Core, CoreError> {
+        let disk = options.covers_dir.clone().map(|dir| Arc::new(artwork::DiskCovers::new(dir)));
         let (commands, inbox) = mpsc::unbounded_channel();
         let (ready, started) = std_mpsc::sync_channel(1);
         std::thread::Builder::new().name("psytify-core".into()).spawn(move || host(options, inbox, ready))?;
         let (changes, runtime) =
             started.recv().map_err(|_| io::Error::other("il thread del core si è fermato all'avvio"))??;
-        Ok(Core { commands, changes, runtime, covers: Mutex::new(None), themes: Arc::default() })
+        Ok(Core { commands, changes, runtime, covers: Mutex::new(None), themes: Arc::default(), disk })
     }
 
     /// Sends a command to the core. Never blocks; with the core stopped the command is lost.
@@ -179,9 +185,10 @@ impl Core {
     pub fn artwork_side(&self, url: String, side: u32) -> oneshot::Receiver<Option<CoverPixels>> {
         let (done, answer) = oneshot::channel();
         let api = self.cover_client();
+        let disk = self.disk.clone();
         self.runtime.spawn(async move {
             let pixels = match api {
-                Some(api) => artwork::fetch_side(&api, &url, side).await,
+                Some(api) => artwork::fetch_side(&api, disk.as_deref(), &url, side).await,
                 None => None,
             };
             let _ = done.send(pixels);
@@ -202,9 +209,10 @@ impl Core {
         }
         let api = self.cover_client();
         let themes = Arc::clone(&self.themes);
+        let disk = self.disk.clone();
         self.runtime.spawn(async move {
             let theme = match api {
-                Some(api) => artwork::fetch_theme(&api, &url).await.map(Arc::new),
+                Some(api) => artwork::fetch_theme(&api, disk.as_deref(), &url).await.map(Arc::new),
                 None => None,
             };
             if let Some(theme) = &theme {
@@ -342,6 +350,10 @@ struct Integrations {
     media: Option<media::Handle>,
     #[cfg(not(target_os = "android"))]
     discord: Option<crate::discord::Presence>,
+    /// What the Discord thread reports about its link (on Android nothing ever arrives).
+    discord_status: mpsc::UnboundedReceiver<crate::discord::DiscordStatus>,
+    #[cfg(not(target_os = "android"))]
+    discord_reports: mpsc::UnboundedSender<crate::discord::DiscordStatus>,
     /// The link to the jam room, as long as there is a jam. Unlike the others it does not
     /// depend on `SystemChoice`: it is not a system widget, it is network, and a test checks it with a
     /// fake room.
@@ -359,12 +371,18 @@ impl Integrations {
             }
             SystemChoice::None => None,
         };
+        let (discord_reports, discord_status) = mpsc::unbounded_channel();
+        #[cfg(target_os = "android")]
+        drop(discord_reports);
         Self {
             desktop: choice == SystemChoice::Desktop,
             commands,
             media: None,
             #[cfg(not(target_os = "android"))]
             discord: None,
+            discord_status,
+            #[cfg(not(target_os = "android"))]
+            discord_reports,
             jam: None,
             motion: None,
         }
@@ -388,7 +406,7 @@ impl Integrations {
     /// The next command from the system or event from the room; without links it never arrives.
     /// The two waits sit together, on different fields, so they can be awaited with a single borrow.
     async fn next(&mut self) -> Heard {
-        let Self { commands, jam, motion, .. } = self;
+        let Self { commands, jam, motion, discord_status, .. } = self;
         tokio::select! {
             event = async {
                 match commands {
@@ -408,6 +426,7 @@ impl Integrations {
                     None => std::future::pending().await,
                 }
             } => Heard::Motion(reading),
+            status = discord_status.recv() => Heard::Discord(status),
         }
     }
 
@@ -419,6 +438,8 @@ impl Integrations {
             Heard::Motion(Some(reading)) => inputs.push(Input::SystemMotion(reading)),
             // The stream has ended (no session bus): the view stays without a preference.
             Heard::Motion(None) => self.motion = None,
+            // The channel lives as long as `Integrations`: `None` cannot happen, nothing to do.
+            Heard::Discord(status) => inputs.extend(status.map(Input::Discord)),
         }
     }
 
@@ -475,7 +496,12 @@ impl Integrations {
             return;
         }
         match op {
-            DiscordOp::Start(app_id) => self.discord = crate::discord::Presence::start(&app_id),
+            DiscordOp::Start(app_id) => {
+                let reports = self.discord_reports.clone();
+                self.discord = crate::discord::Presence::start(&app_id, move |status| {
+                    let _ = reports.send(status);
+                });
+            }
             DiscordOp::Stop => self.discord = None,
             DiscordOp::Set(now) => {
                 let Some(presence) = &self.discord else { return };
@@ -505,6 +531,8 @@ enum Heard {
     Jam(Option<jam::Event>),
     /// A reading of the motion requested by the system (`None`: the stream has ended).
     Motion(Option<SystemMotion>),
+    /// What the Discord thread says about its link.
+    Discord(Option<crate::discord::DiscordStatus>),
 }
 
 /// The core's loop: waits for a command, a job's outcome or a timer, passes it to the reducer,
@@ -700,6 +728,7 @@ mod tests {
             system: SystemChoice::None,
             data_dir: None,
             downloads_dir: None,
+            covers_dir: None,
         }
     }
 
@@ -731,6 +760,7 @@ mod tests {
                 system: SystemChoice::None,
                 data_dir: None,
                 downloads_dir: None,
+                covers_dir: None,
             };
             Core::start(options).unwrap().shutdown().blocking_recv().unwrap().unwrap();
         }
@@ -755,6 +785,7 @@ mod tests {
             system: SystemChoice::None,
             data_dir: None,
             downloads_dir: None,
+            covers_dir: None,
         };
         Core::start(options).unwrap().shutdown().blocking_recv().unwrap().unwrap();
     }

@@ -79,11 +79,39 @@ impl Style {
     }
 }
 
+#[cfg(not(test))]
 static STYLE: AtomicU8 = AtomicU8::new(0);
+
+// Tests run in parallel threads: each keeps its own choice, so one test changing it cannot repaint another's
+// expectations.
+#[cfg(test)]
+thread_local! {
+    static STYLE: AtomicU8 = const { AtomicU8::new(0) };
+}
+
+#[cfg(not(test))]
+fn style_load() -> u8 {
+    STYLE.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn style_load() -> u8 {
+    STYLE.with(|cell| cell.load(Ordering::Relaxed))
+}
+
+#[cfg(not(test))]
+fn style_swap(value: u8) -> u8 {
+    STYLE.swap(value, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn style_swap(value: u8) -> u8 {
+    STYLE.with(|cell| cell.swap(value, Ordering::Relaxed))
+}
 
 /// The style in effect.
 pub fn current() -> Style {
-    match STYLE.load(Ordering::Relaxed) {
+    match style_load() {
         1 => Style::Glass,
         2 => Style::Amoled,
         _ => Style::Material,
@@ -97,7 +125,7 @@ pub fn glass() -> bool {
 
 /// Sets the style; `true` if it changed.
 pub fn set(style: Style) -> bool {
-    STYLE.swap(style.index(), Ordering::Relaxed) != style.index()
+    style_swap(style.index()) != style.index()
 }
 
 /// Applies `style` to the whole app: every window redraws once, the cached views included.

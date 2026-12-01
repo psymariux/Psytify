@@ -74,8 +74,16 @@ fn fill_octagon(window: &mut Window, scale: f32, r: Dev, n: u32, ap: f32, color:
     }
 }
 
-/// The corner radius that stands for a notch of `n` AP in the Material look.
+/// The corner radius that stands for a notch of `n` AP. Material keeps the reference design's tight
+/// corners; Liquid Glass rounds controls and cards like Apple's, so a select is no longer a squared box.
 fn radius(n: u32) -> f32 {
+    if crate::style::glass() {
+        return match n {
+            0 => 0.0,
+            1 => 12.0,
+            _ => 16.0,
+        };
+    }
     match n {
         0 => 0.0,
         1 => 4.0,

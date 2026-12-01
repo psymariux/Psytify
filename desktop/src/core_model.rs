@@ -120,6 +120,7 @@ impl CoreModel {
             system: SystemChoice::Desktop,
             data_dir: config::dir(),
             downloads_dir: Some(config::downloads_dir()),
+            covers_dir: config::cache_dir().map(|dir| dir.join("covers")),
         };
         let started = Core::start(options);
         cx.new(|cx: &mut Context<Self>| match started {

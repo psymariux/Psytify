@@ -119,7 +119,8 @@ impl RenderOnce for PageTitle {
             .pb(dp(8.0))
             .child(text);
         if !self.actions.is_empty() {
-            column = column.child(div().flex().items_center().gap(dp(8.0)).children(self.actions));
+            column =
+                column.child(div().flex().flex_wrap().items_center().gap(dp(8.0)).children(self.actions));
         }
         column
     }

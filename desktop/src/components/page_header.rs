@@ -243,6 +243,9 @@ impl RenderOnce for PageHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use crate::theme::md::{self, MdText};
         let scheme = md::scheme();
+        if let HeaderArt::Round(url) = self.art.clone() {
+            return banner_head(self, url).into_any_element();
+        }
         let tint = crate::md::tint::header_tint(
             SharedString::from(format!("header-tint-{}", self.title)),
             self.art.tint_url(),
@@ -359,7 +362,102 @@ impl RenderOnce for PageHeader {
                 .child(art(self.art))
                 .child(text.children(actions)),
         )
+        .into_any_element()
     }
+}
+
+/// The banner's height in dp.
+const BANNER_H: f32 = 260.0;
+
+/// An artist's head: the wide banner with the round photo at its bottom left, the name in display type and
+/// the data line over it, and the action row under it.
+fn banner_head(head: PageHeader, url: Option<SharedString>) -> impl IntoElement {
+    use crate::theme::md::{self, MdText};
+    let radius = md::round(md::shape::PANEL);
+    let white = gpui::white();
+    let mut meta = div().flex().items_center().gap(dp(8.0)).min_w_0();
+    if !head.kicker.is_empty() {
+        meta = meta.child(
+            div()
+                .flex_none()
+                .md(md::type_::BODY_SMALL)
+                .text_color(white.opacity(0.8))
+                .child(head.kicker.clone()),
+        );
+    }
+    if !head.meta.is_empty() {
+        meta = meta.child(div().md(md::type_::BODY_SMALL).text_color(white.opacity(0.8)).child("·")).child(
+            div()
+                .min_w_0()
+                .md(md::type_::BODY_SMALL)
+                .text_color(white.opacity(0.8))
+                .truncate()
+                .child(head.meta.clone()),
+        );
+    }
+    let text = div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(dp(4.0))
+        .child(
+            div()
+                .w_full()
+                .md_sized(md::type_::TITLE_LARGE, 44.0)
+                .text_color(white)
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(head.title.clone()),
+        )
+        .child(meta);
+    let play = head.play.map(|(id, handler)| {
+        IconButton::new(id, sprite::ICON_PLAY)
+            .primary()
+            .size(48.0)
+            .tooltip("Riproduci", None)
+            .on_click(move |event, window, cx| handler(event, window, cx))
+    });
+    let actions = (play.is_some() || !head.actions.is_empty()).then(|| {
+        div()
+            .px(dp(head.margin))
+            .pt(dp(16.0))
+            .pb(dp(8.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(dp(8.0))
+            .children(play)
+            .children(head.actions)
+    });
+    div()
+        .relative()
+        .flex_none()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(dp(BANNER_H))
+                .child(super::banner::Banner::new(url.clone(), BANNER_H, radius))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .px(dp(head.margin))
+                        .pb(dp(24.0))
+                        .flex()
+                        .items_end()
+                        .gap(dp(24.0))
+                        .child(Cover::new(ART_ARTIST - 40.0).url(url).circle())
+                        .child(text),
+                ),
+        )
+        .children(actions)
 }
 
 #[cfg(test)]

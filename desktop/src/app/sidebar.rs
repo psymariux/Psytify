@@ -21,6 +21,7 @@ use gpui::{
 };
 use psytify_core::snapshot::{JamPhase, JamView, LibraryView};
 use psytify_design::sprite;
+use psytify_design::tokens::motion::MOTION_BASE;
 use psytify_design::tokens::size::{BP_RAIL, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use serde_json::{Map, Value};
 
@@ -923,7 +924,9 @@ impl Shell {
             .min_h_0()
             .into_any_element()
         };
-        column.child(div().relative().flex_1().min_h_0().flex().flex_col().child(body)).into_any_element()
+        // A tab change cross-fades the list (one fade per tab: the id carries it).
+        let body = crate::motion::Appear::new(("sidebar-list", list), MOTION_BASE, 0, body).cover();
+        column.child(div().relative().flex_1().min_h_0().child(body)).into_any_element()
     }
 }
 

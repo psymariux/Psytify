@@ -46,6 +46,8 @@ pub(crate) enum Input {
     Jam(crate::jam::Event),
     /// What the system asks about motion, at each real change (after `Effect::WatchMotion`).
     SystemMotion(crate::system_motion::SystemMotion),
+    /// What the Discord thread knows about its link, at each real change.
+    Discord(crate::discord::DiscordStatus),
     /// The core has just started: the domains pass on what they read from `config.json` (Discord,
     /// if the user wants it, starts from here, before any command).
     Start,
@@ -165,6 +167,7 @@ impl CoreState {
             Input::Media(event) => self.playback.media(event, now, &mut effects),
             Input::Jam(event) => self.jam.event(event),
             Input::SystemMotion(motion) => self.settings.system_motion(motion),
+            Input::Discord(status) => self.settings.discord_status(status),
             Input::Done(done) => match done {
                 Done::Settings(done) => self.settings.done(done, now, &mut effects),
                 Done::Library(done) => self.library.done(done, now, &mut effects),

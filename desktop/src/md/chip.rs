@@ -93,8 +93,11 @@ impl RenderOnce for Chip {
         };
         match (fill, crate::md::glass::chip_fill()) {
             (Some(fill), _) => chip = chip.bg(fill),
-            // Glass: a frosted chip with the rim.
-            (None, Some((frost, rim))) => chip = chip.bg(frost).border_1().border_color(rim),
+            // Glass: a frosted chip with the panes' edge light.
+            (None, Some(frost)) => {
+                let radius = if self.compact { 14.0 } else { 16.0 };
+                chip = chip.bg(frost).child(crate::md::glass::edge(radius, crate::md::glass::Light::Panel));
+            }
             (None, None) => chip = chip.border_1().border_color(md::c(scheme.outline_variant)),
         }
         let content = if self.selected { scheme.on_primary } else { scheme.on_surface };

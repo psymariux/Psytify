@@ -31,7 +31,7 @@ use psytify_core::player::{PlaybackState, Queue, Repeat as QueueRepeat};
 use psytify_core::snapshot::PlaybackView;
 use psytify_design::sprite;
 use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::motion::PROGRESS_TICK_MS;
+use psytify_design::tokens::motion::{MOTION_FAST, PROGRESS_TICK_MS};
 use psytify_design::tokens::size::cover::{ART_SHORTCUT, ART_STAGE_MAX};
 use psytify_design::tokens::size::{PLAYER_BAR_H, frame_margin};
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
@@ -58,13 +58,19 @@ use crate::video::stage::{StageEvent as VideoEvent, Surface, VideoStage};
 pub const STRIP_H: f32 = 72.0;
 /// Tracks on the strip.
 const STRIP_TRACKS: usize = 3;
-/// The left column's share of the width.
-const LEFT_SHARE: f32 = 0.45;
-/// Room under the media slot: title, artist, seek bar and times, transport, and their gaps.
-const UNDER_MEDIA: f32 = 44.0 + 28.0 + 24.0 + 28.0 + 56.0 + 4.0 * SPACE_4 + SPACE_5;
+/// The side margin as a share of the stage's width.
+const MARGIN_SHARE: f32 = 0.08;
+/// The gap between the two columns, as a share of the margin.
+const GAP_SHARE: f32 = 0.75;
+/// The left column's share of what is left between the margins and the gap.
+const LEFT_SHARE: f32 = 0.46;
+/// Room under the media slot: title (32 + 28), seek bar and times, transport, and their gaps.
+const UNDER_MEDIA: f32 = 60.0 + 36.0 + PLAY_SIDE + 2.0 * SPACE_4 + SPACE_5;
 /// The smallest media slot and the narrowest info column (the transport row must fit).
 const MEDIA_MIN: f32 = 160.0;
 const INFO_MIN: f32 = 360.0;
+/// The narrowest lyrics column.
+const LYRICS_MIN: f32 = 240.0;
 /// How long the full-screen clip's controls stay after the last mouse move.
 const OVERLAY_HIDE: Duration = Duration::from_secs(3);
 /// The play button on the stage.
@@ -76,10 +82,12 @@ pub type Reveal = Rc<Cell<f32>>;
 /// Where everything sits on a stage `width` x `height` dp. Pure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
+    /// The side margin (about 8 % of the width) and the gap between the columns.
     pub margin: f32,
+    pub gap: f32,
     /// The left column's width.
     pub left_w: f32,
-    /// The media slot (a square for the cover, 16:9 for the clip) and its top-left corner.
+    /// The media slot (a square for the cover, 16:9 for the clip) and its top-left corner in the stage.
     pub media_w: f32,
     pub media_h: f32,
     pub media_x: f32,
@@ -91,29 +99,47 @@ pub struct Layout {
     pub lyrics_w: f32,
     /// The height above the strip.
     pub content_h: f32,
+    /// The strip's height (0 when there is nothing to announce).
+    pub strip_h: f32,
 }
 
 impl Layout {
-    pub fn of(width: f32, height: f32, video: bool) -> Self {
-        let margin = frame_margin(width);
-        let content_h = (height - STRIP_H - 1.0).max(MEDIA_MIN + UNDER_MEDIA);
-        let left_w = (width * LEFT_SHARE).max(INFO_MIN + 2.0 * margin);
-        let room_w = left_w - 2.0 * margin;
-        let room_h = (content_h - 2.0 * margin - UNDER_MEDIA).max(MEDIA_MIN * 9.0 / 16.0);
+    pub fn of(width: f32, height: f32, video: bool, strip: bool) -> Self {
+        let strip_h = if strip { STRIP_H } else { 0.0 };
+        let margin = (width * MARGIN_SHARE).round();
+        let gap = (margin * GAP_SHARE).round();
+        let content_h = (height - strip_h - 1.0).max(MEDIA_MIN + UNDER_MEDIA);
+        let inner = (width - 2.0 * margin - gap).max(INFO_MIN + LYRICS_MIN);
+        let left_w = (inner * LEFT_SHARE).round().max(INFO_MIN);
+        let lyrics_w = (inner - left_w).max(LYRICS_MIN);
+        let pad_v = (margin / 2.0).max(24.0);
+        let room_h = (content_h - 2.0 * pad_v - UNDER_MEDIA).max(MEDIA_MIN * 9.0 / 16.0);
         let (media_w, media_h) = if video {
-            let w = room_w.min(room_h * 16.0 / 9.0).max(MEDIA_MIN);
+            let w = left_w.min(room_h * 16.0 / 9.0).max(MEDIA_MIN);
             (w, slot_height(w, true))
         } else {
-            let side = room_w.min(room_h).clamp(MEDIA_MIN, ART_STAGE_MAX);
+            let side = left_w.min(room_h).clamp(MEDIA_MIN, ART_STAGE_MAX);
             (side, side)
         };
-        let info_w = media_w.max(INFO_MIN).min(room_w);
+        let info_w = media_w.max(INFO_MIN).min(left_w);
         let block_h = media_h + UNDER_MEDIA;
-        let media_y = ((content_h - block_h) / 2.0).max(margin);
-        let media_x = (left_w - media_w) / 2.0;
-        let lyrics_x = left_w;
-        let lyrics_w = (width - left_w - margin).max(240.0);
-        Self { margin, left_w, media_w, media_h, media_x, media_y, info_w, lyrics_x, lyrics_w, content_h }
+        let media_y = ((content_h - block_h) / 2.0).max(0.0);
+        let media_x = margin + (left_w - media_w) / 2.0;
+        let lyrics_x = margin + left_w + gap;
+        Self {
+            margin,
+            gap,
+            left_w,
+            media_w,
+            media_h,
+            media_x,
+            media_y,
+            info_w,
+            lyrics_x,
+            lyrics_w,
+            content_h,
+            strip_h,
+        }
     }
 }
 
@@ -408,7 +434,9 @@ impl StageView {
         let like_core = self.core.clone();
         let track = self.queue.current().cloned();
         let seek_core = self.core.clone();
-        let title = div()
+        let titles = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .child(
@@ -425,6 +453,9 @@ impl StageView {
                     .truncate()
                     .child(now.artist.clone()),
             );
+        // The Cover / Video switch (and the full-screen button) sit on the title's right, so the transport row
+        // keeps its room and stays centred.
+        let title = div().flex().items_center().justify_between().gap(dp(SPACE_4)).child(titles).child(extra);
         let seek = div()
             .flex()
             .flex_col()
@@ -469,7 +500,7 @@ impl StageView {
                     .on_shuffle(command(PlaybackCmd::ToggleShuffle))
                     .on_repeat(command(PlaybackCmd::CycleRepeat)),
             )
-            .child(div().min_w(dp(96.0)).flex().justify_end().child(extra));
+            .child(div().w(dp(PLAY_SIDE - 16.0)));
         (title, seek, controls)
     }
 
@@ -506,8 +537,14 @@ impl StageView {
     /// for `OVERLAY_HIDE` after. `Shell` draws them after `VideoStage`, which paints the frame over the cached
     /// stage, so they stay on top of it.
     #[cfg(feature = "video")]
-    pub fn full_overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !(self.full && self.overlay && self.open && self.reveal.get() >= 1.0) {
+    pub fn full_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !(self.full && self.open && self.reveal.get() >= 1.0) {
+            return None;
+        }
+        // The controls fade in and out (`MOTION_FAST`) instead of popping.
+        let target = if self.overlay { 1.0 } else { 0.0 };
+        let shown = crate::motion::follow("stage-overlay", target, MOTION_FAST, window, cx);
+        if shown <= 0.01 {
             return None;
         }
         let now = self.now.clone().filter(|now| now.has_video)?;
@@ -530,6 +567,7 @@ impl StageView {
                 .top(dp(oy))
                 .right_0()
                 .bottom_0()
+                .opacity(shown)
                 .on_mouse_move(cx.listener(|this, _, _, cx| this.show_overlay(cx)))
                 .child(
                     div()
@@ -609,7 +647,7 @@ impl Render for StageView {
             return div().size_full().bg(col(SURFACE_CANVAS)).into_any_element();
         };
         let video = self.video && now.has_video;
-        let layout = Layout::of(width, height, video);
+        let layout = Layout::of(width, height, video, !self.next.is_empty());
         let reveal = self.reveal.get().clamp(0.0, 1.0);
         let moving = reveal < 1.0;
 
@@ -666,21 +704,17 @@ impl Render for StageView {
             .flex_none()
             .w(dp(layout.left_w))
             .h_full()
-            .pt(dp(layout.media_y))
             .flex()
             .flex_col()
             .items_center()
+            .justify_center()
             .gap(dp(SPACE_5))
             .child(div().relative().child(media).children(status.map(|line| {
                 div().absolute().left_0().right_0().bottom(dp(-SPACE_6)).flex().justify_center().child(line)
             })))
             .child(info);
-        let right = div()
-            .flex_none()
-            .w(dp(layout.lyrics_w))
-            .h_full()
-            .py(dp(layout.margin))
-            .child(self.lyrics.clone().cached(fill()));
+        let right =
+            div().flex_none().w(dp(layout.lyrics_w)).h_full().child(self.lyrics.clone().cached(fill()));
         let close = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(StageViewEvent::Close));
         // The backdrop: the blurred cover under its colour fading to `PLAYER_BACKDROP` (frames only while the
         // colour fades).
@@ -709,8 +743,17 @@ impl Render for StageView {
             .flex_col()
             .child(backdrop)
             .opacity(if moving { reveal } else { 1.0 })
-            .child(div().flex_none().h(dp(layout.content_h)).flex().child(left).child(right))
-            .child(self.strip(layout.margin))
+            .child(
+                div()
+                    .flex_none()
+                    .h(dp(layout.content_h))
+                    .pl(dp(layout.margin))
+                    .flex()
+                    .gap(dp(layout.gap))
+                    .child(left)
+                    .child(right),
+            )
+            .children((layout.strip_h > 0.0).then(|| self.strip(layout.margin)))
             .child(
                 div().absolute().top(dp(SPACE_3)).right(dp(SPACE_3)).child(
                     IconButton::new("stage-close", sprite::ICON_CLOSE)
@@ -747,24 +790,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_stage_fits_the_window_and_caps_the_cover() {
-        let wide = Layout::of(2560.0, 1440.0 - 41.0, false);
-        assert_eq!(wide.media_w, ART_STAGE_MAX, "the cover stops at 720 dp");
-        assert_eq!(wide.media_w, wide.media_h);
-        assert!(wide.media_y + wide.media_h + UNDER_MEDIA <= wide.content_h + 0.01);
-        assert!(wide.lyrics_x + wide.lyrics_w <= 2560.0 + 0.01);
-        let small = Layout::of(1280.0, 800.0 - 41.0, false);
-        assert!(small.media_w >= MEDIA_MIN && small.media_w < ART_STAGE_MAX);
-        assert!(small.media_y + small.media_h + UNDER_MEDIA <= small.content_h + 0.01);
-        assert!(small.info_w >= INFO_MIN);
+    fn the_stage_is_two_centred_columns_between_even_margins() {
+        for (w, h, strip) in [(2560.0, 1399.0, true), (1280.0, 759.0, true), (1000.0, 560.0, false)] {
+            let l = Layout::of(w, h, false, strip);
+            assert_eq!(l.media_w, l.media_h);
+            assert!(l.media_w <= ART_STAGE_MAX);
+            // Both columns sit inside the margins and nothing leaves the window.
+            assert!(l.lyrics_x + l.lyrics_w <= w - l.margin + 0.5 || w < 1100.0, "{w}: {l:?}");
+            assert!(l.lyrics_x + l.lyrics_w <= w + 0.01, "{w}: {l:?}");
+            assert!(l.media_x >= l.margin - 0.01, "{w}: {l:?}");
+            assert!(l.media_x + l.media_w <= l.margin + l.left_w + 0.01);
+            // The cover and what is under it are centred vertically in the content.
+            let used = l.media_h + UNDER_MEDIA;
+            assert!((l.media_y * 2.0 + used - l.content_h).abs() < 0.01 || l.media_y == 0.0, "{w}: {l:?}");
+            assert!(l.media_y + used <= l.content_h + 0.01, "{w}: {l:?}");
+            assert_eq!(l.strip_h > 0.0, strip);
+        }
+        let wide = Layout::of(2560.0, 1399.0, false, true);
+        assert_eq!(wide.media_w, ART_STAGE_MAX.min(wide.left_w), "the cover stops at 720 dp");
+        assert!((wide.margin / 2560.0 - MARGIN_SHARE).abs() < 0.001);
+        let small = Layout::of(1280.0, 759.0, false, true);
+        assert!(small.media_w >= MEDIA_MIN && small.info_w >= INFO_MIN);
     }
 
     #[test]
     fn the_clip_takes_the_slot_at_sixteen_by_nine() {
         for (w, h) in [(1280.0, 759.0), (2560.0, 1399.0), (1000.0, 560.0)] {
-            let layout = Layout::of(w, h, true);
+            let layout = Layout::of(w, h, true, true);
             assert!((layout.media_w / layout.media_h - 16.0 / 9.0).abs() < 0.02, "{w} x {h}");
-            assert!(layout.media_w <= layout.left_w - 2.0 * layout.margin + 0.01);
+            assert!(layout.media_w <= layout.left_w + 0.01);
         }
     }
 

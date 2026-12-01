@@ -6,8 +6,11 @@
 //! - The window paints it under everything ([`window_backdrop`]), cover-fitted to the window.
 //! - A floating surface ([`pane`]: the capsule player, menus, dialogs, notices) paints the same texture
 //!   cropped to its own place in the window, with its corner radius, so it looks cut from the same sheet,
-//!   then a tint, a light rim and a specular top edge. Panels lying on the window ([`panel_fill`]) need
-//!   no crop: the backdrop is already under them.
+//!   then a tint and its edge light. Panels lying on the window ([`panel_fill`], [`panel_edge`]) need no
+//!   crop: the backdrop is already under them.
+//! - The edge light (`m3::glass::edge_light`: the specular rim and the refraction band) is one small
+//!   texture per corner radius and scale, made on first use and kept in [`EdgeLights`] (bounded, LRU), drawn
+//!   as a nine-slice: four corners and four stretched edges, nothing over the pane's middle.
 //!
 //! Nothing runs per frame: a new cover asks for one redraw of the windows, and its 500 ms cross-fade asks
 //! for frames only while it runs (a cut with reduced motion).
@@ -161,9 +164,13 @@ fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// The square backdrop cover-fitted to the window (logical pixels from the window's origin).
+/// The square backdrop cover-fitted to the window (logical pixels from the window's origin), one texel
+/// larger on every side: the renderer's bilinear filter blends a texture's outermost half texel with the
+/// atlas around it, which drew a dark line along the window's edges. Those texels now lie outside.
 pub fn cover_box(viewport: gpui::Size<Pixels>) -> Bounds<Pixels> {
-    let side = viewport.width.max(viewport.height);
+    let inner = viewport.width.max(viewport.height);
+    let texels = tokens::BACKDROP_SIDE as f32;
+    let side = inner * (texels / (texels - 2.0));
     Bounds::new(point((viewport.width - side) / 2.0, (viewport.height - side) / 2.0), size(side, side))
 }
 
@@ -256,52 +263,156 @@ pub fn pane(kind: Pane, radius: f32, cx: &App) -> Div {
     }
     glass
         .child(div().absolute().size_full().opacity(layers.t).child(crop(layers.current.clone())))
-        .child(edges(radius, float_tint()))
+        .child(div().absolute().top_0().left_0().size_full().rounded(r).bg(float_tint()))
+        .child(edge(radius, Light::Float))
 }
 
-/// The tint and the rim of a glass surface (one quad), and its specular top edge.
-fn edges(radius: f32, fill: Hsla) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .rounded(dp(radius))
-        .bg(fill)
-        .border(dp(1.0))
-        .border_color(rim())
-        .child(specular(radius))
+/// How strong an edge light is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Light {
+    /// A floating surface: the full rim.
+    Float,
+    /// A panel lying on the window: a quieter rim, so the panels do not outshine what floats.
+    Panel,
 }
 
-/// The specular top edge: a strip only as tall as the corner, so a software renderer does not shade the
-/// whole surface again for a 1 dp line (GPUI shades a border quad over its full area).
-pub fn specular(radius: f32) -> Div {
-    let r = dp(radius);
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(r)
-        .rounded_t(r)
-        .border_t(dp(1.0))
-        .border_color(raw(tokens::SPECULAR))
+impl Light {
+    fn strength(self) -> f32 {
+        match self {
+            Self::Float => 1.0,
+            Self::Panel => 0.7,
+        }
+    }
 }
 
-/// The rim's colour: the panels draw it as the border of their own fill (no extra quad).
-pub fn rim() -> Hsla {
-    raw(tokens::RIM)
+/// One edge-light texture: its corner radius in physical px, the light, and the texture's layout.
+struct Lit {
+    key: (u32, Light),
+    image: Arc<RenderImage>,
+    side: u32,
+    corner: u32,
+}
+
+/// The edge-light textures, most recently used last. A handful of radii exist (panels, menus, dialogs,
+/// the capsule, notices) times the window scales: [`EDGE_LIGHTS`] is plenty.
+#[derive(Default)]
+pub struct EdgeLights {
+    entries: Vec<Lit>,
+}
+
+impl gpui::Global for EdgeLights {}
+
+const EDGE_LIGHTS: usize = 12;
+
+/// The texture for `radius` dp at the window's scale, made on first use (a few thousand pixels).
+fn edge_texture(
+    radius: f32,
+    light: Light,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(Arc<RenderImage>, u32, u32)> {
+    let scale = window.scale_factor();
+    let key = ((radius * scale * 4.0).round() as u32, light);
+    let lights = cx.default_global::<EdgeLights>();
+    if let Some(ix) = lights.entries.iter().position(|lit| lit.key == key) {
+        let lit = lights.entries.remove(ix);
+        let found = (lit.image.clone(), lit.side, lit.corner);
+        lights.entries.push(lit);
+        return Some(found);
+    }
+    let made = tokens::edge_light(radius, scale, light.strength());
+    let image = crate::covers::square_texture(made.side, &made.rgba)?;
+    if lights.entries.len() >= EDGE_LIGHTS {
+        let old = lights.entries.remove(0);
+        let _ = window.drop_image(old.image);
+    }
+    lights.entries.push(Lit { key, image: image.clone(), side: made.side, corner: made.corner });
+    Some((image, made.side, made.corner))
+}
+
+/// Paints the edge light over `bounds` as a nine-slice of the texture (`side` px, `corner` px corners).
+fn paint_edge(bounds: Bounds<Pixels>, image: &Arc<RenderImage>, side: u32, corner: u32, window: &mut Window) {
+    let scale = window.scale_factor();
+    let texel = px(1.0 / scale);
+    let full = texel * side as f32;
+    let c = texel * corner as f32;
+    let (x, y, w, h) = (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+    // A pill narrower than two corners shows half of each.
+    let (cw, ch) = (c.min(w / 2.0), c.min(h / 2.0));
+    let mut piece = |clip: Bounds<Pixels>, at: Bounds<Pixels>| {
+        if clip.size.width > px(0.0) && clip.size.height > px(0.0) {
+            let _ = window.paint_image(clip, at, Corners::default(), image.clone(), 0, false);
+        }
+    };
+    let (right, bottom) = (x + w - full, y + h - full);
+    piece(Bounds::new(point(x, y), size(cw, ch)), Bounds::new(point(x, y), size(full, full)));
+    piece(Bounds::new(point(x + w - cw, y), size(cw, ch)), Bounds::new(point(right, y), size(full, full)));
+    piece(Bounds::new(point(x, y + h - ch), size(cw, ch)), Bounds::new(point(x, bottom), size(full, full)));
+    piece(
+        Bounds::new(point(x + w - cw, y + h - ch), size(cw, ch)),
+        Bounds::new(point(right, bottom), size(full, full)),
+    );
+    // The straight edges: the texture's two middle columns (rows) stretched to the edge's length.
+    let span_w = w - 2.0 * cw;
+    if span_w > px(0.0) {
+        let stretched = full * (span_w / (texel * 2.0));
+        let at_x = x + cw - stretched * (corner as f32 / side as f32);
+        piece(
+            Bounds::new(point(x + cw, y), size(span_w, ch)),
+            Bounds::new(point(at_x, y), size(stretched, full)),
+        );
+        piece(
+            Bounds::new(point(x + cw, y + h - ch), size(span_w, ch)),
+            Bounds::new(point(at_x, bottom), size(stretched, full)),
+        );
+    }
+    let span_h = h - 2.0 * ch;
+    if span_h > px(0.0) {
+        let stretched = full * (span_h / (texel * 2.0));
+        let at_y = y + ch - stretched * (corner as f32 / side as f32);
+        piece(
+            Bounds::new(point(x, y + ch), size(cw, span_h)),
+            Bounds::new(point(x, at_y), size(full, stretched)),
+        );
+        piece(
+            Bounds::new(point(x + w - cw, y + ch), size(cw, span_h)),
+            Bounds::new(point(right, at_y), size(full, stretched)),
+        );
+    }
+}
+
+/// The edge light of a glass surface with `radius` dp corners, laid over it (`absolute`, its full size).
+pub fn edge(radius: f32, light: Light) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            // A fully round surface (the capsule, a pill) never has corners larger than half its height.
+            let radius = radius.min(f32::from(bounds.size.height.min(bounds.size.width)) / 2.0);
+            if let Some((image, side, corner)) = edge_texture(radius, light, window, cx) {
+                paint_edge(bounds, &image, side, corner, window);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// A panel's edge light in glass (`None` in the other styles), to lay over the panel last.
+pub fn panel_edge(radius: f32) -> Option<gpui::Canvas<()>> {
+    crate::style::glass().then(|| edge(radius, Light::Panel))
 }
 
 /// A panel lying on the window (sidebar, page, side panel): its glass fill. `page`: the content panel,
-/// barely frosted.
+/// clear.
 pub fn panel_fill(page: bool) -> Hsla {
     raw(if page { tokens::PAGE_FILL } else { tokens::PANEL_FILL })
 }
 
-/// The fill of a chip at rest in glass: frosted, with the rim (`None` in the other styles).
-pub fn chip_fill() -> Option<(Hsla, Hsla)> {
-    crate::style::glass().then(|| (raw(tokens::PANEL_FILL), raw(tokens::RIM)))
+/// The fill of a chip at rest in glass, frosted (`None` in the other styles); its rim is [`edge`].
+pub fn chip_fill() -> Option<Hsla> {
+    crate::style::glass().then(|| raw(tokens::CHIP_FILL))
 }
 
 #[cfg(test)]
@@ -311,10 +422,11 @@ mod tests {
     #[test]
     fn the_backdrop_covers_the_window_centred() {
         let cover = cover_box(size(px(1600.0), px(900.0)));
-        assert_eq!(cover.size.width, px(1600.0));
-        assert_eq!(cover.size.height, px(1600.0));
-        assert_eq!(cover.origin.x, px(0.0));
-        assert_eq!(cover.origin.y, px(-350.0));
+        let texel = 1600.0 / (tokens::BACKDROP_SIDE as f32 - 2.0);
+        assert!((f32::from(cover.size.width) - (1600.0 + 2.0 * texel)).abs() < 0.01);
+        assert_eq!(cover.size.width, cover.size.height);
+        assert!((f32::from(cover.origin.x) + texel).abs() < 0.01, "one texel past the left edge");
+        assert!((f32::from(cover.origin.y) + 350.0 + texel).abs() < 0.01);
     }
 
     #[test]

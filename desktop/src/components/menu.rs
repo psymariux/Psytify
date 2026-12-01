@@ -196,12 +196,27 @@ pub fn popup(
     at: Point<gpui::Pixels>,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    popup_leaving(id, at, content, None)
+}
+
+/// [`popup`] on its way out at `exit` (0 just closed, 1 gone): it fades and rises back.
+pub fn popup_leaving(
+    id: impl Into<ElementId>,
+    at: Point<gpui::Pixels>,
+    content: impl IntoElement,
+    exit: Option<f32>,
+) -> impl IntoElement {
+    let appear = Appear::new(id, MOTION_FAST, 2, content);
+    let appear = match exit {
+        Some(progress) => appear.exiting(progress),
+        None => appear,
+    };
     deferred(
         anchored()
             .position(at)
             .anchor(Anchor::TopLeft)
             .snap_to_window_with_margin(gpui::Edges::all(dp(8.0)))
-            .child(Appear::new(id, MOTION_FAST, 2, content)),
+            .child(appear),
     )
     .with_priority(psytify_design::tokens::z::Z_MENU as usize)
 }

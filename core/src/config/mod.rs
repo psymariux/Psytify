@@ -494,6 +494,11 @@ pub fn dir() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("psytify"))
 }
 
+/// The cache folder (`~/.cache/psytify` on Linux): what can be fetched again, such as the covers.
+pub fn cache_dir() -> Option<PathBuf> {
+    dirs::cache_dir().map(|dir| dir.join("psytify"))
+}
+
 /// Where the downloaded tracks end up: the user's Download folder, else the home folder.
 pub fn downloads_dir() -> PathBuf {
     dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Psytify")

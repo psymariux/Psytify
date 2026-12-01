@@ -1153,6 +1153,19 @@ Same harness (Xvfb, lavapipe, mock server, silent FLAC), Material, playing on Ho
 - 0.4.1 is about 20 % lighter while playing in this harness (cause not investigated); no new timer: exits and
   the sidebar settle draw frames only while they run.
 
+#### 0.4.2: floating side panel, row landing, tab cross-fade, tooltip exit (1 December 2026)
+
+Same harness (Xvfb 1706x1066, lavapipe, mock server, silent FLAC), Material, playing on Home, alternated
+0.4.1 / 0.4.2, round 1 / round 2 (0.4.2 without `--features fixtures`).
+
+| Date | Scenario | Build | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 1 December 2026 | Playing FLAC, Home, Material (Xvfb, lavapipe) | 0.4.1 | 10.3 / 12.5% | 289 / 291 MB | 108 |
+| 1 December 2026 | Playing FLAC, Home, Material (Xvfb, lavapipe) | 0.4.2 | 11.3 / 13.8% | 307 / 288 MB | 108 |
+
+- Within the run-to-run spread (round 2 is higher for both builds). The new fades (landing, tab swap, tooltip
+  exit) ask for frames only while they run (at most 480 ms after a load, 160 ms after a swap or a tooltip).
+
 #### Audio quality: rate conversion and equaliser headroom (1 December 2026)
 
 Offline harness `core/examples/audio_harness.rs` (`--features test-support`): a file through the real chain

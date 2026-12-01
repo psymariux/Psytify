@@ -166,8 +166,6 @@ impl Render for Gallery {
                 search: self.search.clone(),
                 playing: self.playing,
                 history: crate::titlebar::HistoryButtons::none(),
-                account: crate::titlebar::AccountChip::SignedIn { avatar: None, name: "Psy".into() },
-                on_account: None,
                 on_close: std::rc::Rc::new(|_, cx| cx.quit()),
                 on_sidebar: None,
             },

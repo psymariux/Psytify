@@ -361,6 +361,8 @@ pub struct Shell {
     history: History,
     /// The side panel open, and the tab it showed last (drawn while it slides shut).
     panel: Option<SidePanel>,
+    /// The open panel floats over the page (no room beside it): Esc closes it.
+    panel_floats: bool,
     panel_last: SidePanel,
     /// The mark in the title bar is lime only while it plays.
     playing: bool,
@@ -558,6 +560,7 @@ impl Shell {
             } else {
                 None
             },
+            panel_floats: false,
             panel_last: SidePanel::Now,
             playing: snapshot.playback.is_playing(),
             toasts: Toasts::default(),
@@ -1683,14 +1686,6 @@ impl Shell {
         }
     }
 
-    /// The handler of the click on the account in the title bar.
-    fn account_handler(&self, cx: &mut Context<Self>) -> OnClose {
-        let shell = cx.entity().downgrade();
-        std::rc::Rc::new(move |_, cx| {
-            shell.update(cx, |shell, cx| shell.account_clicked(cx)).ok();
-        })
-    }
-
     /// What the title bar or the sidebar shows (`chrome.rs`).
     fn chrome_key(&self, part: Part) -> ChromeKey {
         match part {
@@ -1698,7 +1693,6 @@ impl Shell {
                 playing: self.playing,
                 back: self.history.can_back(),
                 forward: self.history.can_forward(),
-                account: self.account.clone(),
             },
             Part::Sidebar => ChromeKey::Sidebar {
                 current: self.history.current(),
@@ -1706,6 +1700,7 @@ impl Shell {
                 rail: self.sidebar_rail,
                 rev: self.sidebar.rev,
                 tab: self.sidebar.tab,
+                account: self.account.clone(),
             },
         }
     }
@@ -1731,8 +1726,6 @@ impl Shell {
                     search: self.search.clone(),
                     playing: self.playing,
                     history: self.history_buttons(cx),
-                    account: self.account.clone(),
-                    on_account: Some(self.account_handler(cx)),
                     on_close: Self::close_handler(),
                     on_sidebar: Some({
                         let shell = cx.entity().downgrade();
@@ -1866,14 +1859,12 @@ impl Shell {
             div().relative().flex_1().min_w_0().h_full().flex().flex_col().gap(gutter).child(page);
         if self.has_track {
             let column_w = window_w - if docked { panel_w } else { 0.0 } - width - 4.0 * PANEL_GAP;
-            let over_panel = if docked { 0.0 } else { panel_w };
-            let capsule_w = CAPSULE_MAX.min((column_w - over_panel).max(320.0));
+            let capsule_w = CAPSULE_MAX.min(column_w.max(320.0));
             column = column.child(
                 div()
                     .flex_none()
                     .w_full()
                     .h(dp(psytify_design::m3::space::CAPSULE_H))
-                    .pr(dp(over_panel))
                     .flex()
                     .justify_center()
                     .child(
@@ -1915,7 +1906,17 @@ impl Shell {
             body = if docked {
                 body.child(side)
             } else {
-                body.child(div().absolute().top_0().bottom_0().right_0().occlude().child(side))
+                // Floating: a veil over the page (fading with the slide) closes the panel on a click.
+                let veil_t = if panel_full > 0.0 { (panel_w / panel_full).clamp(0.0, 1.0) } else { 0.0 };
+                let mut veil = crate::components::overlay::scrim().id("panel-veil").opacity(veil_t);
+                if self.panel.is_some() {
+                    let tab = self.panel.unwrap_or(self.panel_last);
+                    veil = veil.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.toggle_panel(tab, cx)),
+                    );
+                }
+                body.child(veil).child(div().absolute().top_0().bottom_0().right_0().occlude().child(side))
             };
         }
         if let Some(over) = layout.overlay {
@@ -2174,8 +2175,16 @@ fn bar_style(width: f32) -> StyleRefinement {
     StyleRefinement::default().w(dp(width)).h(dp(psytify_design::m3::space::CAPSULE_H)).flex_none()
 }
 
-/// Under this window width the right panel floats over the page instead of narrowing it.
-const PANEL_DOCK_W: f32 = 960.0;
+/// The page column keeps at least this width: when the sidebar, the open panel and the gutters would leave it
+/// less, the right panel floats over the page with its own veil instead of narrowing it.
+const MIN_PAGE_W: f32 = 560.0;
+/// The floating panel is at least this wide (its three tab chips need it).
+const FLOATING_PANEL_W: f32 = 352.0;
+
+/// The right panel sits beside the page (docked) when the page column keeps `MIN_PAGE_W`. Pure.
+fn panel_docks(window_w: f32, sidebar_w: f32, panel_full: f32) -> bool {
+    window_w - sidebar_w - panel_full - 4.0 * PANEL_GAP >= MIN_PAGE_W
+}
 /// The 8 dp gutter between the window's panels.
 const PANEL_GAP: f32 = psytify_design::m3::space::PANEL_GAP;
 /// The capsule's width when there is room: controls, the track and the actions, with air between them.
@@ -2214,6 +2223,10 @@ impl Render for Shell {
         }
         // The right panel (the reference design: `(width - 80) * 0.35 - 8` plus its 8 dp gutter) slides its width open.
         let panel_full = psytify_design::m3::space::now_panel_width(width).max(280.0) + PANEL_GAP;
+        // The panel sits beside the page if there is room, otherwise it floats over it, wide enough for its
+        // three tabs.
+        let docked = panel_docks(width, layout.flow, panel_full);
+        let panel_full = if docked { panel_full } else { panel_full.max(FLOATING_PANEL_W + PANEL_GAP) };
         let panel_target = if self.panel.is_some() { panel_full } else { 0.0 };
         let panel_w = crate::motion::follow("side-panel-width", panel_target, MOTION_PANEL, window, cx);
         let panel_w = panel_w.round().min(panel_full);
@@ -2229,8 +2242,7 @@ impl Render for Shell {
         }
         self.stage_moving = stage_moving;
         let stage_shown = self.stage_open && !stage_moving;
-        // The panel sits beside the page if there is room, otherwise it floats over it.
-        let docked = width >= PANEL_DOCK_W;
+        self.panel_floats = !docked && self.panel.is_some();
         // In cache like the pages: they redraw only when what they show changes (`sync_chrome`), not at every
         // frame of the equaliser that `Shell` paints over the pages (BACKLOG 23).
         let bar = self.title_view.clone().cached(title_style());
@@ -2274,6 +2286,11 @@ impl Render for Shell {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.menu.is_some() {
                     this.close_menu(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.panel_floats && this.dialog.is_none() {
+                    this.panel = None;
+                    this.sync_panels(cx);
+                    cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.video_full && this.dialog.is_none() {
                     this.set_video_full(false, cx);
@@ -2447,6 +2464,9 @@ impl Render for Shell {
                     .child(fade(Appear::new("dialog", MOTION_BASE, -4, dialog))),
             ));
         }
+        if let Some(tip) = crate::components::tooltip::ghost(window, cx) {
+            root = root.child(deferred(tip));
+        }
         if let Some(frame) = intro_frame {
             // Above everything, it takes the clicks: any one ends it.
             let skip = |this: &mut Self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -2465,6 +2485,18 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_docks_only_while_the_page_keeps_its_minimum() {
+        // 900 dp, rail sidebar, 288 dp panel: the page would be 508 dp.
+        assert!(!panel_docks(900.0, 72.0, 288.0));
+        // 1100 dp with the expanded sidebar: 474 dp.
+        assert!(!panel_docks(1100.0, 280.0, 314.0));
+        // 1706 dp: plenty.
+        assert!(panel_docks(1706.0, 280.0, 408.0));
+        // The limit is inclusive.
+        assert!(panel_docks(MIN_PAGE_W + 280.0 + 300.0 + 32.0, 280.0, 300.0));
+    }
 
     #[test]
     fn the_title_bar_shows_the_account_as_the_core_says() {

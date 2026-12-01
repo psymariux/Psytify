@@ -31,12 +31,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** A filter chip: no fill and an `outlineVariant` rim, or a solid `primary` fill once selected. */
+/**
+ * A filter chip: no fill and an `outlineVariant` rim, or a solid `primary` fill once selected. Liquid Glass frosts
+ * the unselected ones only while [glass] is on: a chip drawn inside the page the glass samples (a row of a list, the
+ * Profilo tab) must pass false, or the recorded layer would have to draw itself (a RenderNode cycle that crashes the
+ * app); the chips of a header outside the source ([OverPage]) keep it.
+ */
 @Composable
-fun Chip(isSelected: Boolean, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Chip(isSelected: Boolean, text: String, modifier: Modifier = Modifier, glass: Boolean = true, onClick: () -> Unit) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         ElevatedFilterChip(
-            modifier = modifier.padding(1.dp).then(if (isSelected) Modifier else Modifier.glass(CircleShape, Color.Transparent, GlassLook.Frosted)),
+            modifier = modifier.padding(1.dp).then(if (isSelected || !glass) Modifier else Modifier.glass(CircleShape, Color.Transparent, GlassLook.Frosted)),
             shape = CircleShape,
             elevation = FilterChipDefaults.elevatedFilterChipElevation(elevation = 0.dp),
             colors = FilterChipDefaults.elevatedFilterChipColors(

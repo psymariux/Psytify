@@ -375,7 +375,11 @@ impl ArtistPage {
         let mut rebuild = false;
         let mut dirty = false;
         if changed.catalog {
+            let loading = self.shown == Shown::Loading;
             rebuild |= self.take(&snapshot.catalog);
+            if loading && self.shown == Shown::Ready {
+                self.frame.land(cx);
+            }
         }
         if changed.external && !Arc::ptr_eq(&snapshot.external, &self.external) {
             self.external = Arc::clone(&snapshot.external);
@@ -566,6 +570,7 @@ impl ArtistPage {
         if filter != self.filter {
             self.filter = filter;
             self.rebuild();
+            self.frame.swapped(cx);
             cx.notify();
         }
     }
@@ -596,7 +601,8 @@ impl ArtistPage {
             Some(row) => self.row(row, cx),
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
-        self.frame.wrap(element, self.section(ix), window)
+        let element = self.frame.wrap(element, self.section(ix), window);
+        self.frame.fade(element, ix)
     }
 
     /// The enter step of list item `ix`: the head, then one per section heading.

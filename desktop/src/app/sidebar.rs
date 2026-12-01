@@ -1,8 +1,8 @@
-//! The sidebar (desktop v2 §4). Three widths, one toggle (the title bar button and Ctrl+B), remembered in
+//! The sidebar (desktop v2 §4). Three widths, one toggle (the button at the end of the top strip, and Ctrl+B), remembered in
 //! `SaveUiPrefs` (`sidebar`: `"expanded"` or `"rail"`, `sidebar_width` in dp):
 //!
 //! - expanded (default `SIDEBAR_DEFAULT_W`, the right edge drags from `SIDEBAR_MIN_W` to `SIDEBAR_MAX_W`): the
-//!   nav, the *Jam* card while a jam is live, then *La tua libreria* with its tabs, a filter and 48 dp rows
+//!   top strip (account, Novità bell, Impostazioni, toggle), the nav, the *Jam* card while a jam is live, then *La tua libreria* with its tabs, a filter and 48 dp rows
 //!   (the playlists end with *Nuova playlist*), and Impostazioni at the bottom; one left edge for all of it;
 //! - rail (`SIDEBAR_RAIL_W`): nav icons and the library as 40 dp covers with tooltips;
 //! - under `BP_RAIL` of window it is a rail whatever the setting, and the toggle lays the expanded sidebar over
@@ -38,6 +38,7 @@ use crate::format;
 use crate::md::icons::{self, Icon};
 use crate::theme::dp;
 use crate::theme::md::{self, MdText};
+use crate::titlebar::AccountChip;
 
 pub const MODE_KEY: &str = "sidebar";
 /// The reference design's sidebar widths (`DesktopSidebar.kt`).
@@ -635,6 +636,111 @@ fn header_button(
 }
 
 impl Shell {
+    /// The top strip of the sidebar, above the nav: the account, Novità (the bell, with the unread count),
+    /// Impostazioni and the collapse toggle at the far end. On the rail it stacks, the toggle still on top.
+    fn sidebar_top(&self, rail: bool, cx: &mut Context<Self>) -> AnyElement {
+        use crate::md::tap::Tap;
+        let scheme = md::scheme();
+        let current = self.history.current();
+        let tint = |on: bool| md::c(if on { scheme.primary } else { scheme.on_surface_variant });
+        let account: Option<AnyElement> = match &self.account {
+            AccountChip::Hidden => None,
+            AccountChip::Working => Some(
+                div()
+                    .flex_none()
+                    .size(dp(48.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::md::progress::Spinner::new())
+                    .into_any_element(),
+            ),
+            AccountChip::SignedOut => Some(
+                Tap::new("sidebar-account", icons::PERSON, tint(false))
+                    .sized(24.0, 48.0)
+                    .tip("Accedi")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.account_clicked(cx)))
+                    .into_any_element(),
+            ),
+            AccountChip::SignedIn { avatar, name } => Some(
+                with_tooltip(
+                    div()
+                        .id("sidebar-account")
+                        .flex_none()
+                        .size(dp(48.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(md::hover_layer(scheme.on_surface, 1.0)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.account_clicked(cx)))
+                        .child(Cover::new(32.0).url(avatar.clone()).circle()),
+                    SharedString::from(format!("Il tuo profilo · {name}")),
+                    None,
+                )
+                .into_any_element(),
+            ),
+        };
+        let mut bell = div().relative().flex_none().child(
+            Tap::new("sidebar-news", icons::NOTIFICATIONS, tint(current == Page::News))
+                .sized(24.0, 48.0)
+                .tip("Novità")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::News, cx))),
+        );
+        if self.unread_news > 0 {
+            bell = bell.child(
+                div()
+                    .absolute()
+                    .top(dp(4.0))
+                    .right(dp(2.0))
+                    .child(Badge::new(self.unread_news.min(99).to_string(), BadgeKind::Count)),
+            );
+        }
+        let settings =
+            Tap::new("sidebar-settings", icons::SETTINGS, tint(matches!(current, Page::Settings(_))))
+                .sized(24.0, 48.0)
+                .tip("Impostazioni")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Settings(None), cx)));
+        let (id, glyph, tip) = if rail {
+            ("sidebar-expand", icons::LEFT_PANEL_OPEN, "Espandi la libreria")
+        } else {
+            ("sidebar-collapse", icons::LEFT_PANEL_CLOSE, "Riduci la libreria")
+        };
+        let toggle = Tap::new(id, glyph, tint(false))
+            .sized(24.0, 48.0)
+            .tip(tip)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_sidebar(window, cx)));
+        if rail {
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(dp(2.0))
+                .pt(dp(8.0))
+                .children(account)
+                .child(bell)
+                .child(settings)
+                .child(toggle)
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .h(dp(56.0))
+                .px(dp(8.0))
+                .flex()
+                .items_center()
+                .gap(dp(2.0))
+                .children(account)
+                .child(bell)
+                .child(settings)
+                .child(div().flex_1().min_w_0())
+                .child(toggle)
+                .into_any_element()
+        }
+    }
+
     /// A nav item of the sidebar, with its count.
     fn nav_item(&self, nav: Nav, rail: bool, cx: &mut Context<Self>) -> NavigationItem {
         let ix = Nav::ALL.iter().position(|n| *n == nav).unwrap_or(0);
@@ -668,7 +774,7 @@ impl Shell {
     pub(super) fn sidebar(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
         let current = self.history.current();
-        let items: Vec<AnyElement> = [Nav::Home, Nav::Search, Nav::News, Nav::Jam, Nav::Friends]
+        let items: Vec<AnyElement> = [Nav::Home, Nav::Search, Nav::Jam, Nav::Friends]
             .into_iter()
             .map(|nav| {
                 let item = self.nav_item(nav, rail, cx);
@@ -685,7 +791,8 @@ impl Shell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).pt(dp(8.0)).pb(dp(2.0)).children(items))
+            .child(self.sidebar_top(rail, cx))
+            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).pt(dp(2.0)).pb(dp(2.0)).children(items))
             .child(
                 div()
                     .flex_none()
@@ -700,24 +807,7 @@ impl Shell {
                 column.child(div().px(dp(8.0)).pb(dp(8.0)).child(jam_card_element(card, open, window, cx)));
         }
         let shell = cx.entity().downgrade();
-        let toggle = {
-            let shell = shell.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                shell.update(cx, |this, cx| this.toggle_sidebar(window, cx)).ok();
-            }
-        };
-        if rail {
-            column = column.child(
-                div().h(dp(48.0)).flex_none().flex().items_center().justify_center().child(header_button(
-                    "sidebar-expand",
-                    icons::LEFT_PANEL_OPEN,
-                    "Espandi la libreria",
-                    toggle,
-                    window,
-                    cx,
-                )),
-            );
-        } else {
+        if !rail {
             let library_selected = current == Page::Library;
             let open_library = cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx));
             let header_inner: AnyElement = if side.searching {
@@ -815,15 +905,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(dp(8.0))
-                    .child(header_inner)
-                    .child(header_button(
-                        "sidebar-collapse",
-                        icons::LEFT_PANEL_CLOSE,
-                        "Riduci la libreria",
-                        toggle,
-                        window,
-                        cx,
-                    )),
+                    .child(header_inner),
             );
             let chips = Tab::ALL.iter().map(|tab| {
                 let tab = *tab;

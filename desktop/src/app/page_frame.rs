@@ -15,20 +15,29 @@ use gpui::{
 use psytify_design::tokens::space::SPACE_3;
 
 use crate::components::frame::Frame;
+use psytify_design::tokens::motion::MOTION_BASE;
+
 use crate::motion::{self, Enter};
 use crate::theme::{Ap, dp, to_dp, zoom};
+
+/// How many items a landing staggers (the rest share the last step).
+const LANDING_ITEMS: u32 = 8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PageFrame {
     pub frame: Frame,
     enter: Option<Enter>,
+    /// The content just landed after a load: its first rows fade in, one step apart.
+    landing: Option<Instant>,
+    /// A tab or filter just swapped the rows: they cross-fade in.
+    swap: Option<Instant>,
     /// The zoom the page's list measured its rows at.
     zoom: f32,
 }
 
 impl Default for PageFrame {
     fn default() -> Self {
-        Self { frame: Frame::default(), enter: None, zoom: zoom() }
+        Self { frame: Frame::default(), enter: None, landing: None, swap: None, zoom: zoom() }
     }
 }
 
@@ -43,6 +52,18 @@ impl PageFrame {
         self.enter = Enter::begin(rise, cx);
     }
 
+    /// The content has just replaced its skeleton: the first rows fade in staggered (the page enter would be over by
+    /// now). Never for rows scrolled into view later. A cut with reduced motion.
+    pub fn land(&mut self, cx: &App) {
+        self.enter = None;
+        self.landing = (!motion::reduced(cx)).then(Instant::now);
+    }
+
+    /// A tab or filter swapped the rows: they cross-fade in `MOTION_BASE`. A cut with reduced motion.
+    pub fn swapped(&mut self, cx: &App) {
+        self.swap = (!motion::reduced(cx)).then(Instant::now);
+    }
+
     /// At the top of `render`: drops a finished enter, asks for the next frame while one runs, and remeasures
     /// `list` (rows off screen kept their old height) when the zoom changed since the last draw.
     pub fn begin(&mut self, window: &Window, list: Option<&ListState>) {
@@ -50,7 +71,15 @@ impl PageFrame {
         if self.enter.is_some_and(|enter| !enter.running(now)) {
             self.enter = None;
         }
-        motion::keep_running(window, self.enter.is_some());
+        if self.landing.is_some_and(|start| !motion::land_running(start, now, MOTION_BASE, LANDING_ITEMS)) {
+            self.landing = None;
+        }
+        if self.swap.is_some_and(|start| {
+            now.saturating_duration_since(start).as_millis() >= u128::from(MOTION_BASE.ms)
+        }) {
+            self.swap = None;
+        }
+        motion::keep_running(window, self.enter.is_some() || self.landing.is_some() || self.swap.is_some());
         let zoom = zoom();
         if (zoom - self.zoom).abs() > f32::EPSILON {
             self.zoom = zoom;
@@ -66,6 +95,24 @@ impl PageFrame {
             Some(enter) => enter.wrap(element, section, Ap::of(window), Instant::now()),
             None => element,
         }
+    }
+
+    /// Row `ix` of the list fading in after a load (nothing once the landing is over, so scrolling never
+    /// replays it) and cross-fading after a tab swap.
+    pub fn fade(&self, element: AnyElement, ix: usize) -> AnyElement {
+        let now = Instant::now();
+        let mut opacity = 1.0;
+        if let Some(start) = self.landing {
+            opacity = motion::land(start, ix, now, MOTION_BASE, 0, LANDING_ITEMS).1;
+        }
+        if let Some(start) = self.swap {
+            let t = now.saturating_duration_since(start).as_secs_f32() * 1000.0 / MOTION_BASE.ms as f32;
+            opacity *= psytify_design::tokens::motion::ease_out(t.clamp(0.0, 1.0));
+        }
+        if opacity >= 1.0 {
+            return element;
+        }
+        div().opacity(opacity).child(element).into_any_element()
     }
 
     /// The width probe: behind the content, it reads the page width at every draw and hands a changed frame

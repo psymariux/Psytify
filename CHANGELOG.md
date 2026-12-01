@@ -6,6 +6,21 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-02
+
+### Fixed
+
+- Android: opening Profilo no longer crashes in the Liquid Glass style.
+- The side panel no longer covers the page in narrow windows (it floats over a veil when the page would drop under 560 dp).
+
+### Changed
+
+- Account, notifications and the sidebar toggle moved to the top of the desktop sidebar (the Novità row is replaced by the bell).
+
+### Added
+
+- Page and tab transitions, staggered row fade after loading, tooltip exit animation.
+
 ## [0.4.1] - 2026-12-01
 
 ### Fixed

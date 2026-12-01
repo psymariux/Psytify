@@ -222,7 +222,7 @@ private fun M3Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             itemsIndexed(row.chips) { i, chip ->
-                Chip(isSelected = chip.on, text = chip.label) { onChip(i) }
+                Chip(isSelected = chip.on, text = chip.label, glass = false) { onChip(i) }
             }
         }
         is PageRow.Action -> Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 4.dp)) {

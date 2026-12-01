@@ -2,15 +2,18 @@
 //! next, three-state repeat (off, all, one). Lime only on shuffle and repeat when on, always with the dot.
 //! Play and pause swap through one in-between frame (`icon_play_pause`).
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, canvas, div};
 use psytify_design::sprite;
+use psytify_design::tokens::color::STATE_ON;
 use psytify_design::tokens::motion::SPRITE_FRAME_MIN_MS;
+use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::size::CONTROL_H_LARGE;
 use psytify_design::tokens::space::SPACE_3;
 
 use super::control::{OnClick, Preview};
 use super::icon_button::IconButton;
-use crate::theme::dp;
+use crate::pixel::shape::paint_notch_ring;
+use crate::theme::{Ap, col, dp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -25,6 +28,18 @@ pub enum Transport {
     Playing,
     Loading,
 }
+
+/// The play pulse when playback starts: a lime ring one AP wide grows 1, 2, then 3 AP past the button in three
+/// stepped frames (`PULSE_FRAME_MS` each, 150 ms in all, within `MOTION_BASE`). `None` at rest. Pure.
+pub fn pulse_grow(elapsed: Option<u32>) -> Option<u32> {
+    match elapsed? / PULSE_FRAME_MS {
+        frame @ 0..=2 => Some(frame + 1),
+        _ => None,
+    }
+}
+
+/// How long one pulse frame lasts.
+const PULSE_FRAME_MS: u32 = 50;
 
 #[derive(IntoElement)]
 pub struct PlayerControl {
@@ -142,6 +157,9 @@ impl RenderOnce for PlayerControl {
             (None, true) => sprite::ICON_PAUSE,
             (None, false) => sprite::ICON_PLAY,
         };
+        // Playback starting (not stopping, not the first draw) sends a ring out of the button.
+        let pulse = crate::motion::since_change(id("pulse"), playing, 3 * PULSE_FRAME_MS, window, cx);
+        let ring = if playing { pulse_grow(pulse) } else { None };
         let mut play = IconButton::new(id("play"), play_icon)
             .primary()
             .size(self.play_size)
@@ -155,6 +173,31 @@ impl RenderOnce for PlayerControl {
         if let Some(handler) = self.on_play {
             play = play.on_click(move |e, w, c| handler(e, w, c));
         }
+        let play = match ring {
+            Some(grow) => div()
+                .relative()
+                .child(play)
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let ap = Ap::of(window);
+                            let (origin, side) = (ap.n(grow), ap.n(2 * grow));
+                            let grown = gpui::Bounds::new(
+                                bounds.origin - gpui::point(origin, origin),
+                                bounds.size + gpui::size(side, side),
+                            );
+                            paint_notch_ring(window, grown, NOTCH_1, ap, col(STATE_ON));
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .into_any_element(),
+            None => play.into_any_element(),
+        };
         let repeat_icon =
             if self.repeat == Repeat::One { sprite::ICON_REPEAT_ONE } else { sprite::ICON_REPEAT };
         div()
@@ -188,5 +231,20 @@ impl RenderOnce for PlayerControl {
                     .tooltip("Ripeti", Some("Ctrl R")),
                 self.on_repeat,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_play_pulse_grows_a_ring_for_three_frames_and_then_rests() {
+        assert_eq!(pulse_grow(None), None);
+        assert_eq!(pulse_grow(Some(0)), Some(1));
+        assert_eq!(pulse_grow(Some(PULSE_FRAME_MS)), Some(2));
+        assert_eq!(pulse_grow(Some(2 * PULSE_FRAME_MS + 49)), Some(3));
+        assert_eq!(pulse_grow(Some(3 * PULSE_FRAME_MS)), None);
+        const { assert!(3 * PULSE_FRAME_MS <= psytify_design::tokens::motion::MOTION_BASE.ms) };
     }
 }

@@ -17,18 +17,18 @@ use gpui::{
     canvas, deferred, div, point, px,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, TEXT_PRIMARY};
+use psytify_design::tokens::color::{ICON_ACTIVE, ICON_DISABLED, ICON_IDLE};
 use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::size::CONTROL_H;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
 use psytify_design::tokens::type_::TYPE_NAV;
 use psytify_design::tokens::z::Z_MENU;
 
-use super::button::{ButtonKind, button_look, pressable};
+use super::button::{ButtonKind, Paint, button_look, pressable};
 use super::control::{Preview, wire};
 use super::menu::{MenuItem, MenuPanel, popup};
 use crate::pixel::PixelSprite;
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::theme::{Ap, TypeStyle, dp};
 
 /// Callback con l'indice dell'opzione scelta.
 pub type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -114,8 +114,9 @@ impl RenderOnce for Select {
         };
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let trigger_focus = wired.focus.clone();
-        let look = button_look(ButtonKind::Secondary, wired.visual, self.disabled, open, false);
-        let text = look.text.unwrap_or(TEXT_PRIMARY);
+        let look =
+            Paint::eased(wired.visual, |v| button_look(ButtonKind::Secondary, v, self.disabled, open, false));
+        let text = look.text;
         let icon_tint = if self.disabled {
             ICON_DISABLED
         } else if open || wired.visual.hovered {
@@ -135,7 +136,7 @@ impl RenderOnce for Select {
             .gap(dp(SPACE_3))
             .px(dp(SPACE_4))
             .type_role(TYPE_NAV)
-            .text_color(col(text))
+            .text_color(text)
             .child(div().whitespace_nowrap().child(value))
             .child(PixelSprite::new(sprite::ICON_CHEVRON_DOWN).tint(icon_tint));
         if let Some(width) = self.min_width {
@@ -219,7 +220,11 @@ impl RenderOnce for Select {
                 })
                 .child(panel);
             let at = point(bounds.origin.x, bounds.origin.y + bounds.size.height + dp(SPACE_2));
-            root = root.child(veil).child(popup(at, menu));
+            root = root.child(veil).child(popup(
+                ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "menu".into()),
+                at,
+                menu,
+            ));
         }
         root
     }

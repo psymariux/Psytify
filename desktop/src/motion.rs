@@ -5,6 +5,7 @@
 //! - [`follow`]: a tween kept per element id across frames (the selection marker, a seek bar's height);
 //! - the hover of every control is a tween in `components::control::wire` (`Visual::hover_t`);
 //! - [`Enter`]: a page enter, sections rising with opacity, staggered;
+//! - [`Appear`]: a floating thing (menu, toast, dialog) that fades in and lands a few APs from where it starts;
 //! - [`steps`] and [`ap_round`]: quantise progress to frames and lengths to whole APs.
 //!
 //! A running animation calls `Window::request_animation_frame`, which redraws only the view being drawn
@@ -12,7 +13,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, Context, ElementId, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{
+    AnyElement, App, Context, ElementId, IntoElement, ParentElement, RenderOnce, Styled, Window, div,
+};
 use psytify_design::tokens::motion::{
     ENTER_RISE_AP, MOTION_ENTER, Motion, STAGGER_MAX_STEPS, STAGGER_MS, ease_out,
 };
@@ -125,6 +128,67 @@ pub fn follow(
     tween.value(now)
 }
 
+/// 0 to 1 in `motion` from the first frame the element `id` is drawn; 1 at once with reduced motion. The state
+/// lives while the element is drawn frame after frame, so the next time it is shown it starts from 0 again.
+pub fn appear(id: impl Into<ElementId>, motion: Motion, window: &mut Window, cx: &mut App) -> f32 {
+    let ms = duration(motion, cx);
+    let state = window.use_keyed_state(id.into(), cx, |_, _: &mut Context<Tween>| {
+        let mut tween = Tween::at(0.0);
+        tween.set(1.0, ms, Instant::now());
+        tween
+    });
+    let now = Instant::now();
+    let tween = *state.read(cx);
+    keep_running(window, tween.running(now));
+    tween.value(now)
+}
+
+/// A floating element that appears: opacity 0 to 1 while it moves `from_ap` APs into place (positive: it
+/// falls from above, negative: it rises from below), on whole APs, in `motion`. Leaving is a cut (exits are
+/// faster than entrances).
+#[derive(IntoElement)]
+pub struct Appear {
+    id: ElementId,
+    motion: Motion,
+    from_ap: i32,
+    cover: bool,
+    child: AnyElement,
+}
+
+impl Appear {
+    pub fn new(id: impl Into<ElementId>, motion: Motion, from_ap: i32, child: impl IntoElement) -> Self {
+        Self { id: id.into(), motion, from_ap, cover: false, child: child.into_any_element() }
+    }
+
+    /// Covers its parent (a scrim, a panel's content): absolute, full size, a column its children can fill.
+    pub fn cover(mut self) -> Self {
+        self.cover = true;
+        self
+    }
+}
+
+impl RenderOnce for Appear {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = appear(self.id, self.motion, window, cx);
+        let ap = Ap::of(window);
+        // A few APs: the cast is exact.
+        #[allow(clippy::cast_precision_loss)]
+        let off = ap_round((1.0 - t) * self.from_ap.unsigned_abs() as f32);
+        let mut wrap = if self.cover {
+            div().absolute().top_0().left_0().size_full().flex().flex_col()
+        } else {
+            div().relative()
+        };
+        if t < 1.0 {
+            wrap = wrap.opacity(t);
+        }
+        if off > 0 {
+            wrap = if self.from_ap > 0 { wrap.top(-ap.n(off)) } else { wrap.top(ap.n(off)) };
+        }
+        wrap.child(self.child)
+    }
+}
+
 /// The last change of a value kept per element: what it was and when it changed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Change<T> {
@@ -199,6 +263,30 @@ impl Enter {
     }
 }
 
+/// How far item `ix` of a staggered group has landed at `now`: the AP it still has to travel (whole APs, from
+/// `from_ap` down to 0) and its opacity. The group started at `start`; each item waits `STAGGER_MS` more than
+/// the one before (at most `max_steps` steps) and then moves in `motion`. Pure.
+pub fn land(
+    start: Instant,
+    ix: usize,
+    now: Instant,
+    motion: Motion,
+    from_ap: u32,
+    max_steps: u32,
+) -> (u32, f32) {
+    let step = u32::try_from(ix).unwrap_or(u32::MAX).min(max_steps);
+    let begin = start + Duration::from_millis(u64::from(step * STAGGER_MS));
+    let elapsed = now.saturating_duration_since(begin).as_secs_f32() * 1000.0;
+    let t = ease_out((elapsed / motion.ms.max(1) as f32).clamp(0.0, 1.0));
+    (ap_round((1.0 - t) * from_ap as f32), t)
+}
+
+/// A staggered group of `max_steps` steps and moves of `motion` is still moving at `now`.
+pub fn land_running(start: Instant, now: Instant, motion: Motion, max_steps: u32) -> bool {
+    let total = motion.ms + max_steps * STAGGER_MS;
+    now.saturating_duration_since(start) < Duration::from_millis(u64::from(total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +341,24 @@ mod tests {
         assert!(!enter.running(start + MS(461)));
         let back = Enter { start, rise: false };
         assert_eq!(back.section(0, start).0, 0, "back and forward do not rise");
+    }
+
+    #[test]
+    fn a_staggered_item_lands_in_whole_aps_after_its_own_delay() {
+        use psytify_design::tokens::motion::MOTION_BASE;
+        let start = Instant::now();
+        assert_eq!(land(start, 0, start, MOTION_BASE, 4, 3), (4, 0.0));
+        // The second item waits one stagger step.
+        assert_eq!(land(start, 1, start + MS(40), MOTION_BASE, 4, 3), (4, 0.0));
+        let (rise, opacity) = land(start, 0, start + MS(80), MOTION_BASE, 4, 3);
+        assert!(rise < 4 && opacity > 0.0 && opacity < 1.0, "half way: {rise} {opacity}");
+        assert_eq!(land(start, 0, start + MS(160), MOTION_BASE, 4, 3), (0, 1.0));
+        // Past the last step every item shares it.
+        assert_eq!(
+            land(start, 9, start + MS(150), MOTION_BASE, 4, 3),
+            land(start, 3, start + MS(150), MOTION_BASE, 4, 3)
+        );
+        assert!(land_running(start, start + MS(279), MOTION_BASE, 3));
+        assert!(!land_running(start, start + MS(280), MOTION_BASE, 3));
     }
 }

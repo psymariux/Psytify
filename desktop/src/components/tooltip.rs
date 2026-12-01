@@ -1,5 +1,5 @@
 //! Tooltip: name and shortcut of a control. `SURFACE_RAISED`, 1 AP `LINE_STRONG` border, notch 1,
-//! `TYPE_META` text. Appears after `TOOLTIP_DELAY_MS` without moving.
+//! `TYPE_META` text. Appears after `TOOLTIP_DELAY_MS` without moving: opacity only, in `MOTION_FAST`.
 
 use std::time::Duration;
 
@@ -8,12 +8,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 use psytify_design::tokens::color::{LINE_STRONG, SURFACE_RAISED, TEXT_PRIMARY, TEXT_TERTIARY};
-use psytify_design::tokens::motion::TOOLTIP_DELAY_MS;
+use psytify_design::tokens::motion::{MOTION_FAST, TOOLTIP_DELAY_MS};
 use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::size::TOOLTIP_MAX_W;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
 use psytify_design::tokens::type_::TYPE_META;
 
+use crate::motion::Appear;
 use crate::pixel::shape::notch_box;
 use crate::theme::{Ap, TypeStyle, col, dp};
 
@@ -67,7 +68,7 @@ impl Render for TooltipView {
         if let Some(keys) = &self.shortcut {
             tip = tip.shortcut(keys.clone());
         }
-        div().pt(dp(SPACE_2)).child(tip)
+        div().pt(dp(SPACE_2)).child(Appear::new("tooltip", MOTION_FAST, 0, tip))
     }
 }
 

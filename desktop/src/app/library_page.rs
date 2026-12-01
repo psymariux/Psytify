@@ -355,7 +355,14 @@ impl Render for LibraryPage {
                 cx.listener(|_, _: &ClickEvent, _, cx| {
                     cx.emit(PageEvent::Dialog(DialogRequest::NewPlaylist { seed: Vec::new() }))
                 }),
-            ));
+            ))
+            .action(
+                Button::new("lib-import", "Importa playlist").secondary().icon(sprite::ICON_LIST).on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::Dialog(DialogRequest::ImportLink))
+                    }),
+                ),
+            );
         let list = uniform_list(
             "library-list",
             self.lines.len(),

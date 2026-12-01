@@ -13,7 +13,7 @@ use psytify_design::tokens::type_::TYPE_LABEL;
 use super::control::{OnClick, Preview, wire, with_click};
 use super::separator::Separator;
 use crate::pixel::shape::{focus_ring, notch_box, static_ring};
-use crate::theme::{Ap, TypeStyle, cased, col, dp};
+use crate::theme::{Ap, TypeStyle, cased, col, dp, fade};
 
 #[derive(IntoElement)]
 pub struct Card {
@@ -89,10 +89,11 @@ impl RenderOnce for Card {
         let wired = wire(&id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
         let fill = if v.pressed { SURFACE_SELECTED } else { SURFACE_RAISED };
+        // The hover border eases in `MOTION_HOVER`.
         let border = if self.selected {
-            Some(CONTROL_BORDER_HOVER)
-        } else if v.hovered {
-            Some(LINE_STRONG)
+            Some(col(CONTROL_BORDER_HOVER))
+        } else if v.hover_t > 0.0 {
+            Some(fade(LINE_STRONG, v.hover_t))
         } else {
             None
         };
@@ -106,7 +107,7 @@ impl RenderOnce for Card {
             .relative()
             .p(dp(SPACE_5))
             .text_color(col(if self.disabled { TEXT_DISABLED } else { TEXT_PRIMARY }))
-            .child(notch_box(NOTCH_2, Some(col(fill)), border.map(col)))
+            .child(notch_box(NOTCH_2, Some(col(fill)), border))
             .child(div().relative().children(self.children))
             .child(ring);
         with_click(element, if self.disabled { None } else { self.on_click }).into_any_element()

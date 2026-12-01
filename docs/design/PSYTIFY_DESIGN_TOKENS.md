@@ -261,7 +261,7 @@ Covers are photos: linear filtering, square, no radius, no tint extraction. Miss
 
 ### 6.3 Zoom (`zoom`, desktop v2 §1)
 
-Every dp length, type size included, is multiplied by one global zoom `z`. `Auto`: `z = clamp(width / 1600, 1, 1.5)`
+Every dp length, type size included, is multiplied by one global zoom `z`. `Auto`: `z = clamp(width / 1440, 1, 1.5)`
 snapped to steps of `STEP` 0.125, kept until the window is 48 dp (`HYSTERESIS`) narrower than the step needs.
 Pinned values (`PRESETS`): 90, 100, 112, 125, 150 %; Ctrl+= / Ctrl+- step through them, Ctrl+0 goes back to `Auto`.
 The art pixel follows the zoom: `ap_device(scale * z)`, so sprites, lines and pixel type stay whole and the covers

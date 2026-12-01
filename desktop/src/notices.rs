@@ -265,12 +265,19 @@ pub enum Pushed {
 pub struct Toasts {
     shown: Option<Notice>,
     waiting: VecDeque<Notice>,
+    /// Counts the notices put on the display: each one enters with its own move.
+    turn: u64,
 }
 
 impl Toasts {
     /// The notice on the display, if there is one.
     pub fn current(&self) -> Option<&Notice> {
         self.shown.as_ref()
+    }
+
+    /// Which notice this is since the start (a new one on the display, a new number).
+    pub fn turn(&self) -> u64 {
+        self.turn
     }
 
     /// Quanti aspettano dietro quello mostrato.
@@ -282,6 +289,7 @@ impl Toasts {
     pub fn push(&mut self, notice: Notice) -> Pushed {
         if self.shown.is_none() {
             self.shown = Some(notice);
+            self.turn += 1;
             return Pushed::Shown;
         }
         // The same notice twice in a row (an error that repeats) counts as one.
@@ -300,6 +308,9 @@ impl Toasts {
     /// display (the timer must be armed again), `false` if nothing is left.
     pub fn expire(&mut self) -> bool {
         self.shown = self.waiting.pop_front();
+        if self.shown.is_some() {
+            self.turn += 1;
+        }
         self.shown.is_some()
     }
 }
@@ -363,7 +374,7 @@ mod tests {
         let snapshot = with_external(&[
             (1, ExternalEvent::PlaylistSaved { name: "Sera".into(), count: 2 }),
             (2, ExternalEvent::NothingToPlay),
-            (3, ExternalEvent::PlaylistReady { name: "Sera".into(), count: 2, failed: 0 }),
+            (3, ExternalEvent::PlaylistReady { name: "Sera".into(), count: 2, failed: 0, unmatched: 0 }),
         ]);
         let heard = seen.collect(&snapshot, all());
         let tints: Vec<bool> = heard.notices.iter().map(|notice| notice.error).collect();

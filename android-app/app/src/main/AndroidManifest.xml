@@ -16,6 +16,7 @@
         android:name=".PsytifyApp"
         android:label="Psytify"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.Psytify"
         android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="true"

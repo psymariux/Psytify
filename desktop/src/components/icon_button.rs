@@ -10,7 +10,7 @@ use psytify_design::tokens::color::{
 use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::size::ICON_BUTTON;
 
-use super::button::{Look, pressable};
+use super::button::{Look, Paint, pressable};
 use super::control::{OnClick, Preview, Visual, centered, wire, with_click};
 use super::tooltip::with_tooltip;
 use crate::pixel::PixelSprite;
@@ -173,7 +173,12 @@ impl RenderOnce for IconButton {
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let visual = if self.loading { Visual::default() } else { wired.visual };
-        let Style { look, tint } = style(&self, visual);
+        // The fill eases in `MOTION_HOVER`; the icon swaps tint at half way (see `Paint::tint`).
+        let look = Paint::eased(visual, |v| {
+            let Style { look, tint } = style(&self, v);
+            Look { text: Some(tint), ..look }
+        });
+        let tint = look.tint;
         let icon_name = match (self.selected, self.icon_on) {
             (true, Some(on)) => on,
             _ => self.icon,

@@ -15,6 +15,11 @@ pub const SIDEBAR_MIN_W: f32 = 220.0;
 pub const SIDEBAR_MAX_W: f32 = 360.0;
 /// The rail: nav icons and the library as covers.
 pub const SIDEBAR_RAIL_W: f32 = 72.0;
+/// A sidebar nav item (the generic `NAV_ITEM_H` is for tabs and menus).
+pub const SIDEBAR_NAV_H: f32 = 40.0;
+/// The sidebar's inset: every block sits this far from the edges; rows pad their content `SPACE_3` more,
+/// so icons, covers, labels and the section title share one left edge.
+pub const SIDEBAR_INSET: f32 = 8.0;
 /// The grip on the sidebar's right edge that resizes it.
 pub const SIDEBAR_GRIP_W: f32 = 8.0;
 /// The Jam card above the library while a jam is live.

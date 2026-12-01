@@ -4,6 +4,10 @@
 //! removing a friend («Togliere NOME dagli amici?», the owner's decision: in the old client «Amici»
 //! removed with one click); the core says the outcome with its social event.
 //!
+//! «Importa playlist» (from the Libreria) takes a pasted link of Spotify, YouTube, Deezer or SoundCloud and
+//! sends `ExternalCmd::ImportLink`: the core saves the playlist, which opens when it appears; a link of
+//! another service keeps the dialog open with the reason.
+//!
 //! The dialog sends the command to the core (`LibraryCmd::CreatePlaylist`, `RenamePlaylist`, `DeletePlaylist`)
 //! and tells `Shell` what happened ([`DialogEvent`]): the notice to show (the core's library domain has no
 //! events, and these are the same local texts), the playlist to open when
@@ -15,8 +19,12 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, div,
 };
 use psytify_core::api::Track;
-use psytify_core::command::{LibraryCmd, SocialCmd};
+use psytify_core::command::{ExternalCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
+use psytify_core::import_link::{PlaylistLink, SUPPORTED, playlist_link};
+use psytify_design::tokens::color::TEXT_ERROR;
+use psytify_design::tokens::space::SPACE_3;
+use psytify_design::tokens::type_::TYPE_META;
 use uuid::Uuid;
 
 use crate::components::button::Button;
@@ -24,6 +32,7 @@ use crate::components::overlay::Dialog;
 use crate::components::search_field::SearchField;
 use crate::core_model::CoreModel;
 use crate::notices::Notice;
+use crate::theme::{TypeStyle, col, dp};
 
 /// Which dialog to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +55,8 @@ pub enum DialogRequest {
         handle: String,
         name: String,
     },
+    /// A playlist from a streaming service link.
+    ImportLink,
 }
 
 /// How the dialog ended.
@@ -81,6 +92,27 @@ fn unfriend(handle: &str) -> SocialCmd {
     SocialCmd::FriendAction { handle: handle.to_owned(), add: false }
 }
 
+/// What the import dialog says under its title.
+pub fn import_hint() -> String {
+    format!(
+        "Incolla il link di una playlist di {SUPPORTED}. I brani trovati nel catalogo entrano in una nuova \
+         playlist; Apple Music, Tidal e Amazon Music non sono ancora supportati."
+    )
+}
+
+/// Why a pasted text cannot be imported, if it cannot.
+pub fn import_refusal(text: &str) -> Option<String> {
+    match playlist_link(text) {
+        PlaylistLink::Supported(_) => None,
+        PlaylistLink::Unsupported(service) => Some(format!("{service} non è ancora supportato.")),
+        PlaylistLink::Other if text.trim().is_empty() => Some("Incolla prima il link.".to_owned()),
+        PlaylistLink::Other => Some("Questo non è il link di una playlist che so leggere.".to_owned()),
+    }
+}
+
+/// The notice while the server reads a pasted playlist.
+pub const READING_LINK: &str = "Leggo la playlist e cerco i brani nel catalogo…";
+
 /// The proposed name for a new playlist.
 pub fn suggested_name(playlists: usize) -> String {
     format!("La mia playlist n. {}", playlists + 1)
@@ -89,8 +121,10 @@ pub fn suggested_name(playlists: usize) -> String {
 pub struct PlaylistDialog {
     core: Entity<CoreModel>,
     request: DialogRequest,
-    /// The name field (new playlist and rename).
+    /// The name field (new playlist and rename), or the link (import).
     field: Option<Entity<SearchField>>,
+    /// Why the pasted link was refused (import).
+    error: Option<SharedString>,
     focus: FocusHandle,
 }
 
@@ -108,17 +142,32 @@ impl PlaylistDialog {
                 Some(suggested_name(core.read(cx).snapshot().library.playlists.len()))
             }
             DialogRequest::Rename { name, .. } => Some(name.clone()),
+            DialogRequest::ImportLink => Some(String::new()),
             DialogRequest::Delete { .. } | DialogRequest::Unfriend { .. } => None,
+        };
+        let placeholder = match &request {
+            DialogRequest::ImportLink => "https://open.spotify.com/playlist/…",
+            _ => "Nome della playlist",
         };
         let this = cx.entity().downgrade();
         let field = initial.map(|text| {
             let submit = this.clone();
             let escape = this.clone();
+            let change = this.clone();
             cx.new(|cx| {
-                SearchField::new("playlist-name", "Nome della playlist", cx)
+                SearchField::new("playlist-name", placeholder, cx)
                     .plain()
                     .with_text(text)
                     .select_all_text()
+                    .on_change(move |_, _, cx| {
+                        change
+                            .update(cx, |dialog, cx| {
+                                if dialog.error.take().is_some() {
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    })
                     .on_submit(move |text, _, cx| {
                         // The field is being updated: the text comes from it, it is not read back.
                         let text = text.to_owned();
@@ -137,7 +186,7 @@ impl PlaylistDialog {
             }
             None => window.focus(&focus, cx),
         }
-        Self { core, request, field, focus }
+        Self { core, request, field, error: None, focus }
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -188,6 +237,29 @@ impl PlaylistDialog {
             DialogRequest::Unfriend { handle, .. } => {
                 self.core.read(cx).social(unfriend(handle));
                 DialogEvent::Done { notice: None, open: None, deleted: None }
+            }
+            DialogRequest::ImportLink => {
+                if let Some(refusal) = import_refusal(&typed) {
+                    self.error = Some(refusal.into());
+                    cx.notify();
+                    return;
+                }
+                if snapshot.library.playlists.len() >= MAX_PLAYLISTS {
+                    DialogEvent::Done {
+                        notice: Some(Notice::error(format!("Al massimo {MAX_PLAYLISTS} playlist"))),
+                        open: None,
+                        deleted: None,
+                    }
+                } else {
+                    let id = Uuid::new_v4();
+                    let url = typed.trim().to_owned();
+                    self.core.read(cx).external(ExternalCmd::ImportLink { url, save_as: Some(id) });
+                    DialogEvent::Done {
+                        notice: Some(Notice::info(READING_LINK)),
+                        open: Some(id),
+                        deleted: None,
+                    }
+                }
             }
         };
         cx.emit(event);
@@ -244,10 +316,21 @@ impl Render for PlaylistDialog {
             )
             .button(cancel)
             .button(ok("Togli").destructive()),
+            DialogRequest::ImportLink => Dialog::new("Importa una playlist", import_hint())
+                .button(cancel)
+                .button(ok("Importa").primary()),
         };
-        let dialog = match &self.field {
-            Some(field) => dialog.content(field.clone()),
-            None => dialog,
+        let dialog = match (&self.field, &self.error) {
+            (Some(field), Some(error)) => dialog.content(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(SPACE_3))
+                    .child(field.clone())
+                    .child(div().type_role(TYPE_META).text_color(col(TEXT_ERROR)).child(error.clone())),
+            ),
+            (Some(field), None) => dialog.content(field.clone()),
+            (None, _) => dialog,
         };
         div()
             .id("playlist-dialog")
@@ -275,6 +358,18 @@ mod tests {
         assert!(new_playlist_hint(0).starts_with("Dai un nome"));
         assert_eq!(new_playlist_hint(1), "La playlist parte con il brano che hai scelto.");
         assert_eq!(new_playlist_hint(3), "La playlist parte con questi 3 brani.");
+    }
+
+    #[test]
+    fn the_import_dialog_refuses_what_it_cannot_read() {
+        assert_eq!(import_refusal("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"), None);
+        assert_eq!(
+            import_refusal("https://music.apple.com/it/playlist/x/pl.u-1").as_deref(),
+            Some("Apple Music non è ancora supportato.")
+        );
+        assert_eq!(import_refusal("  ").as_deref(), Some("Incolla prima il link."));
+        assert!(import_refusal("https://example.org/x").is_some());
+        assert!(import_hint().contains("Spotify, YouTube, YouTube Music, Deezer e SoundCloud"));
     }
 
     #[test]

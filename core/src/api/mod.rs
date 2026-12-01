@@ -17,9 +17,9 @@ use uuid::Uuid;
 pub use client::{ApiClient, DownloadReply, Sort, TrackQuery, base_host};
 pub use models::{
     Album, AlbumSummary, ArtistPage, ArtistSummary, DiscoverImport, DiscoverItem, DiscoverLibrary,
-    DiscoverPage, DownloadQuality, LibraryPage, Lyrics, Me, MetaArtist, MetaArtistPage, MetaSearch, Page,
-    Quality, SearchResults, SignedUrl, SourceItem, SourceKind, SourcePlaylist, SourcePlaylistPage, TopKind,
-    Track,
+    DiscoverPage, DownloadQuality, ImportedPlaylist, LibraryPage, Lyrics, Me, MetaArtist, MetaArtistPage,
+    MetaSearch, Page, Quality, SearchResults, SignedUrl, SourceItem, SourceKind, SourcePlaylist,
+    SourcePlaylistPage, TopKind, Track, UnmatchedItem,
 };
 pub use transfer::{Cancel, Progress};
 

@@ -19,9 +19,9 @@ use uuid::Uuid;
 
 use super::models::DownloadQuality;
 use super::models::{
-    Album, AlbumSummary, ApiErrorBody, ArtistPage, DiscoverImport, DiscoverPage, LibraryPage, Lyrics, Me,
-    MetaArtistPage, MetaSearch, Page, Quality, SearchResults, SignedUrl, SourceKind, SourcePlaylistPage,
-    Track,
+    Album, AlbumSummary, ApiErrorBody, ArtistPage, DiscoverImport, DiscoverPage, ImportedPlaylist,
+    LibraryPage, Lyrics, Me, MetaArtistPage, MetaSearch, Page, Quality, SearchResults, SignedUrl, SourceKind,
+    SourcePlaylistPage, Track,
 };
 use super::models::{MetaArtistPageDto, MetaListPageDto, MetaSearchDto, OpenedArtist};
 use crate::error::AppError;
@@ -47,6 +47,8 @@ const META_TIMEOUT: Duration = Duration::from_secs(25);
 #[cfg(feature = "video")]
 const VIDEO_TIMEOUT: Duration = Duration::from_secs(130);
 /// Preparing a music video answers at once: the download stays on the server.
+/// Import of a playlist link: the server reads it and matches up to 500 tracks (240 s at most).
+const LINK_TIMEOUT: Duration = Duration::from_secs(250);
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Covers: timeout and maximum size of an image.
 const COVER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -620,6 +622,24 @@ impl ApiClient {
     }
 
     /// Brings an Archive item into the catalog and returns its tracks, ready to play.
+    /// The playlist of a streaming service link, matched to the catalogue (`POST /v1/import/playlist`).
+    pub async fn import_playlist_link(&self, url: &str) -> Result<ImportedPlaylist, AppError> {
+        let response = self
+            .http
+            .post(format!("{}/v1/import/playlist", self.base))
+            .json(&serde_json::json!({ "url": url }))
+            .timeout(LINK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| AppError::from_http(&e))?;
+        let status = response.status();
+        if status.is_success() {
+            return response.json::<ImportedPlaylist>().await.map_err(|e| AppError::from_http(&e));
+        }
+        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
+        Err(api_error(status, code))
+    }
+
     pub async fn import_item(&self, identifier: &str) -> Result<DiscoverImport, AppError> {
         if !is_archive_identifier(identifier) {
             return Err(AppError::InvalidResponse);
@@ -888,6 +908,11 @@ fn api_error(status: StatusCode, code: String) -> AppError {
         }
         "conflict" => "Questo contenuto è già in importazione. Riprova tra poco.",
         "validation_failed" => "Questo contenuto non si può ascoltare (licenza non libera o audio assente).",
+        "invalid_link" => "Questo link non è una playlist di Spotify, YouTube, Deezer o SoundCloud.",
+        "unsupported_service" => {
+            "Apple Music, Tidal e Amazon Music non sono ancora supportati: incolla un link di Spotify, \
+             YouTube, Deezer o SoundCloud."
+        }
         _ => "Il server ha risposto con un errore.",
     };
     AppError::Api { status: status.as_u16(), code, message: message.into() }

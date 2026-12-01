@@ -1000,6 +1000,28 @@ visible discography tiles, which is where the tiers show).
 - **Not measured**: the 2560 x 1440 monitor (off during the runs), CPU while hovering, and a page with more than
   about 100 large tiles on screen (beyond the tier bound the least recent tiles are evicted and asked for again).
 
+### Desktop v2, polish: eased hover everywhere, appearing overlays, zoom from 1440, sidebar
+
+Release builds with `--features fixtures`. "Before" is the installed 0.1.0 package (the v2 desktop, built on
+27 November), "after" is `feat/desktop-motion-scale`. The owner was using the computer, so both ran in a private
+Xvfb (2560 x 1600, `GPUI_X11_SCALE_FACTOR=1.5`: 1706 x 1066 logical like the laptop panel, Mesa lavapipe), Home
+open, a track loaded and stopped, volume 0 in a throwaway config, no input, alternating runs ("run 1 / run 2"),
+`scripts/perf-sample.py PID 30` after 16 s of settling. After the change the auto zoom is 112.5 % at this width
+(100 % before), so "after" lays out bigger covers and fewer tiles.
+
+| Date | Scenario | Binary | Total CPU | RSS | Threads |
+|---|---|---|---|---|---|
+| 28 November 2026 | Idle, Home, 1706 x 1066 logical (Xvfb) | before | 0.9 / 1.0% | 305 / 291 MB | 70 |
+| 28 November 2026 | Idle, Home, 1706 x 1066 logical (Xvfb) | after | 1.0 / 1.0% | 280 / 286 MB | 67 |
+
+- **CPU at rest is unchanged**: every new move (button and icon hover tone, menu and select rows, cards, queue
+  rows, toggle knob, tab underline, the appearing menu, tooltip, toast and dialog, a tab's content) asks for
+  frames only while it runs (70 to 220 ms) and nothing at rest. Icon tints swap at half way instead of easing, so a
+  hover never adds sprite cache entries.
+- **RSS is within the noise of two starts** (±20 MB); the lavapipe renderer makes both higher than on the GPU.
+- **Not measured**: the real Wayland session and GPU (the owner was at the computer), CPU while hovering or
+  opening menus, playback.
+
 ## To do
 
 - **FLAC**: in the local catalogue all 52 tracks are m4a with an external licence; Internet Archive's FLAC

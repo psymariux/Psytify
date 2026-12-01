@@ -21,7 +21,7 @@ default = ["video"]
 # needs no extra runtime (BACKLOG 40). On by default since step 7, as it
 # was in the earlier client that the desktop replaces: at step 6.9 the memory goes up and the CPU goes to 720p and
 # stays at the 360p limit (docs/PERFORMANCE.md, «Desktop passo 6.9»).
-video = ["psytify-core/video", "dep:gstreamer", "dep:gstreamer-app", "dep:windows"]
+video = ["psytify-core/video", "dep:gstreamer", "dep:gstreamer-app"]
 # GPUI's frame profile (`gpui::profiler`): time of each draw per phase (layout,
 # prepaint, paint) and of each view, and of the delivery to the GPU. Only for measuring (`PSYTIFY_FRAME_STATS=SECONDI`,
 # see `src/frame_stats.rs`): it costs a crate (`hdrhistogram`, used by GPUI's profile) and some CPU
@@ -77,27 +77,41 @@ unicode-segmentation = "1"
 # new crate to compile (`gstreamer-video` is not needed: size and format are read from the caps).
 gstreamer = { version = "0.25", optional = true }
 gstreamer-app = { version = "0.25", optional = true }
+# The system tray icon (`src/tray/linux.rs`): a StatusNotifierItem over D-Bus, pure Rust. 0.3 sits on zbus 5,
+# the same 5.19 GPUI already builds (accesskit, ashpd), and with `async-io` (zbus's feature already on) it needs no
+# tokio runtime: the only new crate is `task-local`. It wakes only for a D-Bus call or a menu change.
+ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]
-# The video on Windows (only with the `video` feature, `src/video/pipeline/mf.rs`): Media Foundation's source
-# reader decodes and scales to BGRA, no extra runtime to ship. The same 0.62 that GPUI and the core already
-# bring into the graph: no new crate, only these API features.
-windows = { version = "0.62", optional = true, features = [
+# The system tray (`src/tray/windows.rs`: `Shell_NotifyIconW`, a hidden window, `TrackPopupMenu`) and, with the
+# `video` feature, the video (`src/video/pipeline/mf.rs`): Media Foundation's source reader decodes and scales to
+# BGRA, no extra runtime to ship. The same 0.62 that GPUI and the core already bring into the graph: no new crate,
+# only these API features.
+windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
 ] }
 
+[build-dependencies]
+# Embeds `psytify.rc` (the app icon, ID 1, no manifest) in the Windows .exe. The same 3.0.12 that GPUI already
+# builds (Cargo.lock): no new crate. The build script does nothing on other targets.
+embed-resource = "=3.0.12"
+
 [dev-dependencies]
 # The core's test tracks (`api::models::fixtures`, behind the `test-support` feature, which brings no
 # new crates). Only for tests.
 psytify-core = { path = "../core", default-features = false, features = ["test-support"] }
 
-# Not `[lints] workspace = true`: the Windows video player (`src/video/pipeline/mf.rs`) calls Media Foundation,
-# which needs `unsafe`, and the workspace `forbid` cannot be lifted for one module (as in `core/`). Everything else
-# stays `deny`, and only that file allows it. The clippy denies of the workspace stay.
+# Not `[lints] workspace = true`: the Windows video player (`src/video/pipeline/mf.rs`) and tray
+# (`src/tray/windows.rs`) call Win32, which needs `unsafe`, and the workspace `forbid` cannot be lifted for one module (as in `core/`). Everything else
+# stays `deny`, and only those files allow it. The clippy denies of the workspace stay.
 [lints.rust]
 unsafe_code = "deny"
 

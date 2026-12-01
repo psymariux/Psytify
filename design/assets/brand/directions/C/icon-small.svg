@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>Psytify</title>
+<defs><linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="128" y2="128"><stop offset="0" stop-color="#7B5CFF"/><stop offset="1" stop-color="#3B1FC4"/></linearGradient></defs>
+<rect width="128" height="128" rx="29" fill="url(#bg)"/><g transform="translate(18.86 12.2) scale(0.74)"><path fill="#FFFFFF" d="M20 19L56 19L56 122L20 122ZM27 12L49 12L49 129L27 129ZM20 19a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM20 122a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM42 19a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM42 122a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM20 19L69 19L69 41L20 41ZM27 12L62 12L62 48L27 48ZM20 19a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM20 41a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM55 19a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM55 41a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM20 75L69 75L69 97L20 97ZM27 68L62 68L62 104L27 104ZM20 75a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM20 97a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM55 75a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM55 97a7 7 0 1 1 14 0a7 7 0 1 1 -14 0ZM62 12A46 46 0 0 1 62 104L62 68A10 10 0 0 0 62 48Z"/><path fill="#FF5CA8" d="M27 19L49 19L49 122L38 110L27 122Z"/>
+<path fill="#FF86BE" d="M27 19L62 19L62 41L49 41Z"/>
+<path fill="#FF86BE" d="M62 19A39 39 0 0 1 101 58L79 58A17 17 0 0 0 62 41Z"/>
+<path fill="#E8458F" d="M101 58A39 39 0 0 1 62 97L62 75A17 17 0 0 0 79 58Z"/>
+<path fill="#E8458F" d="M62 75L62 97L27 97L27 75Z"/></g>
+</svg>

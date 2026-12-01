@@ -488,7 +488,13 @@ impl HomePage {
         let mut rebuild = false;
         let mut dirty = false;
         if changed.catalog {
-            rebuild |= self.take(&snapshot.catalog);
+            let skeleton = !matches!(self.recent, Load::Ready(_));
+            let taken = self.take(&snapshot.catalog);
+            // The content lands after the skeletons: the sections enter staggered, like a page.
+            if taken && skeleton && matches!(self.recent, Load::Ready(_)) {
+                self.enter = Enter::begin(true, cx);
+            }
+            rebuild |= taken;
         }
         if changed.library && !Arc::ptr_eq(&snapshot.library, &self.library) {
             self.library = Arc::clone(&snapshot.library);

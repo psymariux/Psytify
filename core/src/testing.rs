@@ -175,6 +175,12 @@ pub enum PendingJob {
         id: Uuid,
         name: String,
     },
+    /// The playlist of a streaming service link, and the playlist it is saved as.
+    ImportLink {
+        url: String,
+        ticket: u64,
+        save_as: Option<Uuid>,
+    },
     /// The catalog tracks that the jam's shared queue has and the local one does not.
     JamTracks {
         ids: Vec<Uuid>,
@@ -575,6 +581,9 @@ impl LocalCore {
                     }
                     external::Job::Artist { id, name, .. } => {
                         PendingJob::ArtistExtras { id: *id, name: name.clone() }
+                    }
+                    external::Job::Link { ticket, url, save_as, .. } => {
+                        PendingJob::ImportLink { url: url.clone(), ticket: *ticket, save_as: *save_as }
                     }
                 }),
                 effect::Job::Catalog(job) => Some(match job {

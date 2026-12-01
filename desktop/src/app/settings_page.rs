@@ -210,6 +210,7 @@ enum Row {
     Quality,
     Autoplay,
     Sleep,
+    CloseToTray,
     Zoom,
     ReduceMotion,
     EqEnabled,
@@ -243,6 +244,9 @@ fn plan(tab: Tab, discord: bool, profile: ProfileForm) -> Vec<Row> {
             Row::Heading("Riproduzione"),
             Row::Autoplay,
             Row::Sleep,
+            Row::Gap,
+            Row::Heading("Finestra"),
+            Row::CloseToTray,
         ],
         Tab::Appearance => {
             vec![
@@ -354,6 +358,7 @@ struct Mirror {
     motion: MotionPref,
     system_motion: SystemMotion,
     zoom: ZoomPref,
+    close_to_tray: bool,
 }
 
 impl Mirror {
@@ -389,6 +394,7 @@ impl Mirror {
             motion: MotionPref::read(&snapshot.settings.ui),
             system_motion: snapshot.settings.system_motion,
             zoom: ZoomPref::read(&snapshot.settings.ui),
+            close_to_tray: crate::life::close_to_tray(&snapshot.settings.ui),
         }
     }
 }
@@ -516,6 +522,8 @@ pub struct SettingsPage {
     rows: Vec<Row>,
     list: ListState,
     frame: PageFrame,
+    /// The enter in progress is a tab switch: the header with the tabs stays still, the rows enter.
+    tab_switch: bool,
     /// The server address field.
     server: Entity<SearchField>,
     /// The profile fields: username and name.
@@ -591,6 +599,7 @@ impl SettingsPage {
             mirror,
             list,
             frame: PageFrame::default(),
+            tab_switch: false,
             rows,
             server,
             handle,
@@ -672,6 +681,9 @@ impl SettingsPage {
             self.rows = plan(tab, self.mirror.discord_available, self.mirror.profile_form);
             set_rows(&self.list, self.rows.len());
             to_top(&self.list);
+            // The new tab's rows enter like a page's sections; the header stays.
+            self.frame.enter(true, cx);
+            self.tab_switch = true;
             cx.notify();
         }
     }
@@ -773,6 +785,7 @@ impl SettingsPage {
     /// The page comes into view (`Shell::page_shown`).
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
         self.frame.enter(rise, cx);
+        self.tab_switch = false;
         cx.notify();
     }
 
@@ -786,6 +799,9 @@ impl SettingsPage {
     fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if ix == 0 {
             let header = self.header(cx);
+            if self.tab_switch {
+                return header;
+            }
             return self.frame.wrap(header, 0, window);
         }
         let element = match self.rows.get(ix - 1).copied() {
@@ -799,6 +815,8 @@ impl SettingsPage {
             None => div().into_any_element(),
         };
         let section = 1 + self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_))).count();
+        // A tab switch starts its stagger from the first row.
+        let section = if self.tab_switch { section - 1 } else { section };
         self.frame.wrap(element, section, window)
     }
 
@@ -847,6 +865,18 @@ impl SettingsPage {
                             this.set_sleep(choice, cx);
                         }, cx)),
                 )
+                .into_any_element(),
+            Row::CloseToTray => SettingRow::new("Chiudi nella barra di sistema")
+                .description(
+                    "Chiudendo la finestra la musica continua e Psytify resta nell'area di notifica. Senza area di \
+                     notifica, o da «Esci», si chiude davvero.",
+                )
+                .control(Toggle::new("set-close-to-tray", m.close_to_tray).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        let on = !this.mirror.close_to_tray;
+                        this.core.read(cx).settings(SettingsCmd::SaveUiPrefs(crate::life::close_to_tray_prefs(on)));
+                    },
+                )))
                 .into_any_element(),
             Row::Zoom => {
                 let current = ZoomPref::options().iter().position(|pref| *pref == m.zoom);
@@ -1222,6 +1252,9 @@ mod tests {
                 Row::Heading("Riproduzione"),
                 Row::Autoplay,
                 Row::Sleep,
+                Row::Gap,
+                Row::Heading("Finestra"),
+                Row::CloseToTray,
             ]
         );
         assert_eq!(

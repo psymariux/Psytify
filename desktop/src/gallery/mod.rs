@@ -261,7 +261,7 @@ impl Render for Gallery {
                         }),
                     ),
             ));
-            root = root.child(popup(at, sections::context_menu(cx)));
+            root = root.child(popup("gallery-menu", at, sections::context_menu(cx)));
         }
         if self.dialog {
             let close = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {

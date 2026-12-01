@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>Psytify</title>
+<g transform="translate(-2 -3)"><path fill="#FF5CA8" d="M51 82L51 100L31 100L31 82ZM31 82a10 10 0 1 1 20 0a10 10 0 1 1 -20 0ZM31 100a10 10 0 1 1 20 0a10 10 0 1 1 -20 0ZM79 100A24 24 0 0 1 31 100L51 100A4 4 0 0 0 59 100ZM59 100a10 10 0 1 1 20 0a10 10 0 1 1 -20 0ZM31 100a10 10 0 1 1 20 0a10 10 0 1 1 -20 0ZM59 100L59 94L79 94L79 100ZM59 100a10 10 0 1 1 20 0a10 10 0 1 1 -20 0ZM59 94a10 10 0 1 1 20 0a10 10 0 1 1 -20 0Z"/>
+<g fill="#5A3DE0" transform="translate(2.5 4)"><circle cx="66" cy="46" r="38"/><path d="M54 50L54 90L28 90L28 50ZM28 50a13 13 0 1 1 26 0a13 13 0 1 1 -26 0ZM28 90a13 13 0 1 1 26 0a13 13 0 1 1 -26 0Z"/></g>
+<g fill="#7B5CFF"><circle cx="66" cy="46" r="38"/><path d="M54 50L54 90L28 90L28 50ZM28 50a13 13 0 1 1 26 0a13 13 0 1 1 -26 0ZM28 90a13 13 0 1 1 26 0a13 13 0 1 1 -26 0Z"/></g>
+<circle cx="52" cy="44" r="13" fill="#fff"/><circle cx="55" cy="42" r="6.8" fill="#1B1530"/>
+<circle cx="80" cy="44" r="13" fill="#fff"/><circle cx="83" cy="42" r="6.8" fill="#1B1530"/></g>
+</svg>

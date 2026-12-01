@@ -1,6 +1,28 @@
+// Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
+// composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/player/QueueBottomSheet.kt (the queue
+// rows: drag handle, 48dp artwork, title and artist, the playing bars on the current entry) and
+// ui/component/FullWidthItems.kt (SongFullWidthItems).
+// Changes: rows read from the core a page at a time; moving and removing are the core's commands.
 package dev.psytify.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import dev.psytify.app.design.ArtworkShape
+import dev.psytify.app.ui.icon.Close
+import dev.psytify.app.ui.icon.DragHandle
+import dev.psytify.app.ui.icon.SimpIcons
+import dev.psytify.app.ui.m3.Artwork
+import dev.psytify.app.ui.m3.AudioPlayingIndicator
+import dev.psytify.app.ui.m3.Holder
+import dev.psytify.app.ui.m3.RippleIconButton
+import dev.psytify.app.ui.m3.titleMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -49,14 +71,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.zIndex
-import dev.psytify.app.design.AnimatedSprite
-import dev.psytify.app.design.IconButton
-import dev.psytify.app.design.PsytifyColors
-import dev.psytify.app.design.PsytifySpace
-import dev.psytify.app.design.PsytifySprites
-import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.PsytifyType
-import dev.psytify.app.design.SpriteImage
 import dev.psytify.app.rust.MenuView
 import dev.psytify.app.rust.PlaybackAction
 import dev.psytify.app.rust.PsytifyCore
@@ -95,6 +109,9 @@ private data class Drag(
 ) {
     val dy: Float get() = settled ?: (finger + scrolled)
 }
+
+/** A queue row's height: 48dp artwork and its padding. */
+private val QUEUE_ROW_H = 60.dp
 
 /**
  * The queue in the player, as in the Iced phone layout: the playing track, then the next ones. Rows
@@ -135,7 +152,7 @@ fun QueueList(
     val firstMovable = queue.current?.let { it.toInt() + 1 } ?: 0
     val density = LocalDensity.current
     // Rows are as tall as `PHONE_ROW_H`, taller with a big font: the measured one counts.
-    var rowPx by remember { mutableStateOf(with(density) { PsytifySpace.PHONE_ROW_H.toPx() }) }
+    var rowPx by remember { mutableStateOf(with(density) { QUEUE_ROW_H.toPx() }) }
     val edgePx = with(density) { EDGE.toPx() }
     val speedPx = with(density) { EDGE_SPEED.toPx() }
     // While a row is held near an edge, the list scrolls a little each frame (only then).
@@ -167,15 +184,13 @@ fun QueueList(
     fun target(of: Drag): Int = (of.from + (of.dy / rowPx).roundToInt()).coerceIn(firstMovable, total - 1)
 
     Column(modifier) {
-        PsytifyText(queue.summary, PsytifyType.TYPE_META, PsytifyColors.TEXT_SECONDARY)
-        Spacer(Modifier.height(PsytifySpace.SPACE_3))
+        Text(queue.summary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+        Spacer(Modifier.height(8.dp))
         if (total == 0) {
-            PsytifyText(
+            Text(
                 "La coda è vuota. Scegli un brano per iniziare.",
-                PsytifyType.TYPE_BODY,
-                PsytifyColors.TEXT_SECONDARY,
-                Modifier.weight(1f),
-                maxLines = 2,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
             )
             return@Column
         }
@@ -292,16 +307,8 @@ fun QueueList(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
-            Box(
-                Modifier
-                    .height(PsytifySpace.TOUCH_TARGET)
-                    .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) {
-                        core.playback(PlaybackAction.ClearQueue)
-                    }
-                    .padding(horizontal = PsytifySpace.SPACE_3),
-                contentAlignment = Alignment.Center,
-            ) {
-                PsytifyText("Svuota", PsytifyType.TYPE_BUTTON, PsytifyColors.TEXT_SECONDARY)
+            TextButton(onClick = { core.playback(PlaybackAction.ClearQueue) }) {
+                Text("Svuota", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -309,11 +316,11 @@ fun QueueList(
 
 @Composable
 private fun Label(text: String) {
-    PsytifyText(
+    Text(
         text,
-        PsytifyType.TYPE_META,
-        PsytifyColors.TEXT_SECONDARY,
-        Modifier.padding(top = PsytifySpace.SPACE_3, bottom = PsytifySpace.SPACE_2),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
     )
 }
 
@@ -343,15 +350,16 @@ private fun QueueRow(
         val pin = if (lifted) pinnable?.pin() else null
         onDispose { pin?.release() }
     }
+    val onSurface = MaterialTheme.colorScheme.onSurface
     val fill = when {
-        lifted -> PsytifyColors.SURFACE_RAISED
-        current -> PsytifyColors.SURFACE_SELECTED
-        else -> PsytifyColors.SURFACE_CANVAS
+        lifted -> MaterialTheme.colorScheme.surfaceContainerHighest
+        current -> onSurface.copy(alpha = 0.06f)
+        else -> Color.Transparent
     }
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = PsytifySpace.PHONE_ROW_H)
+            .heightIn(min = QUEUE_ROW_H)
             .background(fill)
             .semantics {
                 if (current) stateDescription = if (playing) "in riproduzione" else "brano corrente"
@@ -380,7 +388,7 @@ private fun QueueRow(
             val end by rememberUpdatedState(onDragEnd)
             Box(
                 Modifier
-                    .size(PsytifySpace.TOUCH_TARGET, PsytifySpace.PHONE_ROW_H)
+                    .size(48.dp, QUEUE_ROW_H)
                     // Not a TalkBack target: the row's «Sposta su» and «Sposta giù» do it.
                     .clearAndSetSemantics {}
                     .pointerInput(Unit) {
@@ -398,35 +406,27 @@ private fun QueueRow(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                SpriteImage(PsytifySprites.ICON_GRIP, tint = PsytifyColors.ICON_IDLE)
+                Icon(SimpIcons.DragHandle, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            Spacer(Modifier.width(PsytifySpace.SPACE_2))
+            Spacer(Modifier.width(16.dp))
         }
         if (track == null) {
-            Box(
-                Modifier
-                    .width(PsytifySpace.COVER_S)
-                    .height(PsytifySpace.COVER_S)
-                    .background(PsytifyColors.SURFACE_RAISED)
-                    .semantics { contentDescription = "Caricamento" },
-            )
+            Holder(Modifier.size(48.dp).clip(ArtworkShape).semantics { contentDescription = "Caricamento" })
             Spacer(Modifier.weight(1f))
             return@Row
         }
-        Cover(track.coverUrl, PsytifySpace.COVER_S)
-        Spacer(Modifier.width(PsytifySpace.SPACE_4))
-        Column(Modifier.weight(1f).padding(vertical = PsytifySpace.SPACE_2)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Lime only while it plays: the row's surface already says which entry is current.
-                if (current && playing) {
-                    AnimatedSprite(PsytifySprites.EQ, running = true, tint = PsytifyColors.STATE_ON)
-                    Spacer(Modifier.width(PsytifySpace.SPACE_2))
-                }
-                PsytifyText(track.title, PsytifyType.TYPE_TRACK_TITLE, PsytifyColors.TEXT_PRIMARY)
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            if (current && playing) {
+                AudioPlayingIndicator(Modifier.fillMaxSize())
+            } else {
+                Artwork(track.coverUrl, Modifier.fillMaxSize())
             }
-            PsytifyText(track.artist, PsytifyType.TYPE_ARTIST, PsytifyColors.TEXT_SECONDARY)
         }
-        IconButton(PsytifySprites.ICON_CLOSE, "Togli dalla coda", onRemove, tint = PsytifyColors.ICON_IDLE)
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)) {
+            Text(track.title, style = MaterialTheme.typography.titleSmall, color = onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
+            Text(track.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        }
+        RippleIconButton(SimpIcons.Close, contentDescription = "Togli dalla coda", tint = MaterialTheme.colorScheme.onSurfaceVariant, onClick = onRemove)
     }
 }

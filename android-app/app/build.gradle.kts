@@ -15,7 +15,7 @@ val rust = layout.buildDirectory.dir("generated/rust")
 val release = providers.environmentVariable("PSYTIFY_BUILD_TAG").orNull
     ?.removePrefix("v")
     ?.takeIf { Regex("""\d{1,3}\.\d{1,3}\.\d{1,3}""").matches(it) }
-    ?: "0.2.0"
+    ?: "0.3.0"
 val releaseCode = release.split('.').map(String::toInt).let { (major, minor, patch) ->
     (2 shl 24) + (major shl 16) + (minor.coerceAtMost(255) shl 8) + patch.coerceAtMost(255)
 }
@@ -114,6 +114,8 @@ val designResources = tasks.register<DesignResources>("designResources") {
         repo.resolve("design/assets/fonts/Inter-Medium.ttf"),
         repo.resolve("design/assets/fonts/Inter-SemiBold.ttf"),
         repo.resolve("design/assets/fonts/DepartureMono-Regular.otf"),
+        repo.resolve("design/assets/fonts/Poppins-Medium.ttf"),
+        repo.resolve("design/assets/fonts/SpaceMono-Regular.ttf"),
     )
     output.set(layout.buildDirectory.dir("generated/design-res"))
 }
@@ -136,6 +138,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)
     implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.activity.compose)

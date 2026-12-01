@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use psytify_core::api::Track;
 use psytify_core::auth::Secret;
-use psytify_core::command::{CatalogCmd, JamCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd, VideoCmd};
+use psytify_core::command::{
+    CatalogCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd, VideoCmd,
+};
 use psytify_core::{AudioChoice, Command, Core, CoreOptions, RuntimeChoice, SystemChoice, config};
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
@@ -38,6 +40,7 @@ mod settings;
 mod social;
 #[cfg(test)]
 mod test_support;
+mod theme;
 mod update;
 mod video;
 
@@ -58,6 +61,7 @@ use queue::QueueModel;
 pub use queue::{QueueEntry, QueuePage};
 pub use settings::{AccountLine, Band, Credit, MotionChoice, Select, SettingsAction, SettingsSnapshot};
 pub use social::SocialMarks;
+pub use theme::{ArtPalette, ArtworkTheme, M3Scheme};
 pub use update::{UpdateControl, UpdateLine};
 pub use video::{ClipStatus, VideoAdjust, VideoMeasure, VideoSnapshot, VideoSync};
 
@@ -254,6 +258,22 @@ impl Inner {
         url: String,
     ) -> Option<tokio::sync::oneshot::Receiver<Option<psytify_core::artwork::CoverPixels>>> {
         self.current(|core| core.artwork(url))
+    }
+
+    pub(crate) fn artwork_side(
+        &self,
+        url: String,
+        side: u32,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<psytify_core::artwork::CoverPixels>>> {
+        self.current(|core| core.artwork_side(url, side))
+    }
+
+    pub(crate) fn artwork_theme(
+        &self,
+        url: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<std::sync::Arc<psytify_core::artwork::ArtworkTheme>>>>
+    {
+        self.current(|core| core.artwork_theme(url))
     }
 
     /// Stops the core after its last write of `config.json`: start `generation` only, or whichever
@@ -585,6 +605,42 @@ impl PsytifyCore {
         self.inner.send(Command::Playback(action.command()));
     }
 
+    /// «Importa playlist»: the playlist at a streaming service `url` becomes a new playlist, its matched
+    /// tracks saved one at a time (the core's notices say how far it is). `None` when sent; otherwise
+    /// why not, for the person (a link the import does not read, or too many playlists).
+    pub fn import_playlist(&self, url: String) -> Option<String> {
+        match psytify_core::import_link::playlist_link(&url) {
+            psytify_core::import_link::PlaylistLink::Supported(_) => {}
+            psytify_core::import_link::PlaylistLink::Unsupported(service) => {
+                return Some(format!(
+                    "Le playlist di {service} non si importano ancora: {}.",
+                    psytify_core::import_link::SUPPORTED
+                ));
+            }
+            psytify_core::import_link::PlaylistLink::Other => {
+                return Some(format!(
+                    "Incolla il link di una playlist di {}.",
+                    psytify_core::import_link::SUPPORTED
+                ));
+            }
+        }
+        let snapshot = self.inner.snapshot()?;
+        if snapshot.library.playlists.len() >= psytify_core::config::MAX_PLAYLISTS {
+            return Some(format!("Al massimo {} playlist", psytify_core::config::MAX_PLAYLISTS));
+        }
+        let save_as = Some(uuid::Uuid::new_v4());
+        self.inner.send(Command::External(ExternalCmd::ImportLink { url: url.trim().to_owned(), save_as }));
+        None
+    }
+
+    /// The heart of the player: adds the current track to «Brani che ti piacciono», or takes it out.
+    pub fn toggle_like(&self) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        if let Some(track) = snapshot.playback.queue.current() {
+            self.inner.send(Command::library(LibraryCmd::ToggleLike(track.clone())));
+        }
+    }
+
     pub fn home(&self, action: HomeAction) {
         let command = match action {
             HomeAction::Ensure => CatalogCmd::Ensure(Resource::Home),
@@ -872,6 +928,22 @@ impl PsytifyCore {
         Some(Cover { side: pixels.side, rgba: pixels.rgba.to_vec() })
     }
 
+    /// A cover at up to `side` pixels (at most `psytify_core::artwork::COVER_SIDE_MAX`), for the big
+    /// artwork of the player. `None` as for [`PsytifyCore::artwork`].
+    pub async fn artwork_side(&self, url: String, side: u32) -> Option<Cover> {
+        let answer = self.inner.artwork_side(url, side)?;
+        let pixels = answer.await.ok().flatten()?;
+        Some(Cover { side: pixels.side, rgba: pixels.rgba.to_vec() })
+    }
+
+    /// The theme of a cover ([`ArtworkTheme`]: per-track Material schemes, palette colours, blurred
+    /// backdrop), computed once by the core and cached there. `None` as for [`PsytifyCore::artwork`].
+    pub async fn artwork_theme(&self, url: String) -> Option<ArtworkTheme> {
+        let answer = self.inner.artwork_theme(url)?;
+        let theme = answer.await.ok().flatten()?;
+        Some(ArtworkTheme::from(theme.as_ref()))
+    }
+
     /// Stops the core now, after it has written `config.json`. The next command starts it again.
     pub async fn stop(&self) -> Result<(), CoreFailure> {
         self.inner.stop(None).await
@@ -880,6 +952,16 @@ impl PsytifyCore {
 
 fn jam_code_chars_owned(code: &str) -> String {
     pages::jam::jam_code_chars(code)
+}
+
+/// The service of a pasted playlist link the import reads («Importa questa playlist» in Cerca), or
+/// `None` for any other text. Pure.
+#[uniffi::export]
+pub fn importable_playlist(text: String) -> Option<String> {
+    match psytify_core::import_link::playlist_link(&text) {
+        psytify_core::import_link::PlaylistLink::Supported(service) => Some(service.to_owned()),
+        _ => None,
+    }
 }
 
 /// Physical pixels per art pixel at this display density (`psytify_design::scale::art_px`): sprites

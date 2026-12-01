@@ -390,6 +390,12 @@ fn scaled(image: &RgbaImage, side: u32) -> RgbaImage {
     imageops::resize(image, side, side, imageops::FilterType::CatmullRom)
 }
 
+/// A texture of a square RGBA image (`side` x `side`), e.g. the blurred backdrop of `ArtworkTheme`. `None` if
+/// the bytes do not make that square.
+pub fn square_texture(side: u32, rgba: &[u8]) -> Option<Arc<RenderImage>> {
+    texture(RgbaImage::from_raw(side, side, rgba.to_vec())?)
+}
+
 /// RGBA -> BGRA as GPUI's atlas wants it.
 fn texture(mut image: RgbaImage) -> Option<Arc<RenderImage>> {
     for pixel in image.as_mut().as_chunks_mut::<4>().0 {

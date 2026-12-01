@@ -11,19 +11,15 @@ use gpui::{
 };
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
-    CONTROL_BORDER, CONTROL_BORDER_HOVER, ERROR, ICON_ACTIVE, LEDGE_PRIMARY, LEDGE_SECONDARY, LINE_STRONG,
-    PURE_WHITE, Rgba, STONE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_DISABLED, TEXT_ON_LIGHT, TEXT_PRIMARY,
+    CONTROL_BORDER, CONTROL_BORDER_HOVER, ERROR, LEDGE_PRIMARY, LEDGE_SECONDARY, LINE_STRONG, PURE_WHITE,
+    Rgba, STONE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_DISABLED, TEXT_ON_LIGHT, TEXT_PRIMARY,
     TEXT_SECONDARY, WARM_WHITE,
 };
-use psytify_design::tokens::shape::NOTCH_1;
-use psytify_design::tokens::size::{CONTROL_H, CONTROL_H_LARGE};
-use psytify_design::tokens::space::{SPACE_3, SPACE_5};
-use psytify_design::tokens::type_::TYPE_BUTTON;
 
-use super::control::{OnClick, Preview, Visual, Wired, centered, wire, with_click};
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::{focus_ring, ledge, notch_box, static_ring};
-use crate::theme::{Ap, TypeStyle, cased, col, dp, fade, mix};
+use super::control::{OnClick, Preview, Visual, Wired, wire, with_click};
+use crate::md::shape::{focus_ring, ledge, notch_box, static_ring};
+use crate::theme::md::{self, MdText};
+use crate::theme::{Ap, col, dp, fade, mix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -333,34 +329,73 @@ impl Button {
 }
 
 impl RenderOnce for Button {
+    /// Material 3 common buttons, as the reference design draws them: a 40 dp pill (48 large), `labelSmall` label.
+    /// Primary = filled (`primary`), Secondary = outlined (or tonal with a check when selected), Ghost = text
+    /// button, Destructive = filled `error`.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
-        let visual = if self.loading { Visual::default() } else { wired.visual };
-        let look =
-            Paint::eased(visual, |v| button_look(self.kind, v, self.disabled, self.selected, self.loading));
-        let text = look.tint;
-        let height = dp(if self.large { CONTROL_H_LARGE } else { CONTROL_H });
-
-        let leading_icon = if self.selected && self.kind == ButtonKind::Secondary && self.icon.is_none() {
-            Some(sprite::ICON_CHECK)
-        } else {
-            self.icon
+        let v = if self.loading { Visual::default() } else { wired.visual };
+        let selected = self.selected && self.kind == ButtonKind::Secondary;
+        let (fill, text, border) = match self.kind {
+            ButtonKind::Primary => (Some(scheme.primary), scheme.on_primary, None),
+            ButtonKind::Destructive => (Some(scheme.error), scheme.on_error, None),
+            ButtonKind::Secondary if selected => {
+                (Some(scheme.secondary_container), scheme.on_secondary_container, None)
+            }
+            ButtonKind::Secondary => (None, scheme.on_surface, Some(scheme.outline_variant)),
+            ButtonKind::Ghost => (None, scheme.primary, None),
         };
-        let mut row = div().relative().flex().items_center().gap(dp(SPACE_3)).px(dp(SPACE_5));
+        let (fill, text) = if self.disabled {
+            (fill.map(|_| scheme.on_surface.with_alpha(31)), scheme.on_surface.with_alpha(97))
+        } else {
+            (fill, text)
+        };
+        let height = dp(if self.large { 48.0 } else { 40.0 });
+        let leading_icon = if selected && self.icon.is_none() { Some(sprite::ICON_CHECK) } else { self.icon };
+        let mut row = div()
+            .relative()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(dp(8.0))
+            .pl(dp(if leading_icon.is_some() || self.mark.is_some() { 16.0 } else { 24.0 }))
+            .pr(dp(24.0))
+            .rounded_full();
+        if let Some(fill) = fill {
+            row = row.bg(md::c(fill));
+        }
+        if let Some(border) = border {
+            row = row.border_1().border_color(md::c(border));
+        }
+        // The state layer over the fill.
+        let layer = if v.pressed {
+            Some(md::pressed_layer(text))
+        } else if v.hover_t > 0.0 {
+            Some(md::hover_layer(text, v.hover_t * 2.0))
+        } else {
+            None
+        };
+        if let Some(layer) = layer {
+            row = row.child(div().absolute().top_0().left_0().size_full().rounded_full().bg(layer));
+        }
         if let Some(width) = self.min_width {
             row = row.min_w(dp(width));
-            row = centered(row);
         }
         if let Some(mark) = self.mark {
-            row = row.child(gpui::svg().data(mark).flex_none().size(dp(MARK_SIDE)).text_color(col(text)));
+            row = row.child(gpui::svg().data(mark).flex_none().size(dp(MARK_SIDE)).text_color(md::c(text)));
         }
         if let Some(icon) = leading_icon {
-            let icon_tint = if self.selected { ICON_ACTIVE } else { text };
-            row = row.child(PixelSprite::new(icon).tint(icon_tint));
+            let glyph = crate::md::icons::for_sprite(icon).unwrap_or(crate::md::icons::CHECK);
+            row = row.child(crate::md::icons::Icon::new(glyph, md::c(text)).size(18.0));
         }
-        let label = div().type_role(TYPE_BUTTON).whitespace_nowrap().child(cased(&self.label, TYPE_BUTTON));
+        let label = div()
+            .md(md::type_::LABEL_SMALL)
+            .text_color(md::c(text))
+            .whitespace_nowrap()
+            .child(self.label.clone());
         row = row.child(if self.loading { label.invisible() } else { label });
         if self.loading {
             row = row.child(
@@ -372,12 +407,16 @@ impl RenderOnce for Button {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(PixelSprite::new(sprite::LOADER)),
+                    .child(crate::md::progress::Spinner::new().side(18.0).color(md::c(text))),
             );
         }
         let on_click = if inert { None } else { self.on_click };
-        let width = self.width.map(dp);
-        with_click(pressable(wired, (width, height), NOTCH_1, look, ap, row), on_click)
+        let mut outer = wired.element.flex_none().h(height).rounded_full();
+        if let Some(width) = self.width {
+            outer = outer.w(dp(width));
+            row = row.w_full();
+        }
+        with_click(outer.child(row), on_click)
     }
 }
 

@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::pixel::shape::paint_dither_veil;
+use crate::md::shape::paint_dither_veil;
 use crate::theme::Ap;
 use gpui::prelude::FluentBuilder;
 use gpui::{

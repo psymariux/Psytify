@@ -25,7 +25,7 @@ use psytify_design::tokens::space::{SPACE_2, SPACE_3};
 use psytify_design::tokens::type_::{TYPE_META, TYPE_NUMERIC};
 
 use super::control::Preview;
-use crate::pixel::shape::{focus_ring, static_ring};
+use crate::md::shape::{focus_ring, static_ring};
 use crate::theme::{Ap, TypeStyle, col, dp};
 
 /// Track height of a band, in AP (the guidelines: 64 AP).

@@ -25,7 +25,7 @@ use psytify_core::config::FollowedArtist;
 use psytify_core::feed::{self, ArtistCard};
 use psytify_core::snapshot::{ArtistExtras, CatalogView, DownloadsView, ExternalView, LibraryView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::{BP_FLOW_3, TILE_GAP};
 use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META, TYPE_NUMERIC};
@@ -889,7 +889,7 @@ impl Render for ArtistPage {
         let page = div()
             .relative()
             .size_full()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(true, self.frame.margin())),

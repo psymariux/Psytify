@@ -25,24 +25,49 @@ object Covers {
     private val pending = HashMap<String, Deferred<ImageBitmap?>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** The player's artwork, up to [LARGE_SIDE] px: a few only (1 MB each). */
+    private const val LARGE_CAPACITY = 6
+    const val LARGE_SIDE = 512
+
+    private val large = LruCache<String, ImageBitmap>(LARGE_CAPACITY)
+
     fun cached(url: String): ImageBitmap? = ready.get(url)
 
-    suspend fun get(url: String): ImageBitmap? {
-        ready.get(url)?.let { return it }
-        if (missing.get(url) != null) return null
-        val job = synchronized(pending) { pending.getOrPut(url) { scope.async { fetch(url) } } }
+    fun cachedLarge(url: String): ImageBitmap? = large.get(url)
+
+    suspend fun get(url: String): ImageBitmap? = load(url, ready, "") { CoreHub.core?.artwork(url) }
+
+    /** The cover at up to [LARGE_SIDE] px, for the full player. */
+    suspend fun getLarge(url: String): ImageBitmap? =
+        load(url, large, "large:") { CoreHub.core?.artworkSide(url, LARGE_SIDE.toUInt()) }
+
+    private suspend fun load(
+        url: String,
+        cache: LruCache<String, ImageBitmap>,
+        prefix: String,
+        ask: suspend () -> dev.psytify.app.rust.Cover?,
+    ): ImageBitmap? {
+        cache.get(url)?.let { return it }
+        val key = prefix + url
+        if (missing.get(key) != null) return null
+        val job = synchronized(pending) { pending.getOrPut(key) { scope.async { fetch(key, cache, url, ask) } } }
         return try {
             job.await()
         } finally {
-            synchronized(pending) { pending.remove(url) }
+            synchronized(pending) { pending.remove(key) }
         }
     }
 
-    private suspend fun fetch(url: String): ImageBitmap? {
-        val cover = CoreHub.core?.artwork(url)
+    private suspend fun fetch(
+        key: String,
+        cache: LruCache<String, ImageBitmap>,
+        url: String,
+        ask: suspend () -> dev.psytify.app.rust.Cover?,
+    ): ImageBitmap? {
+        val cover = ask()
         val side = cover?.side?.toInt() ?: 0
         if (cover == null || side <= 0 || cover.rgba.size != side * side * 4) {
-            missing.put(url, Unit)
+            missing.put(key, Unit)
             return null
         }
         // ARGB_8888 keeps its pixels as R, G, B, A bytes: the core's layout. Covers are opaque, so
@@ -50,7 +75,7 @@ object Covers {
         val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(cover.rgba))
         val image = bitmap.asImageBitmap()
-        ready.put(url, image)
+        cache.put(url, image)
         return image
     }
 }

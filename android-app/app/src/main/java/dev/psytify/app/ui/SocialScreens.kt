@@ -1,39 +1,40 @@
+// Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
+// composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/home/SearchScreen.kt (the search field
+// above a result list) and ui/component/ListenTogetherIconButton.kt's sheet (create a room or join one by
+// its code).
+// Changes: «Amici» searches people by username through the core; «Jam» is the core's jam page with the
+// card «Ascolta insieme» drawn here.
 package dev.psytify.app.ui
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import dev.psytify.app.design.PrimaryButton
-import dev.psytify.app.design.PsytifyColors
-import dev.psytify.app.design.PsytifySpace
-import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.PsytifyType
-import dev.psytify.app.design.SecondaryButton
-import dev.psytify.app.design.ap
-import dev.psytify.app.design.rememberNotch
-import dev.psytify.app.design.style
+import androidx.compose.ui.unit.dp
+import dev.psytify.app.design.PsytifyM3Space
 import dev.psytify.app.rust.MenuView
 import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.Tap
@@ -41,6 +42,8 @@ import dev.psytify.app.rust.jamCodeChars
 import dev.psytify.app.rust.jamCodeValid
 import dev.psytify.app.rust.jamNameChars
 import dev.psytify.app.rust.Row as PageRow
+import dev.psytify.app.ui.icon.Search
+import dev.psytify.app.ui.icon.SimpIcons
 
 /**
  * «Amici»: the field searches people by username when submitted (an empty field clears the
@@ -64,14 +67,25 @@ fun FriendsScreen(
         onMenu = onMenu,
         top = {
             item(key = "field") {
-                SearchField(
-                    query,
-                    onQuery = { text ->
+                TextField(
+                    value = query,
+                    onValueChange = { text ->
                         query = text.filter { !it.isISOControl() }
                         if (query.isBlank()) core.searchUsers("")
                     },
-                    placeholder = "Cerca per nome utente",
-                    onSubmit = { core.searchUsers(query) },
+                    singleLine = true,
+                    placeholder = { Text("Cerca per nome utente", style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = { Icon(SimpIcons.Search, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { core.searchUsers(query) }),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
         },
@@ -103,69 +117,37 @@ private fun JamStartCard(core: PsytifyCore, row: PageRow.JamStart) {
     fun typed() {
         if (row.failure != null) core.jamTyped()
     }
-    Column(
-        Modifier.padding(horizontal = PsytifySpace.PHONE_GUTTER, vertical = PsytifySpace.SPACE_4),
-        verticalArrangement = Arrangement.spacedBy(PsytifySpace.SPACE_3),
+    ElevatedCard(
+        Modifier.padding(horizontal = 15.dp, vertical = 8.dp).fillMaxWidth(),
+        shape = RoundedCornerShape(PsytifyM3Space.RADIUS_PANEL),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        PsytifyText("Ascolta insieme", PsytifyType.TYPE_HEADING, PsytifyColors.TEXT_PRIMARY, maxLines = 3)
-        PsytifyText(
-            "Crea una jam e dai il codice agli amici: chi entra sente la stessa coda, allo stesso punto.",
-            PsytifyType.TYPE_BODY,
-            PsytifyColors.TEXT_SECONDARY,
-            maxLines = 3,
-        )
-        FormLine(name, { name = jamNameChars(it); typed() }, "Il tuo nome (facoltativo)", ImeAction.Done)
-        PrimaryButton("Crea una jam", { core.jamCreate(name) }, Modifier.fillMaxWidth(), fill = true)
-        Spacer(Modifier.height(PsytifySpace.SPACE_2))
-        FormLine(
-            code,
-            { code = jamCodeChars(it); typed() },
-            "Codice di 6 caratteri",
-            ImeAction.Go,
-            capitals = true,
-            onSubmit = { if (jamCodeValid(code)) core.jamJoin(code, name) },
-        )
-        SecondaryButton("Entra", { core.jamJoin(code, name) }, Modifier.fillMaxWidth(), enabled = jamCodeValid(code), fill = true)
-        row.failure?.let { failure ->
-            PsytifyText(failure, PsytifyType.TYPE_BODY, PsytifyColors.TEXT_ERROR, maxLines = 3)
-            if (row.retry) SecondaryButton("Riprova", { core.jamRetry(name, code) })
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Ascolta insieme", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                "Crea una jam e dai il codice agli amici: chi entra sente la stessa coda, allo stesso punto.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            FormLine(name, { name = jamNameChars(it); typed() }, "Il tuo nome (facoltativo)")
+            Button(onClick = { core.jamCreate(name) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Crea una jam", style = MaterialTheme.typography.labelSmall, color = androidx.compose.material3.LocalContentColor.current)
+            }
+            Spacer(Modifier.height(4.dp))
+            FormLine(
+                code,
+                { code = jamCodeChars(it); typed() },
+                "Codice di 6 caratteri",
+                ime = ImeAction.Go,
+                capitals = true,
+                onSubmit = { if (jamCodeValid(code)) core.jamJoin(code, name) },
+            )
+            OutlinedButton(onClick = { core.jamJoin(code, name) }, enabled = jamCodeValid(code), modifier = Modifier.fillMaxWidth()) {
+                Text("Entra", style = MaterialTheme.typography.bodyMedium)
+            }
+            row.failure?.let { failure ->
+                Text(failure, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                if (row.retry) TextButton(onClick = { core.jamRetry(name, code) }) { Text("Riprova", style = MaterialTheme.typography.labelSmall) }
+            }
         }
-    }
-}
-
-/** A one-line field of a form: 48 dp, the control border, the placeholder while empty. */
-@Composable
-fun FormLine(
-    value: String,
-    onValue: (String) -> Unit,
-    placeholder: String,
-    ime: ImeAction = ImeAction.Done,
-    capitals: Boolean = false,
-    onSubmit: (() -> Unit)? = null,
-) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = PsytifySpace.TOUCH_TARGET)
-            .border(ap(PsytifySpace.BORDER_W_AP), PsytifyColors.CONTROL_BORDER, rememberNotch(PsytifySpace.NOTCH_1_AP))
-            .padding(horizontal = PsytifySpace.SPACE_4),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        // The field itself carries the name for TalkBack; the drawn placeholder is for the eyes.
-        if (value.isEmpty()) PsytifyText(placeholder, PsytifyType.TYPE_BODY, PsytifyColors.TEXT_TERTIARY, Modifier.clearAndSetSemantics {})
-        BasicTextField(
-            value = value,
-            onValueChange = onValue,
-            singleLine = true,
-            textStyle = PsytifyType.TYPE_BODY.style(PsytifyColors.TEXT_PRIMARY),
-            cursorBrush = SolidColor(PsytifyColors.CARET),
-            keyboardOptions = KeyboardOptions(
-                capitalization = if (capitals) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ime,
-            ),
-            keyboardActions = KeyboardActions(onAny = { onSubmit?.invoke() }),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
-        )
     }
 }

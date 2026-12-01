@@ -73,10 +73,12 @@ pub struct PlaybackSnapshot {
     pub muted: bool,
     /// Why the audio output did not open at startup.
     pub device_error: Option<String>,
+    /// The current track is among «Brani che ti piacciono» (the player's heart).
+    pub liked: bool,
 }
 
 impl PlaybackSnapshot {
-    pub fn of(version: u64, queue_version: u64, view: &PlaybackView, now: Instant) -> Self {
+    pub fn of(version: u64, queue_version: u64, view: &PlaybackView, liked: bool, now: Instant) -> Self {
         let queue = &view.queue;
         Self {
             version,
@@ -103,8 +105,14 @@ impl PlaybackSnapshot {
             volume: view.volume,
             muted: view.muted,
             device_error: view.device_error.as_ref().map(ToString::to_string),
+            liked,
         }
     }
+}
+
+/// The current track of `playback` is among the liked tracks of `library`.
+pub(crate) fn current_liked(playback: &PlaybackView, library: &psytify_core::snapshot::LibraryView) -> bool {
+    playback.queue.current().is_some_and(|current| library.liked.iter().any(|track| track.id == current.id))
 }
 
 /// What the app's own controls ask of the player. Playing something from a page goes through that
@@ -179,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_stopped_player_has_no_track_and_no_position() {
-        let snapshot = PlaybackSnapshot::of(0, 0, &PlaybackView::default(), Instant::now());
+        let snapshot = PlaybackSnapshot::of(0, 0, &PlaybackView::default(), false, Instant::now());
         assert_eq!(snapshot.state, PlayerState::Stopped);
         assert_eq!((snapshot.track, snapshot.position_ms, snapshot.running), (None, 0, false));
         assert_eq!((snapshot.queue_length, snapshot.queue_position, snapshot.has_next), (0, None, false));
@@ -194,12 +202,13 @@ mod tests {
             queue: queue(vec![track(1), track(2)], 0),
             ..PlaybackView::default()
         };
-        let snapshot = PlaybackSnapshot::of(3, 1, &view, at + Duration::from_millis(1500));
+        let snapshot = PlaybackSnapshot::of(3, 1, &view, true, at + Duration::from_millis(1500));
         assert_eq!(snapshot.version, 3);
         assert_eq!(snapshot.state, PlayerState::Playing);
         assert_eq!((snapshot.position_ms, snapshot.running), (11_500, true));
         assert_eq!(snapshot.track.as_ref().map(|t| t.title.as_str()), Some("Track 1"));
         assert_eq!((snapshot.queue_length, snapshot.queue_position, snapshot.has_next), (2, Some(0), true));
+        assert!(snapshot.liked);
     }
 
     #[test]
@@ -211,13 +220,23 @@ mod tests {
             queue: queue(vec![track(1)], 0),
             ..PlaybackView::default()
         };
-        let snapshot = PlaybackSnapshot::of(1, 1, &view, at + Duration::from_secs(60));
+        let snapshot = PlaybackSnapshot::of(1, 1, &view, false, at + Duration::from_secs(60));
         assert_eq!(snapshot.position_ms, 4_000);
         assert!(!snapshot.running && !snapshot.has_next);
         assert_eq!(
             snapshot.state,
             PlayerState::Failed { message: "Il file audio non è riproducibile.".into() }
         );
+    }
+
+    #[test]
+    fn the_heart_follows_the_liked_tracks() {
+        let view = PlaybackView { queue: queue(vec![track(1), track(2)], 1), ..PlaybackView::default() };
+        let mut library = psytify_core::snapshot::LibraryView::default();
+        assert!(!current_liked(&view, &library));
+        library.liked = vec![track(2)].into();
+        assert!(current_liked(&view, &library));
+        assert!(!current_liked(&PlaybackView::default(), &library));
     }
 
     #[test]

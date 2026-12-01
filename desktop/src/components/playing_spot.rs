@@ -1,11 +1,11 @@
 //! The equaliser spot of the playing track in a list (BACKLOG 23).
 //!
-//! An animated equaliser inside a `.cached()` view invalidates it at every frame (`pixel::anim`
+//! An animated equaliser inside a `.cached()` view invalidates it at every frame (`md::anim`
 //! notifies the view that painted it, and GPUI marks its ancestors dirty too, `Window::mark_view_dirty`):
 //! the page redid the whole list ten times a second just to change twelve pixels. Here the row
 //! does not paint the equaliser: it puts in its place a placeholder of the same size ([`PlayingSpot::marker`])
 //! that, when the view paints, notes where it is and under which mask (the scrolling list clips it).
-//! `Shell` paints it over the page ([`overlay`]): the sprite's timer invalidates only `Shell`,
+//! `Shell` paints it over the page ([`overlay`]): the bars' timer invalidates only `Shell`,
 //! which is not cached, and the page is reused as it was (`AnyView::cached` reuses prepaint and paint while the
 //! view is not dirty and its size does not change).
 //!
@@ -20,16 +20,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::indicators::PlayState;
+use crate::md::progress::{BARS, paint_state};
+use crate::theme::dp;
 use gpui::{
     App, Bounds, ContentMask, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div,
 };
-use psytify_design::sprite;
-use psytify_design::tokens::Rgba;
-use psytify_design::tokens::color::{STATE_ON, STONE};
-
-use super::indicators::PlayState;
-use crate::pixel::sprite::{nominal_size, paint_sprite};
-use crate::theme::dp;
 
 /// Where to paint the equaliser and how.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,20 +76,9 @@ impl PlayingSpot {
     fn paint(&self, window: &mut Window, cx: &mut App) {
         let spots = self.0.borrow();
         for spot in spots.iter() {
-            let (name, tint) = look(spot.state);
-            window.with_content_mask(Some(spot.mask), |window| {
-                paint_sprite(window, cx, name, tint, true, 0, spot.slot);
-            });
+            window
+                .with_content_mask(Some(spot.mask), |window| paint_state(spot.slot, spot.state, window, cx));
         }
-    }
-}
-
-/// The sprite and the tint of each state, as `Equalizer`: lime animated, `eq_rest` when paused, `loader`.
-fn look(state: PlayState) -> (&'static str, Option<Rgba>) {
-    match state {
-        PlayState::Playing => (sprite::EQ, Some(STATE_ON)),
-        PlayState::Paused => (sprite::EQ_REST, Some(STONE)),
-        PlayState::Buffering => (sprite::LOADER, None),
     }
 }
 
@@ -105,16 +90,13 @@ pub struct Marker {
 }
 
 impl RenderOnce for Marker {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (name, _) = look(self.state);
-        let (w, h) = nominal_size(cx, name).unwrap_or((0.0, 0.0));
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let Self { spot, state } = self;
         canvas(
             |_, _, _| (),
             move |slot, (), window, _| spot.mark(Spot { slot, mask: window.content_mask(), state }),
         )
-        .w(dp(w))
-        .h(dp(h))
+        .size(dp(BARS))
         .flex_none()
     }
 }
@@ -164,12 +146,5 @@ mod tests {
         }
         assert_eq!(spot.marked().len(), MAX_SPOTS);
         assert_eq!(spot.marked()[1], mark(1.0), "in the order they were painted");
-    }
-
-    #[test]
-    fn each_state_has_the_equalizer_look() {
-        assert_eq!(look(PlayState::Playing), (sprite::EQ, Some(STATE_ON)));
-        assert_eq!(look(PlayState::Paused), (sprite::EQ_REST, Some(STONE)));
-        assert_eq!(look(PlayState::Buffering).0, sprite::LOADER);
     }
 }

@@ -1,20 +1,14 @@
-//! IconButton: 32 x 32 dp, 12 AP icon centred, with a tooltip (name and shortcut). It also has
-//! the "primary" look (light fill with ledge) of the transport play and of the tile plays.
+//! IconButton: Material 3 (the reference design), a 40 dp round target with a 24 dp Material Symbols glyph and a tooltip
+//! (name and shortcut). The "primary" look is the filled disc of the play buttons.
 
-use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
-use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, LEDGE_PRIMARY, PURE_WHITE, Rgba, STATE_ON, SURFACE_RAISED,
-    SURFACE_SELECTED, TEXT_ON_LIGHT, WARM_WHITE,
-};
-use psytify_design::tokens::shape::NOTCH_1;
-use psytify_design::tokens::size::ICON_BUTTON;
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use super::button::{Look, Paint, pressable};
-use super::control::{OnClick, Preview, Visual, centered, wire, with_click};
+use super::control::{OnClick, Preview, Visual, wire, with_click};
 use super::tooltip::with_tooltip;
-use crate::pixel::PixelSprite;
-use crate::theme::{Ap, col, dp};
+use crate::theme::{dp, md};
+
+/// Material's standard icon button: a 40 dp target.
+const ICON_BUTTON: f32 = 40.0;
 
 /// How a lit state is marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,95 +110,60 @@ impl IconButton {
     }
 }
 
-struct Style {
-    look: Look,
-    tint: Rgba,
-}
-
-fn style(button: &IconButton, v: Visual) -> Style {
-    let inert = button.loading;
-    if button.primary {
-        if button.disabled || inert {
-            let tint = if inert { TEXT_ON_LIGHT } else { ICON_DISABLED };
-            let tint = if inert { ICON_ACTIVE } else { tint };
-            return Style {
-                look: Look { fill: Some(SURFACE_SELECTED), text: Some(tint), ..Look::default() },
-                tint,
-            };
-        }
-        let pressed = v.pressed;
-        return Style {
-            look: Look {
-                fill: Some(if v.hovered { PURE_WHITE } else { WARM_WHITE }),
-                text: Some(TEXT_ON_LIGHT),
-                ledge: if pressed { None } else { Some(LEDGE_PRIMARY) },
-                shifted: pressed,
-                border: None,
-            },
-            tint: TEXT_ON_LIGHT,
-        };
-    }
-    if button.disabled {
-        return Style { look: Look::default(), tint: ICON_DISABLED };
-    }
-    let fill = if v.pressed {
-        Some(SURFACE_SELECTED)
-    } else if v.hovered {
-        Some(SURFACE_RAISED)
-    } else {
-        None
-    };
-    let tint = if button.selected {
-        match button.on_style {
-            OnStyle::Lime => STATE_ON,
-            OnStyle::Active => ICON_ACTIVE,
-        }
-    } else if v.hovered || v.pressed {
-        ICON_ACTIVE
-    } else {
-        ICON_IDLE
-    };
-    Style { look: Look { fill, ..Look::default() }, tint }
-}
-
 impl RenderOnce for IconButton {
+    /// Material 3 icon button (the reference design's `IconButton`): a round state layer, the Material glyph in
+    /// `onSurfaceVariant` at rest and `onSurface` on hover; lit = `primary` (shuffle, repeat) or `onSurface`
+    /// (the heart); the primary look is a filled `onSurface` disc with a dark glyph (play buttons).
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
-        let visual = if self.loading { Visual::default() } else { wired.visual };
-        // The fill eases in `MOTION_HOVER`; the icon swaps tint at half way (see `Paint::tint`).
-        let look = Paint::eased(visual, |v| {
-            let Style { look, tint } = style(&self, v);
-            Look { text: Some(tint), ..look }
-        });
-        let tint = look.tint;
+        let v = if self.loading { Visual::default() } else { wired.visual };
         let icon_name = match (self.selected, self.icon_on) {
             (true, Some(on)) => on,
             _ => self.icon,
         };
-        let mut content = centered(div().relative().size_full());
-        content = if self.loading {
-            content.child(PixelSprite::new(sprite::LOADER))
+        let (fill, tint) = if self.primary {
+            let fill = if inert { md::alpha(scheme.on_surface, 0.12) } else { md::c(scheme.on_surface) };
+            let fill = if v.hovered && !inert { fill.blend(md::alpha(scheme.surface, 0.08)) } else { fill };
+            (Some(fill), if inert { scheme.on_surface_variant } else { scheme.surface })
         } else {
-            content.child(PixelSprite::new(icon_name).tint(tint))
+            let layer = if v.pressed {
+                Some(md::pressed_layer(scheme.on_surface))
+            } else if v.hover_t > 0.0 {
+                Some(md::hover_layer(scheme.on_surface, v.hover_t))
+            } else {
+                None
+            };
+            let tint = if self.disabled {
+                scheme.on_surface.with_alpha(97)
+            } else if self.selected {
+                match self.on_style {
+                    OnStyle::Lime => scheme.primary,
+                    OnStyle::Active => scheme.on_surface,
+                }
+            } else if v.hovered || v.pressed {
+                scheme.on_surface
+            } else {
+                scheme.on_surface_variant
+            };
+            (layer, tint)
         };
-        if self.selected && self.on_style == OnStyle::Lime && !self.disabled && !self.primary {
-            // 2 x 1 AP lime dot, 1 AP below the icon: the state does not depend on colour alone.
-            content = content.child(
-                div()
-                    .absolute()
-                    .bottom(dp(2.0))
-                    .left(px(0.0))
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(div().w(ap.n(2)).h(ap.one()).bg(col(STATE_ON))),
-            );
-        }
         let side = dp(self.size);
+        let mut content =
+            div().relative().flex_none().size(side).rounded_full().flex().items_center().justify_center();
+        if let Some(fill) = fill {
+            content = content.bg(fill);
+        }
+        content = if self.loading {
+            content.child(crate::md::progress::Spinner::new().color(md::c(tint)))
+        } else {
+            let glyph = crate::md::icons::for_sprite(icon_name).unwrap_or(crate::md::icons::MUSIC_NOTE);
+            let icon = (self.size * 0.6).clamp(16.0, 24.0);
+            content.child(crate::md::icons::Icon::new(glyph, md::c(tint)).size(icon))
+        };
         let on_click = if inert { None } else { self.on_click };
-        let element = pressable(wired, (Some(side), side), NOTCH_1, look, ap, content);
+        let element = wired.element.flex_none().size(side).rounded_full().child(content);
         let element = with_click(element, on_click);
         match self.tooltip {
             Some((text, shortcut)) => with_tooltip(element, text, shortcut),

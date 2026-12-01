@@ -26,10 +26,7 @@ use psytify_core::auth::{Provider, Secret};
 use psytify_core::command::SocialCmd;
 use psytify_core::snapshot::{Account, SocialView};
 use psytify_design::brand;
-use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    SURFACE_CANVAS, TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::SIGN_IN_W;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_6, SPACE_9};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
@@ -42,7 +39,6 @@ use crate::components::navigation::{Tab, Tabs};
 use crate::components::search_field::SearchField;
 use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
-use crate::pixel::PixelSprite;
 use crate::theme::{TypeStyle, col, dp};
 
 /// The form's tab.
@@ -492,7 +488,7 @@ impl SignInPage {
                     .flex()
                     .items_center()
                     .gap(dp(SPACE_3))
-                    .child(div().flex_none().child(PixelSprite::new(sprite::LOADER)))
+                    .child(div().flex_none().child(crate::md::progress::Spinner::new()))
                     .child(
                         div().flex_1().min_w_0().type_role(TYPE_BODY).text_color(col(TEXT_PRIMARY)).child(
                             format!(
@@ -559,7 +555,7 @@ impl Render for SignInPage {
                     .flex_col()
                     .items_center()
                     .gap(dp(SPACE_3))
-                    .child(PixelSprite::new(sprite::NASTRO_CHEER))
+                    .child(gpui::img(crate::md::brand::mark()).size(dp(72.0)))
                     .child(div().pixel_type(false).text_color(col(TEXT_PRIMARY)).child("Psytify"))
                     .child(
                         div()
@@ -581,7 +577,7 @@ impl Render for SignInPage {
             .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .flex()
             .flex_col()
             .items_center()

@@ -9,13 +9,12 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
 };
 use psytify_core::snapshot::LibraryView;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_SECONDARY};
-use psytify_design::tokens::size::TRACK_ROW_H;
+use psytify_design::tokens::color::TEXT_SECONDARY;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_BODY;
 
@@ -23,12 +22,15 @@ use super::page_frame::PageFrame;
 use super::playlist_dialog::DialogRequest;
 use super::{Page, PageEvent};
 use crate::components::button::Button;
-use crate::components::frame::{Frame, Line, flow_lines};
+use crate::components::frame::{Flow, Frame, Line, TileGrid, flow_lines};
 use crate::components::icon_button::IconButton;
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::tile::AlbumTile;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::icons;
+use crate::md::tap::Tap;
 use crate::theme::{TypeStyle, col, dp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +130,9 @@ pub struct LibraryPage {
     artists: Vec<Entry>,
     scroll: UniformListScrollHandle,
     frame: PageFrame,
+    /// The reference design's grid / list toggle: grid shows cards in columns (a `list`, rows of different heights).
+    grid: bool,
+    grid_list: gpui::ListState,
     _changes: Subscription,
 }
 
@@ -154,6 +159,8 @@ impl LibraryPage {
             artists: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             frame: PageFrame::default(),
+            grid: false,
+            grid_list: gpui::ListState::new(0, gpui::ListAlignment::Top, dp(400.0)),
             _changes: changes,
         };
         page.rebuild(Arc::clone(&core.read(cx).snapshot().library));
@@ -179,7 +186,74 @@ impl LibraryPage {
     }
 
     fn flow(&mut self) {
-        self.lines = flow_lines(self.rows.iter().copied(), self.frame.frame.flow, run);
+        let flow = if self.grid {
+            Flow { columns: self.frame.frame.grid.columns.max(1) }
+        } else {
+            self.frame.frame.flow
+        };
+        self.lines = flow_lines(self.rows.iter().copied(), flow, run);
+        if self.grid {
+            self.grid_list.reset(self.lines.len());
+        }
+    }
+
+    /// A row as a card of the grid view (headings and notes stay rows).
+    fn tile(&self, row: Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let side = self.frame.frame.grid.tile;
+        let (id, entry, round, page): (ElementId, Option<&Entry>, bool, Page) = match row {
+            Row::Liked => ("lib-tile-liked".into(), None, false, Page::Liked),
+            Row::Playlist(ix) => (
+                ("lib-tile-playlist", ix).into(),
+                self.playlists.get(ix),
+                false,
+                Page::Playlist(self.view.playlists.get(ix)?.id),
+            ),
+            Row::Album(ix) => (
+                ("lib-tile-album", ix).into(),
+                self.albums.get(ix),
+                false,
+                Page::Album(self.view.saved_albums.get(ix)?.id),
+            ),
+            Row::Artist(ix) => (
+                ("lib-tile-artist", ix).into(),
+                self.artists.get(ix),
+                true,
+                Page::Artist(self.view.followed.get(ix)?.id),
+            ),
+            _ => return self.row(row, cx),
+        };
+        let (title, detail, cover) = match entry {
+            Some(entry) => (entry.title.clone(), entry.detail.clone(), entry.cover_url.clone()),
+            None => ("Brani che ti piacciono".into(), self.liked.clone(), None),
+        };
+        let mut tile = AlbumTile::new(id, title, detail)
+            .side(side)
+            .cover_url(cover)
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(page))));
+        if round {
+            tile = tile.round();
+        }
+        Some(tile.into_any_element())
+    }
+
+    /// Line `ix` of the grid view.
+    fn grid_line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let margin = self.frame.margin();
+        let element = match self.lines.get(ix) {
+            Some(Line::One(row)) => self
+                .row(*row, cx)
+                .map(|row| div().h(dp(crate::md::ROW_H)).w_full().child(row).into_any_element()),
+            Some(Line::Cells(cells)) => Some(
+                TileGrid::row(margin - 10.0, cells.iter().filter_map(|row| self.tile(*row, cx)))
+                    .pb(dp(8.0))
+                    .into_any_element(),
+            ),
+            None => None,
+        };
+        let element = element.unwrap_or_else(|| div().into_any_element());
+        let section =
+            self.lines.iter().take(ix + 1).filter(|line| matches!(line, Line::One(Row::Heading(_)))).count();
+        self.frame.wrap(element, section, window)
     }
 
     /// Takes the new view; `true` if a shown list changed (and the texts are rebuilt).
@@ -248,7 +322,7 @@ impl LibraryPage {
         };
         let section =
             self.lines.iter().take(ix + 1).filter(|line| matches!(line, Line::One(Row::Heading(_)))).count();
-        let element = div().h(dp(TRACK_ROW_H)).w_full().child(element).into_any_element();
+        let element = div().h(dp(crate::md::ROW_H)).w_full().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -363,22 +437,44 @@ impl Render for LibraryPage {
                     }),
                 ),
             );
-        let list = uniform_list(
-            "library-list",
-            self.lines.len(),
-            cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
-                range.filter_map(|ix| this.line(ix, window, cx)).collect::<Vec<_>>()
-            }),
+        let toggle = Tap::new(
+            "lib-view",
+            if self.grid { icons::FORMAT_LIST_BULLETED } else { icons::GRID_VIEW },
+            crate::theme::md::on_surface(),
         )
-        .track_scroll(&self.scroll)
-        .size_full();
+        .tip(if self.grid { "Vista elenco" } else { "Vista griglia" })
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.grid = !this.grid;
+            this.flow();
+            cx.notify();
+        }));
+        let title = title.action(toggle);
+        let list: AnyElement = if self.grid {
+            gpui::list(
+                self.grid_list.clone(),
+                cx.processor(|this: &mut Self, ix: usize, window, cx| this.grid_line(ix, window, cx)),
+            )
+            .size_full()
+            .into_any_element()
+        } else {
+            uniform_list(
+                "library-list",
+                self.lines.len(),
+                cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
+                    range.filter_map(|ix| this.line(ix, window, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .into_any_element()
+        };
         let title = self.frame.wrap(title.into_any_element(), 0, window);
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(title)
             .child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list))

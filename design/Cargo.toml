@@ -1,7 +1,7 @@
 [package]
 name = "psytify-design"
-version = "0.2.0"
-description = "Token del design di Psytify (colori, spazi, raggi, tipografia) e sprite pixel art come dati semplici"
+version = "0.3.0"
+description = "Psytify design tokens (Material 3 schemes, type, shapes, spacing, motion), artwork colour science and the legacy pixel sprites, as plain data"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,6 +16,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Already in the graph (client and server); here only the `Deserialize` derive is needed.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Material 3 colour science (HCT, TonalSpot/Vibrant dynamic schemes, Celebi quantizer and Score), the
+# Rust port of Google's material-color-utilities: the same algorithms MaterialKolor runs in the reference design, so
+# the static schemes and the per-artwork schemes match it. 0.4 (not 0.5) keeps the workspace
+# `rust-version`; its `ahash` and `indexmap` are already in the graph.
+material-colors = "0.4.2"
 
 [lints]
 workspace = true

@@ -369,6 +369,15 @@ impl CoreModel {
         self.core.as_ref().map(|core| core.artwork_side(url, side))
     }
 
+    /// The colours and the blurred backdrop of a cover (`Core::artwork_theme`, cached by the core). `None` if
+    /// the core is no longer there.
+    pub fn artwork_theme(
+        &self,
+        url: String,
+    ) -> Option<oneshot::Receiver<Option<Arc<psytify_core::artwork::theme::ArtworkTheme>>>> {
+        self.core.as_ref().map(|core| core.artwork_theme(url))
+    }
+
     /// Stops the core after it has written `config.json`: the receiver resolves when the work is done. From here
     /// on the commands are lost. `None` if there was no core or it has already been stopped.
     pub fn begin_shutdown(&mut self) -> Option<oneshot::Receiver<Result<(), CoreError>>> {

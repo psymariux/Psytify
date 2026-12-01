@@ -25,7 +25,7 @@ pub enum Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
     TitleBar { playing: bool, back: bool, forward: bool, account: AccountChip },
-    Sidebar { current: Page, counts: [usize; 4], rail: bool, rev: u64, tab: Tab },
+    Sidebar { current: Page, counts: [usize; 4], rail: bool, rev: u64, tab: Option<Tab> },
 }
 
 pub struct Chrome {

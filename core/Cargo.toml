@@ -2,7 +2,7 @@
 name = "psytify-core"
 # Same version as the client: `CARGO_PKG_VERSION` ends up in the user agent of requests to the
 # backend and to Clerk (`psytify/<version>`), which must not change when the code moves here.
-version = "0.2.0"
+version = "0.3.0"
 description = "Il core di Psytify senza UI: API, riproduzione, configurazione e stato condivisi dai frontend"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # Cover pixels reach the frontends without a copy: the image handles take
 # `Bytes` directly. It is already in the graph (reqwest).
 bytes = "1"
+# The Material 3 schemes and seed extraction for the per-cover theme (`artwork::theme`): the same code
+# as the static tokens, so frontends get one colour science.
+psytify-design = { path = "../design" }
 # Audio: output and Player. Decoding is ours (symphonia below), rodio only needs playback.
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 # Direct decoding of all formats: rodio 0.20's decoder does not tell Symphonia the length

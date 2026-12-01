@@ -22,7 +22,7 @@ use crate::account::AccountSnapshot;
 use crate::downloads::{self, DownloadsSnapshot, Shape};
 use crate::home::HomeModel;
 use crate::pages::{Changes, Route};
-use crate::playback::PlaybackSnapshot;
+use crate::playback::{self, PlaybackSnapshot};
 use crate::settings::SettingsSnapshot;
 use crate::social::SocialMarks;
 use crate::video::VideoSnapshot;
@@ -45,6 +45,7 @@ pub(crate) async fn run(
         settings: None,
         free: None,
         video: None,
+        liked: None,
     };
     let mut deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -110,6 +111,8 @@ struct Pump {
     free: Option<u64>,
     /// The clip last told to the media slot.
     video: Option<VideoSnapshot>,
+    /// The heart of the current track last told with the playback.
+    liked: Option<bool>,
 }
 
 /// The `seq` of the last event of each ring told to the app.
@@ -133,10 +136,13 @@ impl Pump {
         let old = self.seen.unwrap_or_default();
         self.seen = Some(new);
 
-        if first || old.playback != new.playback {
+        let liked = playback::current_liked(&snapshot.playback, &snapshot.library);
+        let heart = self.liked != Some(liked);
+        self.liked = Some(liked);
+        if first || old.playback != new.playback || heart {
             let queue_version = inner.queue().observe(&snapshot.playback.queue);
             let playback =
-                PlaybackSnapshot::of(new.playback, queue_version, &snapshot.playback, Instant::now());
+                PlaybackSnapshot::of(new.playback, queue_version, &snapshot.playback, liked, Instant::now());
             inner.listener().playback_changed(playback);
             let lyrics = inner.lyrics().observe(&snapshot.playback, first);
             if let Some(lyrics) = lyrics {

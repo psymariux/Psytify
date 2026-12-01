@@ -10,7 +10,7 @@ use psytify_design::tokens::motion::SPRITE_FRAME_MIN_MS;
 
 use super::control::OnClick;
 use super::icon_button::{IconButton, OnStyle};
-use crate::pixel::shape::paint_ap_dots;
+use crate::md::shape::paint_ap_dots;
 use crate::theme::{Ap, col};
 
 /// The fill frame shown at `elapsed` ms after a like: the half heart, then the full one with the pop, then

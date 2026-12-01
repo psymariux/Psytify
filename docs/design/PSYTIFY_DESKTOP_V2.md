@@ -1,5 +1,7 @@
 # Psytify desktop v2
 
+> **Superseded on 2026-11-29** by the Material 3 system (`PSYTIFY_DESIGN_TOKENS.md`). Kept for the pixel screens until they are rewritten.
+
 Status: v2 brief, 2026-11-27. It amends `PSYTIFY_ART_DIRECTION.md` for the GPUI desktop. Everything not named
 here stays as it is: palette, the pixel grid, sprites, Nastro, lime only for states, no gradients, no glass, no
 radii. Where the two documents disagree, this one wins.

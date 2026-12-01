@@ -10,10 +10,10 @@ use gpui::{
     Styled, Window, canvas, div, point, px,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CHROME, TEXT_PRIMARY, TEXT_TERTIARY};
+use psytify_design::tokens::color::{SURFACE_CHROME, TEXT_TERTIARY};
+use psytify_design::tokens::size::ICON_BUTTON;
 use psytify_design::tokens::size::cover::AVATAR_S;
-use psytify_design::tokens::size::{ICON_BUTTON, TITLE_BAR_H};
-use psytify_design::tokens::space::{SPACE_3, SPACE_4};
+use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_META;
 
 use crate::components::IconButton;
@@ -21,7 +21,7 @@ use crate::components::search_field::SearchField;
 use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
-use crate::pixel::PixelSprite;
+use crate::theme::md::{self, MdText};
 use crate::theme::{TypeStyle, col, dp};
 
 /// Thickness in dp of the resize band along the edges.
@@ -144,7 +144,7 @@ pub fn account(chip: AccountChip, on_account: Option<OnClose>) -> Option<AnyElem
                 .flex()
                 .items_center()
                 .gap(dp(SPACE_3))
-                .child(PixelSprite::new(sprite::LOADER))
+                .child(crate::md::progress::Spinner::new())
                 .child(div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child("Accesso in corso…"))
                 .into_any_element(),
         ),
@@ -176,21 +176,6 @@ pub fn account(chip: AccountChip, on_account: Option<OnClose>) -> Option<AnyElem
     }
 }
 
-/// A history key: off without a step to take.
-fn history_button(
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-    keys: &'static str,
-    handler: Option<OnClose>,
-) -> IconButton {
-    let button = IconButton::new(id, icon).disabled(handler.is_none()).tooltip(label, Some(keys));
-    match handler {
-        Some(handler) => button.on_click(move |_, window, cx| handler(window, cx)),
-        None => button,
-    }
-}
-
 /// The title bar with the hairline under it (the gallery).
 pub fn title_bar(state: TitleBarState, window: &mut Window, cx: &mut App) -> AnyElement {
     div()
@@ -203,90 +188,76 @@ pub fn title_bar(state: TitleBarState, window: &mut Window, cx: &mut App) -> Any
         .into_any_element()
 }
 
-/// The title bar's row, `TITLE_BAR_H` high, without the hairline: `Shell` keeps it in a view in
-/// cache and puts the hairline outside (BACKLOG 23).
+/// Height of the title bar: the black window strip above the panels.
+pub const TITLE_H: f32 = 36.0;
+
+/// A small window or history button of the title bar (28 dp, 18 dp glyph).
+fn bar_button(id: &'static str, icon: &'static str, tip: &'static str, keys: Option<&str>) -> IconButton {
+    IconButton::new(id, icon).size(30.0).tooltip(tip, keys)
+}
+
+/// The title bar's row, [`TITLE_H`] high: the black strip of the reference design's desktop window (the macOS title bar
+/// it draws over: the app name centred), with the Psytify mark and the history at the start and the window
+/// controls at the end. `Shell` keeps it in a cached view.
 pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> Div {
     let on_close = state.on_close;
-    let sidebar =
-        IconButton::new("sidebar-toggle", sprite::ICON_LIST).tooltip("Barra laterale", Some("Ctrl B"));
-    let sidebar = match state.on_sidebar {
-        Some(toggle) => sidebar.on_click(move |_, window, cx| toggle(window, cx)),
-        None => sidebar,
+    let history = |id, icon, label, keys, handler: Option<OnClose>| {
+        let button = bar_button(id, icon, label, Some(keys)).disabled(handler.is_none());
+        match handler {
+            Some(handler) => button.on_click(move |_, window, cx| handler(window, cx)),
+            None => button,
+        }
     };
-    let account = account(state.account, state.on_account);
-    let mark = if state.playing {
-        PixelSprite::new(sprite::MARK_PLAY)
-    } else {
-        PixelSprite::new(sprite::MARK).tint(TEXT_PRIMARY)
-    };
-    let drag =
-        div().id("title-drag").flex_1().h_full().on_mouse_down(MouseButton::Left, |event, window, _| {
+    let drag = div().id("title-drag").absolute().top_0().left_0().size_full().on_mouse_down(
+        MouseButton::Left,
+        |event, window, _| {
             if event.click_count >= 2 {
                 window.zoom_window();
             } else {
                 window.start_window_move();
             }
-        });
-    // As wide as whoever contains it, even alone, as the root of a cached view.
+        },
+    );
+    let _ = (state.search, state.playing, state.account, state.on_account, state.on_sidebar);
     div()
+        .relative()
         .w_full()
-        .h(dp(TITLE_BAR_H))
+        .h(dp(TITLE_H))
         .flex_none()
-        .bg(col(SURFACE_CHROME))
+        .bg(md::window())
         .flex()
         .items_center()
-        .gap(dp(SPACE_4))
-        .px(dp(SPACE_3))
+        .gap(dp(4.0))
+        .px(dp(12.0))
+        .child(drag)
         .child(
             div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
                 .flex()
                 .items_center()
-                .gap(dp(SPACE_3))
-                .child(mark)
-                .child(div().pixel_type(false).text_color(col(TEXT_PRIMARY)).child("Psytify")),
+                .justify_center()
+                .md(md::type_::TITLE_SMALL)
+                .text_color(md::c(md::scheme().on_surface))
+                .child("Psytify"),
         )
-        .child(sidebar)
+        .child(gpui::img(crate::md::brand::mark()).flex_none().size(dp(20.0)).mr(dp(8.0)))
+        .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
+        .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
+        .child(div().flex_1())
         .child(
-            div()
-                .flex()
-                .gap(dp(2.0))
-                .child(history_button(
-                    "nav-back",
-                    sprite::ICON_CHEVRON_LEFT,
-                    "Indietro",
-                    "Alt ←",
-                    state.history.on_back,
-                ))
-                .child(history_button(
-                    "nav-fwd",
-                    sprite::ICON_CHEVRON_RIGHT,
-                    "Avanti",
-                    "Alt →",
-                    state.history.on_forward,
-                )),
+            bar_button("win-min", sprite::ICON_MINIMIZE, "Riduci a icona", None)
+                .on_click(|_, window, _| window.minimize_window()),
         )
-        .child(div().flex_1().max_w(dp(480.0)).child(state.search))
-        .child(drag)
-        .children(account)
         .child(
-            div()
-                .flex()
-                .gap(dp(2.0))
-                .child(
-                    IconButton::new("win-min", sprite::ICON_MINIMIZE)
-                        .tooltip("Riduci a icona", None)
-                        .on_click(|_, window, _| window.minimize_window()),
-                )
-                .child(
-                    IconButton::new("win-max", sprite::ICON_MAXIMIZE)
-                        .tooltip("Ingrandisci", None)
-                        .on_click(|_, window, _| window.zoom_window()),
-                )
-                .child(
-                    IconButton::new("win-close", sprite::ICON_WINDOW_CLOSE)
-                        .tooltip("Chiudi", Some("Ctrl Q"))
-                        .on_click(move |_, window, cx| on_close(window, cx)),
-                ),
+            bar_button("win-max", sprite::ICON_MAXIMIZE, "Ingrandisci", None)
+                .on_click(|_, window, _| window.zoom_window()),
+        )
+        .child(
+            bar_button("win-close", sprite::ICON_WINDOW_CLOSE, "Chiudi", Some("Ctrl Q"))
+                .on_click(move |_, window, cx| on_close(window, cx)),
         )
 }
 

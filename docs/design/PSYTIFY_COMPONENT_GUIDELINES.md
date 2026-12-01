@@ -1,6 +1,8 @@
 # Psytify component guidelines
 
-Status: v1, 2026-11-22. Every value is a token from `PSYTIFY_DESIGN_TOKENS.md` (names without module prefix).
+> **Superseded on 2026-11-29** by the Material 3 system (`PSYTIFY_DESIGN_TOKENS.md`). Kept for the pixel screens until they are rewritten.
+
+Status: v1, 2026-11-22. Every value is a token from `PSYTIFY_PIXEL_TOKENS.md` (names without module prefix).
 Desktop = GPUI, phone = Iced; one anatomy, two sizes. States: **rest, hover, pressed, focused, disabled,
 selected, playing**; "—" means the state does not exist for that component.
 

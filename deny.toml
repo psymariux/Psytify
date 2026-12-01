@@ -36,13 +36,15 @@ allow = [
     "Unlicense",
 ]
 
-# The apps themselves and their crates (core, design, mobile).
+# Psytify itself is AGPL-3.0 (since 2026-11-29, to reuse GPL-3.0 code): allowed only for the
+# project's own crates, never for dependencies.
 exceptions = [
     { allow = ["AGPL-3.0-only"], crate = "psytify" },
     { allow = ["AGPL-3.0-only"], crate = "psytify-core" },
     { allow = ["AGPL-3.0-only"], crate = "psytify-design" },
     { allow = ["AGPL-3.0-only"], crate = "psytify-mobile" },
     { allow = ["AGPL-3.0-only"], crate = "psytify-mobile-gen" },
+    { allow = ["AGPL-3.0-only"], crate = "psytify-server" },
 ]
 
 [bans]

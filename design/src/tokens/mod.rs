@@ -1,4 +1,4 @@
-//! Design tokens as plain constants. Values and names follow `docs/design/PSYTIFY_DESIGN_TOKENS.md`:
+//! Design tokens as plain constants. Values and names follow `docs/design/PSYTIFY_PIXEL_TOKENS.md`:
 //! they change together with that document. Lengths in dp (`f32`), durations in ms (`u32`), colours `Rgba`.
 //! Frontends use the semantic aliases (`color::TEXT_PRIMARY`), never the raw greys.
 

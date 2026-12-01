@@ -7,29 +7,63 @@
 //! `on_change` fires at every movement (slider) or only on release (seek, which must not ask the
 //! player for a seek at every pixel).
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     RenderOnce, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
-use psytify_design::tokens::color::{
-    CHARCOAL, GRAPHITE, IRON, PURE_WHITE, STONE, SURFACE_RAISED, WARM_WHITE,
-};
+use psytify_design::tokens::color::{PURE_WHITE, SURFACE_RAISED, WARM_WHITE};
 use psytify_design::tokens::motion::MOTION_HOVER;
 use psytify_design::tokens::size::{SEEK_HIT_H, VOLUME_W};
 
 use super::control::Preview;
 use super::tooltip::TooltipBox;
 use crate::motion::{ap_round, follow};
-use crate::pixel::shape::{focus_ring, static_ring};
-use crate::theme::{Ap, col, dp, to_dp};
+use crate::theme::md;
+use crate::theme::{Ap, dp, to_dp};
 
 /// Callback with the new value (0..=1).
 pub type OnValue = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 /// Preview text (target time, percentage) for a value 0..=1.
 pub type Label = Rc<dyn Fn(f32) -> String>;
+
+/// The device-pixel width of a progress line, written by the line at each paint and read by the view's
+/// progress timer.
+pub type LineWidth = Rc<Cell<f32>>;
+
+/// Gates the 250 ms progress timer of a view: a tick asks for a frame only when it would show something new,
+/// the second of the clock or one device pixel of the line. GPUI redraws the whole window at every frame, so
+/// on a 150 s track and a 300 px line (2 px/s) most ticks would repaint every pixel for nothing.
+#[derive(Default)]
+pub struct ProgressTick {
+    shown: Option<(u64, u32)>,
+}
+
+impl ProgressTick {
+    /// Whether this tick changes what the view shows. `line_px` is the line's width in device pixels (0 before
+    /// its first paint: every tick is due).
+    pub fn due(&mut self, position: Duration, duration: Duration, line_px: f32) -> bool {
+        if line_px <= 0.0 {
+            return true;
+        }
+        let step = if duration.is_zero() {
+            0
+        } else {
+            let fraction = (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+            (fraction * line_px) as u32
+        };
+        let key = (position.as_secs(), step);
+        if self.shown == Some(key) {
+            return false;
+        }
+        self.shown = Some(key);
+        true
+    }
+}
 
 struct TrackState {
     bounds: Bounds<Pixels>,
@@ -56,6 +90,7 @@ pub struct ProgressBar {
     preview: Preview,
     on_change: Option<OnValue>,
     on_commit: Option<OnValue>,
+    width_out: Option<LineWidth>,
 }
 
 impl ProgressBar {
@@ -73,6 +108,7 @@ impl ProgressBar {
             preview: Preview::Live,
             on_change: None,
             on_commit: None,
+            width_out: None,
         }
     }
 
@@ -92,6 +128,12 @@ impl ProgressBar {
 
     pub fn step(mut self, step: f32) -> Self {
         self.step = step;
+        self
+    }
+
+    /// Writes the line's device-pixel width into `width` at each paint (for [`ProgressTick`]).
+    pub fn width_out(mut self, width: LineWidth) -> Self {
+        self.width_out = Some(width);
         self
     }
 
@@ -123,58 +165,50 @@ impl ProgressBar {
     }
 }
 
-/// Paints the track's segments on the grid of physical pixels.
+/// Paints the Material track: rounded, `onSurface` played part over a translucent rest, the buffered part
+/// a little lighter, and a round thumb on hover (the reference design's seek bars: 2 dp at rest, 4 dp under the mouse).
 #[allow(clippy::too_many_arguments)]
 fn paint_track(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    ap: Ap,
+    _ap: Ap,
     value: f32,
     buffered: Option<f32>,
-    head: psytify_design::tokens::color::Rgba,
+    _head: psytify_design::tokens::color::Rgba,
     track_ap: u32,
     show_thumb: bool,
     disabled: bool,
 ) {
-    let scale = ap.scale;
-    let d = ap.device as f32;
-    let track_h = track_ap as f32 * d;
-    let x0 = (f32::from(bounds.origin.x) * scale).round();
-    let w = (f32::from(bounds.size.width) * scale).round();
-    let y0 =
-        ((f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0) * scale - track_h / 2.0).round();
-    let rect = |window: &mut Window, x: f32, y: f32, rw: f32, rh: f32, color| {
-        if rw > 0.0 && rh > 0.0 {
-            let b = Bounds::new(point(px(x / scale), px(y / scale)), size(px(rw / scale), px(rh / scale)));
-            window.paint_quad(fill(b, col(color)));
+    let scheme = md::scheme();
+    let track_h = if track_ap > 1 { dp(4.0) } else { dp(2.0) };
+    let w = bounds.size.width;
+    let y = bounds.origin.y + (bounds.size.height - track_h) / 2.0;
+    let x0 = bounds.origin.x;
+    let radius = track_h / 2.0;
+    let bar = |window: &mut Window, from: f32, to: f32, color: gpui::Hsla| {
+        if to > from {
+            let b = Bounds::new(point(x0 + w * from, y), size(w * (to - from), track_h));
+            window.paint_quad(fill(b, color).corner_radii(radius));
         }
     };
-    let snap = |frac: f32| ((w * frac) / d).round() * d;
-    let elapsed = snap(value);
-    let buffer = snap(buffered.unwrap_or(0.0)).max(elapsed);
-    let elapsed_color = if disabled { STONE } else { head };
-    rect(window, x0, y0, elapsed, track_h, elapsed_color);
-    rect(window, x0 + elapsed, y0, buffer - elapsed, track_h, IRON);
-    // The rest is a checkerboard dither of 1 AP squares: CHARCOAL and GRAPHITE.
-    let cols = ((w - buffer) / d).ceil() as u32;
-    for c in 0..cols {
-        for r in 0..track_ap {
-            let color = if (c + r) % 2 == 0 { CHARCOAL } else { GRAPHITE };
-            let cx = x0 + buffer + c as f32 * d;
-            let cw = d.min(x0 + w - cx);
-            rect(window, cx, y0 + r as f32 * d, cw, d, color);
-        }
+    let value = value.clamp(0.0, 1.0);
+    bar(window, 0.0, 1.0, md::alpha(scheme.on_surface, 0.24));
+    if let Some(buffered) = buffered {
+        bar(window, 0.0, buffered.clamp(0.0, 1.0), md::alpha(scheme.on_surface, 0.4));
     }
+    let active = if disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
+    bar(window, 0.0, value, active);
     if show_thumb && !disabled {
-        // A 2 x 4 AP thumb on the head, centred on the track.
-        let tx = (x0 + elapsed - d).clamp(x0, (x0 + w - 2.0 * d).max(x0));
-        rect(window, tx, y0 + track_h / 2.0 - 2.0 * d, 2.0 * d, 4.0 * d, PURE_WHITE);
+        let side = dp(12.0);
+        let center = point(x0 + w * value, y + track_h / 2.0);
+        let b = Bounds::centered_at(center, size(side, side));
+        window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
     }
 }
 
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let _ap = Ap::of(window);
         let state: Entity<TrackState> =
             window.use_keyed_state(self.id.clone(), cx, |_, cx: &mut Context<TrackState>| TrackState {
                 bounds: Bounds::default(),
@@ -201,10 +235,14 @@ impl RenderOnce for ProgressBar {
         let disabled = self.disabled;
         let buffered = self.buffered;
         let paint_state = state.clone();
+        let width_out = self.width_out.clone();
         let track = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 paint_state.update(cx, |s, _| s.bounds = bounds);
+                if let Some(width) = &width_out {
+                    width.set(f32::from(bounds.size.width) * window.scale_factor());
+                }
                 let ap = Ap::of(window);
                 paint_track(window, bounds, ap, shown, buffered, head, track_ap, track_ap > 1, disabled);
             },
@@ -350,21 +388,29 @@ impl RenderOnce for ProgressBar {
                     .child(TooltipBox::new(label(frac))),
             );
         }
-        // Focus ring on the track (1 AP margin), keyboard only.
-        let ring_host = div().absolute().left(px(0.0)).right(px(0.0)).top(dp(10.0)).h(ap.n(2));
-        let ring_host = if self.preview == Preview::Focused {
-            ring_host.child(static_ring(1, col(PURE_WHITE), ap))
-        } else {
-            ring_host.child(focus_ring(1, col(PURE_WHITE), focus, ap))
-        };
-        let _ = SURFACE_RAISED;
-        root.child(ring_host).into_any_element()
+        let _ = (SURFACE_RAISED, focus);
+        root.into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tick_is_due_only_for_a_new_second_or_pixel() {
+        let mut tick = ProgressTick::default();
+        let total = Duration::from_secs(150);
+        let ms = Duration::from_millis;
+        // 300 px over 150 s: one pixel every 500 ms.
+        assert!(tick.due(ms(10_000), total, 300.0));
+        assert!(!tick.due(ms(10_250), total, 300.0));
+        assert!(tick.due(ms(10_600), total, 300.0));
+        assert!(!tick.due(ms(10_800), total, 300.0));
+        assert!(tick.due(ms(11_000), total, 300.0));
+        // Before the line's first paint every tick draws.
+        assert!(tick.due(ms(11_000), total, 0.0));
+    }
 
     #[test]
     fn pointer_position_maps_to_a_clamped_fraction() {

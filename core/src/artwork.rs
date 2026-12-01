@@ -10,6 +10,11 @@ use std::sync::LazyLock;
 use bytes::Bytes;
 use tokio::sync::Semaphore;
 
+pub mod palette;
+pub mod theme;
+
+pub use theme::{ArtworkTheme, theme_of};
+
 /// The default side of a decoded cover.
 pub const COVER_SIDE: u32 = 256;
 /// The largest side a frontend may ask for ([`fetch_side`]): a header cover at 2x and zoom.
@@ -68,6 +73,14 @@ pub async fn fetch_side(api: &crate::api::ApiClient, url: &str, side: u32) -> Op
         api.cover(url).await.ok()?
     };
     decode_side(bytes, side).await
+}
+
+/// Downloads the cover `url` and computes its [`ArtworkTheme`] (palette, schemes, blurred backdrop) on a
+/// blocking thread. `None` as for [`fetch`].
+pub async fn fetch_theme(api: &crate::api::ApiClient, url: &str) -> Option<ArtworkTheme> {
+    let cover = fetch(api, url).await?;
+    let _permit = DECODES.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || theme_of(&cover)).await.ok()
 }
 
 /// Decodes a downloaded cover on a blocking thread of the runtime: neither the UI thread nor an

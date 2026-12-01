@@ -1,0 +1,152 @@
+// Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
+// composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/theme/Theme.kt and
+// composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/extension/UIExt.kt (rememberPaletteColor).
+// Changes: the schemes come from psytify-design (PsytifyM3.kt) and the per-track scheme from the Rust
+// core (`PsytifyCore.artworkTheme`) instead of MaterialKolor and kmpalette; no glass, no wallpaper colour.
+package dev.psytify.app.design
+
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.ripple.RippleAlpha
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import dev.psytify.app.core.CoreHub
+import dev.psytify.app.rust.ArtworkTheme
+
+/** The reference design's theme modes; AMOLED is dark with a black page. */
+enum class ThemeMode { DARK, LIGHT, SYSTEM, AMOLED }
+
+/** The one corner every cover takes (the reference design's `ArtworkShape`). */
+val ArtworkShape = RoundedCornerShape(PsytifyM3Space.RADIUS_ARTWORK)
+
+/** True in the dark theme (and inside [ForceDarkContent]). */
+val LocalIsDarkTheme = staticCompositionLocalOf { true }
+
+/** True on immersive screens: titles white, body `IMMERSIVE_BODY`, whatever the app theme. */
+val LocalForceDarkText = staticCompositionLocalOf { false }
+
+/** The dark scheme immersive screens use while the app is light; null only outside [PsytifyM3Theme]. */
+val LocalForcedDarkColorScheme = staticCompositionLocalOf<ColorScheme?> { null }
+
+/** The theme of the cover the app is coloured by (null: the static seed scheme). */
+val LocalArtworkTheme = staticCompositionLocalOf<ArtworkTheme?> { null }
+
+@Composable
+fun isDarkTheme(mode: ThemeMode): Boolean = when (mode) {
+    ThemeMode.LIGHT -> false
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    ThemeMode.DARK, ThemeMode.AMOLED -> true
+}
+
+/**
+ * The Material 3 theme. Without [artwork] it is the reference design's `AppTheme` (seed `#8ECAE6`, TonalSpot);
+ * with it, the scheme seeded from that cover (`ArtworkTheme.dark` / `.light`). Any change of scheme
+ * fades every role over `COLOR_FADE_MS` (500 ms), as the reference design fades its palette colours.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PsytifyM3Theme(
+    mode: ThemeMode = ThemeMode.DARK,
+    artwork: ArtworkTheme? = null,
+    content: @Composable () -> Unit,
+) {
+    val dark = isDarkTheme(mode)
+    // Built once per cover and mode, not at every recomposition.
+    val target = remember(artwork, dark, mode) {
+        when {
+            artwork != null && dark -> artwork.dark.toColorScheme()
+            artwork != null -> artwork.light.toColorScheme()
+            dark -> PsytifySchemes.DARK
+            else -> PsytifySchemes.LIGHT
+        }.let { if (mode == ThemeMode.AMOLED) it.amoled() else it }
+    }
+    val scheme = animateColorScheme(target, tween(PsytifyM3Motion.COLOR_FADE_MS))
+    // Immersive screens stay dark at the light theme (see ForceDarkContent).
+    val lightForcedDark = remember(artwork) { artwork?.dark?.toColorScheme() ?: PsytifySchemes.DARK }
+    val forcedDark = if (dark) scheme else lightForcedDark
+    MaterialTheme(colorScheme = scheme, typography = psytifyTypography(scheme.onBackground, scheme.onSurfaceVariant)) {
+        CompositionLocalProvider(
+            LocalRippleConfiguration provides SoftRipple,
+            LocalContentColor provides scheme.onSurfaceVariant,
+            LocalIsDarkTheme provides dark,
+            LocalForcedDarkColorScheme provides forcedDark,
+            LocalArtworkTheme provides artwork,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Immersive screens (Now Playing, album, playlist, artist) draw over dark artwork and stay dark even at
+ * the light theme: the dark scheme, white titles and `IMMERSIVE_BODY` text.
+ */
+@Composable
+fun ForceDarkContent(content: @Composable () -> Unit) {
+    val scheme = LocalForcedDarkColorScheme.current ?: MaterialTheme.colorScheme
+    MaterialTheme(
+        colorScheme = scheme,
+        typography = psytifyTypography(PsytifyM3Colors.IMMERSIVE_TITLE, PsytifyM3Colors.IMMERSIVE_BODY),
+    ) {
+        CompositionLocalProvider(
+            LocalForceDarkText provides true,
+            LocalIsDarkTheme provides true,
+            LocalContentColor provides scheme.onSurfaceVariant,
+            content = content,
+        )
+    }
+}
+
+/**
+ * The theme of the cover at [url], from the core (computed once there, cached). The last theme that
+ * resolved is held while the next one loads, so the scheme fades from it instead of jumping back to
+ * the seed; null until the first one arrives or without a cover.
+ */
+@Composable
+fun rememberArtworkTheme(url: String?): ArtworkTheme? {
+    var held by remember { mutableStateOf<ArtworkTheme?>(null) }
+    LaunchedEffect(url) {
+        if (url == null) {
+            held = null
+            return@LaunchedEffect
+        }
+        CoreHub.core?.artworkTheme(url)?.let { held = it }
+    }
+    return held
+}
+
+/** `0xAARRGGBB` from the core as a Compose colour. */
+fun argbColor(value: UInt): Color = Color(value.toInt())
+
+/** MaterialKolor's AMOLED: black page, white text on it. */
+fun ColorScheme.amoled(): ColorScheme = copy(
+    background = Color.Black,
+    onBackground = Color.White,
+    surface = Color.Black,
+    onSurface = Color.White,
+)
+
+/** The reference design's softer ripple (`SoftRippleConfiguration`): Material's alphas read as a grey flash on black. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("DEPRECATION")
+private val SoftRipple = RippleConfiguration(
+    rippleAlpha = RippleAlpha(
+        draggedAlpha = PsytifyM3Colors.RIPPLE_DRAGGED,
+        focusedAlpha = PsytifyM3Colors.RIPPLE_FOCUSED,
+        hoveredAlpha = PsytifyM3Colors.RIPPLE_HOVERED,
+        pressedAlpha = PsytifyM3Colors.RIPPLE_PRESSED,
+    ),
+)

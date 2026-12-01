@@ -5,10 +5,9 @@
 //! announced with [`set_rows`], which keeps the scroll point.
 
 use gpui::{ListAlignment, ListOffset, ListState, px};
-use psytify_design::tokens::size::TRACK_ROW_H;
 
 /// How far it builds beyond the visible edge: four rows, so entries do not pop in.
-const OVERDRAW: f32 = 4.0 * TRACK_ROW_H;
+const OVERDRAW: f32 = 4.0 * crate::md::ROW_H;
 
 /// A list with the head and `rows` rows.
 pub fn new_list(rows: usize) -> ListState {

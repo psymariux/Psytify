@@ -6,6 +6,30 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+### Added
+
+- A new interface on desktop and Android: Material 3, dark, with colours taken from the artwork, blurred
+  artwork backgrounds, a new Now Playing screen and Poppins type. The desktop gets a capsule player; Android
+  gets a floating bottom bar and a mini player.
+- A new logo (the lava-lamp P) and new app icons: the Windows exe icon, the AppImage icon and an Android
+  adaptive and themed icon.
+- Playlist import by link on desktop and Android: Spotify (best effort, up to about 100 tracks), YouTube /
+  YouTube Music, Deezer and SoundCloud.
+- System tray on Linux and Windows, with close-to-tray.
+- An entry animation and new motion.
+- Windows: music video (Media Foundation), system media controls and reduced motion taken from the system.
+- More forgiving search and more lyrics sources.
+
+### Changed
+
+- The Windows release is a single .exe without a console window; the Linux release is an AppImage.
+- The project licence is now AGPL-3.0.
+- Playback redraws only when the progress visibly changes.
+
+Search, lyrics and playlist-import improvements need the updated backend.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

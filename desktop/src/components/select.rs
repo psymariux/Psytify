@@ -16,7 +16,6 @@ use gpui::{
     ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
     canvas, deferred, div, point, px,
 };
-use psytify_design::sprite;
 use psytify_design::tokens::color::{ICON_ACTIVE, ICON_DISABLED, ICON_IDLE};
 use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::size::CONTROL_H;
@@ -27,7 +26,6 @@ use psytify_design::tokens::z::Z_MENU;
 use super::button::{ButtonKind, Paint, button_look, pressable};
 use super::control::{Preview, wire};
 use super::menu::{MenuItem, MenuPanel, popup};
-use crate::pixel::PixelSprite;
 use crate::theme::{Ap, TypeStyle, dp};
 
 /// Callback con l'indice dell'opzione scelta.
@@ -138,7 +136,13 @@ impl RenderOnce for Select {
             .type_role(TYPE_NAV)
             .text_color(text)
             .child(div().whitespace_nowrap().child(value))
-            .child(PixelSprite::new(sprite::ICON_CHEVRON_DOWN).tint(icon_tint));
+            .child(
+                crate::md::icons::Icon::new(
+                    crate::md::icons::KEYBOARD_ARROW_DOWN,
+                    crate::theme::col(icon_tint),
+                )
+                .size(20.0),
+            );
         if let Some(width) = self.min_width {
             content = content.min_w(dp(width));
         }

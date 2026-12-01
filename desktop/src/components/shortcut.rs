@@ -6,20 +6,20 @@
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY};
+use psytify_design::tokens::color::PURE_WHITE;
 use psytify_design::tokens::motion::STEP_FRAMES;
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
 use psytify_design::tokens::space::{SPACE_3, SPACE_4};
-use psytify_design::tokens::type_::TYPE_TRACK_TITLE;
 
 use super::control::{OnClick, Preview, wire, with_click};
 use super::icon_button::IconButton;
 use super::indicators::{Equalizer, PlayState};
 use super::list_row::{RowArt, row_art};
 use super::playing_spot::PlayingSpot;
+use crate::md::shape::inset_ring;
 use crate::motion::steps;
-use crate::pixel::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, mix};
+use crate::theme::md::{self, MdText};
+use crate::theme::{Ap, col, dp};
 
 #[derive(IntoElement)]
 pub struct Shortcut {
@@ -79,8 +79,11 @@ impl RenderOnce for Shortcut {
         let ap = Ap::of(window);
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
-        let fill =
-            if v.pressed { col(SURFACE_SELECTED) } else { mix(SURFACE_RAISED, SURFACE_SELECTED, v.hover_t) };
+        let fill = if v.pressed {
+            md::pressed_layer(md::scheme().on_surface)
+        } else {
+            md::hover_layer(md::scheme().on_surface, v.hover_t)
+        };
         let mut row = wired
             .element
             .relative()
@@ -91,14 +94,15 @@ impl RenderOnce for Shortcut {
             .items_center()
             .gap(dp(SPACE_4))
             .pr(dp(SPACE_3))
+            .rounded(dp(md::shape::ARTWORK))
             .bg(fill)
             .child(row_art(self.art, ART_SHORTCUT))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .type_role(TYPE_TRACK_TITLE)
-                    .text_color(col(TEXT_PRIMARY))
+                    .md(md::type_::TITLE_SMALL)
+                    .text_color(md::title_color())
                     .truncate()
                     .child(self.title),
             );

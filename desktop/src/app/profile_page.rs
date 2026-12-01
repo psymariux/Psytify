@@ -22,7 +22,7 @@ use psytify_core::catalog::Load;
 use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
 use psytify_core::snapshot::{DownloadsView, OpenProfile, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_5, SPACE_9};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_BODY, TYPE_HEADING, TYPE_TRACK_TITLE};
@@ -632,7 +632,7 @@ impl Render for ProfilePage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(PageHeader::loading_person(self.frame.margin())),

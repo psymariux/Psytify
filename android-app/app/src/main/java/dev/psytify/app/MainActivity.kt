@@ -17,7 +17,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import dev.psytify.app.core.CoreHub
-import dev.psytify.app.design.PsytifyTheme
+import dev.psytify.app.design.PsytifyM3Theme
+import dev.psytify.app.design.ThemeMode
 import dev.psytify.app.playback.PlaybackService
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.ui.PsytifyApp
@@ -40,7 +41,7 @@ class MainActivity : ComponentActivity() {
         )
         // Debug builds only (src/debug): `--es fixture NAME` shows fake social and jam views.
         DebugHooks.fixture(intent)
-        setContent { PsytifyTheme { PsytifyApp() } }
+        setContent { PsytifyM3Theme(ThemeMode.DARK) { PsytifyApp() } }
         askNotificationsAtFirstPlay()
     }
 

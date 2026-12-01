@@ -1,5 +1,5 @@
 //! PageHeader: the head of a page that shows an object (album, artist, playlist, liked songs, a profile).
-//! On the canvas, no tint: on the left the art (cover `ART_HEADER` 232, the artist photo `ART_ARTIST` 200 in
+//! The reference design's look: the cover's colour fades into the page behind it; the art (cover `ART_HEADER` 232, the artist photo `ART_ARTIST` 200 in
 //! the pixel circle, a person `AVATAR_L` 160, a playlist's 2 x 2 mosaic or a sprite on `GRAPHITE`); on the
 //! right the kicker (`TYPE_LABEL`), the name in `TYPE_DISPLAY` (two lines at most), an optional link (the
 //! album's artist), the data line (`TYPE_META`, with a quality badge) and the action row, led by the 56 dp
@@ -13,19 +13,17 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{GRAPHITE, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, WARM_WHITE};
+use psytify_design::tokens::color::{GRAPHITE, WARM_WHITE};
 use psytify_design::tokens::size::cover::{ART_ARTIST, ART_HEADER, AVATAR_L};
 use psytify_design::tokens::size::{FRAME_MARGIN, PLAY_HERO};
-use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_DISPLAY, TYPE_LABEL, TYPE_META, TYPE_TRACK_TITLE};
+use psytify_design::tokens::space::SPACE_3;
 
 use super::badge::{Badge, BadgeKind};
 use super::control::OnClick;
 use super::icon_button::IconButton;
 use super::indicators::Skeleton;
 use super::tile::Cover;
-use crate::pixel::PixelSprite;
-use crate::theme::{TypeStyle, cased, col, dp};
+use crate::theme::{col, dp};
 
 /// The art on the left.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +92,13 @@ fn art(art: HeaderArt) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .child(PixelSprite::new(name).tint(WARM_WHITE))
+            .child(
+                crate::md::icons::Icon::new(
+                    crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::LIBRARY_MUSIC),
+                    col(WARM_WHITE),
+                )
+                .size(96.0),
+            )
             .into_any_element(),
     }
 }
@@ -205,41 +209,52 @@ impl PageHeader {
     }
 }
 
-/// The art on the left and the text column on the right, aligned to the bottom.
+/// The skeleton's frame: the art centred, the text column under it (as the head lays out).
 fn frame(margin: f32, art: AnyElement, column: impl IntoElement) -> gpui::Div {
     div()
         .flex_none()
         .w_full()
         .flex()
-        .items_end()
-        .gap(dp(SPACE_6))
+        .flex_col()
+        .items_center()
+        .gap(dp(20.0))
         .px(dp(margin))
-        .pt(dp(SPACE_6))
-        .pb(dp(SPACE_6))
+        .pt(dp(32.0))
+        .pb(dp(24.0))
         .child(art)
-        // The column takes the width left and may shrink below its content (`min_w_0`): the title wraps
-        // inside it and short lines truncate instead of leaving the head.
-        .child(div().flex_1().min_w_0().flex().flex_col().child(column))
+        .child(div().w_full().min_w_0().flex().flex_col().child(column))
+}
+
+impl HeaderArt {
+    /// The cover whose colour tints the header.
+    fn tint_url(&self) -> Option<&str> {
+        match self {
+            Self::Cover(url) | Self::Round(url) | Self::Avatar(url) => url.as_deref(),
+            Self::Mosaic(urls) => urls.first().map(SharedString::as_ref),
+            Self::Sprite(_) => None,
+        }
+    }
 }
 
 impl RenderOnce for PageHeader {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut text = div().flex().flex_col().gap(dp(SPACE_2)).min_w_0();
-        if !self.kicker.is_empty() {
-            text = text.child(
-                div()
-                    .type_role(TYPE_LABEL)
-                    .text_color(col(TEXT_TERTIARY))
-                    .truncate()
-                    .child(cased(&self.kicker, TYPE_LABEL)),
-            );
-        }
-        // Two lines at most; the last ends with an ellipsis.
+    /// The reference design's playlist / album head (`PlaylistScreen.kt`): the cover's colour fading into the page, the
+    /// art centred, then the name in `titleLarge`, the link, kicker and data in `bodySmall`, and the round
+    /// filled play button leading the actions.
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::theme::md::{self, MdText};
+        let scheme = md::scheme();
+        let tint = crate::md::tint::header_tint(
+            SharedString::from(format!("header-tint-{}", self.title)),
+            self.art.tint_url(),
+            window,
+            cx,
+        );
+        let mut text = div().w_full().flex().flex_col().gap(dp(4.0)).min_w_0();
         text = text.child(
             div()
                 .w_full()
-                .type_role(TYPE_DISPLAY)
-                .text_color(col(TEXT_PRIMARY))
+                .md_sized(md::type_::TITLE_LARGE, 26.0)
+                .text_color(md::title_color())
                 .line_clamp(2)
                 .text_ellipsis()
                 .child(self.title),
@@ -250,8 +265,8 @@ impl RenderOnce for PageHeader {
                     div()
                         .id(id)
                         .min_w_0()
-                        .type_role(TYPE_TRACK_TITLE)
-                        .text_color(col(TEXT_PRIMARY))
+                        .md(md::type_::BODY_MEDIUM)
+                        .text_color(md::title_color())
                         .truncate()
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.underline())
@@ -260,44 +275,77 @@ impl RenderOnce for PageHeader {
                 ),
             );
         }
-        if !self.meta.is_empty() || self.badge.is_some() {
-            let mut meta = div().flex().items_center().gap(dp(SPACE_3)).min_w_0();
-            if !self.meta.is_empty() {
-                meta = meta.child(
-                    div()
-                        .min_w_0()
-                        .type_role(TYPE_META)
-                        .text_color(col(TEXT_SECONDARY))
-                        .truncate()
-                        .child(self.meta),
-                );
-            }
-            if let Some(badge) = self.badge {
-                meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
-            }
-            text = text.child(meta);
+        let mut meta = div().flex().items_center().gap(dp(8.0)).min_w_0();
+        if !self.kicker.is_empty() {
+            meta = meta.child(
+                div()
+                    .flex_none()
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(md::body_color())
+                    .child(self.kicker.clone()),
+            );
         }
-        let mut column = div().w_full().min_w_0().flex().flex_col().gap(dp(SPACE_5)).child(text);
+        if !self.meta.is_empty() {
+            if !self.kicker.is_empty() {
+                meta = meta.child(div().md(md::type_::BODY_SMALL).text_color(md::body_color()).child("·"));
+            }
+            meta = meta.child(
+                div()
+                    .min_w_0()
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(md::body_color())
+                    .truncate()
+                    .child(self.meta),
+            );
+        }
+        if let Some(badge) = self.badge {
+            meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
+        }
+        text = text.child(meta);
         let play = self.play.map(|(id, handler)| {
             IconButton::new(id, sprite::ICON_PLAY)
                 .primary()
-                .size(PLAY_HERO)
+                .size(48.0)
                 .tooltip("Riproduci", None)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        if play.is_some() || !self.actions.is_empty() {
-            // In a narrow column the buttons wrap instead of leaving the head.
-            column = column.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(dp(SPACE_3))
-                    .children(play)
-                    .children(self.actions),
+        let actions = (play.is_some() || !self.actions.is_empty()).then(|| {
+            div()
+                .pt(dp(12.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(dp(8.0))
+                .children(play)
+                .children(self.actions)
+        });
+        let page = md::c(psytify_design::m3::color::DESKTOP_PANEL_DARK);
+        let mut root = div().relative().flex_none().w_full();
+        if let Some((colour, t)) = tint {
+            let top = md::c(colour).opacity(t);
+            root = root.child(
+                div().absolute().top_0().left_0().size_full().child(crate::md::paint::smooth_vertical(
+                    top,
+                    page.opacity(0.0),
+                    8,
+                )),
             );
         }
-        frame(self.margin, art(self.art), column)
+        let _ = scheme;
+        root.child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(dp(20.0))
+                .px(dp(self.margin))
+                .pt(dp(32.0))
+                .pb(dp(24.0))
+                .child(art(self.art))
+                .child(text.children(actions)),
+        )
     }
 }
 

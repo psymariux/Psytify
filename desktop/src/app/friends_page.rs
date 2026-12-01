@@ -22,8 +22,7 @@ use psytify_core::catalog::Load;
 use psytify_core::command::SocialCmd;
 use psytify_core::snapshot::{Account, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR, TEXT_SECONDARY};
-use psytify_design::tokens::size::TRACK_ROW_H;
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY};
 use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_9};
 use psytify_design::tokens::type_::TYPE_BODY;
 
@@ -352,7 +351,7 @@ impl FriendsPage {
         let element = self.row(ix, cx)?;
         let section =
             2 + self.model.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(..))).count();
-        let element = div().h(dp(TRACK_ROW_H)).w_full().child(element).into_any_element();
+        let element = div().h(dp(crate::md::ROW_H)).w_full().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -403,7 +402,7 @@ impl Render for FriendsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match self.model.gate {
             Gate::SignedOut => {

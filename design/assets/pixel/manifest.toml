@@ -1,7 +1,7 @@
 # Psytify pixel sprites: manifest (source of truth together with src/**/*.txt).
 # Compile with: python3 -I design/tools/sprites.py   (lint only: --check)
 # Rules: docs/design/PSYTIFY_PIXEL_ART_GUIDELINES.md. Token values mirror
-# docs/design/PSYTIFY_DESIGN_TOKENS.md and must change together with it.
+# docs/design/PSYTIFY_PIXEL_TOKENS.md and must change together with it.
 
 version = 1
 ap_dp = 2          # 1 art pixel = 2 dp at every scale (device px per AP is quantised)

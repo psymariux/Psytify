@@ -6,22 +6,13 @@ use gpui::{
     Window, anchored, deferred, div,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, LINE_STRONG, SHADOW_FLOAT, SURFACE_RAISED, SURFACE_SELECTED,
-    TEXT_DISABLED, TEXT_ERROR, TEXT_PRIMARY, TEXT_TERTIARY,
-};
 use psytify_design::tokens::motion::MOTION_FAST;
-use psytify_design::tokens::shape::{NOTCH_2, SHADOW_FLOAT_OFFSET};
-use psytify_design::tokens::size::{MENU_ITEM_H, MENU_W};
-use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
-use psytify_design::tokens::type_::{TYPE_META, TYPE_NAV};
+use psytify_design::tokens::size::MENU_W;
 
 use super::control::{OnClick, Preview, wire, with_click};
-use super::separator::Separator;
 use crate::motion::Appear;
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::{hard_shadow, inset_ring, notch_box};
-use crate::theme::{TypeStyle, col, dp, fade};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 #[derive(IntoElement)]
 pub struct MenuItem {
@@ -95,51 +86,52 @@ impl MenuItem {
 }
 
 impl RenderOnce for MenuItem {
+    /// Material 3 `DropdownMenuItem`: 48 dp, leading icon 24 in `onSurfaceVariant`, `bodyLarge`-ish label
+    /// (the reference design's menus use `bodyMedium`), trailing shortcut; hover = state layer.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
-        let lit = v.hovered || v.pressed || v.force_ring;
         let (icon_tint, text) = if self.disabled {
-            (ICON_DISABLED, TEXT_DISABLED)
+            (md::alpha(scheme.on_surface, 0.38), md::alpha(scheme.on_surface, 0.38))
         } else if self.destructive {
-            (ICON_IDLE, TEXT_ERROR)
-        } else if lit {
-            (ICON_ACTIVE, TEXT_PRIMARY)
+            (md::c(scheme.error), md::c(scheme.error))
         } else {
-            (ICON_IDLE, TEXT_PRIMARY)
+            (md::c(scheme.on_surface_variant), md::c(scheme.on_surface))
         };
-        // The icon column is always there, so the labels stay aligned.
         let icon_name = if self.checked { Some(sprite::ICON_CHECK) } else { self.icon };
-        let icon_col =
-            div().w(dp(24.0)).flex_none().children(icon_name.map(|n| PixelSprite::new(n).tint(icon_tint)));
+        let icon_col = div().w(dp(24.0)).flex_none().children(
+            icon_name
+                .and_then(crate::md::icons::for_sprite)
+                .map(|g| crate::md::icons::Icon::new(g, icon_tint)),
+        );
         let mut row = wired
             .element
             .relative()
-            .h(dp(MENU_ITEM_H))
+            .h(dp(48.0))
             .w_full()
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            .px(dp(SPACE_4))
-            .text_color(col(text))
-            .type_role(TYPE_NAV)
+            .gap(dp(12.0))
+            .px(dp(12.0))
+            .text_color(text)
+            .md(md::type_::BODY_MEDIUM)
             .child(icon_col)
             .child(div().flex_1().truncate().child(self.label));
         if let Some(shortcut) = self.shortcut {
-            row = row.child(div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child(shortcut));
+            row = row.child(div().md(md::type_::BODY_SMALL).text_color(md::body_color()).child(shortcut));
         }
         if self.submenu {
-            row = row.child(PixelSprite::new(sprite::ICON_CHEVRON_RIGHT).tint(icon_tint));
+            row = row.child(
+                crate::md::icons::Icon::new(crate::md::icons::ARROW_FORWARD_IOS, icon_tint).size(16.0),
+            );
         }
         if !self.disabled {
-            // The highlight eases in `MOTION_HOVER`; a press or the keyboard ring shows it at once.
             let t = if v.pressed || v.force_ring { 1.0 } else { v.hover_t };
             if t > 0.0 {
-                row = row.bg(fade(SURFACE_SELECTED, t));
+                row = row.bg(md::alpha(scheme.on_surface, 0.08 * t));
             }
         }
-        row =
-            row.child(inset_ring(col(psytify_design::tokens::color::PURE_WHITE), wired.focus.clone(), false));
         with_click(row, if self.disabled { None } else { self.on_click })
     }
 }
@@ -168,7 +160,8 @@ impl MenuPanel {
 
     /// Separatore fra gruppi: 1 AP con `SPACE_2` sopra e sotto.
     pub fn separator(mut self) -> Self {
-        self.children.push(div().py(dp(SPACE_2)).child(Separator::horizontal()).into_any_element());
+        let line = div().h(dp(1.0)).w_full().bg(md::c(md::scheme().outline_variant));
+        self.children.push(div().py(dp(8.0)).child(line).into_any_element());
         self
     }
 }
@@ -180,15 +173,18 @@ impl Default for MenuPanel {
 }
 
 impl RenderOnce for MenuPanel {
+    /// Material 3 menu surface: `surfaceContainer`, 4 dp corners (the reference design's account menu: 16), 8 dp
+    /// vertical padding, tonal elevation only (no shadow).
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
         div()
             .relative()
             .w(dp(MENU_W))
-            .py(dp(SPACE_2))
+            .py(dp(8.0))
             .flex()
             .flex_col()
-            .child(hard_shadow(NOTCH_2, SHADOW_FLOAT_OFFSET.0, col(SHADOW_FLOAT)))
-            .child(notch_box(NOTCH_2, Some(col(SURFACE_RAISED)), Some(col(LINE_STRONG))))
+            .rounded(dp(md::shape::CARD))
+            .bg(md::c(scheme.surface_container_high))
             .children(self.children)
     }
 }

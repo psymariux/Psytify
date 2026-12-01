@@ -7,18 +7,10 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Corners, ElementId, IntoElement, ParentElement, RenderImage,
-    RenderOnce, SharedString, Styled, Window, canvas, div, point, px, size,
+    AnyElement, App, Bounds, Corners, ElementId, IntoElement, ParentElement, RenderImage, RenderOnce,
+    SharedString, Styled, Window, canvas, div, point, px, size,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    GRAPHITE, PURE_WHITE, SHADOW_HARD, STONE, SURFACE_CANVAS, TEXT_DISABLED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TEXT_TERTIARY, WARM_WHITE,
-};
-use psytify_design::tokens::motion::STEP_FRAMES;
-use psytify_design::tokens::size::cover::PLACEHOLDER_ART_MIN;
-use psytify_design::tokens::space::SPACE_3;
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click};
@@ -26,11 +18,8 @@ use super::icon_button::IconButton;
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use crate::covers::{CoverArt, Covers};
-use crate::motion::{ap_round, steps};
-use crate::pixel::PixelSprite;
-use crate::pixel::shape::hard_shadow;
-use crate::pixel::shape::{circle_masks, circle_outline, dither, paint_circle_fill, static_ring};
-use crate::theme::{Ap, TypeStyle, col, dp, mix};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 /// The tile's play button.
 const PLAY_SIDE: f32 = 40.0;
@@ -83,7 +72,7 @@ enum Art {
 
 /// Draws the cover in its box, with the origin and the side rounded to physical pixels (the
 /// sampler stays near 1:1) and the smallest version that covers those pixels.
-fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>) {
+fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>, radius: f32) {
     Covers::drain_retired(window, cx);
     let scale = window.scale_factor();
     let (x, y) = ((f32::from(slot.origin.x) * scale).round(), (f32::from(slot.origin.y) * scale).round());
@@ -94,20 +83,8 @@ fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::
     };
     let bounds = Bounds::new(point(px(x / scale), px(y / scale)), size(px(side / scale), px(side / scale)));
     // If the image does not fit in the atlas, the `GRAPHITE` field stays behind it.
-    let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
-}
-
-/// The photo in the pixel circle: the `GRAPHITE` field and the photo, band by band (each band is a
-/// rectangular mask of the same photo, so the steps fall on physical pixels and there is no gradient).
-fn paint_round(window: &mut Window, cx: &mut App, art: Option<&Art>, slot: Bounds<gpui::Pixels>) {
-    let ap = Ap::of(window);
-    paint_circle_fill(window, slot, ap, col(GRAPHITE));
-    let Some(art) = art else { return };
-    for mask in circle_masks(slot, ap) {
-        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-            paint_cover(window, cx, art, slot)
-        });
-    }
+    let _ =
+        window.paint_image(bounds, bounds, Corners::all(px(radius.min(side / scale / 2.0))), image, 0, false);
 }
 
 impl RenderOnce for Cover {
@@ -121,65 +98,36 @@ impl RenderOnce for Cover {
                 None => sized.map(Art::Sized),
             }
         });
-        if self.round {
-            return self.render_round(art, cx);
-        }
+        // The reference design's `ArtworkShape` (4 dp) or a circle; the placeholder is a tonal tile with the note.
+        let radius = if self.round { self.side / 2.0 } else { md::shape::ARTWORK };
+        let scheme = md::scheme();
         let content: AnyElement = match art {
-            Some(art) => {
-                canvas(|_, _, _| (), move |bounds, (), window, cx| paint_cover(window, cx, &art, bounds))
-                    .absolute()
-                    .size_full()
+            Some(art) => canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| paint_cover(window, cx, &art, bounds, f32::from(dp(radius))),
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+            None => {
+                let glyph = if self.round { crate::md::icons::PERSON } else { crate::md::icons::MUSIC_NOTE };
+                crate::md::icons::Icon::new(glyph, md::c(scheme.on_surface_variant))
+                    .size((self.side * 0.4).clamp(16.0, 64.0))
                     .into_any_element()
             }
-            None if self.side >= PLACEHOLDER_ART_MIN => {
-                PixelSprite::new(sprite::ALBUM_PLACEHOLDER).into_any_element()
-            }
-            None => PixelSprite::new(sprite::ICON_LIBRARY).tint(STONE).into_any_element(),
         };
         let mut field = div()
             .relative()
             .flex_none()
             .size(dp(self.side))
-            .bg(col(GRAPHITE))
+            .rounded(dp(radius))
+            .bg(md::c(scheme.surface_container_highest))
             .flex()
             .items_center()
             .justify_center()
             .child(content);
         if self.unavailable {
-            field = field.child(dither(col(SURFACE_CANVAS)));
-        }
-        field.into_any_element()
-    }
-}
-
-impl Cover {
-    /// The circle: a canvas paints the field and the photo (the mask); the placeholder sits on top, centred.
-    fn render_round(self, art: Option<Art>, _cx: &mut App) -> AnyElement {
-        let placeholder = art.is_none().then(|| {
-            if self.side >= PLACEHOLDER_ART_MIN {
-                PixelSprite::new(sprite::ALBUM_PLACEHOLDER).into_any_element()
-            } else {
-                PixelSprite::new(sprite::ICON_ACCOUNT).tint(STONE).into_any_element()
-            }
-        });
-        let mut field = div()
-            .relative()
-            .flex_none()
-            .size(dp(self.side))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| paint_round(window, cx, art.as_ref(), bounds),
-                )
-                .absolute()
-                .size_full(),
-            )
-            .children(placeholder);
-        if self.unavailable {
-            field = field.child(dither(col(SURFACE_CANVAS)));
+            field = field.opacity(0.4);
         }
         field.into_any_element()
     }
@@ -320,8 +268,11 @@ impl AlbumTile {
 }
 
 impl RenderOnce for AlbumTile {
+    /// The reference design's shelf card (`HomeItemContentPlaylist`, `HomeItemArtist`): an 8 dp clickable card padded
+    /// 10 dp, the cover (4 dp, or a circle for an artist), the title in `titleSmall` (two lines) and the
+    /// subtitle in `bodySmall`; on hover a state layer, and the round play button over the cover.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
+        let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
         let art = if self.mosaic.len() >= 4 {
@@ -334,43 +285,18 @@ impl RenderOnce for AlbumTile {
             }
             art.into_any_element()
         };
-        // Hover: the cover rises 1 AP over a 2 AP hard ledge (right and bottom); pressed: down 1 AP, no
-        // ledge, like a key. Both land on whole APs.
         let t = if self.disabled { 0.0 } else { v.hover_t };
-        let (lift, ledge) =
-            if v.pressed && !self.disabled { (-ap.one(), 0) } else { (ap.n(ap_round(t)), ap_round(t * 2.0)) };
-        let mut cover = div().relative().flex_none().size(dp(self.side)).top(-lift).child(art);
-        if ledge > 0 && !self.round {
-            cover = cover.child(hard_shadow(0, ledge, col(SHADOW_HARD)));
-        }
+        let mut cover = div().relative().flex_none().size(dp(self.side)).child(art);
         if let Some(text) = self.badge.clone() {
-            cover = cover.child(
-                div().absolute().left(dp(SPACE_3)).top(dp(SPACE_3)).child(Badge::new(text, BadgeKind::Count)),
-            );
+            cover = cover
+                .child(div().absolute().left(dp(8.0)).top(dp(8.0)).child(Badge::new(text, BadgeKind::Count)));
         }
-        // A 1 AP frame inside the cover's edge (on the circle, its outline).
-        let frame = if self.selected { Some(WARM_WHITE) } else { None };
-        if let Some(color) = frame {
-            cover = cover.child(if self.round {
-                circle_outline(col(color)).into_any_element()
-            } else {
-                crate::pixel::shape::inset_ring(col(color), wired.focus.clone(), true).into_any_element()
-            });
-        }
-        if v.force_ring {
-            cover = cover.child(static_ring(0, col(PURE_WHITE), ap));
-        } else {
-            cover = cover.child(crate::pixel::shape::focus_ring(0, col(PURE_WHITE), wired.focus.clone(), ap));
-        }
-        // The 40 dp play button steps in from the bottom-right corner in three frames (always there while the
-        // tile plays).
-        let frames = if self.playing.is_some() { STEP_FRAMES } else { steps(t, STEP_FRAMES) };
-        if let Some(play) = self.on_play.clone().filter(|_| frames > 0 && !self.disabled) {
+        let show_play = self.playing.is_some() || t > 0.5;
+        if let Some(play) = self.on_play.clone().filter(|_| show_play && !self.disabled) {
             let icon =
                 if self.playing == Some(PlayState::Playing) { sprite::ICON_PAUSE } else { sprite::ICON_PLAY };
-            let off = -ap.n(2 * (STEP_FRAMES - frames));
             cover = cover.child(
-                div().absolute().right(dp(SPACE_3) + off).bottom(dp(SPACE_3) + off).child(
+                div().absolute().right(dp(8.0)).bottom(dp(8.0)).child(
                     IconButton::new(SharedString::from(format!("{:?}-play", self.id)), icon)
                         .primary()
                         .size(PLAY_SIDE)
@@ -382,9 +308,9 @@ impl RenderOnce for AlbumTile {
                 ),
             );
         }
-        let subtitle_color = if self.disabled { TEXT_DISABLED } else { TEXT_TERTIARY };
+        let muted = if self.disabled { scheme.on_surface.with_alpha(97) } else { scheme.on_surface_variant };
         let mut subtitle =
-            div().flex().items_center().gap(dp(4.0)).type_role(TYPE_ARTIST).text_color(col(subtitle_color));
+            div().flex().items_center().gap(dp(4.0)).md(md::type_::BODY_SMALL).text_color(md::c(muted));
         if let Some(state) = self.playing {
             subtitle = subtitle.child(match &self.spot {
                 Some(spot) => spot.marker(state).into_any_element(),
@@ -392,19 +318,35 @@ impl RenderOnce for AlbumTile {
             });
         }
         let subtitle = subtitle.child(div().truncate().child(self.subtitle));
-        let title_color =
-            if self.disabled { col(TEXT_DISABLED) } else { mix(TEXT_SECONDARY, TEXT_PRIMARY, t) };
-        let mut text = div().flex().flex_col().gap(dp(2.0));
+        let title_color = if self.disabled {
+            md::alpha(scheme.on_surface, 0.38)
+        } else if self.selected {
+            md::c(scheme.primary)
+        } else {
+            md::c(scheme.on_surface)
+        };
+        let mut text = div().w(dp(self.side)).flex().flex_col().gap(dp(2.0)).pt(dp(8.0));
         if self.round {
             text = text.items_center();
         }
-        let element =
-            wired.element.flex().flex_col().flex_none().w(dp(self.side)).gap(dp(SPACE_3)).child(cover).child(
-                text.child(
-                    div().type_role(TYPE_TRACK_TITLE).text_color(title_color).truncate().child(self.title),
-                )
-                .child(subtitle),
-            );
+        let title = div().md(md::type_::TITLE_SMALL).text_color(title_color).line_clamp(2).child(self.title);
+        let mut element = wired
+            .element
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .rounded(dp(md::shape::CARD))
+            .pt(dp(10.0))
+            .px(dp(10.0))
+            .pb(dp(6.0))
+            .child(cover)
+            .child(text.child(title).child(subtitle));
+        if v.pressed {
+            element = element.bg(md::pressed_layer(scheme.on_surface));
+        } else if t > 0.0 {
+            element = element.bg(md::hover_layer(scheme.on_surface, t));
+        }
         with_click(element, if self.disabled { None } else { self.on_click })
     }
 }

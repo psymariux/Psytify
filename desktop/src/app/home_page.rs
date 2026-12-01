@@ -30,11 +30,9 @@ use psytify_core::config::taste;
 use psytify_core::feed::{self, Release};
 use psytify_core::snapshot::{CatalogView, DownloadsView, LibraryView, PlaybackView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    SURFACE_CANVAS, TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::cover::ART_ROW;
-use psytify_design::tokens::size::{TILE_GAP, TRACK_ROW_DENSE_H, TRACK_ROW_H};
+use psytify_design::tokens::size::{TILE_GAP, TRACK_ROW_DENSE_H};
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_LABEL, TYPE_META};
 use uuid::Uuid;
@@ -52,7 +50,7 @@ use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::page_header::mosaic_urls;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{note_at, section_heading_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::shortcut::Shortcut;
 use crate::components::tile::AlbumTile;
@@ -404,6 +402,8 @@ pub struct HomePage {
     list: ListState,
     /// The equaliser spots of the playing track: `Shell` paints them (BACKLOG 23).
     spot: PlayingSpot,
+    /// The ambient glow's colour, from the newest release's cover (the reference design's `AmbientThemeGlow`).
+    glow: crate::md::tint::Tinted,
     _changes: Subscription,
 }
 
@@ -465,6 +465,7 @@ impl HomePage {
             list: new_list(0),
             core,
             spot: PlayingSpot::new(),
+            glow: crate::md::tint::Tinted::new(),
             _changes: changes,
         };
         page.rebuild();
@@ -766,12 +767,7 @@ impl HomePage {
 
     fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let element = match ix.checked_sub(1) {
-            None => Some(
-                PageTitle::screen("Home")
-                    .meta(self.greeting.clone())
-                    .margin(self.frame.margin)
-                    .into_any_element(),
-            ),
+            None => Some(self.top_bar(cx)),
             Some(row) => self.row(row, cx),
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
@@ -782,6 +778,100 @@ impl HomePage {
             }
             None => element,
         }
+    }
+
+    /// The reference design's Home top row (56 dp): the account avatar, the chip strip, then Novità and the settings
+    /// pill on the right; the greeting under it.
+    fn top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::md::icons::{self, Icon};
+        use crate::md::tap::Tap;
+        use crate::theme::md::{self, MdText};
+        use gpui::{InteractiveElement, StatefulInteractiveElement};
+        let scheme = md::scheme();
+        let avatar = div()
+            .id("home-account")
+            .flex_none()
+            .size(dp(44.0))
+            .rounded_full()
+            .bg(md::c(scheme.surface_container_highest))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)))
+            .child(Icon::new(icons::PERSON, md::on_surface_variant()).size(26.0));
+        let unread = self.library.unread_news;
+        let mut news = div().relative().child(
+            Tap::new("home-news-bell", icons::NOTIFICATIONS, md::on_surface())
+                .tip("Novità")
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News)))),
+        );
+        if unread > 0 {
+            news = news.child(
+                div()
+                    .absolute()
+                    .top(dp(8.0))
+                    .right(dp(8.0))
+                    .size(dp(8.0))
+                    .rounded_full()
+                    .bg(md::c(scheme.error)),
+            );
+        }
+        let settings = div()
+            .id("home-settings")
+            .flex_none()
+            .h(dp(40.0))
+            .px(dp(16.0))
+            .flex()
+            .items_center()
+            .gap(dp(8.0))
+            .rounded_full()
+            .bg(md::c(scheme.surface_container_high))
+            .cursor_pointer()
+            .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Settings))))
+            .child(Icon::new(icons::SETTINGS, md::on_surface()).size(20.0))
+            .child(div().md(md::type_::LABEL_SMALL).text_color(md::on_surface()).child("Impostazioni"));
+        div()
+            .flex()
+            .flex_col()
+            .px(dp(self.frame.margin))
+            .pt(dp(8.0))
+            .pb(dp(8.0))
+            .child(
+                div()
+                    .h(dp(56.0))
+                    .flex()
+                    .items_center()
+                    .gap(dp(12.0))
+                    .child(avatar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap(dp(8.0))
+                            .child(crate::md::chip::Chip::new("home-chip-all", "Tutto").selected(true))
+                            .child(crate::md::chip::Chip::new("home-chip-news", "Novità").on_click(
+                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News))),
+                            ))
+                            .child(crate::md::chip::Chip::new("home-chip-library", "Libreria").on_click(
+                                cx.listener(|_, _: &ClickEvent, _, cx| {
+                                    cx.emit(PageEvent::Open(Page::Library))
+                                }),
+                            )),
+                    )
+                    .child(news)
+                    .child(settings),
+            )
+            .child(
+                div()
+                    .pt(dp(8.0))
+                    .md(md::type_::BODY_MEDIUM)
+                    .text_color(md::body_color())
+                    .child(self.greeting.clone()),
+            )
+            .into_any_element()
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1243,22 +1333,23 @@ impl gpui::RenderOnce for ListeningCard {
 
 /// The date of a day in the log, in `TYPE_LABEL`, across the row.
 fn date_row(label: SharedString, margin: f32) -> AnyElement {
+    use crate::theme::md::MdText;
     div()
         .h(dp(TRACK_ROW_DENSE_H))
         .flex()
         .items_end()
         .px(dp(margin))
         .pb(dp(SPACE_2))
-        .type_role(TYPE_LABEL)
-        .text_color(col(TEXT_TERTIARY))
-        .child(cased(&label, TYPE_LABEL))
+        .md(crate::theme::md::type_::TITLE_SMALL)
+        .text_color(crate::theme::md::body_color())
+        .child(label)
         .into_any_element()
 }
 
 /// A waiting log row, on the `ListRow` grid.
 fn log_skeleton(margin: f32) -> AnyElement {
     div()
-        .h(dp(TRACK_ROW_H))
+        .h(dp(crate::md::ROW_H))
         .flex()
         .items_center()
         .gap(dp(SPACE_3))
@@ -1306,7 +1397,21 @@ impl Render for HomePage {
         )
         .absolute()
         .size_full();
-        div().relative().size_full().bg(col(SURFACE_CANVAS)).child(measure).child(
+        // The ambient glow: 360 dp of the cover colour fading into the page, in solid bands (a gradient this
+        // large cost about 7 % of a core per second while playing under a software renderer).
+        let glow_url = self.library.feed.releases.first().and_then(|release| release.cover_url.clone());
+        let core = self.core.clone();
+        self.glow.follow(glow_url.as_deref(), &core, |page: &mut Self| &mut page.glow, cx);
+        let tint = self.glow.tint(window);
+        let page_bg = crate::theme::md::panel();
+        let glow = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(dp(360.0))
+            .child(crate::md::paint::banded_vertical(crate::theme::md::c(tint.glow), page_bg, 40));
+        div().relative().size_full().bg(page_bg).child(glow).child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),

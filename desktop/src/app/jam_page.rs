@@ -25,10 +25,8 @@ use psytify_core::command::{JamCmd, SocialCmd};
 use psytify_core::jam::{self, CODE_LEN, MAX_MEMBERS, MAX_NAME_CHARS};
 use psytify_core::snapshot::{Account, JamEvent, JamPhase, JamView, SocialEvent, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    SURFACE_CANVAS, TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-};
-use psytify_design::tokens::size::{SEARCH_FIELD_MAX_W, TRACK_ROW_H, cover::ART_ROW};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::size::{SEARCH_FIELD_MAX_W, cover::ART_ROW};
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_META};
 
@@ -382,7 +380,7 @@ impl JamPage {
         let (jam, social) = (core.read(cx).jam_view(), core.read(cx).social_view());
         let model = model(&jam, &social, 0);
         let rows = rows(&model);
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(4.0 * TRACK_ROW_H));
+        let list = ListState::new(rows.len(), ListAlignment::Top, px(4.0 * crate::md::ROW_H));
         Self {
             core,
             model,
@@ -806,7 +804,7 @@ impl Render for JamPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(self.frame.wrap(title.into_any_element(), 0, window))
             .child(div().flex_1().min_h_0().child(list))

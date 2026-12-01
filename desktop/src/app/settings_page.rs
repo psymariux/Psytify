@@ -30,8 +30,7 @@ use psytify_core::config::{self, CoreConfig, DEFAULT_DISCORD_APP_ID};
 use psytify_core::player::eq::{self, PRESETS};
 use psytify_core::snapshot::{Account, Snapshot, SocialView, UpdateView};
 use psytify_core::system_motion::{Reason, SystemMotion};
-use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::{CONTROL_H, CONTROL_H_LARGE, MENU_W};
 use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
@@ -46,15 +45,15 @@ use crate::components::frame::Frame;
 use crate::components::indicators::DownloadSteps;
 use crate::components::navigation::{Tab as TabItem, Tabs};
 use crate::components::search_field::SearchField;
-use crate::components::section::{PageTitle, section_heading_at};
+use crate::components::section::PageTitle;
 use crate::components::select::Select;
 use crate::components::setting_row::{SettingRow, setting_gap, shortcut_row};
 use crate::components::slider::SliderBank;
 use crate::components::toggle::Toggle;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::anim::MotionClock;
 use crate::notices::Notice;
-use crate::pixel::{PixelSprite, SpriteStore};
 use crate::theme::{TypeStyle, col, dp};
 use crate::zoom::ZoomPref;
 
@@ -118,7 +117,7 @@ impl MotionPref {
     }
 }
 
-/// The reduced motion asked by the preference and the system (without the environment, which `SpriteStore` adds
+/// The reduced motion asked by the preference and the system (without the environment, which `MotionClock` adds
 /// by itself): «Ridotto» always, «Completo» never, «Segui il sistema» when the system asks for it.
 pub fn motion_reduced(pref: MotionPref, system: SystemMotion) -> bool {
     match pref {
@@ -165,7 +164,7 @@ const SHORTCUTS: [(&str, &[&str]); 13] = [
 
 /// Credits and rights: title and text.
 const CREDITS: [(&str, &str); 3] = [
-    ("Caratteri", "Inter e Departure Mono, con licenza SIL Open Font License 1.1."),
+    ("Caratteri", "Poppins, Space Mono, Inter e Departure Mono, con licenza SIL Open Font License 1.1."),
     ("Icone e Nastro", "Disegnati per Psytify sulla griglia dei pixel d'arte."),
     (
         "Diritti",
@@ -825,7 +824,7 @@ impl SettingsPage {
         let m = &self.mirror;
         match row {
             Row::Heading(title) => {
-                section_heading_at(title.into(), SharedString::default(), margin).into_any_element()
+                crate::components::setting_row::setting_label(title.into(), margin).into_any_element()
             }
             Row::Gap => setting_gap().into_any_element(),
             Row::Quality => {
@@ -1083,7 +1082,7 @@ impl SettingsPage {
                 .into_any_element(),
             AccountShown::Working => SettingRow::new("Accesso in corso")
                 .description("Un momento…")
-                .control(PixelSprite::new(sprite::LOADER))
+                .control(crate::md::progress::Spinner::new())
                 .into_any_element(),
             AccountShown::SignedIn(who) => SettingRow::new("Collegato")
                 .description(who.clone())
@@ -1104,7 +1103,7 @@ impl SettingsPage {
             .px(dp(SPACE_6))
             .pt(dp(SPACE_5))
             .pb(dp(SPACE_3))
-            .child(PixelSprite::new(sprite::NASTRO_IDLE))
+            .child(gpui::img(crate::md::brand::mark()).size(dp(64.0)))
             .child(
                 div()
                     .flex()
@@ -1207,11 +1206,11 @@ pub fn follow_motion(core: &Entity<CoreModel>, cx: &mut App) {
 /// choice at once (including the cached views).
 /// GPUI's signal too (`App::set_reduce_motion`, read by its animated elements) follows the choice.
 pub fn apply_reduce_motion(on: bool, cx: &mut App) {
-    if cx.try_global::<SpriteStore>().is_none() {
+    if cx.try_global::<MotionClock>().is_none() {
         return;
     }
-    let changed = cx.update_global::<SpriteStore, _>(|store, _| store.set_reduce_motion_pref(on));
-    let effective = cx.global::<SpriteStore>().reduce_motion();
+    let changed = cx.update_global::<MotionClock, _>(|store, _| store.set_reduce_motion_pref(on));
+    let effective = cx.global::<MotionClock>().reduce_motion();
     cx.set_reduce_motion(effective);
     if changed {
         cx.refresh_windows();
@@ -1224,7 +1223,7 @@ impl Render for SettingsPage {
         div()
             .relative()
             .size_full()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .pb(dp(SPACE_7))
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(

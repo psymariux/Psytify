@@ -30,22 +30,15 @@ use gpui::{
     UTF16Selection, Window, actions, div, fill, point, px, relative, size,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    CARET, CONTROL_BORDER, CONTROL_BORDER_HOVER, LINE_STRONG, PURE_WHITE, SURFACE_WELL, TEXT_DISABLED,
-    TEXT_PRIMARY, TEXT_TERTIARY,
-};
 use psytify_design::tokens::motion::{CARET_BLINK_OFF_MS, CARET_BLINK_ON_MS};
-use psytify_design::tokens::shape::NOTCH_1;
-use psytify_design::tokens::size::{CONTROL_H, CONTROL_H_LARGE, SEARCH_FIELD_MAX_W};
-use psytify_design::tokens::space::{SPACE_2, SPACE_3};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
+use psytify_design::tokens::size::SEARCH_FIELD_MAX_W;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::icon_button::IconButton;
-use crate::pixel::anim::request_refresh;
-use crate::pixel::shape::notch_box;
-use crate::pixel::{PixelSprite, SpriteStore};
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::md::anim::MotionClock;
+use crate::md::anim::request_refresh;
+use crate::theme::md::{self, MdText};
+use crate::theme::{Ap, dp};
 
 actions!(
     psytify_text_input,
@@ -795,9 +788,21 @@ impl gpui::Element for TextElement {
         let cursor = to_display(&content, input.cursor_offset(), masked);
         let style = window.text_style();
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), col(if input.disabled { TEXT_DISABLED } else { TEXT_TERTIARY }))
+            let scheme = md::scheme();
+            (
+                input.placeholder.clone(),
+                if input.disabled {
+                    md::alpha(scheme.on_surface, 0.38)
+                } else {
+                    md::c(scheme.on_surface_variant)
+                },
+            )
         } else {
-            (shown_text(&content, masked), col(if input.disabled { TEXT_DISABLED } else { TEXT_PRIMARY }))
+            let scheme = md::scheme();
+            (
+                shown_text(&content, masked),
+                if input.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) },
+            )
         };
         let run = TextRun {
             len: display_text.len(),
@@ -851,7 +856,7 @@ impl gpui::Element for TextElement {
                 None,
                 Some(fill(
                     Bounds::new(point(bounds.left() + cursor_pos, top), size(ap.one(), caret_h)),
-                    col(CARET),
+                    md::primary(),
                 )),
             )
         } else {
@@ -861,7 +866,7 @@ impl gpui::Element for TextElement {
                         point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
                         point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
                     ),
-                    col(LINE_STRONG),
+                    md::alpha(md::scheme().primary, 0.35),
                 )),
                 None,
             )
@@ -893,7 +898,7 @@ impl gpui::Element for TextElement {
                 // Stepped caret: 530 ms on, 530 ms off. The redraw is scheduled only when focused. With
                 // reduced motion the caret stays on and there is no timer.
                 let period = u64::from(CARET_BLINK_ON_MS + CARET_BLINK_OFF_MS);
-                let store = cx.global::<SpriteStore>();
+                let store = cx.global::<MotionClock>();
                 let (now, steady) = (store.elapsed_ms(), store.reduce_motion());
                 let phase = now % period;
                 if steady {
@@ -914,35 +919,27 @@ impl gpui::Element for TextElement {
 }
 
 impl Render for SearchField {
+    /// The reference design's `SearchTextField`: a fully rounded `surfaceContainerHigh` field, the magnifier at the start
+    /// and the clear button at the end, `bodyMedium` text; focused, a `primary` outline. `large` (forms) is
+    /// 56 dp, the search fields 48.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scheme = md::scheme();
         let focused = self.focus_handle.is_focused(window) && !self.disabled;
-        let border = if self.disabled {
-            LINE_STRONG
-        } else if focused {
-            PURE_WHITE
-        } else if self.hovered {
-            CONTROL_BORDER_HOVER
-        } else {
-            CONTROL_BORDER
-        };
-        let icon_tint = if self.disabled {
-            psytify_design::tokens::color::ICON_DISABLED
-        } else {
-            psytify_design::tokens::color::ICON_IDLE
-        };
+        let icon_tint =
+            if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface_variant) };
         let leading = if self.plain {
             None
         } else if self.loading {
-            Some(PixelSprite::new(sprite::LOADER))
+            Some(crate::md::progress::Spinner::new().into_any_element())
         } else {
-            Some(PixelSprite::new(sprite::ICON_SEARCH).tint(icon_tint))
+            Some(crate::md::icons::Icon::new(crate::md::icons::SEARCH, icon_tint).into_any_element())
         };
         let trailing = if self.plain {
             None
         } else if !self.content.is_empty() && !self.disabled {
             Some(
                 IconButton::new(SharedString::from(format!("{:?}-clear", self.id)), sprite::ICON_CLOSE)
-                    .size(24.0)
+                    .size(36.0)
                     .tooltip("Cancella", Some("Esc"))
                     .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
                     .into_any_element(),
@@ -950,14 +947,19 @@ impl Render for SearchField {
         } else if self.show_hint && !focused && !self.disabled {
             Some(
                 div()
-                    .relative()
-                    .px(dp(SPACE_2))
-                    .type_role(TYPE_META)
-                    .text_color(col(TEXT_TERTIARY))
-                    .child(notch_box(0, None, Some(col(LINE_STRONG))))
-                    .child(div().relative().child("Ctrl K"))
+                    .px(dp(8.0))
+                    .md(md::type_::BODY_SMALL)
+                    .text_color(md::c(scheme.on_surface_variant))
+                    .child("Ctrl K")
                     .into_any_element(),
             )
+        } else {
+            None
+        };
+        let border = if focused {
+            Some(md::c(scheme.primary))
+        } else if self.hovered && !self.disabled {
+            Some(md::alpha(scheme.on_surface, 0.12))
         } else {
             None
         };
@@ -992,15 +994,20 @@ impl Render for SearchField {
                     cx.notify();
                 }
             }))
-            .h(dp(if self.large { CONTROL_H_LARGE } else { CONTROL_H }))
+            .h(dp(if self.large { 56.0 } else { 48.0 }))
             .w_full()
             .max_w(dp(SEARCH_FIELD_MAX_W))
             .flex()
             .items_center()
-            .gap(dp(SPACE_3))
-            .px(dp(SPACE_3))
-            .type_role(TYPE_BODY)
-            .child(notch_box(NOTCH_1, Some(col(SURFACE_WELL)), Some(col(border))))
+            .gap(dp(12.0))
+            .pl(dp(16.0))
+            .pr(dp(8.0))
+            .rounded_full()
+            .bg(md::c(scheme.surface_container_high))
+            .border_1()
+            .border_color(border.unwrap_or(gpui::transparent_black()))
+            .md(md::type_::BODY_MEDIUM)
+            .text_size(dp(15.0))
             .children(leading.map(|leading| div().relative().flex_none().child(leading)))
             .child(
                 div()

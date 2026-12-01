@@ -35,8 +35,7 @@ use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd};
 use psytify_core::import_link::{PlaylistLink, playlist_link};
 use psytify_core::snapshot::{CatalogView, DownloadsView, ExternalView, SearchView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR};
-use psytify_design::tokens::size::TRACK_ROW_H;
+use psytify_design::tokens::color::TEXT_ERROR;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
 use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
@@ -156,6 +155,59 @@ impl Row {
             _ => usize::MAX,
         }
     }
+}
+
+/// The reference design's result-type chips: which sections the list keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    All,
+    Songs,
+    Artists,
+    Albums,
+    Playlists,
+}
+
+impl Kind {
+    pub const ALL: [Self; 5] = [Self::All, Self::Songs, Self::Artists, Self::Albums, Self::Playlists];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tutto",
+            Self::Songs => "Brani",
+            Self::Artists => "Artisti",
+            Self::Albums => "Album",
+            Self::Playlists => "Playlist",
+        }
+    }
+
+    fn keeps(self, section: Section) -> bool {
+        use Section::*;
+        match self {
+            Self::All => true,
+            Self::Songs => matches!(section, Official | Server | Archive),
+            Self::Artists => matches!(section, OfficialArtists | ServerArtists),
+            Self::Albums => matches!(section, OfficialAlbums | ServerAlbums),
+            Self::Playlists => matches!(section, OfficialPlaylists),
+        }
+    }
+}
+
+/// The rows of the sections `kind` keeps (a row belongs to the heading above it). Pure: it only filters what is
+/// already loaded.
+fn keep_kind(rows: Vec<Row>, kind: Kind) -> Vec<Row> {
+    let mut section = None;
+    rows.into_iter()
+        .filter(|row| {
+            if let Row::Heading(which, _) | Row::Waiting(which) | Row::Problem(which, _) = row {
+                section = Some(*which);
+            }
+            match (row, section) {
+                (Row::ImportLink, _) | (_, None) => true,
+                (_, Some(which)) => kind.keeps(which),
+            }
+        })
+        .collect()
 }
 
 /// The card runs of `rows` flowed into lines of `flow.columns`, filled column by column; other rows stay.
@@ -460,6 +512,8 @@ pub struct SearchPage {
     spot: PlayingSpot,
     /// The playlist link pasted in the field, and its service.
     pasted: Option<(String, &'static str)>,
+    /// The result-type chip on.
+    kind: Kind,
     _changes: Subscription,
 }
 
@@ -498,6 +552,7 @@ impl SearchPage {
             core,
             spot: PlayingSpot::new(),
             pasted: None,
+            kind: Kind::All,
             _changes: changes,
         };
         page.rebuild_rows();
@@ -640,7 +695,7 @@ impl SearchPage {
             )
         };
         self.screen = screen;
-        self.rows = flow_rows(rows, self.frame.frame.flow);
+        self.rows = flow_rows(keep_kind(rows, self.kind), self.frame.frame.flow);
         let mut section = 0;
         self.sections = self
             .rows
@@ -699,7 +754,7 @@ impl SearchPage {
     fn row(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let row = self.row_at(ix, cx)?;
         // A fixed height: the uniform list measures only the first row.
-        let row = div().h(dp(TRACK_ROW_H)).w_full().child(row).into_any_element();
+        let row = div().h(dp(crate::md::ROW_H)).w_full().child(row).into_any_element();
         Some(self.frame.wrap(row, self.sections.get(ix).copied().unwrap_or(0), window))
     }
 
@@ -901,7 +956,7 @@ impl Render for SearchPage {
         let content: AnyElement = match &self.screen {
             Screen::Idle => centered(EmptyState::crate_(
                 "Cerca nel catalogo",
-                "Scrivi nella barra in alto: i risultati compaiono mentre digiti.",
+                "Scrivi nel campo qui sopra: i risultati compaiono mentre digiti.",
             ))
             .into_any_element(),
             Screen::Loading => centered(LoadingIndicator::new().caption("Cerco…")).into_any_element(),
@@ -937,14 +992,33 @@ impl Render for SearchPage {
                     }),
                 )
                 .track_scroll(&self.scroll)
-                .size_full();
-                div().size_full().pt(dp(SPACE_3)).child(list).into_any_element()
+                .flex_1()
+                .min_h_0();
+                let chips = Kind::ALL.iter().map(|kind| {
+                    let kind = *kind;
+                    crate::md::chip::Chip::new(("search-kind", kind as usize), kind.label())
+                        .selected(self.kind == kind)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if this.kind != kind {
+                                this.kind = kind;
+                                this.rebuild_rows();
+                                cx.notify();
+                            }
+                        }))
+                });
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_none().flex().gap(dp(8.0)).px(dp(15.0)).pb(dp(8.0)).children(chips))
+                    .child(list)
+                    .into_any_element()
             }
         };
         div()
             .relative()
             .size_full()
-            .bg(col(SURFACE_CANVAS))
+            .bg(crate::theme::md::panel())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(content)
     }
@@ -972,6 +1046,24 @@ mod tests {
         assert_eq!(pasted_link("https://music.apple.com/it/playlist/x/pl.u-1"), None);
         let plan = link_plan();
         assert_eq!((plan.screen, plan.rows), (Screen::List, vec![Row::ImportLink]));
+    }
+
+    #[test]
+    fn the_kind_chips_keep_only_their_sections() {
+        let rows = vec![
+            Row::Heading(Section::OfficialArtists, 1),
+            Row::OfficialArtist(0),
+            Row::Heading(Section::Server, 2),
+            Row::Track(0),
+            Row::Track(1),
+            Row::Heading(Section::ServerAlbums, 1),
+            Row::ServerAlbum(0),
+        ];
+        assert_eq!(keep_kind(rows.clone(), Kind::All), rows);
+        assert_eq!(keep_kind(rows.clone(), Kind::Songs), rows[2..5].to_vec());
+        assert_eq!(keep_kind(rows.clone(), Kind::Artists), rows[0..2].to_vec());
+        assert_eq!(keep_kind(rows.clone(), Kind::Albums), rows[5..7].to_vec());
+        assert!(keep_kind(rows, Kind::Playlists).is_empty());
     }
 
     fn headings(rows: &[Row]) -> Vec<Section> {

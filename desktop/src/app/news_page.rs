@@ -21,7 +21,7 @@ use psytify_core::command::{CatalogCmd, PlaybackCmd, Resource};
 use psytify_core::feed::{self, ArtistCard, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_ERROR};
+use psytify_design::tokens::color::TEXT_ERROR;
 use psytify_design::tokens::size::TILE_GAP;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
 use psytify_design::tokens::type_::TYPE_BODY;
@@ -512,7 +512,7 @@ impl Render for NewsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, Some(&self.list));
         let measure = self.frame.measure(cx.entity().downgrade(), Self::set_frame);
-        div().relative().size_full().bg(col(SURFACE_CANVAS)).child(measure).child(
+        div().relative().size_full().bg(crate::theme::md::panel()).child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),

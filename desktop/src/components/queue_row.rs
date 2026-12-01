@@ -8,7 +8,7 @@ use psytify_design::sprite;
 use psytify_design::tokens::color::{
     PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
-use psytify_design::tokens::size::{TRACK_ROW_H, cover::COVER_XS};
+use psytify_design::tokens::size::cover::COVER_XS;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_NUMERIC, TYPE_TRACK_TITLE};
 
@@ -17,7 +17,7 @@ use super::icon_button::IconButton;
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
-use crate::pixel::shape::inset_ring;
+use crate::md::shape::inset_ring;
 use crate::theme::{TypeStyle, col, dp, fade};
 
 /// Width of the position column.
@@ -131,8 +131,9 @@ impl RenderOnce for QueueRow {
         };
         let mut row = wired
             .element
+            .rounded(dp(crate::theme::md::shape::CARD))
             .relative()
-            .h(dp(TRACK_ROW_H))
+            .h(dp(crate::md::ROW_H))
             .w_full()
             .flex_none()
             .flex()
@@ -150,7 +151,11 @@ impl RenderOnce for QueueRow {
                     .child(
                         div()
                             .type_role(TYPE_TRACK_TITLE)
-                            .text_color(col(TEXT_PRIMARY))
+                            .text_color(if self.current.is_some() {
+                                crate::theme::md::primary()
+                            } else {
+                                col(TEXT_PRIMARY)
+                            })
                             .truncate()
                             .child(self.data.title),
                     )

@@ -55,13 +55,12 @@ footprint even while it plays.
 
 ## Design
 
-A monochrome pixel-art identity: true black, warm greys and a single lime accent that only ever means a
-state (playing, selected, on, live). Every icon is a hand-drawn sprite on a whole-pixel grid, scaled by
-integers so it stays sharp at any display scale. The mascot, **Nastro**, is a cassette with reel eyes and is
-the app icon. The sidebar icons move when there is something to see (a ringing bell for unread news, a falling
-arrow while a download runs, bobbing heads for a jam invite), and every animation stops under *Reduce motion*,
-which follows the system setting by default. Sprites live in [`design/assets/pixel`](design/assets/pixel) and the
-rules in [`docs/design`](docs/design).
+A Material 3 interface, dark first. Colours are taken from the artwork of the track playing and sit on
+blurred artwork backgrounds; the desktop has a capsule player and Android a floating bottom bar and mini
+player. The logo is the lava-lamp P ([`design/assets/brand`](design/assets/brand), see
+[`LOGO.md`](design/assets/brand/LOGO.md)). Text is set in Poppins, with Space Mono for times and codes.
+Animations stop under *Reduce motion*, which follows the system setting by default. The rules are in
+[`docs/design`](docs/design).
 
 Keyboard: <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek ±5 s · <kbd>Ctrl</kbd>+<kbd>F</kbd> search.
 
@@ -177,12 +176,12 @@ flowchart LR
 
 | Path | What lives there |
 |---|---|
-| `desktop/` | `psytify`: the desktop on GPUI. Window, pages, pixel component kit, side panel (queue, lyrics, video), immersive view |
+| `desktop/` | `psytify`: the desktop on GPUI. Window, pages, Material components on m3 tokens, side panel (queue, lyrics, video), immersive view |
 | `core/src/player/` | Queue (shuffle, repeat), playback state, ranged streaming buffer, Symphonia decoder |
 | `core/src/api/` | HTTP client, models, signed-URL renewal |
 | `core/src/config/` | Settings and local taste: follows, saved albums, play counts, mixes |
 | `core/` | `psytify-core`: the UI-free logic shared by the frontends (API client, playback, configuration, shared state) |
-| `design/` | `psytify-design`: design tokens and pixel art sprites as plain data, with the sprite tools and assets |
+| `design/` | `psytify-design`: m3 design tokens, brand marks and fonts as plain data, with the tools and assets |
 | `mobile/` | `psytify-mobile`: the UniFFI bridge between the core and the Android app (snapshots pushed to a listener, page models, media session) |
 | `android-app/` | The Android app: Kotlin and Jetpack Compose on top of the core through `mobile/` |
 | `docs/` | [Backend contract](docs/BACKEND.md), [visual style](docs/STYLE.md), [Android guide](docs/ANDROID.md), [brand kit](docs/brand/BRANDKIT.md), [design tokens and art direction](docs/design/) |
@@ -204,8 +203,8 @@ Handy switches:
 | `PSYTIFY_DEFAULT_CLERK_ISSUER` | *Compile time:* Clerk Frontend API baked into a distribution build |
 | `PSYTIFY_DEFAULT_DISCORD_APP_ID` | *Compile time:* Discord Application ID for Rich Presence (set `discord_app_id` at run time instead) |
 
-The interface is documented in [docs/STYLE.md](docs/STYLE.md): three panels on black, the cover art
-tints the background, lime is the brand color, no glass effects. Colors and sizes come only from
+The interface is documented in [docs/STYLE.md](docs/STYLE.md): a Material 3 dark-first
+interface where colour comes from the artwork, and gradients, blur and artwork tint are part of the design. Colors and sizes come only from
 the design tokens (`design/`, read by `desktop/src/theme.rs` and the generated `PsytifyTokens.kt`).
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request — including the performance
@@ -222,10 +221,10 @@ fix, so the direction can be agreed before you invest time. Be kind: the project
 
 Psytify is free software under the [GNU Affero General Public License v3.0](LICENSE).
 
-The interface uses the [Inter](https://rsms.me/inter/) typeface under the
-[SIL Open Font License 1.1](design/assets/fonts/Inter-OFL.txt), and pixel text uses
-[Departure Mono](https://departuremono.com) under the same license
-([design/assets/fonts/DepartureMono-OFL.txt](design/assets/fonts/DepartureMono-OFL.txt)). Psytify is built on
+The interface uses the Poppins and Space Mono typefaces under the SIL Open Font License 1.1 ([Poppins](design/assets/fonts/Poppins-OFL.txt), [Space Mono](design/assets/fonts/SpaceMono-OFL.txt)). Psytify is built on
 [GPUI](https://github.com/zed-industries/zed), [Jetpack Compose](https://developer.android.com/compose), [rodio](https://github.com/RustAudio/rodio),
 [Symphonia](https://github.com/pdeljanov/Symphonia), [Tokio](https://tokio.rs) and
 [reqwest](https://github.com/seanmonstar/reqwest) — thank you to their authors.
+
+---
+<sub>The interface takes inspiration from [SimpMusic](https://github.com/maxrave-dev/SimpMusic).</sub>

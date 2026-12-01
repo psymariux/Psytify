@@ -1,18 +1,16 @@
 //! Page parts shared by the lists: the section header and the status row, as tall as a track row
-//! (`TRACK_ROW_H`) so they sit in a `uniform_list` together with the rows, and the page title that
+//! (`crate::md::ROW_H`) so they sit in a `uniform_list` together with the rows, and the page title that
 //! sits above the list.
 //!
-//! A screen's title (Libreria, Scaricati) is in pixel type (`TYPE_PAGE_TITLE`), with
+//! A screen's title (Libreria, Scaricati) is the reference design's bold Material title, with
 //! under it a metadata line and the page's buttons. The name of an object (album, artist, playlist,
 //! «Brani che ti piacciono») is not a screen title: it sits in `PageHeader` (`page_header.rs`).
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_TERTIARY};
-use psytify_design::tokens::size::TRACK_ROW_H;
-use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_HEADING, TYPE_META, TYPE_PAGE_TITLE};
+use psytify_design::tokens::space::{SPACE_3, SPACE_6};
 
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
+use crate::theme::md::{self, MdText};
 
 /// Section header: as tall as a row, so the list stays uniform. `meta` is the count
 /// («3 brani»), empty if not needed.
@@ -23,7 +21,7 @@ pub fn section_heading(title: SharedString, meta: SharedString) -> gpui::Div {
 /// [`section_heading`] with the page's canvas margin (`components::frame`).
 pub fn section_heading_at(title: SharedString, meta: SharedString, margin: f32) -> gpui::Div {
     div()
-        .h(dp(TRACK_ROW_H))
+        .h(dp(crate::md::ROW_H))
         .w_full()
         .flex_none()
         .flex()
@@ -31,8 +29,8 @@ pub fn section_heading_at(title: SharedString, meta: SharedString, margin: f32) 
         .gap(dp(SPACE_3))
         .px(dp(margin))
         .pb(dp(SPACE_3))
-        .child(div().type_role(TYPE_HEADING).text_color(col(TEXT_PRIMARY)).child(title))
-        .child(div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child(meta))
+        .child(div().md(md::type_::TITLE_LARGE).text_color(md::title_color()).truncate().child(title))
+        .child(div().md(md::type_::BODY_SMALL).text_color(md::body_color()).child(meta))
 }
 
 /// A status row (loading, error, a phrase that explains), as tall as the others.
@@ -42,7 +40,7 @@ pub fn note(content: impl IntoElement) -> gpui::Div {
 
 /// [`note`] with the page's canvas margin.
 pub fn note_at(content: impl IntoElement, margin: f32) -> gpui::Div {
-    div().h(dp(TRACK_ROW_H)).w_full().flex_none().flex().items_center().px(dp(margin)).child(content)
+    div().h(dp(crate::md::ROW_H)).w_full().flex_none().flex().items_center().px(dp(margin)).child(content)
 }
 
 /// The title at the top of a screen: pixel-type title, a metadata line and the buttons.
@@ -94,16 +92,20 @@ impl PageTitle {
 }
 
 impl RenderOnce for PageTitle {
+    /// The reference design's screen title: `headlineMedium` bold over the `bodyMedium` meta, the actions below.
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let title =
-            div().text_color(col(TEXT_PRIMARY)).truncate().child(self.title).type_role(TYPE_PAGE_TITLE);
-        let mut text = div().flex().flex_col().gap(dp(SPACE_2)).min_w_0().child(title);
+        let title = div()
+            .md_sized(md::type_::TITLE_LARGE, 28.0)
+            .text_color(md::title_color())
+            .truncate()
+            .child(self.title);
+        let mut text = div().flex().flex_col().gap(dp(4.0)).min_w_0().child(title);
         if !self.meta.is_empty() {
-            text = text.child(div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child(self.meta));
+            text = text.child(div().md(md::type_::BODY_MEDIUM).text_color(md::body_color()).child(self.meta));
         }
         if !self.detail.is_empty() {
             text = text.child(
-                div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).truncate().child(self.detail),
+                div().md(md::type_::BODY_SMALL).text_color(md::body_color()).truncate().child(self.detail),
             );
         }
         let mut column = div()
@@ -111,13 +113,13 @@ impl RenderOnce for PageTitle {
             .w_full()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_5))
+            .gap(dp(16.0))
             .px(dp(self.margin))
-            .pt(dp(SPACE_6))
-            .pb(dp(SPACE_3))
+            .pt(dp(24.0))
+            .pb(dp(8.0))
             .child(text);
         if !self.actions.is_empty() {
-            column = column.child(div().flex().items_center().gap(dp(SPACE_3)).children(self.actions));
+            column = column.child(div().flex().items_center().gap(dp(8.0)).children(self.actions));
         }
         column
     }

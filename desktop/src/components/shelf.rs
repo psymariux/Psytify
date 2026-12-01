@@ -15,7 +15,7 @@ use gpui::{
     SharedString, Styled, Window, div, px,
 };
 use psytify_design::sprite;
-use psytify_design::tokens::size::{GRID_GAP, TRACK_ROW_H};
+use psytify_design::tokens::size::GRID_GAP;
 use psytify_design::tokens::space::{SPACE_1, SPACE_6};
 
 use super::button::Button;
@@ -113,7 +113,7 @@ impl Wheel {
 /// A wheel movement as the shelf sees it: only the horizontal part (or the vertical one
 /// with Shift, as in browsers). `None` if the event is vertical: the page scrolls as usual.
 fn horizontal(event: &ScrollEvent) -> Option<f32> {
-    let delta = event.delta.pixel_delta(px(TRACK_ROW_H));
+    let delta = event.delta.pixel_delta(px(crate::md::ROW_H));
     let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
     if event.modifiers.shift && dx == 0.0 {
         return (dy != 0.0).then_some(dy);

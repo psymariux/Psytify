@@ -10,6 +10,7 @@ import android.util.Log
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.CoreFailure
 import dev.psytify.app.rust.CoreListener
+import dev.psytify.app.rust.sharedVideoLink
 import dev.psytify.app.rust.DownloadsSnapshot
 import dev.psytify.app.rust.HomeSnapshot
 import dev.psytify.app.rust.LyricsSnapshot
@@ -104,6 +105,19 @@ object CoreHub : CoreListener {
     private val openEvents = MutableSharedFlow<Route>(extraBufferCapacity = 4)
     /** Pages the core asks to open (a catalogue artist now on the server). */
     val opens: SharedFlow<Route> = openEvents.asSharedFlow()
+
+    private val sharedLinkState = MutableStateFlow<String?>(null)
+    /** A YouTube link shared to the app, waiting for the screen to play it. */
+    val sharedLink: StateFlow<String?> = sharedLinkState.asStateFlow()
+
+    /** The text shared to the app (ACTION_SEND): kept if it holds a YouTube video link. */
+    fun share(text: String) {
+        sharedVideoLink(text)?.let { sharedLinkState.value = it }
+    }
+
+    fun takeSharedLink() {
+        sharedLinkState.value = null
+    }
 
     /** Outlives the activity and the service: a stop started as they go away still finishes. */
     private val stopper = CoroutineScope(SupervisorJob() + Dispatchers.Default)

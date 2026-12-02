@@ -449,6 +449,25 @@ fn a_pasted_playlist_link_is_recognised_and_other_text_is_not() {
 }
 
 #[test]
+fn video_links_are_recognised_and_found_in_shared_text() {
+    assert!(crate::playable_video("https://youtu.be/oWfGOVWrueo?si=x".into()));
+    assert!(!crate::playable_video("khruangbin".into()));
+    assert_eq!(
+        crate::shared_video_link("Guarda questo https://youtu.be/oWfGOVWrueo?si=x".into()).as_deref(),
+        Some("https://youtu.be/oWfGOVWrueo?si=x")
+    );
+    assert_eq!(crate::shared_video_link("nessun link".into()), None);
+}
+
+#[test]
+fn playing_a_text_that_is_not_a_video_link_says_why() {
+    let dir = data_dir();
+    let (core, _rx) = start(&dir);
+    assert!(core.play_video_link("khruangbin".into()).is_some());
+    assert_eq!(core.play_video_link("https://youtu.be/oWfGOVWrueo".into()), None);
+}
+
+#[test]
 fn importing_a_link_the_import_does_not_read_says_why() {
     let dir = data_dir();
     let (core, _rx) = start(&dir);

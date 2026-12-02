@@ -80,6 +80,10 @@ pub enum ExternalCmd {
     /// matches its tracks to the catalogue and it opens like an external playlist. With `save_as` it is
     /// also saved at once as playlist `save_as` (the tracks the catalogue does not have stay out).
     ImportLink { url: String, save_as: Option<Uuid> },
+    /// Plays the YouTube video of a pasted link (`import_link::video_link`): the server imports it
+    /// (`POST /v1/sources/youtube/{id}`) and it plays. A text that is not a video link, a video that is
+    /// not available and a server without the route are notices. As [`ExternalCmd::PlaySource`].
+    PlayVideoLink { url: String },
 }
 
 /// An external playlist open: its sheet from the search and the tracks, when they arrive.
@@ -249,6 +253,25 @@ pub fn link_message(name: &str, found: usize, total: usize, partial: bool) -> Op
     }
 }
 
+/// Why a video link did not play: the video is gone or cannot be heard (`404`, or the server refuses it), or
+/// the server has no route for it yet (a `404` without a code of the API).
+pub fn video_link_failure(err: AppError) -> AppError {
+    let message = match &err {
+        AppError::Api { status: 404, code, .. } if code.is_empty() || code == "bad_request" => {
+            "Il server non supporta ancora questo link"
+        }
+        AppError::Api { code, .. } if matches!(code.as_str(), "not_found" | "validation_failed") => {
+            "Video non disponibile"
+        }
+        _ => return err,
+    };
+    let (status, code) = match &err {
+        AppError::Api { status, code, .. } => (*status, code.clone()),
+        _ => return err,
+    };
+    AppError::Api { status, code, message: message.to_owned() }
+}
+
 /// Why a playlist link was not imported.
 pub fn link_failure(err: &AppError) -> String {
     match err {
@@ -395,6 +418,8 @@ struct Imports {
     starting: Option<(u64, SourceItem)>,
     /// The track pressed in the search, with the number of the choice.
     clicking: Option<(u64, Importing)>,
+    /// The choice that comes from a pasted video link: its failure has its own words.
+    link_pick: Option<u64>,
     /// The number of the last choice ("Riproduci" or a track pressed): the last one wins.
     picks: u64,
     /// Paused after a "troppe richieste".
@@ -697,6 +722,22 @@ impl External {
             ExternalCmd::PlayArchive { identifier } => {
                 self.play_one(Importing::Archive(identifier), false, effects);
             }
+            ExternalCmd::PlayVideoLink { url } => {
+                let Some(link) = crate::import_link::video_link(&url) else {
+                    let message = "Link non valido".to_owned();
+                    self.raise(ExternalEvent::PlayFailed(AppError::Api {
+                        status: 400,
+                        code: "invalid_link".into(),
+                        message,
+                    }));
+                    return;
+                };
+                if self.imports.clicking.is_some() {
+                    return;
+                }
+                self.play_one(Importing::Source(SourceKind::YouTube, link.id), false, effects);
+                self.imports.link_pick = Some(self.imports.picks);
+            }
             ExternalCmd::ImportLink { url, save_as } => {
                 let url = url.trim().to_owned();
                 if url.is_empty() {
@@ -903,6 +944,9 @@ impl External {
                 self.playback.push(PlaybackCmd::Play { tracks, start: 0 });
             }
             Ok(_) => self.raise(ExternalEvent::NothingToPlay),
+            Err(err) if self.imports.link_pick == Some(pick) => {
+                self.raise(ExternalEvent::PlayFailed(video_link_failure(err)));
+            }
             Err(err) => self.raise(ExternalEvent::PlayFailed(err)),
         }
     }
@@ -1605,6 +1649,45 @@ mod tests {
             .is_empty(),
             "dopo la risposta si può premere di nuovo"
         );
+    }
+
+    #[test]
+    fn a_pasted_video_link_imports_the_video_and_plays_it() {
+        let mut rig = Rig::new();
+        let effects =
+            rig.cmd(ExternalCmd::PlayVideoLink { url: " https://youtu.be/oWfGOVWrueo?list=PLabc ".into() });
+        let key = Importing::Source(SourceKind::YouTube, "oWfGOVWrueo".into());
+        assert_eq!(imports(&effects), [(ImportTarget::Click(1), key, false)]);
+        rig.imported(ImportTarget::Click(1), one(1));
+        assert_eq!(rig.queue(), [id(1)]);
+    }
+
+    #[test]
+    fn a_video_link_that_fails_says_why() {
+        let mut rig = Rig::new();
+        assert!(imports(&rig.cmd(ExternalCmd::PlayVideoLink { url: "numb linkin park".into() })).is_empty());
+        assert_eq!(rig.events().last().and_then(|event| event.message()).as_deref(), Some("Link non valido"));
+        let link = || ExternalCmd::PlayVideoLink { url: "https://youtu.be/oWfGOVWrueo".into() };
+        rig.cmd(link());
+        rig.imported(ImportTarget::Click(1), missing());
+        assert_eq!(
+            rig.events().last().and_then(|event| event.message()).as_deref(),
+            Some("Video non disponibile")
+        );
+        // An old server has no route: a 404 with no code of the API.
+        rig.cmd(link());
+        rig.imported(
+            ImportTarget::Click(2),
+            Err(AppError::Api { status: 404, code: String::new(), message: "x".into() }),
+        );
+        assert_eq!(
+            rig.events().last().and_then(|event| event.message()).as_deref(),
+            Some("Il server non supporta ancora questo link")
+        );
+        // A search click keeps the plain message.
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        rig.imported(ImportTarget::Click(3), missing());
+        assert_eq!(rig.events().last().and_then(|event| event.message()).as_deref(), Some("Non trovato"));
     }
 
     /// Whoever presses another while a track is being imported does not find it above: the last choice wins, and

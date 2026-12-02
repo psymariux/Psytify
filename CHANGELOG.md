@@ -6,6 +6,18 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-02
+
+### Fixed
+
+- A single track no longer loops forever: repeat is no longer restored at startup, and playing one track clears "repeat all".
+- Fullscreen can always be left: F11 toggles real fullscreen, Esc steps back from video to stage to window, the title-bar button restores a maximised or fullscreen window, double-click on the title bar works, and keyboard focus is no longer lost.
+
+### Added
+
+- Autoplay fills the queue ahead with similar tracks (shown in "Prossimo", with no duplicates or recent tracks, and downloaded tracks when offline).
+- Play a YouTube video by pasting its link (desktop Search, Ctrl+V outside text fields, the import dialog; Android Search, import dialog, and sharing a link to the app).
+
 ## [0.4.2] - 2026-12-02
 
 ### Fixed

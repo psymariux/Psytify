@@ -309,7 +309,10 @@ fun ImportPlaylistDialog(link: String, onImport: (String) -> String?, onClose: (
     val send = {
         val reason = onImport(text)
         if (reason == null) {
-            dev.psytify.app.core.CoreHub.notice(READING_LINK, false)
+            dev.psytify.app.core.CoreHub.notice(
+                if (dev.psytify.app.rust.playableVideo(text)) "Apro il video…" else READING_LINK,
+                false,
+            )
             onClose()
         } else {
             problem = reason
@@ -323,7 +326,7 @@ fun ImportPlaylistDialog(link: String, onImport: (String) -> String?, onClose: (
         title = { Text("Importa playlist", style = MaterialTheme.typography.titleSmall) },
         text = {
             Column {
-                Text("Incolla il link di una playlist di Spotify, YouTube, Deezer o SoundCloud.", style = MaterialTheme.typography.bodyMedium)
+                Text("Incolla il link di una playlist di Spotify, YouTube, Deezer o SoundCloud, o di un video di YouTube da riprodurre.", style = MaterialTheme.typography.bodyMedium)
                 val focus = remember { FocusRequester() }
                 LaunchedEffect(Unit) { if (link.isEmpty()) focus.requestFocus() }
                 OutlinedTextField(
@@ -334,7 +337,7 @@ fun ImportPlaylistDialog(link: String, onImport: (String) -> String?, onClose: (
                     },
                     singleLine = true,
                     isError = problem != null,
-                    label = { Text("Link della playlist", style = MaterialTheme.typography.bodySmall) },
+                    label = { Text("Link", style = MaterialTheme.typography.bodySmall) },
                     supportingText = problem?.let { reason -> { Text(reason, color = MaterialTheme.colorScheme.error) } },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { send() }),

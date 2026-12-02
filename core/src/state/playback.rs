@@ -20,7 +20,7 @@
 //! a failed seek, a track the server no longer has) have no channel: they sit in the view as [`Raised`],
 //! the last one with its sequence number, and the frontend reacts to the new number.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,10 +32,11 @@ use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::feed::Feed;
 use crate::media;
-use crate::offline::{self, LocalFile, LostReason};
+use crate::offline::{self, LocalFile, LostReason, SavedTrack};
 use crate::player::lyrics::Text;
 use crate::player::stream::StreamBuffer;
-use crate::player::{Advance, AudioOutput, Clock, PlaybackState, Queue, WarmCache, eq, seek};
+use crate::player::{Advance, AudioOutput, Clock, PlaybackState, Queue, Repeat, WarmCache, eq, seek};
+use crate::shared::Shared;
 use crate::state::library::LibraryCmd;
 use crate::state::system::{Artwork, System};
 
@@ -48,8 +49,12 @@ const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 const PREFETCH_BEFORE_END: Duration = Duration::from_secs(25);
 /// Queue tracks prepared in advance while one plays.
 const WARM_AHEAD: usize = 2;
-/// Tracks added by automatic playback.
+/// Tracks added by automatic playback each time.
 const AUTOPLAY_COUNT: usize = 10;
+/// Automatic playback tops the queue up when this many tracks or fewer are left after the current one.
+const AUTOPLAY_TOP_UP: usize = 2;
+/// Tracks started recently that automatic playback does not offer again.
+const RECENT_TRACKS: usize = 50;
 /// Tracks of a radio.
 const RADIO_SIZE: usize = 25;
 /// After how long a track counts as listened to.
@@ -330,8 +335,8 @@ pub(crate) enum Job {
     },
     /// Prepares a track: only the head, or the whole (the next of the queue, at the end of the track).
     Warm { api: Result<ApiClient, AppError>, track_id: Uuid, quality: Quality, whole: bool },
-    /// Other tracks of the artist, at the end of the queue.
-    Autoplay { api: Result<ApiClient, AppError>, artist: Uuid },
+    /// Other tracks of the artist, for the end of the queue. `ticket` says which queue the reply belongs to.
+    Autoplay { api: Result<ApiClient, AppError>, artist: Uuid, ticket: u64 },
     /// A track's text.
     Lyrics { api: Result<ApiClient, AppError>, track_id: Uuid },
     /// The tracks of an album to play. `ticket` says which request the reply belongs to.
@@ -354,7 +359,10 @@ pub(crate) enum Done {
         quality: Quality,
         result: Result<StreamBuffer, AppError>,
     },
-    Autoplay(Result<Box<ArtistPage>, AppError>),
+    Autoplay {
+        ticket: u64,
+        result: Result<Box<ArtistPage>, AppError>,
+    },
     Lyrics {
         track_id: Uuid,
         result: Result<Arc<Text>, AppError>,
@@ -450,6 +458,15 @@ struct Target {
     playing: bool,
 }
 
+/// A request for automatic playback that is on its way.
+#[derive(Debug, Clone, Copy)]
+struct AutoplayAsk {
+    /// The queue it was asked for: a later `Play` supersedes it.
+    ticket: u64,
+    /// The track has already ended and the music waits for the answer.
+    waiting: bool,
+}
+
 /// The domain's state: the published view and what stays inside the core.
 #[derive(Debug)]
 pub(crate) struct Playback {
@@ -472,7 +489,15 @@ pub(crate) struct Playback {
     lost_files: Vec<(Uuid, LostReason)>,
     /// The volume from before the mute.
     before_mute: Option<f32>,
-    autoplay_busy: Option<u64>,
+    /// The request for automatic playback in flight, if any.
+    autoplay_ask: Option<AutoplayAsk>,
+    /// The (ticket, last track) automatic playback was already asked for: a failed or empty answer is not asked
+    /// again until the queue or its last track changes (the tick would otherwise repeat it).
+    autoplay_tried: Option<(u64, Uuid)>,
+    /// The tracks started lately, newest last (bounded): automatic playback does not offer them again.
+    recent: VecDeque<Uuid>,
+    /// The tracks on the device: automatic playback falls back to them with no network.
+    saved: Shared<SavedTrack>,
     group: bool,
     healing: HashSet<Uuid>,
     /// The tracks the server no longer has, for the catalog to find again (`take_heal`): it answers
@@ -528,7 +553,12 @@ fn next_seed(seed: u64) -> u64 {
 
 impl Playback {
     /// The domain with the fields read at startup. `seed` and `unix` (seconds since 1970) are chosen by the host.
-    pub(crate) fn new(fields: PlaybackFields, server: Option<String>, seed: u64, unix: u64) -> Self {
+    pub(crate) fn new(mut fields: PlaybackFields, server: Option<String>, seed: u64, unix: u64) -> Self {
+        // Repeat is a choice of the session, not of the disk: a repeat mode left on by an earlier run would
+        // silently loop whatever is played next and hide automatic playback.
+        if fields.queue.repeat() != Repeat::Off {
+            Arc::make_mut(&mut fields.queue).set_repeat(Repeat::Off);
+        }
         let resume = fields
             .queue
             .current()
@@ -555,7 +585,10 @@ impl Playback {
             local: Arc::default(),
             lost_files: Vec::new(),
             before_mute: None,
-            autoplay_busy: None,
+            autoplay_ask: None,
+            autoplay_tried: None,
+            recent: VecDeque::new(),
+            saved: Shared::default(),
             group: false,
             healing: HashSet::new(),
             heal: Vec::new(),
@@ -654,6 +687,13 @@ impl Playback {
         }
     }
 
+    /// The index of the tracks on the device, from the downloads domain (no network: automatic playback uses them).
+    pub(crate) fn set_saved(&mut self, saved: &Shared<SavedTrack>) {
+        if !self.saved.same(saved) {
+            self.saved = saved.clone();
+        }
+    }
+
     /// The downloaded files that could not be played, and empties them: the downloads mark them lost.
     pub(crate) fn take_lost_files(&mut self) -> Vec<(Uuid, LostReason)> {
         std::mem::take(&mut self.lost_files)
@@ -729,6 +769,11 @@ impl Playback {
             PlaybackCmd::Play { tracks, start } => {
                 self.next_ticket();
                 let seed = self.next_seed();
+                // A lone track has nothing to repeat «all»: it plays on into automatic playback. Repeat one
+                // stays, because it was asked for.
+                if tracks.len() == 1 && self.view.queue.repeat() == Repeat::All {
+                    self.queue_mut().set_repeat(Repeat::Off);
+                }
                 self.queue_mut().replace(tracks.to_vec(), start, seed);
                 self.start_current(now, effects);
             }
@@ -953,7 +998,9 @@ impl Playback {
                 // If it does not succeed, the track opens normally when it starts.
                 self.warm.finish(track_id, quality, result.ok());
             }
-            Done::Autoplay(result) => self.autoplay_loaded(result.map(|page| *page), now, effects),
+            Done::Autoplay { ticket, result } => {
+                self.autoplay_loaded(ticket, result.map(|page| *page), now, effects);
+            }
             Done::Lyrics { track_id, result } => {
                 // The text of a track already past is not shown.
                 if self.view.lyrics.track == Some(track_id) {
@@ -1063,6 +1110,7 @@ impl Playback {
 
     /// After each input: the tick, the current track's text and what the system shows.
     fn sync(&mut self, now: Instant, effects: &mut Vec<Effect>) {
+        self.top_up(effects);
         self.sync_tick(effects);
         self.sync_lyrics(false, effects);
         self.system.sync(&self.view, now, effects);
@@ -1087,6 +1135,8 @@ impl Playback {
     /// A new request for an album or a radio: the replies of the earlier ones no longer count.
     fn next_ticket(&mut self) -> u64 {
         self.ticket += 1;
+        // A request for the old queue's automatic playback no longer counts.
+        self.autoplay_ask = None;
         self.ticket
     }
 
@@ -1125,6 +1175,7 @@ impl Playback {
             return;
         };
         effects.push(Effect::Audio(AudioOp::Stop));
+        self.remember_recent(track_id);
         let generation = self.begin_loading(track_id, now);
         let quality = self.view.quality;
         // A track downloaded to the device plays from its file: it takes precedence over the buffer of an
@@ -1168,6 +1219,15 @@ impl Playback {
         view.clock = Clock::paused(Duration::ZERO, now);
         view.play_counted = false;
         view.generation
+    }
+
+    /// The track starts: it joins the recent ones that automatic playback does not offer again.
+    fn remember_recent(&mut self, track_id: Uuid) {
+        self.recent.retain(|id| *id != track_id);
+        self.recent.push_back(track_id);
+        if self.recent.len() > RECENT_TRACKS {
+            self.recent.pop_front();
+        }
     }
 
     /// The open track of load `generation` has arrived, or did not open.
@@ -1287,11 +1347,8 @@ impl Playback {
         effects.push(Effect::Audio(AudioOp::Stop));
         self.flush_listened();
         self.starting = None;
-        // A track request for automatic playback still in flight no longer counts: generation 0 is never a track's.
-        // generation 0 is never a track's.
-        if let Some(pending) = &mut self.autoplay_busy {
-            *pending = 0;
-        }
+        // A request for automatic playback still in flight no longer counts.
+        self.autoplay_ask = None;
         self.set_state(PlaybackState::Stopped);
         // Already stopped and at zero: the clock is not re-anchored, otherwise a command with no effect
         // would publish a new view for nothing.
@@ -1304,7 +1361,8 @@ impl Playback {
         if self.queue_mut().advance(Advance::Skip).is_some() {
             self.start_current(now, effects);
         } else {
-            self.stop(now, effects);
+            // «Successivo» on the last track goes on with automatic playback, like the end of the track.
+            self.queue_ended(now, effects);
         }
     }
 
@@ -1441,7 +1499,7 @@ impl Playback {
 
     /// The track has ended: it goes to the next one, or to automatic playback at the end of the queue.
     fn track_ended(&mut self, now: Instant, effects: &mut Vec<Effect>) {
-        if self.autoplay_busy.is_some() {
+        if self.autoplay_ask.is_some_and(|ask| ask.waiting) {
             return;
         }
         // The timer was "at the end of the track": it stops here, and Play restarts from the next track.
@@ -1459,66 +1517,140 @@ impl Playback {
         }
     }
 
-    /// The queue has ended: if automatic playback is on, it asks for other tracks of the artist.
-    /// Meanwhile the audio has ended, and the state says so: the track no longer plays.
+    /// Automatic playback is on and nothing stops it: not in a jam (the queue belongs to the group), and not
+    /// with a repeat mode, which is the listener's own plan for the queue.
+    fn autoplay_wanted(&self) -> bool {
+        self.view.autoplay && !self.group && self.view.queue.repeat() == Repeat::Off
+    }
+
+    /// The queue has ended: with automatic playback on it goes on with other tracks, which are usually
+    /// already queued (`top_up`). Otherwise the music stops. Meanwhile the audio has ended, and the state says
+    /// so: the track no longer plays.
     fn queue_ended(&mut self, now: Instant, effects: &mut Vec<Effect>) {
-        let Some(track) = self.view.queue.current() else {
+        let Some(track_id) = self.view.queue.current().map(|t| t.id) else {
             self.stop(now, effects);
             return;
         };
-        let (artist, track_id) = (track.artist.id, track.id);
-        // In a jam the queue belongs to the group: nothing is added by itself.
-        if !self.view.autoplay || self.group {
+        if !self.autoplay_wanted() {
             self.stop(now, effects);
             return;
         }
-        self.autoplay_busy = Some(self.view.generation);
         effects.push(Effect::Audio(AudioOp::Stop));
         self.flush_listened();
         self.set_state(PlaybackState::Loading { track_id });
         self.set_clock(Clock::paused(Duration::ZERO, now));
-        effects.push(Effect::Run(effect::Job::Playback(Job::Autoplay { api: self.api.clone(), artist })));
+        if let Some(ask) = &mut self.autoplay_ask {
+            // The request made ahead is still on its way: its answer carries on from here.
+            ask.waiting = true;
+        } else if self.autoplay_tried == Some((self.ticket, track_id)) {
+            // Asked already for this track and nothing came: only what is on the device is left.
+            self.autoplay_finish(Vec::new(), true, now, effects);
+        } else {
+            self.ask_autoplay(true, track_id, effects);
+        }
+    }
+
+    /// Asks the server for tracks like the last one of the queue. `waiting`: the music has stopped for it.
+    fn ask_autoplay(&mut self, waiting: bool, current: Uuid, effects: &mut Vec<Effect>) {
+        let Some(last) = self.view.queue.entries().last().map(|(_, t)| t.artist.id) else { return };
+        self.autoplay_tried = Some((self.ticket, current));
+        self.autoplay_ask = Some(AutoplayAsk { ticket: self.ticket, waiting });
+        let job = Job::Autoplay { api: self.api.clone(), artist: last, ticket: self.ticket };
+        effects.push(Effect::Run(effect::Job::Playback(job)));
+    }
+
+    /// While a track plays and the queue is running out (`AUTOPLAY_TOP_UP` left or fewer), the tracks to come
+    /// are asked for ahead, so «Prossimo» is never empty and the end of a track does not wait for the network.
+    /// Once for each track: a failure or an empty answer is not repeated at every tick.
+    fn top_up(&mut self, effects: &mut Vec<Effect>) {
+        if !self.view.is_active() || self.autoplay_ask.is_some() || !self.autoplay_wanted() {
+            return;
+        }
+        let Some(current) = self.view.queue.current().map(|t| t.id) else { return };
+        if self.autoplay_tried == Some((self.ticket, current)) {
+            return;
+        }
+        if self.view.queue.upcoming().take(AUTOPLAY_TOP_UP + 1).count() > AUTOPLAY_TOP_UP {
+            return;
+        }
+        self.ask_autoplay(false, current, effects);
+    }
+
+    /// The tracks on the device that are not queued or recent: what automatic playback falls back to when the
+    /// server gives nothing (offline).
+    fn offline_tracks(&mut self, skip: &HashSet<Uuid>) -> Vec<Track> {
+        let mut found: Vec<Track> = self
+            .saved
+            .iter()
+            .filter(|saved| self.local.contains_key(&saved.track.id) && !skip.contains(&saved.track.id))
+            .map(|saved| saved.track.clone())
+            .collect();
+        let seed = self.next_seed();
+        taste::shuffle(&mut found, seed);
+        found.truncate(AUTOPLAY_COUNT);
+        found
     }
 
     fn autoplay_loaded(
         &mut self,
+        ticket: u64,
         result: Result<ArtistPage, AppError>,
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
-        let Some(asked) = self.autoplay_busy.take() else { return };
         // Meanwhile something else was chosen: the tracks that arrived are no longer needed.
-        if asked != self.view.generation {
+        let Some(ask) = self.autoplay_ask.filter(|ask| ask.ticket == ticket && ticket == self.ticket) else {
             return;
-        }
-        let queued: Vec<Uuid> = self.view.queue.entries().map(|(_, t)| t.id).collect();
-        let pool: Vec<Track> = result.map(|page| page.tracks).unwrap_or_default();
-        let mut fresh: Vec<Track> = pool.into_iter().filter(|t| !queued.contains(&t.id)).collect();
-        if fresh.is_empty() {
-            // The artist has nothing else: it goes to the catalog's recent releases.
-            let current = self.view.queue.current().map(|t| t.artist.id);
-            fresh = self
-                .pool
-                .as_deref()
-                .map(|tracks| {
-                    tracks
-                        .iter()
-                        .filter(|t| !queued.contains(&t.id) && Some(t.artist.id) != current)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        if fresh.is_empty() {
-            self.stop(now, effects);
-            return;
-        }
+        };
+        self.autoplay_ask = None;
+        let fresh = match result {
+            Ok(page) => self.autoplay_pick(page.tracks),
+            Err(_) => Vec::new(),
+        };
+        self.autoplay_finish(fresh, ask.waiting, now, effects);
+    }
+
+    /// The queue's tracks and the recent ones, which automatic playback does not offer.
+    fn autoplay_skip(&self) -> HashSet<Uuid> {
+        let queued = self.view.queue.entries().map(|(_, t)| t.id);
+        queued.chain(self.recent.iter().copied()).collect()
+    }
+
+    /// A radio from the last track of the queue: the artist's `own` tracks and the recent catalogue, minus
+    /// what is queued or recent.
+    fn autoplay_pick(&mut self, own: Vec<Track>) -> Vec<Track> {
+        let Some(last) = self.view.queue.entries().last().map(|(_, t)| t.clone()) else { return Vec::new() };
+        let skip = self.autoplay_skip();
         let seed = self.next_seed();
-        taste::shuffle(&mut fresh, seed);
-        fresh.truncate(AUTOPLAY_COUNT);
+        let pool = self.pool.clone();
+        taste::autoplay(&last, &own, pool.as_deref().unwrap_or(&[]), &skip, AUTOPLAY_COUNT, seed)
+    }
+
+    /// Queues what automatic playback found (the device's own tracks when the server gave none) and, if the
+    /// music was waiting at the end of the queue, goes on with the first of them; with nothing to play it stops.
+    fn autoplay_finish(
+        &mut self,
+        mut fresh: Vec<Track>,
+        waiting: bool,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        if fresh.is_empty() {
+            let skip = self.autoplay_skip();
+            fresh = self.offline_tracks(&skip);
+        }
+        if fresh.is_empty() {
+            if waiting {
+                self.stop(now, effects);
+            }
+            return;
+        }
         let queue = self.queue_mut();
         for track in fresh {
             queue.enqueue(track);
+        }
+        if !waiting {
+            return;
         }
         self.raise(PlaybackEvent::AutoplayAdded);
         if self.queue_mut().advance(Advance::Finished).is_some() {
@@ -1612,12 +1744,12 @@ impl Job {
                 };
                 Done::Warmed { track_id, quality, result }
             }
-            Self::Autoplay { api, artist } => {
+            Self::Autoplay { api, artist, ticket } => {
                 let result = match api {
                     Ok(api) => api.artist(artist).await.map(Box::new),
                     Err(err) => Err(err),
                 };
-                Done::Autoplay(result)
+                Done::Autoplay { ticket, result }
             }
             Self::Lyrics { api, track_id } => {
                 let result = match api {
@@ -1653,7 +1785,9 @@ impl Job {
             Self::Warm { track_id, quality, .. } => {
                 Done::Warmed { track_id: *track_id, quality: *quality, result: Err(AppError::Network) }
             }
-            Self::Autoplay { .. } => Done::Autoplay(Err(AppError::Network)),
+            Self::Autoplay { ticket, .. } => {
+                Done::Autoplay { ticket: *ticket, result: Err(AppError::Network) }
+            }
             Self::Lyrics { track_id, .. } => {
                 Done::Lyrics { track_id: *track_id, result: Err(AppError::Network) }
             }
@@ -1673,7 +1807,6 @@ mod tests {
     use super::*;
     use crate::api::models::fixtures;
     use crate::config::CoreConfig;
-    use crate::player::Repeat;
     use crate::state::system::{DiscordOp, MediaOp};
 
     fn track(n: u128, seconds: u64) -> Track {
@@ -2205,94 +2338,293 @@ mod tests {
         assert_eq!(rig.view().clock.at(rig.now), millis(500), "ricomincia da capo");
     }
 
-    /// BACKLOG 4: at the end of the queue with autoplay on, as long as tracks arrive the state is no longer
-    /// `Playing` (the audio has ended), and the tick stops.
-    #[test]
-    fn end_of_queue_asks_autoplay_once_and_is_not_playing_meanwhile() {
-        let mut rig = Rig::new();
-        assert!(rig.view().autoplay, "la riproduzione automatica è accesa di default");
-        rig.play(vec![track(1, 1)], 0);
-        rig.jobs.clear();
-        rig.elapse(secs(1));
-        rig.poll(secs(1), true);
-
-        // At the end of the queue other tracks of the same artist are asked for.
-        assert!(
-            matches!(rig.jobs.as_slice(), [Job::Autoplay { artist, .. }] if *artist == track(1, 1).artist.id)
-        );
-        assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(1) });
-        assert!(!rig.armed, "il battito non gira più: nessuna seconda richiesta");
-
-        // The failed request, with no recent catalog to pick from, stops the music.
-        rig.done(Done::Autoplay(Err(AppError::Network)));
-        assert_eq!(rig.state(), PlaybackState::Stopped);
-        assert!(rig.playback.autoplay_busy.is_none());
-
-        // With new tracks, instead, they are queued (those already in the queue removed) and the first starts.
-        let mut rig = Rig::new();
-        rig.play(vec![track(1, 1)], 0);
-        rig.jobs.clear();
-        rig.elapse(secs(1));
-        rig.poll(secs(1), true);
-        let page = ArtistPage {
-            id: track(1, 1).artist.id,
-            name: track(1, 1).artist.name,
+    /// An artist page with these tracks, as the server answers the request of automatic playback.
+    fn autoplay_page(tracks: Vec<Track>) -> Box<ArtistPage> {
+        Box::new(ArtistPage {
+            id: Uuid::from_u128(1001),
+            name: String::new(),
             image_url: None,
             albums: Vec::new(),
-            tracks: vec![track(1, 1), track(4, 1), track(7, 1)],
-        };
-        rig.done(Done::Autoplay(Ok(Box::new(page))));
-        assert_eq!(rig.view().queue.len(), 3);
-        assert_eq!(rig.view().queue.position(), Some(1));
+            tracks,
+        })
+    }
+
+    /// The automatic-playback requests asked since last time, as (artist, ticket).
+    fn autoplay_asks(rig: &mut Rig) -> Vec<(Uuid, u64)> {
+        let jobs = std::mem::take(&mut rig.jobs);
+        jobs.into_iter()
+            .filter_map(|job| match job {
+                Job::Autoplay { artist, ticket, .. } => Some((artist, ticket)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(rig: &mut Rig, ticket: u64, tracks: Vec<Track>) {
+        rig.done(Done::Autoplay { ticket, result: Ok(autoplay_page(tracks)) });
+    }
+
+    fn queued(rig: &Rig) -> Vec<Uuid> {
+        rig.view().queue.entries().map(|(_, t)| t.id).collect()
+    }
+
+    /// A single track that is played asks for what follows at once, and playing it is not interrupted: the
+    /// queue fills ahead, so «Prossimo» has tracks while it is still playing.
+    #[test]
+    fn a_single_track_fills_the_queue_ahead_without_stopping() {
+        let mut rig = Rig::new();
+        assert!(rig.view().autoplay, "la riproduzione automatica è accesa di default");
+        rig.play(vec![track(1, 60)], 0);
+        let asks = autoplay_asks(&mut rig);
+        assert_eq!(asks.len(), 1, "una sola richiesta: {asks:?}");
+        assert_eq!(asks[0].0, track(1, 60).artist.id, "dall'artista dell'ultimo brano");
+        assert!(rig.view().is_playing(), "il brano continua mentre i prossimi arrivano");
+
+        answer(&mut rig, asks[0].1, (2..=20).map(|n| track(n, 60)).collect());
+        assert_eq!(rig.view().queue.len(), 1 + AUTOPLAY_COUNT, "dieci brani in coda");
+        assert_eq!(rig.current(), Some(id(1)));
+        assert!(rig.view().is_playing());
+        assert!(rig.view().event.is_none(), "riempire in anticipo non avvisa nessuno");
+        // With the queue full the tick asks for nothing more.
+        rig.elapse(TICK);
+        rig.poll(millis(250), false);
+        assert!(autoplay_asks(&mut rig).is_empty());
+    }
+
+    /// The end of the track moves on to the tracks that were already queued, with no wait and no network.
+    #[test]
+    fn at_the_end_the_next_autoplay_track_starts() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 1)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        answer(&mut rig, ticket, vec![track(4, 1), track(7, 1)]);
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
         let next = rig.current();
         assert!(next == Some(id(4)) || next == Some(id(7)), "{next:?}");
         assert_eq!(rig.state(), PlaybackState::Loading { track_id: next.unwrap_or_default() });
+        assert_eq!(rig.view().queue.repeat(), Repeat::Off);
+    }
+
+    /// The track ends while the request is still on its way: the music waits, and the answer carries it on.
+    #[test]
+    fn a_track_ending_before_the_answer_waits_for_it() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 1)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
+        assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(1) }, "l'audio è finito");
+        assert!(!rig.armed, "il battito non gira più: nessuna seconda richiesta");
+        assert!(autoplay_asks(&mut rig).is_empty());
+
+        answer(&mut rig, ticket, vec![track(4, 1), track(7, 1)]);
+        assert_eq!(rig.view().queue.len(), 3);
+        assert_eq!(rig.view().queue.position(), Some(1));
         assert!(matches!(&rig.view().event, Some(Raised { event: PlaybackEvent::AutoplayAdded, .. })));
     }
 
+    /// With the network down and nothing on the device the music stops, and the tick does not ask again.
     #[test]
-    fn autoplay_falls_back_to_the_recent_catalogue_and_ignores_a_stale_answer() {
+    fn a_failed_request_stops_at_the_end_and_is_not_repeated() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 1)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        rig.done(Done::Autoplay { ticket, result: Err(AppError::Network) });
+        assert!(rig.view().is_playing(), "un errore in anticipo non ferma il brano");
+        rig.elapse(TICK);
+        rig.poll(millis(250), false);
+        assert!(autoplay_asks(&mut rig).is_empty(), "un tentativo per brano, non a ogni battito");
+
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
+        assert_eq!(rig.state(), PlaybackState::Stopped);
+        assert!(rig.playback.autoplay_ask.is_none());
+        assert!(autoplay_asks(&mut rig).is_empty());
+    }
+
+    /// Offline: the tracks downloaded to the device stand in for the radio.
+    #[test]
+    fn offline_autoplay_falls_back_to_the_downloaded_tracks() {
+        let mut rig = Rig::new();
+        let file = local_file(8);
+        rig.playback.set_local(&local_map(&[(1, &file), (5, &file), (6, &file)]));
+        let saved = |n: u128| SavedTrack {
+            track: track(n, 1),
+            path: file.path.clone(),
+            format: "flac".into(),
+            quality: None,
+            size: file.size,
+            sha256: String::new(),
+        };
+        rig.playback.set_saved(&vec![saved(1), saved(5), saved(6), saved(9)].into());
+        rig.play(vec![track(1, 1)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        rig.done(Done::Autoplay { ticket, result: Err(AppError::Network) });
+        let mut ids = queued(&rig);
+        ids.sort();
+        // 9 is in the index but not on disk (lost), and 1 is the track itself.
+        assert_eq!(ids, vec![id(1), id(5), id(6)]);
+        assert!(rig.view().is_playing());
+    }
+
+    /// The artist has nothing else: other artists' recent releases fill in, and nothing is queued twice.
+    #[test]
+    fn autoplay_uses_the_catalogue_and_never_queues_a_track_twice() {
         let mut rig = Rig::new();
         let pool: Arc<[Track]> = vec![track(4, 1), track(5, 1)].into();
         rig.playback.set_pool(Some(&pool));
+        rig.play(vec![track(1, 1), track(2, 1)], 1);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        // The page lists the queued tracks again, and a track twice.
+        answer(&mut rig, ticket, vec![track(1, 1), track(2, 1), track(3, 1), track(3, 1)]);
+        let ids = queued(&rig);
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(ids.len(), unique.len(), "senza doppioni: {ids:?}");
+        // The last queued track is 2 (artist 1002): 3 comes from its page, 4 from the catalogue, and 5, the same
+        // artist's release in the catalogue, stays out.
+        assert!(ids.contains(&id(3)) && ids.contains(&id(4)));
+        assert!(!ids.contains(&id(5)), "le uscite dello stesso artista restano fuori");
+    }
+
+    /// What was played a moment ago is not offered again, even once it has left the queue.
+    #[test]
+    fn autoplay_skips_the_recently_played() {
+        let mut rig = Rig::new();
         rig.play(vec![track(1, 1)], 0);
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(2, 1)].into(), start: 0 });
+        let (_, generation) = rig.loads().pop().unwrap_or_default();
+        rig.load_arrives(generation);
+        rig.started();
+        let ticket = autoplay_asks(&mut rig).pop().map(|(_, t)| t).unwrap_or_default();
+        // Track 1 was played before the queue was replaced: it is recent.
+        answer(&mut rig, ticket, vec![track(1, 1), track(3, 1)]);
+        assert_eq!(queued(&rig), vec![id(2), id(3)]);
+    }
+
+    /// The queue is topped up only when two tracks or fewer are left.
+    #[test]
+    fn the_queue_is_topped_up_when_two_tracks_are_left() {
+        let mut rig = Rig::new();
+        rig.play((1..=6).map(|n| track(n, 60)).collect(), 0);
+        assert!(autoplay_asks(&mut rig).is_empty(), "cinque brani davanti: niente da chiedere");
+        rig.cmd(PlaybackCmd::PlayAt(2));
+        let (_, generation) = rig.loads().pop().unwrap_or_default();
+        rig.load_arrives(generation);
+        rig.started();
+        assert!(autoplay_asks(&mut rig).is_empty(), "tre brani davanti");
+        rig.cmd(PlaybackCmd::PlayAt(3));
+        let (_, generation) = rig.loads().pop().unwrap_or_default();
+        rig.load_arrives(generation);
+        rig.started();
+        assert_eq!(autoplay_asks(&mut rig).len(), 1, "ne restano due: si chiede");
+    }
+
+    /// Repeat one loops because the listener chose it, and then automatic playback stays out of the way.
+    #[test]
+    fn repeat_one_loops_only_when_chosen() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 1)], 0);
+        rig.jobs.clear();
+        rig.cmd(PlaybackCmd::CycleRepeat);
+        rig.cmd(PlaybackCmd::CycleRepeat);
+        assert_eq!(rig.view().queue.repeat(), Repeat::One);
         rig.elapse(secs(1));
         rig.poll(secs(1), true);
-        // The artist has nothing else: it goes to the recent releases of other artists.
-        rig.done(Done::Autoplay(Ok(Box::new(ArtistPage {
-            id: track(1, 1).artist.id,
-            name: String::new(),
-            image_url: None,
-            albums: Vec::new(),
-            tracks: vec![track(1, 1)],
-        }))));
-        assert_eq!(rig.view().queue.len(), 2, "le uscite dello stesso artista restano fuori");
-        assert_eq!(rig.current(), Some(id(5)));
+        assert_eq!(rig.current(), Some(id(1)), "ripete il brano scelto");
+        assert!(autoplay_asks(&mut rig).is_empty(), "con ripeti uno la riproduzione automatica tace");
 
+        // Not chosen (the default): the same track ending does not repeat.
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 1)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        answer(&mut rig, ticket, vec![track(4, 1)]);
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
+        assert_eq!(rig.current(), Some(id(4)));
+    }
+
+    /// A repeat mode left on by an earlier run is not restored, and «repeat all» does not make a lone track loop.
+    #[test]
+    fn a_stale_repeat_does_not_loop_a_single_track() {
+        let mut fields = CoreConfig::default().playback();
+        Arc::make_mut(&mut fields.queue).set_repeat(Repeat::All);
+        let mut rig = Rig::new();
+        rig.playback = Playback::new(fields, None, 7, 1_000);
+        assert_eq!(rig.view().queue.repeat(), Repeat::Off, "il repeat non si ripristina dal disco");
+
+        // Chosen in this session, then a single track is played: it plays on into automatic playback.
+        rig.cmd(PlaybackCmd::CycleRepeat);
+        assert_eq!(rig.view().queue.repeat(), Repeat::All);
+        rig.play(vec![track(1, 1)], 0);
+        assert_eq!(rig.view().queue.repeat(), Repeat::Off);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        answer(&mut rig, ticket, vec![track(4, 1)]);
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
+        assert_eq!(rig.current(), Some(id(4)));
+
+        // «Repeat all» on a real list still wraps around it.
+        rig.cmd(PlaybackCmd::CycleRepeat);
+        rig.play(vec![track(1, 1), track(2, 1)], 1);
+        assert_eq!(rig.view().queue.repeat(), Repeat::All);
+        assert!(autoplay_asks(&mut rig).is_empty());
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
+        assert_eq!(rig.current(), Some(id(1)));
+    }
+
+    /// «Successivo» on the last track goes on with automatic playback too.
+    #[test]
+    fn next_on_the_last_track_goes_on_with_autoplay() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 60)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        rig.done(Done::Autoplay { ticket, result: Err(AppError::Network) });
+        rig.cmd(PlaybackCmd::Next);
+        assert_eq!(rig.state(), PlaybackState::Stopped, "niente in rete e niente sul dispositivo");
+
+        let mut rig = Rig::new();
+        let pool: Arc<[Track]> = vec![track(5, 60)].into();
+        rig.playback.set_pool(Some(&pool));
+        rig.play(vec![track(1, 60)], 0);
+        let ticket = autoplay_asks(&mut rig)[0].1;
+        // The request is still on its way when «Successivo» is pressed: the answer carries on.
+        rig.cmd(PlaybackCmd::Next);
+        assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(1) });
+        answer(&mut rig, ticket, vec![track(4, 60)]);
+        assert!(rig.current() == Some(id(4)) || rig.current() == Some(id(5)));
+    }
+
+    #[test]
+    fn autoplay_ignores_a_stale_answer_and_stays_out_of_a_jam() {
         // Another choice is made while the tracks arrive: the late reply does nothing.
         let mut rig = Rig::new();
         rig.play(vec![track(1, 1)], 0);
-        rig.elapse(secs(1));
-        rig.poll(secs(1), true);
+        let ticket = autoplay_asks(&mut rig)[0].1;
         rig.cmd(PlaybackCmd::Play { tracks: vec![track(8, 5)].into(), start: 0 });
         let state = rig.state();
-        rig.done(Done::Autoplay(Ok(Box::new(ArtistPage {
-            id: track(1, 1).artist.id,
-            name: String::new(),
-            image_url: None,
-            albums: Vec::new(),
-            tracks: vec![track(4, 1)],
-        }))));
+        answer(&mut rig, ticket, vec![track(4, 1)]);
         assert_eq!((rig.state(), rig.view().queue.len()), (state, 1));
 
         // In a jam the queue belongs to the group: autoplay asks for nothing.
         let mut rig = Rig::new();
         rig.cmd(PlaybackCmd::Group(true));
         rig.play(vec![track(1, 1)], 0);
-        rig.jobs.clear();
         rig.elapse(secs(1));
         rig.poll(secs(1), true);
-        assert!(rig.jobs.is_empty());
+        assert!(autoplay_asks(&mut rig).is_empty());
+        assert_eq!(rig.state(), PlaybackState::Stopped);
+
+        // And it can be turned off in the settings: the music stops at the end.
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Autoplay(false));
+        rig.play(vec![track(1, 1)], 0);
+        rig.elapse(secs(1));
+        rig.poll(secs(1), true);
+        assert!(autoplay_asks(&mut rig).is_empty());
         assert_eq!(rig.state(), PlaybackState::Stopped);
     }
 
@@ -2651,9 +2983,11 @@ mod tests {
         assert!(rig.view().event.is_none());
 
         // This time it is the last request.
+        rig.jobs.clear();
         rig.cmd(PlaybackCmd::StartRadio(Box::new(start.clone())));
-        let ticket = match rig.jobs.pop() {
-            Some(Job::Radio { ticket, .. }) => ticket,
+        // (A track is playing, so automatic playback asks too: the radio's job is the one that counts.)
+        let ticket = match rig.jobs.iter().find(|job| matches!(job, Job::Radio { .. })) {
+            Some(Job::Radio { ticket, .. }) => *ticket,
             other => panic!("{other:?}"),
         };
         let own: Vec<Track> = (3..40).step_by(3).map(|n| track(n, 60)).collect();

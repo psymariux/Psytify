@@ -58,6 +58,53 @@ pub fn playlist_link(text: &str) -> PlaylistLink {
     }
 }
 
+/// A single YouTube video named by a pasted link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoLink {
+    /// The 11-character video id.
+    pub id: String,
+    /// The link also names a playlist (`list=`, not an automatic mix): the frontends offer to import it too.
+    pub playlist: bool,
+}
+
+/// Whether `id` has the shape of a YouTube video id.
+pub fn is_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// The video of a YouTube / YouTube Music link (`watch?v=`, `youtu.be/`, `shorts/`, `embed/`, `live/`,
+/// `music.youtube.com/watch`), with or without `https://`. A playlist-only link is not a video. Pure.
+pub fn video_link(text: &str) -> Option<VideoLink> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 2048 || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let with_scheme = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
+    let url = Url::parse(&with_scheme).ok()?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    let full = url.host_str()?.to_ascii_lowercase();
+    let host = full.strip_prefix("www.").or_else(|| full.strip_prefix("m.")).unwrap_or(&full);
+    let mut segments = url.path_segments()?;
+    let first = segments.next().unwrap_or_default();
+    let candidate = match host {
+        "youtu.be" => first.to_owned(),
+        "youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => match first {
+            "watch" => url.query_pairs().find(|(key, _)| key == "v").map(|(_, v)| v.into_owned())?,
+            "shorts" | "embed" | "live" | "v" => segments.next().unwrap_or_default().to_owned(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !is_video_id(&candidate) {
+        return None;
+    }
+    let playlist =
+        url.query_pairs().any(|(key, value)| key == "list" && !value.is_empty() && !value.starts_with("RD"));
+    Some(VideoLink { id: candidate, playlist })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +142,55 @@ mod tests {
             "",
         ] {
             assert_eq!(playlist_link(text), PlaylistLink::Other, "{text}");
+        }
+    }
+
+    #[test]
+    fn video_links_in_every_form_give_the_id() {
+        for text in [
+            "https://www.youtube.com/watch?v=oWfGOVWrueo",
+            "youtube.com/watch?feature=share&v=oWfGOVWrueo&t=10",
+            "https://m.youtube.com/watch?v=oWfGOVWrueo",
+            "https://music.youtube.com/watch?v=oWfGOVWrueo&si=abc",
+            "https://youtu.be/oWfGOVWrueo?si=abc",
+            "https://www.youtube.com/shorts/oWfGOVWrueo",
+            "https://www.youtube.com/embed/oWfGOVWrueo",
+            "https://www.youtube.com/live/oWfGOVWrueo?feature=share",
+            "  https://youtu.be/oWfGOVWrueo  ",
+        ] {
+            let link = video_link(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!((link.id.as_str(), link.playlist), ("oWfGOVWrueo", false), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_watch_link_with_a_list_is_a_video_and_a_playlist() {
+        let link = video_link("https://www.youtube.com/watch?v=oWfGOVWrueo&list=PLlqZM4covn1EbvC").unwrap();
+        assert!(link.playlist);
+        assert_eq!(video_link("https://youtu.be/oWfGOVWrueo?list=PLabc").map(|l| l.playlist), Some(true));
+        // An automatic mix is not a playlist to import.
+        assert_eq!(
+            video_link("https://youtu.be/oWfGOVWrueo?list=RDoWfGOVWrueo").map(|l| l.playlist),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn not_a_video_link() {
+        for text in [
+            "https://www.youtube.com/watch?v=short",
+            "https://www.youtube.com/watch?v=oWfGOVWrueo!!",
+            "https://www.youtube.com/watch",
+            "https://music.youtube.com/playlist?list=PLlqZM4covn1EbvC",
+            "https://www.youtube.com/@canale",
+            "https://youtu.be/",
+            "https://example.org/watch?v=oWfGOVWrueo",
+            "ftp://youtu.be/oWfGOVWrueo",
+            "oWfGOVWrueo",
+            "numb linkin park",
+            "",
+        ] {
+            assert_eq!(video_link(text), None, "{text}");
         }
     }
 }

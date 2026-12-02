@@ -28,6 +28,8 @@ pub enum Key {
         playing: bool,
         back: bool,
         forward: bool,
+        /// (maximized, full screen): the window button changes with it.
+        mode: (bool, bool),
     },
     Sidebar {
         current: Page,

@@ -211,7 +211,7 @@ pub struct CoreConfig {
     /// The most recent release seen in «Novità» (the track's `created_at`): what comes after
     /// is new.
     pub news_seen: String,
-    /// At the end of the queue it goes on by itself with tracks of the same artist.
+    /// When the queue runs out it goes on by itself with a radio from the last artist (on by default).
     pub autoplay: bool,
     /// Last searches, the most recent at the top (`remember_search`).
     pub search_history: Shared<String>,

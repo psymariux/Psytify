@@ -2,7 +2,7 @@
 //!
 //! Tab and Shift+Tab move through the controls (the order follows the reading), Ctrl+K puts the focus on the
 //! search, Ctrl+Q quits, Alt+← and Alt+→ move through the pages' history, Ctrl+, opens the settings,
-//! Ctrl+= / Ctrl+- / Ctrl+0 the UI zoom, Ctrl+B the sidebar. The transport
+//! Ctrl+= / Ctrl+- / Ctrl+0 the UI zoom, Ctrl+B the sidebar, F11 the window's full screen. The transport
 //! commands work in the `Shell` context (the app's root) and,
 //! when the key is a character (Space, Q, T, V, F), not while typing in a text field. Q and T
 //! open the panel on the queue or on the lyrics, F the immersive view, V (with the `video` feature) the
@@ -31,7 +31,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        ToggleSidebar
+        ToggleSidebar,
+        ToggleFullscreen,
+        PasteLink
     ]
 );
 
@@ -73,6 +75,10 @@ pub fn bind_shell(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, Some(SHELL_CONTEXT)),
         KeyBinding::new("ctrl-0", ZoomReset, Some(SHELL_CONTEXT)),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(SHELL_CONTEXT)),
+        // F11 is not a character: it also works while typing.
+        KeyBinding::new("f11", ToggleFullscreen, Some(SHELL_CONTEXT)),
+        // Ctrl+V outside a text field: a YouTube link in the clipboard goes to the search.
+        KeyBinding::new("ctrl-v", PasteLink, Some(plain.as_str())),
     ]);
     #[cfg(feature = "video")]
     cx.bind_keys([KeyBinding::new("v", ToggleVideoFocus, Some(plain.as_str()))]);

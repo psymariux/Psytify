@@ -237,6 +237,10 @@ impl Queue {
         self.repeat = self.repeat.cycle();
     }
 
+    pub fn set_repeat(&mut self, repeat: Repeat) {
+        self.repeat = repeat;
+    }
+
     /// Tracks in listening order, with their position.
     pub fn entries(&self) -> impl Iterator<Item = (usize, &Track)> {
         self.order.iter().enumerate().filter_map(|(pos, &i)| self.tracks.get(i).map(|t| (pos, t)))

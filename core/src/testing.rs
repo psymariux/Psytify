@@ -63,9 +63,11 @@ pub enum PendingJob {
         track: Uuid,
         whole: bool,
     },
-    /// Other tracks of the artist, for automatic playback.
+    /// Other tracks of the artist, for automatic playback; `ticket` is the request number, to return with the
+    /// reply.
     Autoplay {
         artist: Uuid,
+        ticket: u64,
     },
     /// The text of the track `track`.
     Lyrics {
@@ -539,8 +541,8 @@ impl LocalCore {
                 effect::Job::Playback(playback::Job::Warm { track_id, whole, .. }) => {
                     Some(PendingJob::Warm { track: *track_id, whole: *whole })
                 }
-                effect::Job::Playback(playback::Job::Autoplay { artist, .. }) => {
-                    Some(PendingJob::Autoplay { artist: *artist })
+                effect::Job::Playback(playback::Job::Autoplay { artist, ticket, .. }) => {
+                    Some(PendingJob::Autoplay { artist: *artist, ticket: *ticket })
                 }
                 effect::Job::Playback(playback::Job::Lyrics { track_id, .. }) => {
                     Some(PendingJob::Lyrics { track: *track_id })
@@ -639,9 +641,13 @@ impl LocalCore {
         self.done(playback::Done::Warmed { track_id: track, quality, result })
     }
 
-    /// The server has answered the request for the tracks of automatic playback.
-    pub fn autoplay_loaded(&mut self, result: Result<ArtistPage, AppError>) -> Option<Arc<Snapshot>> {
-        self.done(playback::Done::Autoplay(result.map(Box::new)))
+    /// The server has answered request number `ticket` for the tracks of automatic playback.
+    pub fn autoplay_loaded(
+        &mut self,
+        ticket: u64,
+        result: Result<ArtistPage, AppError>,
+    ) -> Option<Arc<Snapshot>> {
+        self.done(playback::Done::Autoplay { ticket, result: result.map(Box::new) })
     }
 
     /// The text of `track` has arrived (or not).

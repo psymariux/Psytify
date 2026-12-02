@@ -612,6 +612,13 @@ impl PsytifyCore {
     /// tracks saved one at a time (the core's notices say how far it is). `None` when sent; otherwise
     /// why not, for the person (a link the import does not read, or too many playlists).
     pub fn import_playlist(&self, url: String) -> Option<String> {
+        // A video link (without a playlist) is played: the same dialog accepts it.
+        if psytify_core::import_link::video_link(&url).is_some()
+            && psytify_core::import_link::playlist_link(&url)
+                == psytify_core::import_link::PlaylistLink::Other
+        {
+            return self.play_video_link(url);
+        }
         match psytify_core::import_link::playlist_link(&url) {
             psytify_core::import_link::PlaylistLink::Supported(_) => {}
             psytify_core::import_link::PlaylistLink::Unsupported(service) => {
@@ -633,6 +640,16 @@ impl PsytifyCore {
         }
         let save_as = Some(uuid::Uuid::new_v4());
         self.inner.send(Command::External(ExternalCmd::ImportLink { url: url.trim().to_owned(), save_as }));
+        None
+    }
+
+    /// Plays the YouTube video of a pasted or shared link: the server imports it and the core plays it.
+    /// `None` when sent; otherwise why not («Link non valido»). Failures after that are the core's notices.
+    pub fn play_video_link(&self, url: String) -> Option<String> {
+        if psytify_core::import_link::video_link(&url).is_none() {
+            return Some("Link non valido".to_owned());
+        }
+        self.inner.send(Command::External(ExternalCmd::PlayVideoLink { url: url.trim().to_owned() }));
         None
     }
 
@@ -965,6 +982,21 @@ pub fn importable_playlist(text: String) -> Option<String> {
         psytify_core::import_link::PlaylistLink::Supported(service) => Some(service.to_owned()),
         _ => None,
     }
+}
+
+/// Whether a pasted text is the link of a YouTube video («Riproduci da YouTube» in Cerca). Pure.
+#[uniffi::export]
+pub fn playable_video(text: String) -> bool {
+    psytify_core::import_link::video_link(&text).is_some()
+}
+
+/// The first YouTube video link in a text shared to the app («Condividi» of YouTube sends a title and
+/// the link), or `None`. Pure.
+#[uniffi::export]
+pub fn shared_video_link(text: String) -> Option<String> {
+    text.split_whitespace()
+        .find(|word| psytify_core::import_link::video_link(word).is_some())
+        .map(str::to_owned)
 }
 
 /// Physical pixels per art pixel at this display density (`psytify_design::scale::art_px`): sprites

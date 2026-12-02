@@ -16,6 +16,7 @@ use psytify_design::tokens::size::cover::AVATAR_S;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_META;
 
+use crate::app::window_mode::{self, Button};
 use crate::components::IconButton;
 use crate::components::search_field::SearchField;
 use crate::components::separator::Separator;
@@ -201,7 +202,7 @@ fn bar_button(id: &'static str, icon: &'static str, tip: &'static str, keys: Opt
 /// The title bar's row, [`TITLE_H`] high: the black strip of the reference design's desktop window (the macOS title bar
 /// it draws over: the app name centred), with the Psytify mark and the history at the start and the window
 /// controls at the end. `Shell` keeps it in a cached view.
-pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> Div {
+pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div {
     let on_close = state.on_close;
     let history = |id, icon, label, keys, handler: Option<OnClose>| {
         let button = bar_button(id, icon, label, Some(keys)).disabled(handler.is_none());
@@ -213,18 +214,35 @@ pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> D
     // The empty stretch between the history and the window buttons moves the window. It must not sit under
     // the buttons: on Windows a drag area answers `HTCAPTION` to the system hit test, which would swallow
     // their clicks. Windows ignores `start_window_move` and moves through `WindowControlArea::Drag`
-    // (double click maximises natively); Linux and macOS use the mouse-down handler.
-    let drag =
-        div().id("title-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag).on_mouse_down(
-            MouseButton::Left,
-            |event, window, _| {
-                if event.click_count >= 2 {
-                    window.zoom_window();
+    // (double click maximises and restores natively). Linux and macOS start the move only once the pointer
+    // moves with the button down: starting it at the press hands the pointer to the window manager, which
+    // swallows the second press of a double click, so a maximized window could never be restored that way.
+    let pressed = window.use_state(cx, |_, _| false);
+    let (down, up, out, moved) = (pressed.clone(), pressed.clone(), pressed.clone(), pressed);
+    let drag = div()
+        .id("title-drag")
+        .flex_1()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| down.update(cx, |pressed, _| *pressed = true))
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| up.update(cx, |pressed, _| *pressed = false))
+        .on_mouse_down_out(move |_, _, cx| out.update(cx, |pressed, _| *pressed = false))
+        .on_mouse_move(move |_, window, cx| {
+            if *moved.read(cx) {
+                moved.update(cx, |pressed, _| *pressed = false);
+                window.start_window_move();
+            }
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() >= 2 {
+                // Full screen: the double click leaves it; otherwise it maximizes or restores.
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
                 } else {
-                    window.start_window_move();
+                    window.zoom_window();
                 }
-            },
-        );
+            }
+        });
     let _ = (state.search, state.playing, state.on_sidebar);
     div()
         .relative()
@@ -257,14 +275,31 @@ pub fn title_row(state: TitleBarState, _window: &mut Window, _cx: &mut App) -> D
             bar_button("win-min", sprite::ICON_MINIMIZE, "Riduci a icona", None)
                 .on_click(|_, window, _| window.minimize_window()),
         )
-        .child(
-            bar_button("win-max", sprite::ICON_MAXIMIZE, "Ingrandisci", None)
-                .on_click(|_, window, _| window.zoom_window()),
-        )
+        .child(window_button(window))
         .child(
             bar_button("win-close", sprite::ICON_WINDOW_CLOSE, "Chiudi", Some("Ctrl Q"))
                 .on_click(move |_, window, cx| on_close(window, cx)),
         )
+}
+
+/// The window's size button: maximize, restore (maximized) or leave full screen, by the window's own state.
+/// On Windows `zoom_window` only ever maximizes, so the button is also the system's maximize area, which
+/// toggles natively (the click then never reaches `on_click`); elsewhere `zoom_window` toggles by itself.
+fn window_button(window: &Window) -> impl IntoElement {
+    let (icon, tip, keys) = match window_mode::button(window.is_maximized(), window.is_fullscreen()) {
+        Button::Maximize => (sprite::ICON_MAXIMIZE, "Ingrandisci", None),
+        Button::Restore => (sprite::ICON_FULLSCREEN_EXIT, "Ripristina", None),
+        Button::ExitFullscreen => (sprite::ICON_FULLSCREEN_EXIT, "Esci dallo schermo intero", Some("F11")),
+    };
+    div().window_control_area(WindowControlArea::Max).child(bar_button("win-max", icon, tip, keys).on_click(
+        |_, window, _| {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            } else {
+                window.zoom_window();
+            }
+        },
+    ))
 }
 
 #[cfg(test)]

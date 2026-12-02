@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import dev.psytify.app.rust.importablePlaylist
+import dev.psytify.app.rust.playableVideo
 import dev.psytify.app.ui.icon.PlaylistAdd
 
 import androidx.compose.animation.AnimatedContent
@@ -67,6 +68,7 @@ import dev.psytify.app.rust.Tap
 import dev.psytify.app.ui.OpenPage
 import dev.psytify.app.ui.icon.ArrowBackIosNew
 import dev.psytify.app.ui.icon.Close
+import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.icon.Search
 import dev.psytify.app.ui.icon.SimpIcons
 import kotlinx.coroutines.delay
@@ -88,6 +90,7 @@ fun SearchScreen(
     onTap: (Tap) -> Unit,
     onMenu: (MenuView) -> Unit,
     onImport: (String) -> Unit,
+    onPlayVideo: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -118,6 +121,27 @@ fun SearchScreen(
             top = {
                 item(key = "search-bar-space") { Spacer(Modifier.height(with(density) { barHeightPx.toDp() })) }
                 // A pasted playlist link: the import comes before the results, as on the desktop.
+                if (query.length > 8 && playableVideo(query)) {
+                    item(key = "search-play-video") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    focus.clearFocus()
+                                    onPlayVideo(query.trim())
+                                }
+                                .padding(vertical = 10.dp, horizontal = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spacer(Modifier.width(8.dp))
+                            PinnedTile(SimpIcons.PlayArrow, MaterialTheme.colorScheme.primary, Modifier.size(48.dp))
+                            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
+                                Text("Riproduci da YouTube", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text("Il video del link parte subito", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
                 val service = if (query.length > 8) importablePlaylist(query) else null
                 if (service != null) {
                     item(key = "search-import") {
@@ -181,7 +205,10 @@ fun SearchScreen(
                         SearchBarDefaults.InputField(
                             query = query,
                             onQueryChange = onQuery,
-                            onSearch = { focus.clearFocus() },
+                            onSearch = {
+                                focus.clearFocus()
+                                if (query.length > 8 && playableVideo(query)) onPlayVideo(query.trim())
+                            },
                             expanded = false,
                             onExpandedChange = {},
                             placeholder = {

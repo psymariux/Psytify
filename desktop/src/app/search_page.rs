@@ -12,7 +12,8 @@
 //! `PlayArchive`) and while the core imports the row says «Apro…». Server tracks are `TrackRow`s: double
 //! click or Enter sends `PlaybackCmd::Play`; «Altro» opens `Shell`'s track menu.
 //!
-//! A pasted playlist link of a supported service (`import_link::playlist_link`) is not searched: the
+//! A pasted link to a YouTube video adds the row «Riproduci da YouTube» (`PageEvent::PlayVideoLink`) above the
+//! playlist's. A pasted playlist link of a supported service (`import_link::playlist_link`) is not searched: the
 //! list is the single row «Importa questa playlist», which asks `Shell` to import it (`PageEvent::ImportLink`).
 //!
 //! The list plan is a pure function of the three loads (`plan`), flowed into lines for the page's column
@@ -32,7 +33,7 @@ use psytify_core::api::{
 };
 use psytify_core::catalog::Load;
 use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd};
-use psytify_core::import_link::{PlaylistLink, playlist_link};
+use psytify_core::import_link::{PlaylistLink, playlist_link, video_link};
 use psytify_core::snapshot::{CatalogView, DownloadsView, ExternalView, SearchView};
 use psytify_design::sprite;
 use psytify_design::tokens::color::TEXT_ERROR;
@@ -130,6 +131,8 @@ enum Row {
     Line(Vec<Row>),
     /// «Importa questa playlist»: the text in the field is a playlist link.
     ImportLink,
+    /// «Riproduci da YouTube»: the text in the field is a link to a video.
+    PlayVideo,
 }
 
 impl Row {
@@ -203,7 +206,7 @@ fn keep_kind(rows: Vec<Row>, kind: Kind) -> Vec<Row> {
                 section = Some(*which);
             }
             match (row, section) {
-                (Row::ImportLink, _) | (_, None) => true,
+                (Row::ImportLink | Row::PlayVideo, _) | (_, None) => true,
                 (_, Some(which)) => kind.keeps(which),
             }
         })
@@ -338,9 +341,18 @@ fn plan_all(results: Counted, sources: Counted, discover: Counted, extra: Cards)
     Plan { screen, rows }
 }
 
-/// The plan when the field holds a playlist link: only the import row.
-fn link_plan() -> Plan {
-    Plan { screen: Screen::List, rows: vec![Row::ImportLink] }
+/// The plan when the field holds a link: the video to play first, then the playlist to import.
+fn link_plan(video: bool, playlist: bool) -> Plan {
+    let rows = [(video, Row::PlayVideo), (playlist, Row::ImportLink)]
+        .into_iter()
+        .filter_map(|(shown, row)| shown.then_some(row))
+        .collect();
+    Plan { screen: Screen::List, rows }
+}
+
+/// The text of the field as a link to a YouTube video to play: the link.
+pub fn pasted_video(text: &str) -> Option<String> {
+    video_link(text).map(|_| text.trim().to_owned())
 }
 
 /// The text of the field as a playlist link to import: the link and the service's name.
@@ -512,6 +524,8 @@ pub struct SearchPage {
     spot: PlayingSpot,
     /// The playlist link pasted in the field, and its service.
     pasted: Option<(String, &'static str)>,
+    /// The video link pasted in the field.
+    pasted_video: Option<String>,
     /// The result-type chip on.
     kind: Kind,
     _changes: Subscription,
@@ -552,6 +566,7 @@ impl SearchPage {
             core,
             spot: PlayingSpot::new(),
             pasted: None,
+            pasted_video: None,
             kind: Kind::All,
             _changes: changes,
         };
@@ -569,8 +584,10 @@ impl SearchPage {
     /// The text of the title bar field changed (`Shell`): a playlist link shows only the import row.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let pasted = pasted_link(text);
-        if pasted != self.pasted {
+        let video = pasted_video(text);
+        if pasted != self.pasted || video != self.pasted_video {
             self.pasted = pasted;
+            self.pasted_video = video;
             self.rebuild_rows();
             cx.notify();
         }
@@ -688,8 +705,8 @@ impl SearchPage {
                     .map(|(ix, a)| (Row::ServerAlbum(ix), server_album_card(a))),
             )
             .collect();
-        let Plan { screen, rows } = if self.pasted.is_some() {
-            link_plan()
+        let Plan { screen, rows } = if self.pasted.is_some() || self.pasted_video.is_some() {
+            link_plan(self.pasted_video.is_some(), self.pasted.is_some())
         } else {
             plan_all(
                 Counted::of(&search.results, |results| results.tracks.len()),
@@ -781,6 +798,20 @@ impl SearchPage {
                 margin,
             )
             .into_any_element(),
+            Row::PlayVideo => {
+                let url = self.pasted_video.clone()?;
+                self.frame.row(
+                    ListRow::new(
+                        "search-play-video",
+                        RowArt::Sprite(sprite::ICON_PLAY),
+                        "Riproduci da YouTube",
+                    )
+                    .detail("Il video del link diventa un brano del catalogo e parte subito")
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::PlayVideoLink(url.clone()))
+                    })),
+                )
+            }
             Row::ImportLink => {
                 let (url, service) = self.pasted.clone()?;
                 self.frame.row(
@@ -1050,8 +1081,20 @@ mod tests {
         );
         assert_eq!(pasted_link("linkin park"), None);
         assert_eq!(pasted_link("https://music.apple.com/it/playlist/x/pl.u-1"), None);
-        let plan = link_plan();
+        let plan = link_plan(false, true);
         assert_eq!((plan.screen, plan.rows), (Screen::List, vec![Row::ImportLink]));
+    }
+
+    #[test]
+    fn a_pasted_video_link_offers_the_play_first() {
+        let link = " https://youtu.be/oWfGOVWrueo ";
+        assert_eq!(pasted_video(link).as_deref(), Some("https://youtu.be/oWfGOVWrueo"));
+        assert_eq!(pasted_video("linkin park"), None);
+        let both = "https://www.youtube.com/watch?v=oWfGOVWrueo&list=PLabc";
+        assert!(pasted_video(both).is_some() && pasted_link(both).is_some());
+        let plan = link_plan(true, true);
+        assert_eq!(plan.rows, vec![Row::PlayVideo, Row::ImportLink]);
+        assert_eq!(link_plan(true, false).rows, vec![Row::PlayVideo]);
     }
 
     #[test]

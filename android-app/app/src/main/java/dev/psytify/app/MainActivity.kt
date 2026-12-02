@@ -2,6 +2,7 @@ package dev.psytify.app
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
         )
         // Debug builds only (src/debug): `--es fixture NAME` shows fake social and jam views.
         DebugHooks.fixture(intent)
+        takeShared(intent)
         setContent {
             val settings by CoreHub.settings.collectAsStateWithLifecycle()
             val style = settings?.style ?: StyleChoice.MATERIAL
@@ -62,6 +64,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         askNotificationsAtFirstPlay()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeShared(intent)
+    }
+
+    /** A YouTube link shared to the app plays (the core says if it cannot). */
+    private fun takeShared(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.let(CoreHub::share)
     }
 
     override fun onStart() {

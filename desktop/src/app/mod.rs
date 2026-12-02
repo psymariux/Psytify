@@ -46,6 +46,7 @@ mod stage_view;
 mod track_list;
 mod track_menu;
 mod update_banner;
+pub mod window_mode;
 
 pub use nav::{Page, PageArg};
 
@@ -71,9 +72,10 @@ use psytify_design::tokens::motion::{MOTION_BASE, MOTION_ENTER, MOTION_FAST, MOT
 use psytify_design::tokens::size::BP_RAIL;
 
 use crate::actions::{
-    CycleRepeat, FocusNext, FocusPrev, FocusSearch, GoBack, GoForward, NextTrack, OpenSettings,
-    PreviousTrack, Quit, SHELL_CONTEXT, ToggleFocus as ToggleFocusAction, ToggleLyrics as ToggleLyricsAction,
-    TogglePlay, ToggleQueue as ToggleQueueAction, ToggleShuffle, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+    CycleRepeat, FocusNext, FocusPrev, FocusSearch, GoBack, GoForward, NextTrack, OpenSettings, PasteLink,
+    PreviousTrack, Quit, SHELL_CONTEXT, ToggleFocus as ToggleFocusAction, ToggleFullscreen,
+    ToggleLyrics as ToggleLyricsAction, TogglePlay, ToggleQueue as ToggleQueueAction, ToggleShuffle,
+    ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::components::indicators::PlayState;
 use crate::components::menu::{MenuItem, MenuPanel, popup};
@@ -207,6 +209,8 @@ pub enum PageEvent {
     /// Imports the playlist of this streaming service link as a new playlist (it opens when the core
     /// publishes it).
     ImportLink(String),
+    /// Plays the YouTube video of a pasted link.
+    PlayVideoLink(String),
     /// The sign-in confirmation is over («Continua» or its timer): leave the page.
     SignInDone,
 }
@@ -302,6 +306,14 @@ pub struct Shell {
     video_on: bool,
     /// The clip fills the stage (needs the stage open and the clip on).
     video_full: bool,
+    /// Who put the window in full screen (`window_mode`): the clip leaves only what it entered.
+    fullscreen: window_mode::Fullscreen,
+    /// The clip's full-screen state at the last draw: the window follows its changes.
+    clip_seen: bool,
+    /// (stage open, clip full) at the last draw: the keyboard comes back to `Shell` when it changes.
+    layers_seen: (bool, bool),
+    /// The window's own state at the last bounds change: (maximized, full screen). The title bar shows it.
+    mode: (bool, bool),
     /// The core knows that someone shows the lyrics (`PlaybackCmd::Lyrics`).
     lyrics_wanted: bool,
     search_page: Entity<SearchPage>,
@@ -400,7 +412,8 @@ impl Shell {
                     move |text, _, cx| {
                         // Every key goes to the core, which waits 300 ms after the last one before searching.
                         // A playlist link is not searched: Cerca offers to import it.
-                        let link = search_page::pasted_link(text).is_some();
+                        let link = search_page::pasted_link(text).is_some()
+                            || search_page::pasted_video(text).is_some();
                         let query = if link { String::new() } else { text.to_owned() };
                         core.read(cx).catalog(CatalogCmd::SearchInput(query));
                         shell
@@ -414,12 +427,16 @@ impl Shell {
                 .on_submit({
                     let core = core.clone();
                     let shell = this.clone();
-                    move |text, _, cx| match search_page::pasted_link(text) {
-                        // Enter on a playlist link imports it, as the row of Cerca does.
-                        Some((url, _)) => {
+                    move |text, _, cx| match (search_page::pasted_video(text), search_page::pasted_link(text))
+                    {
+                        // Enter on a video link plays it, on a playlist link imports it: as the rows of Cerca.
+                        (Some(url), _) => {
+                            shell.update(cx, |shell, cx| shell.play_video_link(url, cx)).ok();
+                        }
+                        (None, Some((url, _))) => {
                             shell.update(cx, |shell, cx| shell.import_link(url, cx)).ok();
                         }
-                        None => core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned())),
+                        (None, None) => core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned())),
                     }
                 })
         });
@@ -515,6 +532,10 @@ impl Shell {
             video,
             video_on: false,
             video_full: false,
+            fullscreen: window_mode::Fullscreen::default(),
+            clip_seen: false,
+            layers_seen: (false, false),
+            mode: (false, false),
             lyrics_wanted: false,
             search_page,
             home_page,
@@ -595,6 +616,10 @@ impl Shell {
             ._subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| this.apply_zoom(window, cx)));
         shell.apply_zoom(window, cx);
+        shell
+            ._subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, cx| this.sync_mode(window, cx)));
+        shell.sync_mode(window, cx);
         shell._subscriptions.push(cx.subscribe_in(
             &core,
             window,
@@ -719,7 +744,7 @@ impl Shell {
         // other artists of the artist page, BACKLOG 32), whatever page is open.
         core.read(cx).catalog(CatalogCmd::Ensure(psytify_core::command::Resource::Home));
         if let Some(text) = launch.search.as_deref() {
-            if search_page::pasted_link(text).is_some() {
+            if search_page::pasted_link(text).is_some() || search_page::pasted_video(text).is_some() {
                 shell.search_page.update(cx, |page, cx| page.set_text(text, cx));
             } else {
                 core.read(cx).catalog(CatalogCmd::Search(text.trim().to_owned()));
@@ -1210,6 +1235,7 @@ impl Shell {
             }
             PageEvent::Notice(notice) => self.notify(notice.clone(), cx),
             PageEvent::ImportLink(url) => self.import_link(url.clone(), cx),
+            PageEvent::PlayVideoLink(url) => self.play_video_link(url.clone(), cx),
             PageEvent::OpenProfile(handle) => self.open_person(handle, None, cx),
             PageEvent::OpenAccountSettings => self.show(Page::Settings(Some(nav::Section::Account)), cx),
             PageEvent::Up(page) => self.go_up(*page, cx),
@@ -1440,6 +1466,27 @@ impl Shell {
                     )
             }
         }
+    }
+
+    /// Plays the video of a pasted YouTube link: the server imports it and the core plays it (a link that
+    /// does not work is a notice from the core).
+    fn play_video_link(&mut self, url: String, cx: &mut Context<Self>) {
+        self.core.read(cx).external(ExternalCmd::PlayVideoLink { url });
+        self.notify(Notice::info("Apro il video…"), cx);
+    }
+
+    /// Ctrl+V outside a text field: a YouTube link in the clipboard goes into the search field, where Enter or
+    /// the row plays it.
+    fn paste_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        if search_page::pasted_video(&text).is_none() && search_page::pasted_link(&text).is_none() {
+            return;
+        }
+        let text = text.trim().to_owned();
+        self.search.update(cx, |field, cx| field.set_text(text.clone(), cx));
+        self.search_page.update(cx, |page, cx| page.set_text(&text, cx));
+        self.core.read(cx).catalog(CatalogCmd::SearchInput(String::new()));
+        self.focus_search(window, cx);
     }
 
     /// Imports the playlist of a streaming service link as a new playlist, which opens when the core
@@ -1673,6 +1720,43 @@ impl Shell {
         }
     }
 
+    /// The window was maximized, restored or put in (or taken out of) full screen, by us or by the system: the
+    /// title bar's button follows. Full screen is read from the window, never assumed.
+    fn sync_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = (window.is_maximized(), window.is_fullscreen());
+        if mode != self.mode {
+            self.mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// F11 and the title bar's exit button: full screen on or off. The listener owns it from now on.
+    fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fullscreen.chosen();
+        window.toggle_fullscreen();
+        cx.notify();
+    }
+
+    /// The full-screen clip follows the window: opening it asks for the OS full screen, closing it gives back what
+    /// it entered. Done at the draw, where the window is at hand, once for each change.
+    ///
+    /// The control that was clicked to open or close the stage or the clip (the stage's full-screen button, the
+    /// bar's buttons) leaves the tree and takes the keyboard focus with it: Esc, F, V and F11 would then reach no
+    /// one and there would be no way back to the window. Each change gives the focus back to `Shell`.
+    fn sync_clip_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clip_seen != self.video_full {
+            self.clip_seen = self.video_full;
+            if self.fullscreen.clip(self.video_full, window.is_fullscreen()) {
+                window.toggle_fullscreen();
+            }
+        }
+        if self.layers_seen != (self.stage_open, self.video_full) {
+            self.layers_seen = (self.stage_open, self.video_full);
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+    }
+
     /// Ctrl+= / Ctrl+- (`Some(true)` / `Some(false)`) pin the next preset, Ctrl+0 (`None`) goes back to `Auto`.
     fn step_zoom(&mut self, up: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let pref = match up {
@@ -1693,6 +1777,7 @@ impl Shell {
                 playing: self.playing,
                 back: self.history.can_back(),
                 forward: self.history.can_forward(),
+                mode: self.mode,
             },
             Part::Sidebar => ChromeKey::Sidebar {
                 current: self.history.current(),
@@ -2242,6 +2327,9 @@ impl Render for Shell {
         }
         self.stage_moving = stage_moving;
         let stage_shown = self.stage_open && !stage_moving;
+        self.sync_clip_fullscreen(window, cx);
+        // The clip alone in a full-screen window: no title bar (its controls come back with the clip's exit).
+        let hide_title = window_mode::hides_title_bar(self.video_full, window.is_fullscreen());
         self.panel_floats = !docked && self.panel.is_some();
         // In cache like the pages: they redraw only when what they show changes (`sync_chrome`), not at every
         // frame of the equaliser that `Shell` paints over the pages (BACKLOG 23).
@@ -2275,13 +2363,17 @@ impl Render for Shell {
                 cx.listener(|this, _: &ToggleLyricsAction, _, cx| this.toggle_panel(SidePanel::Lyrics, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleFocusAction, _, cx| this.toggle_focus(cx)))
+            .on_action(cx.listener(|this, _: &PasteLink, window, cx| this.paste_link(window, cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.show(Page::Settings(None), cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.step_zoom(Some(true), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.step_zoom(Some(false), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.step_zoom(None, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_action(
+                cx.listener(|this, _: &ToggleFullscreen, window, cx| this.toggle_fullscreen(window, cx)),
+            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if this.skip_intro(cx) {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.menu.is_some() {
@@ -2292,11 +2384,14 @@ impl Render for Shell {
                     this.sync_panels(cx);
                     cx.notify();
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.video_full && this.dialog.is_none() {
-                    this.set_video_full(false, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.stage_open && this.dialog.is_none() {
-                    this.set_focus(false, cx);
+                } else if event.keystroke.key == "escape" && this.dialog.is_none() {
+                    // Esc walks back one layer: the full-screen clip, the stage, the window's full screen.
+                    match window_mode::escape(this.video_full, this.stage_open, window.is_fullscreen()) {
+                        window_mode::Escape::Clip => this.set_video_full(false, cx),
+                        window_mode::Escape::Stage => this.set_focus(false, cx),
+                        window_mode::Escape::Window => this.toggle_fullscreen(window, cx),
+                        window_mode::Escape::Nothing => return,
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -2325,7 +2420,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
                 this.core.read(cx).playback(psytify_core::command::PlaybackCmd::CycleRepeat);
             }))
-            .child(bar);
+            .children((!hide_title).then_some(bar));
         #[cfg(feature = "video")]
         {
             root = root.on_action(cx.listener(|this, _: &ToggleVideoFocus, _, cx| this.toggle_video(cx)));

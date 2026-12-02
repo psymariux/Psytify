@@ -280,6 +280,7 @@ impl CoreState {
             self.downloads.files_lost(lost);
         }
         self.playback.set_local(self.downloads.local());
+        self.playback.set_saved(&self.downloads.view.saved);
         if self.downloads.take_persist() {
             self.settings.store_downloads(self.downloads.fields(), effects);
         }

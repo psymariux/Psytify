@@ -2,7 +2,7 @@
 //! how many plays each track has and the "mixes" that come from them. The backend has no users for
 //! this, so everything lives in the configuration file; each list has a cap.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -204,6 +204,38 @@ pub fn radio(start: &Track, own: &[Track], pool: &[Track], size: usize, seed: u6
     queue
 }
 
+/// The tracks automatic playback adds after `last` (the end of the queue): a radio from its artist, without
+/// anything in `skip` (the queue, the recently played) and without repeats. Two thirds come from the artist's
+/// own tracks `own` and the rest from other artists of `pool` to discover, mixed; what one side lacks, the other
+/// fills, up to `count`.
+pub fn autoplay(
+    last: &Track,
+    own: &[Track],
+    pool: &[Track],
+    skip: &HashSet<Uuid>,
+    count: usize,
+    seed: u64,
+) -> Vec<Track> {
+    let mut rng = Shuffler(seed | 1);
+    let mut seen: HashSet<Uuid> = skip.clone();
+    seen.insert(last.id);
+    // The artist's own page is authoritative for "the same voice"; the pool only brings other artists.
+    let mut same: Vec<Track> = own.iter().filter(|t| seen.insert(t.id)).cloned().collect();
+    let mut other: Vec<Track> =
+        pool.iter().filter(|t| t.artist.id != last.artist.id && seen.insert(t.id)).cloned().collect();
+    rng.shuffle(&mut same);
+    rng.shuffle(&mut other);
+    let from_others = (count / 3).min(other.len());
+    let from_same = count.saturating_sub(from_others).min(same.len());
+    let mut picked: Vec<Track> = same.drain(..from_same).collect();
+    picked.extend(other.drain(..from_others));
+    // One side was short: the other gives what it has left.
+    let room = count.saturating_sub(picked.len());
+    picked.extend(other.into_iter().chain(same).take(room));
+    rng.shuffle(&mut picked);
+    picked
+}
+
 /// Up to `count` mixes, one for each of your most played artists: that artist's tracks
 /// (the ones you listened to first, then the rest of the catalog), shuffled, with a few
 /// tracks of other artists to discover at the end. `pool` is the recent catalog.
@@ -383,6 +415,37 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), queue.len(), "no repeats");
+    }
+
+    #[test]
+    fn autoplay_skips_what_is_queued_or_recent_and_never_repeats() {
+        let marea = ArtistRef { id: Uuid::from_u128(50), name: "Marea".into() };
+        let mut pool: Vec<Track> = (1..=40).map(track).collect();
+        for t in pool.iter_mut().take(15) {
+            t.artist = marea.clone();
+        }
+        let own: Vec<Track> = pool.iter().take(15).cloned().collect();
+        let skip: HashSet<Uuid> = own.iter().skip(1).take(4).map(|t| t.id).collect();
+        let picked = autoplay(&own[0], &own, &pool, &skip, 10, 7);
+        assert_eq!(picked.len(), 10);
+        assert!(picked.iter().all(|t| t.id != own[0].id && !skip.contains(&t.id)));
+        let mut ids: Vec<_> = picked.iter().map(|t| t.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), picked.len(), "no repeats");
+        let same = picked.iter().filter(|t| t.artist.id == marea.id).count();
+        assert!((6..10).contains(&same), "two thirds from the artist, the rest to discover: {same}");
+    }
+
+    #[test]
+    fn autoplay_with_a_short_side_is_filled_by_the_other() {
+        let last = track(1);
+        let others: Vec<Track> = (2..=30).map(track).filter(|t| t.artist.id != last.artist.id).collect();
+        let picked = autoplay(&last, &[], &others, &HashSet::new(), 10, 3);
+        assert_eq!(picked.len(), 10.min(others.len()));
+        assert!(autoplay(&last, &[], &[], &HashSet::new(), 10, 3).is_empty());
+        let all: HashSet<Uuid> = others.iter().map(|t| t.id).collect();
+        assert!(autoplay(&last, &[], &others, &all, 10, 3).is_empty(), "everything is skipped");
     }
 
     #[test]

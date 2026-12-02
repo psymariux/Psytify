@@ -150,6 +150,13 @@ private fun Shell() {
         val stacks = rememberSaveable(saver = StacksSaver) { mutableStateMapOf() }
         var query by rememberSaveable { mutableStateOf("") }
         val failure by CoreHub.failure.collectAsStateWithLifecycle()
+        // A YouTube link shared to the app (ACTION_SEND): it plays as soon as the core is there.
+        val shared by CoreHub.sharedLink.collectAsStateWithLifecycle()
+        LaunchedEffect(shared) {
+            val link = shared ?: return@LaunchedEffect
+            CoreHub.takeSharedLink()
+            core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false)
+        }
         val saved = rememberSaveableStateHolder()
         val stack = stacks[tab].orEmpty()
         // The folding bar: open at the top of Home and Library and while scrolling up, folded in Search.
@@ -256,6 +263,7 @@ private fun Shell() {
                             onTap = ::onTap,
                             onMenu = ::showMenu,
                             onImport = { link -> importing = link },
+                            onPlayVideo = { link -> core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false) },
                             onClose = { select(Tab.HOME) },
                             modifier = screen,
                         )

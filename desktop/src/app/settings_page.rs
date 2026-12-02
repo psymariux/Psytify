@@ -152,12 +152,13 @@ fn motion_detail(pref: MotionPref, system: SystemMotion) -> &'static str {
 const BAND_LABELS: [&str; eq::BANDS] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
 /// The desktop shortcuts, in the order they are learned (`actions.rs`).
-const SHORTCUTS: [(&str, &[&str]); 13] = [
+const SHORTCUTS: [(&str, &[&str]); 14] = [
     ("Riproduci o metti in pausa", &["Spazio"]),
     ("Brano successivo e precedente", &["Ctrl →", "Ctrl ←"]),
     ("Cerca", &["Ctrl K"]),
     ("Coda e testo nel pannello laterale", &["Q", "T"]),
     ("Vista immersiva", &["F"]),
+    ("Schermo intero della finestra (Esc per uscire)", &["F11"]),
     ("Indietro e avanti fra le pagine", &["Alt ←", "Alt →"]),
     ("Riproduzione casuale e ripetizione", &["Ctrl S", "Ctrl R"]),
     ("Impostazioni", &["Ctrl ,"]),
@@ -1117,7 +1118,7 @@ impl SettingsPage {
             }
             Row::Autoplay => SettingRow::new("Riproduzione automatica")
                 .description(if m.autoplay {
-                    "Finita la coda, continua da solo con altri brani dello stesso artista."
+                    "Quando la coda sta per finire, aggiunge brani dello stesso artista e simili: la musica continua da sola."
                 } else {
                     "Finita la coda, la musica si ferma."
                 })

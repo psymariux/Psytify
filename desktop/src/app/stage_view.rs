@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StyleRefinement, Styled, Subscription, Task, Window, canvas, div,
+    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
+    canvas, div,
 };
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::player::{PlaybackState, Queue, Repeat as QueueRepeat};
@@ -525,6 +526,12 @@ impl StageView {
             .size_full()
             .bg(col(SURFACE_CANVAS))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.show_overlay(cx)))
+            // A double click on the clip leaves the full screen, as the exit button, Esc, F and V do.
+            .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    cx.emit(StageViewEvent::Full(false));
+                }
+            }))
             .child(measure)
             .child(div().size_full().flex().items_center().justify_center().child(well))
             .children(status.map(|line| {

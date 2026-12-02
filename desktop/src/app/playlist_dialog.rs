@@ -21,7 +21,7 @@ use gpui::{
 use psytify_core::api::Track;
 use psytify_core::command::{ExternalCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
-use psytify_core::import_link::{PlaylistLink, SUPPORTED, playlist_link};
+use psytify_core::import_link::{PlaylistLink, SUPPORTED, playlist_link, video_link};
 use psytify_design::tokens::color::TEXT_ERROR;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_META;
@@ -96,12 +96,16 @@ fn unfriend(handle: &str) -> SocialCmd {
 pub fn import_hint() -> String {
     format!(
         "Incolla il link di una playlist di {SUPPORTED}. I brani trovati nel catalogo entrano in una nuova \
-         playlist; Apple Music, Tidal e Amazon Music non sono ancora supportati."
+         playlist; Apple Music, Tidal e Amazon Music non sono ancora supportati. Il link di un video di YouTube \
+         lo riproduce."
     )
 }
 
 /// Why a pasted text cannot be imported, if it cannot.
 pub fn import_refusal(text: &str) -> Option<String> {
+    if video_link(text).is_some() {
+        return None;
+    }
     match playlist_link(text) {
         PlaylistLink::Supported(_) => None,
         PlaylistLink::Unsupported(service) => Some(format!("{service} non è ancora supportato.")),
@@ -244,6 +248,17 @@ impl PlaylistDialog {
                     cx.notify();
                     return;
                 }
+                // A video link (without a playlist) is played, not imported as a playlist.
+                if video_link(&typed).is_some() && playlist_link(&typed) == PlaylistLink::Other {
+                    let url = typed.trim().to_owned();
+                    self.core.read(cx).external(ExternalCmd::PlayVideoLink { url });
+                    cx.emit(DialogEvent::Done {
+                        notice: Some(Notice::info("Apro il video…")),
+                        open: None,
+                        deleted: None,
+                    });
+                    return;
+                }
                 if snapshot.library.playlists.len() >= MAX_PLAYLISTS {
                     DialogEvent::Done {
                         notice: Some(Notice::error(format!("Al massimo {MAX_PLAYLISTS} playlist"))),
@@ -367,6 +382,8 @@ mod tests {
             import_refusal("https://music.apple.com/it/playlist/x/pl.u-1").as_deref(),
             Some("Apple Music non è ancora supportato.")
         );
+        assert_eq!(import_refusal("https://youtu.be/oWfGOVWrueo"), None);
+        assert!(import_refusal("https://www.youtube.com/watch?v=short").is_some());
         assert_eq!(import_refusal("  ").as_deref(), Some("Incolla prima il link."));
         assert!(import_refusal("https://example.org/x").is_some());
         assert!(import_hint().contains("Spotify, YouTube, YouTube Music, Deezer e SoundCloud"));

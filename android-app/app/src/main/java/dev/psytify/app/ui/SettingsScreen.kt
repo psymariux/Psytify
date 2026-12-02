@@ -327,7 +327,7 @@ private fun LazyListScope.playback(shown: SettingsSnapshot, send: (SettingsActio
         })
         SettingItem(
             "Riproduzione automatica",
-            "Quando la coda finisce, continua con brani dello stesso artista.",
+            "Quando la coda sta per finire, aggiunge brani dello stesso artista e simili: la musica continua da sola.",
             switch = shown.autoplay to { on: Boolean -> send(SettingsAction.Autoplay(on)) },
         )
         SettingItem("Timer di spegnimento", shown.sleep.label(), onClick = {

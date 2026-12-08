@@ -64,7 +64,9 @@ const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--ly
                      jam-guest, jam-error, update-offered, update-downloading, update-ready, update-error,\n\
                      update-check-failed; with the `video` feature also video-loading, video-ready (the file\n\
                      in PSYTIFY_VIDEO_FIXTURE) and video-failed); social, jam, update and clip commands\n\
-                     do not run\n\n\
+                     do not run. `catalog` fills Home, Library, album, artist, playlist, search and the\n\
+                     player (queue, lyrics) with an invented catalogue and covers drawn in code; it combines\n\
+                     with --page, --search, --now, --queue and --lyrics, and nothing is fetched or played\n\n\
     PSYTIFY_API_URL changes the backend; PSYTIFY_REDUCE_MOTION=1 reduces motion (still sprites, no\n\
     scrolling), like the settings switch, which does not turn it off.";
 
@@ -161,6 +163,10 @@ fn main() {
                         });
                     })
                     .detach();
+                }
+                #[cfg(feature = "fixtures")]
+                if let Some(stage) = launch.fixture.as_deref().and_then(fixtures::catalog) {
+                    core.update(cx, |model, cx| model.set_catalog_fixture(stage, cx));
                 }
                 #[cfg(feature = "fixtures")]
                 if let Some(view) = launch.fixture.as_deref().and_then(fixtures::jam) {

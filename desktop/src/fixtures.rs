@@ -11,6 +11,15 @@
 //! package is really downloaded.
 //!
 //! People and tracks are invented; avatars and covers have no address (the placeholder).
+//!
+//! The `catalog` name is different: it fills the catalogue screens (Home, Library, albums, artists, playlists,
+//! search, the player with its queue and lyrics) with an invented catalogue and covers drawn in code, see
+//! [`catalog`] and [`art`]. It combines with `--page`, `--search`, `--now`, `--queue` and `--lyrics`.
+
+mod art;
+mod catalog;
+
+pub use catalog::Stage;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -36,8 +45,12 @@ use uuid::Uuid;
 
 use crate::notices::Notice;
 
+/// The filled catalogue (`--fixture catalog`).
+pub const CATALOG: &str = "catalog";
+
 /// I nomi accettati da `--fixture`.
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 21] = [
+    CATALOG,
     "signin-form",
     "signin-success",
     "signin-code",
@@ -369,6 +382,15 @@ pub fn update(name: &str) -> Option<UpdateView> {
     Some(view)
 }
 
+/// The test catalogue, library and player for the `catalog` name: they stand in for the core's catalogue,
+/// library and playback domains (`CoreModel::set_catalog_fixture`).
+pub fn catalog(name: &str) -> Option<catalog::Stage> {
+    (name == CATALOG).then(catalog::Stage::new)
+}
+
+/// The answer to a cover request for one of the test covers (`fixture://cover/N`).
+pub use art::{pixels_answer, theme_answer};
+
 /// The notice that goes with the test data, if there is one (as the core's event would give it).
 pub fn notice(name: &str) -> Option<Notice> {
     match name {
@@ -435,9 +457,11 @@ mod tests {
 
     #[test]
     fn every_named_fixture_exists() {
-        for name in NAMES.iter().filter(|name| !name.starts_with("update-")) {
+        for name in NAMES.iter().filter(|name| !name.starts_with("update-") && **name != CATALOG) {
             assert!(social(name).is_some(), "{name}");
         }
+        assert!(known(CATALOG) && social(CATALOG).is_none() && update(CATALOG).is_none());
+        assert!(catalog(CATALOG).is_some() && catalog("social").is_none());
         for name in NAMES.iter().filter(|name| name.starts_with("update-")) {
             assert!(update(name).is_some() && social(name).is_none(), "{name}");
         }

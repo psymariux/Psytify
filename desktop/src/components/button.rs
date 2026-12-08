@@ -375,8 +375,10 @@ impl RenderOnce for Button {
         }
         let height = dp(if self.large { identity::space::CONTROL_LARGE } else { identity::space::CONTROL });
         let leading_icon = if selected && self.icon.is_none() { Some(sprite::ICON_CHECK) } else { self.icon };
-        let pad = if leading_icon.is_some() || self.mark.is_some() { 12.0 } else { 16.0 };
-        let radius = r(identity::shape::S);
+        // A pill wants more air at its round ends than a square button.
+        let pad = if leading_icon.is_some() || self.mark.is_some() { 16.0 } else { 20.0 };
+        // A pill (D-017): the ends are half circles.
+        let radius = r(identity::shape::PILL);
         let mut row = div()
             .relative()
             .h_full()
@@ -440,9 +442,9 @@ impl RenderOnce for Button {
             );
         }
         let ring = if self.preview == Preview::Focused {
-            static_ring(identity::shape::S)
+            static_ring(identity::shape::PILL)
         } else {
-            focus_ring(identity::shape::S, wired.focus.clone())
+            focus_ring(identity::shape::PILL, wired.focus.clone())
         };
         let on_click = if inert { None } else { self.on_click };
         let mut outer = wired.element.relative().flex_none().h(height).rounded(radius);

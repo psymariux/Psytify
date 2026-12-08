@@ -30,7 +30,6 @@ mod media;
 mod nav;
 mod news_page;
 mod now_panel;
-mod obi;
 mod page_frame;
 mod page_list;
 mod people;
@@ -83,7 +82,6 @@ use crate::components::navigation::Tabs;
 use crate::components::overlay::{Toast, scrim};
 use crate::components::playing_spot::{PlayingSpot, overlay as spot_overlay};
 use crate::components::search_field::SearchField;
-use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
 use crate::motion::{Appear, Tween};
 use crate::notices::{Notice, Pushed, Seen, Toasts};
@@ -396,6 +394,8 @@ pub struct Shell {
     sidebar_rail: bool,
     /// A track is queued: the capsule player shows.
     has_track: bool,
+    /// The playing cover's colours, for the light behind the stage and the capsule (D-017).
+    glow: crate::md::tint::Tinted,
     /// The opening animation, while it runs (`intro.rs`), and how far it holds the sidebar out of place.
     intro: Option<intro::Intro>,
     intro_nudge: gpui::Pixels,
@@ -601,6 +601,7 @@ impl Shell {
             ),
             sidebar_rail: false,
             has_track: core.read(cx).snapshot().playback.queue.current().is_some(),
+            glow: crate::md::tint::Tinted::new(),
             intro: launch.wants_intro().then(|| intro::Intro::begin(cx)).flatten(),
             intro_nudge: gpui::px(0.0),
             _subscriptions: Vec::new(),
@@ -844,6 +845,8 @@ impl Shell {
             }
         }
         if changed.playback {
+            let cover = snapshot.playback.queue.current().and_then(|track| track.cover_url.clone());
+            self.glow.follow(cover.as_deref(), &self.core, |shell: &mut Self| &mut shell.glow, cx);
             let playing = snapshot.playback.is_playing();
             if playing != self.playing {
                 self.playing = playing;
@@ -1887,25 +1890,27 @@ impl Shell {
         std::rc::Rc::new(crate::life::close)
     }
 
-    /// The desktop body (D-013, D-016): flat planes split by hairlines. The sidebar and the page on the
-    /// background, the open side panel on `window` black (beside the page if there is room, otherwise over it).
-    /// The player is the Now deck in that panel; when the deck is not on screen, the obi capsule floats under
-    /// the page column.
+    /// The desktop body (D-013, D-016, D-017 «Moonlit»): open planes on the background, no hairlines between
+    /// them. The sidebar and the page on the background, the open side panel beside the page if there is room,
+    /// otherwise over it. The player is the Now deck, a frameless stage, lit from behind by the playing cover's
+    /// colours (and faintly behind the Home only); when the deck is not on screen, the capsule floats under the
+    /// page column with a faint light of its own.
     #[allow(clippy::too_many_arguments)]
     fn body(
-        &self,
+        &mut self,
         layout: SidebarLayout,
         width: f32,
-        window: &Window,
+        window: &mut Window,
         docked: bool,
         panel_w: f32,
         panel_full: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let line = crate::theme::hairline(window);
-        // Flat planes (D-013): the sidebar and the page are the background, one hairline between regions. No
-        // gutters, no rounded panels; only the capsule (D-016) floats.
         let plane = crate::theme::md::window();
+        let tint = self.glow.tint(window);
+        let lit = self.glow.lit();
+        let home = self.history.current() == Page::Home;
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
         let sidebar = if layout.overlay.is_some() {
             div().size_full().into_any_element()
@@ -1927,33 +1932,28 @@ impl Shell {
                 view
             }
         };
-        let mut slot =
-            div().relative().flex_none().h_full().w(dp(width)).bg(plane).overflow_hidden().child(sidebar);
+        let mut slot = div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(sidebar);
         if self.intro_nudge > gpui::px(0.0) {
             slot = slot.left(-self.intro_nudge);
         }
-        let page = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .w_full()
-            .bg(plane)
-            .overflow_hidden()
-            .child(self.page_with_search())
-            .children(self.page_spot().map(spot_overlay));
-        // The page column: the page, then the obi capsule floating in a band of the page's own black under
-        // it (D-016), centred and at most `CAPSULE_MAX_W` wide, so the page's lists end above it and it never
-        // sits under the sidebar. While the Now deck shows, the deck is the player and the capsule steps away.
+        // The Home is open to the light behind it; every other page keeps its own plane (D-017).
+        let mut page = div().relative().flex_1().min_w_0().min_h_0().w_full().overflow_hidden();
+        if !home {
+            page = page.bg(plane);
+        }
+        let page = page.child(self.page_with_search()).children(self.page_spot().map(spot_overlay));
+        // The page column: the page, then the capsule floating under it (D-016), centred and at most
+        // `CAPSULE_MAX_W` wide, so the page's lists end above it and it never sits under the sidebar. While the
+        // Now deck shows, the deck is the player and the capsule steps away.
         let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(page);
         if self.has_track && !self.deck_shown() {
+            let glow = if lit { md_light(tint.light, 0.22) } else { gpui::black().opacity(0.0) };
             column = column.child(
                 div()
                     .relative()
                     .flex_none()
                     .w_full()
                     .h(dp(player_bar::CAPSULE_H + PLAYER_INSET + PLAYER_INSET_TOP))
-                    .bg(plane)
                     .pt(dp(PLAYER_INSET_TOP))
                     .pb(dp(PLAYER_INSET))
                     .px(dp(PLAYER_INSET))
@@ -1965,6 +1965,24 @@ impl Shell {
                             .w_full()
                             .max_w(dp(player_bar::CAPSULE_MAX_W))
                             .h(dp(player_bar::CAPSULE_H))
+                            .rounded(dp(player_bar::CAPSULE_H / 2.0))
+                            // The pill's soft light: the cover's bright colour, faint, and a deep shadow.
+                            .shadow(vec![
+                                gpui::BoxShadow {
+                                    color: gpui::black().opacity(0.45),
+                                    offset: gpui::point(gpui::px(0.0), dp(8.0)),
+                                    blur_radius: dp(24.0),
+                                    spread_radius: gpui::px(0.0),
+                                    inset: false,
+                                },
+                                gpui::BoxShadow {
+                                    color: glow,
+                                    offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+                                    blur_radius: dp(28.0),
+                                    spread_radius: gpui::px(0.0),
+                                    inset: false,
+                                },
+                            ])
                             .child(
                                 Appear::new(
                                     "capsule",
@@ -1977,18 +1995,18 @@ impl Shell {
                     ),
             );
         }
-        let left = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .child(slot)
-            .child(Separator::vertical())
-            .child(column);
-        let mut body = div().relative().flex_1().min_h_0().flex().child(left);
+        let left = div().relative().flex_1().min_w_0().h_full().flex().child(slot).child(column);
+        let mut body = div().relative().flex_1().min_h_0().flex();
+        // The light behind the stage (D-017, amending D-015): large, very soft pools of the playing cover's
+        // colours, only while the deck stands docked beside the page. Pages other than the Home cover it with
+        // their own plane; it never reaches Settings, forms or dialogs.
+        let stage_lit = lit && docked && panel_w > 0.0 && self.panel == Some(SidePanel::Now);
+        if stage_lit {
+            body = body.child(self.stage_light(width_dp(window), panel_w, home, tint));
+        }
+        body = body.child(left);
         if panel_w > 0.0 {
-            let side = self.side_panel(panel_w, panel_full, line, cx);
+            let side = self.side_panel(panel_w, panel_full, docked, line, cx);
             body = if docked {
                 body.child(side)
             } else {
@@ -2053,7 +2071,14 @@ impl Shell {
     /// The right panel, `width` dp of its `full` width while it slides open (the content keeps the full width
     /// and is clipped, so the cached views keep their size). *In riproduzione* has its own top bar; *Testo*
     /// and *Coda* show the three chips and a close button above their view.
-    fn side_panel(&self, width: f32, full: f32, line: gpui::Pixels, cx: &mut Context<Self>) -> gpui::Div {
+    fn side_panel(
+        &self,
+        width: f32,
+        full: f32,
+        docked: bool,
+        line: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let tab = self.panel.unwrap_or(self.panel_last);
         let content = match tab {
             SidePanel::Queue => div()
@@ -2108,19 +2133,72 @@ impl Shell {
                 .min_h_0()
                 .child(Appear::new(("panel-content", tab.ix()), MOTION_BASE, 0, content).cover()),
         );
-        let inner = div()
+        let mut inner = div().absolute().top_0().bottom_0().left_0().w(dp(full)).overflow_hidden();
+        if tab == SidePanel::Now && docked {
+            // The stage is frameless on the page (D-017): no plane, no rule; a gentle line drawn between
+            // page and stage instead.
+            let color = crate::theme::md::alpha(crate::theme::md::scheme().primary, 0.32);
+            inner = inner.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| crate::md::moonlit::paint_flow(window, bounds, color),
+                )
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(dp(40.0)),
+            );
+        } else {
+            // The queue and the lyrics keep a plane of their own; floating, it lifts off the page.
+            inner = inner.bg(crate::theme::md::window());
+            if docked {
+                inner = inner
+                    .border_l(line)
+                    .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant));
+            } else {
+                inner = inner.shadow(vec![gpui::BoxShadow {
+                    color: gpui::black().opacity(0.5),
+                    offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+                    blur_radius: dp(32.0),
+                    spread_radius: gpui::px(0.0),
+                    inset: false,
+                }]);
+            }
+        }
+        let inner = inner.child(column);
+        div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
+    }
+
+    /// The light behind the docked stage (D-017): a pool of the cover's bright colour around the stage cover, a
+    /// larger low pool of its deep colour under the stage spilling into the page, and on the Home only a faint
+    /// third one further into the page. Low opacity, so text keeps its contrast; no edges, no pointer.
+    fn stage_light(&self, window_w: f32, panel_w: f32, home: bool, tint: crate::md::tint::Tint) -> gpui::Div {
+        use crate::md::moonlit::light;
+        let art = now_panel::stage_art(panel_w);
+        let top = now_panel::stage_cover_top(art);
+        let centre = window_w - panel_w / 2.0;
+        let bright = md_light(tint.light, 0.26);
+        let ember = crate::md::moonlit::ember(tint.deep);
+        let deep = md_light(ember, 0.40);
+        let mut layer = div()
             .absolute()
             .top_0()
-            .bottom_0()
             .left_0()
-            .w(dp(full))
-            // The deck's plane is the page's black (D-016): one plane, the rule between them.
-            .bg(crate::theme::md::window())
-            .border_l(line)
-            .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant))
-            .overflow_hidden()
-            .child(column);
-        div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
+            .size_full()
+            .child(light(centre - art * 0.6, top - art * 0.05, art * 1.2, art * 1.1, 90.0, bright))
+            .child(light(window_w - panel_w * 1.25, top + art * 0.85, panel_w * 1.35, 420.0, 130.0, deep));
+        if home {
+            layer = layer.child(light(
+                window_w - panel_w - 560.0,
+                top + art + 220.0,
+                560.0,
+                300.0,
+                120.0,
+                md_light(ember, 0.20),
+            ));
+        }
+        layer
     }
 
     /// The Now deck shows: it is the player, the capsule steps away.
@@ -2234,7 +2312,17 @@ fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
 
-/// The obi capsule in `.cached()`: the width of its box (at most `CAPSULE_MAX_W`), `CAPSULE_H` high.
+/// A cover colour at `alpha`, for the stage's light.
+fn md_light(color: psytify_design::tokens::color::Rgba, alpha: f32) -> gpui::Hsla {
+    crate::theme::md::alpha(color, alpha)
+}
+
+/// The window's width in dp.
+fn width_dp(window: &Window) -> f32 {
+    to_dp(window.viewport_size().width)
+}
+
+/// The capsule in `.cached()`: the width of its box (at most `CAPSULE_MAX_W`), `CAPSULE_H` high.
 fn bar_style() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }

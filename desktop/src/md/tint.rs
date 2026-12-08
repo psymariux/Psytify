@@ -3,8 +3,9 @@
 //! pre-blurred 96 px backdrop, computed off the UI thread and cached by the core), turns the backdrop into a
 //! texture once, and gives the colours of the moment: frames are asked only while a fade runs.
 //!
-//! The artwork's colour is for the Expressive stage alone (D-015): the shell, the lists, the headers and
-//! Settings take their colour from the accent ([`Tint::accent`]), never from a cover.
+//! The artwork's colour is for the stage alone (D-015, amended by D-017): the expanded stage, and the soft
+//! light of the playing cover around the desktop's player deck (its cover glow and the page's background
+//! light, faintly behind the Home). The lists, the headers, forms and Settings never take a cover's colour.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,6 +29,10 @@ pub struct Tint {
     pub glow: Rgba,
     /// The cover scheme's primary (dark), for accents on immersive screens.
     pub primary: Rgba,
+    /// The cover's bright light (light vibrant, else vibrant, else the glow): the stage cover's halo (D-017).
+    pub light: Rgba,
+    /// The cover's deep colour (dark vibrant, else dark muted): the large, low light behind the stage (D-017).
+    pub deep: Rgba,
 }
 
 impl Tint {
@@ -39,6 +44,8 @@ impl Tint {
             immersive: m3::color::PLAYER_BACKDROP,
             glow: scheme.surface_container,
             primary: scheme.primary,
+            light: scheme.surface_container_highest,
+            deep: scheme.surface_container,
         }
     }
 
@@ -50,15 +57,29 @@ impl Tint {
             immersive: scheme.primary_container,
             glow: scheme.primary_container,
             primary: scheme.primary,
+            light: scheme.primary,
+            deep: scheme.primary_container,
         }
     }
 
     fn of(theme: &ArtworkTheme) -> Self {
+        let swatch = |swatch: Option<&psytify_core::artwork::palette::Swatch>| {
+            swatch.map(|swatch| Rgba::rgb(swatch.rgb[0], swatch.rgb[1], swatch.rgb[2]))
+        };
+        let palette = &theme.palette;
+        let glow = theme.glow_dark().unwrap_or_else(|| md::scheme().surface_container);
         Self {
             player: theme.player,
             immersive: theme.immersive,
-            glow: theme.glow_dark().unwrap_or_else(|| md::scheme().surface_container),
+            glow,
             primary: theme.dark.primary,
+            light: swatch(palette.light_vibrant.as_ref())
+                .or_else(|| swatch(palette.vibrant.as_ref()))
+                .or(theme.glow)
+                .unwrap_or(theme.dark.primary),
+            deep: swatch(palette.dark_vibrant.as_ref())
+                .or_else(|| swatch(palette.dark_muted.as_ref()))
+                .unwrap_or(glow),
         }
     }
 
@@ -68,6 +89,8 @@ impl Tint {
             immersive: md::lerp(self.immersive, to.immersive, t),
             glow: md::lerp(self.glow, to.glow, t),
             primary: md::lerp(self.primary, to.primary, t),
+            light: md::lerp(self.light, to.light, t),
+            deep: md::lerp(self.deep, to.deep, t),
         }
     }
 }
@@ -187,6 +210,11 @@ impl Tinted {
             let _ = window.drop_image(image);
         }
         self.tint_at(now)
+    }
+
+    /// A cover's theme has arrived (or the neutral one stands): the stage may light up.
+    pub fn lit(&self) -> bool {
+        self.url.is_some() && self.to != Tint::neutral()
     }
 
     /// The blurred cover, once it has arrived.

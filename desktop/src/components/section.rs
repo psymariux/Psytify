@@ -51,6 +51,32 @@ pub fn section_heading_at(number: u32, title: SharedString, meta: SharedString, 
     heading
 }
 
+/// A plain section title (D-017, the Moonlit Home): the section-title role in `text-primary`, no number, no
+/// rule, as tall as a row so a list stays uniform; the title sits near the row's foot, and a shelf adds its
+/// arrows and a Ghost action at the right on the same centre line.
+pub fn title_at(title: SharedString, margin: f32) -> gpui::Div {
+    let scheme = md::scheme();
+    div()
+        .h(dp(crate::md::ROW_H + identity::space::S4))
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(dp(identity::space::S3))
+        .px(dp(margin))
+        .pb(dp(identity::space::S3))
+        .child(label_box(
+            div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .truncate()
+                .id_type(identity::typography::SECTION_TITLE)
+                .text_size(dp(identity::typography::SECTION_TITLE.max_size))
+                .text_color(md::c(scheme.on_surface))
+                .child(title),
+        ))
+}
+
 /// A heading label in a control-tall box, centred on it.
 fn label_box(label: gpui::Div) -> gpui::Div {
     label.h(dp(identity::space::CONTROL)).flex().items_center()

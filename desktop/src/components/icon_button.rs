@@ -1,5 +1,6 @@
-//! IconButton (D-013): a 32 dp `S`-cornered target with an 18 dp Lucide glyph and a tooltip (name and
-//! shortcut). The "primary" look is the filled disc of the play buttons.
+//! IconButton (D-013, D-017): a 32 dp round target with an 18 dp Lucide glyph and a tooltip (name and
+//! shortcut). The "primary" look is the filled disc of the play buttons; `soft()` gives the circle a faint
+//! fill at rest (the Home hero and the stage heart).
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
@@ -34,6 +35,12 @@ pub struct IconButton {
     loading: bool,
     primary: bool,
     size: f32,
+    /// A faint `text-primary` fill at rest (D-017).
+    soft: bool,
+    /// The glyph's side, `identity::space::ICON` unless set.
+    glyph: Option<f32>,
+    /// A soft coloured light around the disc (the stage's play disc).
+    halo: Option<gpui::Hsla>,
     tooltip: Option<(SharedString, Option<SharedString>)>,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -51,6 +58,9 @@ impl IconButton {
             loading: false,
             primary: false,
             size: ICON_BUTTON,
+            soft: false,
+            glyph: None,
+            halo: None,
             tooltip: None,
             preview: Preview::Live,
             on_click: None,
@@ -97,6 +107,24 @@ impl IconButton {
         self
     }
 
+    /// A faint fill at rest, so the circle reads as a button on an open page (D-017).
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
+    }
+
+    /// The glyph's side in dp (18 by default).
+    pub fn glyph_size(mut self, side: f32) -> Self {
+        self.glyph = Some(side);
+        self
+    }
+
+    /// A soft light of `color` around the button (a blurred shadow, no offset).
+    pub fn halo(mut self, color: gpui::Hsla) -> Self {
+        self.halo = Some(color);
+        self
+    }
+
     pub fn tooltip(mut self, text: impl Into<SharedString>, shortcut: Option<&str>) -> Self {
         self.tooltip = Some((text.into(), shortcut.map(|s| SharedString::from(s.to_owned()))));
         self
@@ -114,7 +142,7 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    /// The identity icon button (D-013): a 32 dp square (36 for the player), `S` corners, an 18 dp Lucide glyph
+    /// The identity icon button (D-013, D-017): a 32 dp circle (36 for the player), an 18 dp Lucide glyph
     /// in `text-secondary` that rises to `text-primary` on hover over a `surface` fill; pressed is
     /// `surface-elevated`. Lit (shuffle, repeat) is an accent glyph with a 4 dp dot under it, so the state
     /// is not colour alone; the heart stays `text-primary`. `primary()` is the filled transport disc, the
@@ -129,7 +157,8 @@ impl RenderOnce for IconButton {
             (true, Some(on)) => on,
             _ => self.icon,
         };
-        let radius = if self.primary { identity::shape::ROUND } else { identity::shape::S };
+        // Every icon button is a circle (D-017).
+        let radius = identity::shape::ROUND;
         let lit_accent = self.selected && self.on_style == OnStyle::Lime && !self.primary;
         let (fill, tint) = if self.primary {
             let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(scheme.on_surface) };
@@ -145,11 +174,14 @@ impl RenderOnce for IconButton {
             let fill = layer.map_or(fill, |layer| layer_over(fill, layer));
             (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.background) })
         } else {
-            let fill = if inert {
+            let rest = if self.soft { 0.08 } else { 0.0 };
+            let fill = if inert && !self.soft {
                 None
-            } else if v.pressed {
+            } else if v.pressed && !inert {
                 Some(md::c(scheme.surface_container_highest))
-            } else if t > 0.0 {
+            } else if self.soft {
+                Some(md::alpha(scheme.on_surface, rest + 0.06 * if inert { 0.0 } else { t }))
+            } else if t > 0.0 && !inert {
                 Some(md::alpha(scheme.surface_container_high, t))
             } else {
                 None
@@ -175,7 +207,9 @@ impl RenderOnce for IconButton {
             content.child(crate::md::progress::Spinner::new().side(identity::space::ICON).color(tint))
         } else {
             let glyph = crate::md::icons::for_sprite(icon_name).unwrap_or(crate::md::icons::MUSIC_NOTE);
-            content.child(crate::md::icons::Icon::new(glyph, tint).size(identity::space::ICON))
+            content.child(
+                crate::md::icons::Icon::new(glyph, tint).size(self.glyph.unwrap_or(identity::space::ICON)),
+            )
         };
         if lit_accent && !self.disabled {
             // The state is also a shape: a 4 dp dot under the glyph.
@@ -188,8 +222,26 @@ impl RenderOnce for IconButton {
         }
         let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
-        let element =
-            wired.element.relative().flex_none().size(side).rounded(r(radius)).child(content).child(ring);
+        let mut element = wired.element.relative().flex_none().size(side).rounded(r(radius));
+        if let (Some(halo), false) = (self.halo, inert) {
+            element = element.shadow(vec![
+                gpui::BoxShadow {
+                    color: halo,
+                    offset: gpui::point(gpui::px(0.0), dp(10.0)),
+                    blur_radius: dp(36.0),
+                    spread_radius: gpui::px(0.0),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: md::alpha(scheme.on_surface, 0.04),
+                    offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+                    blur_radius: gpui::px(0.0),
+                    spread_radius: dp(8.0),
+                    inset: false,
+                },
+            ]);
+        }
+        let element = element.child(content).child(ring);
         let element = with_click(element, on_click);
         match self.tooltip {
             Some((text, shortcut)) => with_tooltip(element, text, shortcut),

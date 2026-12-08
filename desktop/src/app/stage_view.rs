@@ -693,6 +693,7 @@ impl Render for StageView {
                     on_toggle: Rc::new(move |video, _, cx| {
                         entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(video))).ok();
                     }),
+                    radius: psytify_design::identity::shape::XS,
                 },
                 #[cfg(feature = "video")]
                 Some((&self.stage, Surface::Stage)),

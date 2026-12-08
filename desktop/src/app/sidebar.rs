@@ -30,12 +30,11 @@ use super::Shell;
 use super::nav::{Nav, Page};
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
-use crate::components::list_row::{RowArt, row_art};
+use crate::components::list_row::{RowArt, row_art_rounded};
 use crate::components::navigation::NavigationItem;
 use crate::components::search_field::SearchField;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
-use crate::components::track_row::{row_hover_fill, row_rule};
 use crate::format;
 use crate::md::icons::{self, Icon};
 use crate::md::shape::inset_ring;
@@ -464,77 +463,87 @@ impl LibraryItem {
 }
 
 impl RenderOnce for LibraryItem {
-    /// The library row (D-013, `ListRow` at sidebar width): 44 dp, art 32 dp (`XS`), radius 0, a hairline under
-    /// the content, hover `surface`, pressed `surface-elevated`, the open page `surface` with the accent bar,
-    /// inset focus ring. The rail shows the 40 dp art alone with a tooltip.
+    /// The library row (D-017, Moonlit): 46 dp, art 32 dp with `SOFT` corners and a soft shadow, the title
+    /// alone (the meta in the tooltip), no rule; hover a faint pill of light, the open page in `text-primary`
+    /// with a small accent dot, inset focus ring. The rail shows the 40 dp art alone with a tooltip.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
         let fill = if v.pressed {
-            Some(md::c(scheme.surface_container_highest))
-        } else if self.selected {
-            Some(md::c(scheme.surface))
+            Some(md::alpha(scheme.on_surface, 0.10))
         } else if v.hover_t > 0.0 {
-            Some(md::alpha(row_hover_fill(false), v.hover_t))
+            Some(md::alpha(scheme.on_surface, 0.05 * v.hover_t))
         } else {
             None
         };
-        let mut row = wired.element.relative().h(dp(ROW_H)).flex_none().flex().items_center().gap(dp(12.0));
+        let mut row = wired
+            .element
+            .relative()
+            .h(dp(ROW_H))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(dp(12.0))
+            .rounded(r(identity::shape::TILE));
         if self.rail {
-            row = row.w(dp(40.0)).h(dp(40.0)).justify_center().child(row_art(self.art, 40.0));
+            row = row.w(dp(40.0)).h(dp(40.0)).justify_center().child(row_art_rounded(
+                self.art,
+                40.0,
+                identity::shape::SOFT,
+            ));
         } else {
-            let mut meta = div().flex().items_center().gap(dp(4.0)).min_w_0();
-            if self.pinned {
-                meta = meta.child(Icon::new(icons::PUSH_PIN, md::c(scheme.on_surface_variant)).size(12.0));
+            let art = div()
+                .flex_none()
+                .rounded(r(identity::shape::SOFT))
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::black().opacity(0.35),
+                    offset: gpui::point(gpui::px(0.0), dp(4.0)),
+                    blur_radius: dp(10.0),
+                    spread_radius: gpui::px(0.0),
+                    inset: false,
+                }])
+                .child(row_art_rounded(self.art, 32.0, identity::shape::SOFT));
+            let mut title = div()
+                .flex_1()
+                .min_w_0()
+                .id_type(identity::typography::BODY)
+                .text_color(md::c(if self.selected { scheme.on_surface } else { scheme.on_surface_variant }))
+                .truncate()
+                .child(self.title.clone());
+            if self.selected || v.hover_t > 0.5 {
+                title = title.text_color(md::c(scheme.on_surface));
             }
-            row = row.w_full().pl(dp(12.0)).pr(dp(12.0)).child(row_art(self.art, 32.0)).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id_type(identity::typography::TRACK_TITLE)
-                            .text_color(md::c(scheme.on_surface))
-                            .truncate()
-                            .child(self.title.clone()),
-                    )
-                    .child(
-                        meta.child(
-                            div()
-                                .id_type(identity::typography::SECONDARY_BODY)
-                                .text_color(md::c(scheme.on_surface_variant))
-                                .truncate()
-                                .child(self.meta.clone()),
-                        ),
-                    ),
-            );
-            row = row.child(row_rule(window, 12.0));
+            row = row.w_full().pl(dp(8.0)).pr(dp(8.0)).child(art).child(title);
+            // The pin shows on hover: at rest the list is covers and names only (D-017).
+            if self.pinned && v.hover_t > 0.5 {
+                row = row.child(Icon::new(icons::PUSH_PIN, md::c(scheme.on_surface_variant)).size(12.0));
+            }
             if self.selected {
                 row = row.child(
                     div()
                         .absolute()
-                        .left_0()
-                        .top(dp(8.0))
-                        .bottom(dp(8.0))
-                        .w(dp(2.0))
+                        .left(dp(-10.0))
+                        .top(dp((ROW_H - 5.0) / 2.0))
+                        .size(dp(5.0))
+                        .rounded(r(identity::shape::ROUND))
                         .bg(md::c(scheme.primary)),
                 );
             }
         }
-        row = row.child(inset_ring(identity::shape::NONE, wired.focus.clone(), v.force_ring));
+        row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
         let row = with_click(row, self.on_click);
-        if self.rail { with_tooltip(row, format!("{} · {}", self.title, self.meta), None) } else { row }
+        with_tooltip(row, format!("{} · {}", self.title, self.meta), None)
     }
 }
 
-/// A library row's height: `identity::space::ROW_COMPACT`.
-const ROW_H: f32 = identity::space::ROW_COMPACT;
+/// A library row's height (D-017: a little more air than `identity::space::ROW_COMPACT`).
+const ROW_H: f32 = 46.0;
+/// The library rows the sidebar shows before it scrolls (the whole library is one link away).
+const LIBRARY_ROWS: usize = 6;
 
 /// The Jam card while a jam is live: a tonal card with the live badge, who is in and the avatars.
 pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -636,25 +645,6 @@ fn header_button(
         .sized(identity::space::ICON_SMALL, 28.0)
         .tip(tip)
         .on_click(on_click)
-        .into_any_element()
-}
-
-/// A group label of the sidebar: mono 11 uppercase `text-secondary` ("MENU"), optionally with a mono count.
-fn group_label(label: &'static str, count: Option<usize>) -> AnyElement {
-    let scheme = md::scheme();
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_between()
-        .pl(dp(20.0))
-        .pr(dp(12.0))
-        .pt(dp(8.0))
-        .pb(dp(8.0))
-        .id_type(identity::typography::METADATA)
-        .text_color(md::c(scheme.on_surface_variant))
-        .child(SharedString::from(label.to_uppercase()))
-        .children(count.map(|count| SharedString::from(format!("{count:02}"))))
         .into_any_element()
 }
 
@@ -769,7 +759,10 @@ impl Shell {
         let (idle, filled) = nav.icons();
         let mut item = NavigationItem::new(("nav", ix), nav.label(), idle)
             .icon_selected(filled)
-            .height(if rail { 40.0 } else { 36.0 });
+            .height(if rail { 40.0 } else { 44.0 });
+        if !rail {
+            item = item.soft();
+        }
         let count = match nav {
             Nav::Downloads => self.busy_downloads,
             Nav::News => self.unread_news,
@@ -805,19 +798,22 @@ impl Shell {
                 if rail {
                     div().w_full().flex().justify_center().child(item).into_any_element()
                 } else {
-                    div().px(dp(8.0)).child(item).into_any_element()
+                    div().pl(dp(20.0)).pr(dp(12.0)).child(item).into_any_element()
                 }
             })
             .collect();
         let side = &self.sidebar;
-        let mut column = div()
-            .size_full()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(self.sidebar_top(rail, cx))
-            .children((!rail).then(|| group_label("Menu", None)))
-            .child(div().flex().flex_col().flex_none().gap(dp(2.0)).pb(dp(8.0)).children(items));
+        let mut column =
+            div().size_full().overflow_hidden().flex().flex_col().child(self.sidebar_top(rail, cx)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(dp(2.0))
+                    .pt(dp(if rail { 0.0 } else { 20.0 }))
+                    .pb(dp(if rail { 8.0 } else { 24.0 }))
+                    .children(items),
+            );
         if let Some(card) = side.jam.as_ref().filter(|_| !rail) {
             let open: OnClick =
                 std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Jam, cx)));
@@ -867,7 +863,6 @@ impl Shell {
                             .ok();
                     }
                 };
-                let total = side.entries[3].len();
                 div()
                     .flex_1()
                     .min_w_0()
@@ -893,13 +888,7 @@ impl Shell {
                                     } else {
                                         scheme.on_surface_variant
                                     }))
-                                    .child("LIBRERIA"),
-                            )
-                            .child(
-                                div()
-                                    .id_type(identity::typography::METADATA)
-                                    .text_color(md::c(scheme.on_surface_variant))
-                                    .child(SharedString::from(format!("{total:02}"))),
+                                    .child("LA TUA LIBRERIA"),
                             ),
                     )
                     .child(header_button(
@@ -913,7 +902,7 @@ impl Shell {
             column = column.child(
                 div()
                     .flex_none()
-                    .pl(dp(20.0))
+                    .pl(dp(28.0))
                     .pr(dp(12.0))
                     .h(dp(36.0))
                     .flex()
@@ -938,18 +927,23 @@ impl Shell {
                             .ok();
                     })
             });
-            column = column.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .pt(dp(4.0))
-                    .pb(dp(8.0))
-                    .pl(dp(20.0))
-                    .pr(dp(12.0))
-                    .gap(dp(8.0))
-                    .child(div().flex_1().min_w_0().overflow_hidden().flex().gap(dp(8.0)).children(chips)),
-            );
+            // The kind filter shows with the text filter (D-017: the resting sidebar stays light).
+            if side.searching || side.tab.is_some() {
+                column = column.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .pt(dp(4.0))
+                        .pb(dp(8.0))
+                        .pl(dp(28.0))
+                        .pr(dp(12.0))
+                        .gap(dp(8.0))
+                        .child(
+                            div().flex_1().min_w_0().overflow_hidden().flex().gap(dp(8.0)).children(chips),
+                        ),
+                );
+            }
         }
         let list = side.list_ix();
         let entries = Arc::clone(&side.entries[list]);
@@ -1015,7 +1009,7 @@ impl Shell {
                                     .child(item)
                                     .into_any_element()
                             } else {
-                                div().px(dp(8.0)).child(item).into_any_element()
+                                div().pl(dp(20.0)).pr(dp(12.0)).child(item).into_any_element()
                             })
                         })
                         .collect()
@@ -1028,7 +1022,30 @@ impl Shell {
         };
         // A tab change cross-fades the list (one fade per tab: the id carries it).
         let body = crate::motion::Appear::new(("sidebar-list", list), MOTION_BASE, 0, body).cover();
-        column.child(div().relative().flex_1().min_h_0().child(body)).into_any_element()
+        if rail || side.searching || filtering || side.tab.is_some() {
+            return column.child(div().relative().flex_1().min_h_0().child(body)).into_any_element();
+        }
+        // At rest a short list, scrollable, then the link to the whole library.
+        let rows = side.shown.len().clamp(1, LIBRARY_ROWS);
+        #[allow(clippy::cast_precision_loss)]
+        let list_h = rows as f32 * ROW_H;
+        let more = div()
+            .id("sidebar-all-library")
+            .flex_none()
+            .ml(dp(28.0))
+            .mt(dp(8.0))
+            .h(dp(32.0))
+            .flex()
+            .items_center()
+            .gap(dp(6.0))
+            .cursor_pointer()
+            .id_type(identity::typography::SECONDARY_BODY)
+            .text_color(md::c(scheme.on_surface_variant))
+            .hover(|style| style.text_color(md::c(scheme.on_surface)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)))
+            .child("Tutta la libreria")
+            .child(Icon::new(icons::ARROW_OUTWARD, md::c(scheme.on_surface_variant)).size(14.0));
+        column.child(div().relative().flex_none().h(dp(list_h)).child(body)).child(more).into_any_element()
     }
 }
 

@@ -174,9 +174,14 @@ impl ListRow {
 /// The art of a row, `side` dp: a 2 dp cover, a circle, or a `text-primary` glyph on a `surface-elevated`
 /// tile (the pinned Favourite / Downloaded rows).
 pub fn row_art(art: RowArt, side: f32) -> AnyElement {
+    row_art_rounded(art, side, identity::shape::XS)
+}
+
+/// [`row_art`] with a chosen corner `radius` (the Moonlit sidebar uses `SOFT`, D-017).
+pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
     let scheme = md::scheme();
     match art {
-        RowArt::Cover(url) => Cover::new(side).url(url).into_any_element(),
+        RowArt::Cover(url) => Cover::new(side).url(url).radius(radius).into_any_element(),
         RowArt::Round(url) => Cover::new(side).url(url).circle().into_any_element(),
         RowArt::Sprite(name) => {
             let glyph = icons::for_sprite(name).unwrap_or(icons::MUSIC_NOTE);
@@ -185,7 +190,7 @@ pub fn row_art(art: RowArt, side: f32) -> AnyElement {
             div()
                 .flex_none()
                 .size(dp(side))
-                .rounded(dp(identity::shape::XS))
+                .rounded(dp(radius))
                 .bg(md::c(scheme.surface_container_highest))
                 .flex()
                 .items_center()

@@ -1,11 +1,11 @@
-//! The right panel's *In riproduzione*, the desktop's player deck (D-016): opened by the shell with the first
-//! track, on `window` black with an inner rule on its left edge. A top bar (the equaliser and the mono
-//! «IN RIPRODUZIONE», the jam mark, the stage, more, close), the square cover with the obi band and its
-//! vertical catalogue number (or the clip at 16:9 in the same slot), the mono catalogue line, the title at
-//! page-title size, artist and heart, a mono meta line, the seek line with mono times, the transport (shuffle,
-//! previous, the 56 dp disc, next, repeat), the volume line, then the numbered sections «02 — TESTO» (the
-//! live excerpt) and «03 — PROSSIMO» (the next rows on hairlines). No cover colour, no gradient: the artwork's
-//! colour belongs to the stage (D-015).
+//! The right panel's *In riproduzione*, the desktop's player stage (D-016, restyled by D-017 «Moonlit»):
+//! opened by the shell with the first track, frameless on the page's background (the shell lights the space
+//! behind it with the cover's colours). A top bar (the equaliser and the mono «IN RIPRODUZIONE», the jam mark,
+//! the stage, more, close); the cover with round corners and a soft halo of its own colour (or the clip in the
+//! same slot) under a thin arch with a crescent; the title at page-title size, the artist, a mono meta line
+//! (album and place in the queue) and the heart; the wave seek line with mono times; the round transport
+//! (shuffle, previous, the 56 dp disc, next, repeat); «Dopo», the next track as one row with the queue
+//! button; the volume line; the live excerpt of the lyrics.
 //!
 //! The 250 ms beat for the slider runs only while the track plays and the panel shows; the excerpt has its
 //! own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over the well.
@@ -32,7 +32,6 @@ use uuid::Uuid;
 
 use super::lyrics_view::{Look, LyricsEvent, LyricsView};
 use super::media::{Slot, media_slot};
-use super::obi;
 use super::player_bar::{JamChip, MonoToggle, jam_chip};
 use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
@@ -42,18 +41,19 @@ use crate::components::indicators::PlayState;
 use crate::components::now_playing::UpNext;
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
-use crate::components::section;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::moonlit;
 use crate::md::shape::inset_ring;
+use crate::md::tint::Tinted;
 use crate::theme::md;
-use crate::theme::{IdText, dp, to_dp};
+use crate::theme::{IdText, dp, r, to_dp};
 #[cfg(feature = "video")]
 use crate::video::stage::{StageEvent, Surface, VideoStage};
 
-/// Rows of «Prossimo» in the panel.
-pub const UP_NEXT_PANEL: usize = 5;
+/// The next tracks the panel keeps («Dopo» shows the first).
+pub const UP_NEXT_PANEL: usize = 1;
 
 /// What the panel asks of the window.
 pub enum NowEvent {
@@ -160,6 +160,8 @@ pub struct NowPanel {
     jam: JamChip,
     /// The equaliser by the «IN RIPRODUZIONE» label: `Shell` paints it over the cached panel.
     eq: PlayingSpot,
+    /// The playing cover's colours: its halo, the seek wave's start and the play disc's light (D-017).
+    tinted: Tinted,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -217,6 +219,7 @@ impl NowPanel {
             #[cfg(feature = "video")]
             stage,
             eq: PlayingSpot::new(),
+            tinted: Tinted::new(),
             _subscriptions: subscriptions,
         };
         panel.refresh(&core, cx);
@@ -230,6 +233,8 @@ impl NowPanel {
             self.now = queue.current().map(NowTrack::of);
             self.next = up_next(&queue, UP_NEXT_PANEL);
             self.queue = queue;
+            let url = self.now.as_ref().and_then(|now| now.cover_url.clone());
+            self.tinted.follow(url.as_deref(), core, |panel: &mut Self| &mut panel.tinted, cx);
         }
         self.sync_tick(cx);
         cx.notify();
@@ -302,11 +307,11 @@ impl NowPanel {
 }
 
 impl Render for NowPanel {
-    /// The Now panel (D-013, restyle step 9): flat `surface`, no cover colour. A 48 dp top bar (the
-    /// equaliser and the mono «IN RIPRODUZIONE», more, close); the cover `XS` between the 24 dp margins; title,
-    /// artist and the heart; a mono meta line; the seek line between two mono times; the transport around a
-    /// 56 dp `text-primary` disc; then the numbered mono sections «02 — TESTO» (the live excerpt) and
-    /// «03 — PROSSIMO» (compact rows on hairlines), each with its mono action.
+    /// The Moonlit stage (D-017): frameless on the page. A 48 dp top bar (the equaliser and the mono
+    /// «IN RIPRODUZIONE», stage, more, close); the cover with `HERO` corners and its own light under a thin arch
+    /// with a crescent; the title at page-title size, the artist, a mono meta line and the heart in a round
+    /// button; the wave seek line over the mono times; the round transport around the 56 dp disc; «Dopo» as
+    /// one row; the volume line; the live excerpt of the lyrics.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "video")]
         self.spot.clear();
@@ -314,7 +319,6 @@ impl Render for NowPanel {
         let scheme = md::scheme();
         let primary = md::c(scheme.on_surface);
         let secondary = md::c(scheme.on_surface_variant);
-        let line = crate::theme::hairline(window);
         let view = Arc::clone(&self.view);
 
         let state = match view.state {
@@ -341,7 +345,7 @@ impl Render for NowPanel {
                 .child(kicker),
         );
         let top_bar = div()
-            .h(dp(48.0))
+            .h(dp(TOP_BAR_H))
             .flex_none()
             .flex()
             .items_center()
@@ -395,7 +399,6 @@ impl Render for NowPanel {
                 .id("now-panel")
                 .relative()
                 .size_full()
-                .bg(md::window())
                 .flex()
                 .flex_col()
                 .child(top_bar)
@@ -423,7 +426,10 @@ impl Render for NowPanel {
         };
 
         let panel_w = m3::space::now_panel_width(to_dp(window.viewport_size().width)).max(280.0);
-        let art_w = (panel_w - 2.0 * GUTTER).max(120.0);
+        let art_w = stage_art(panel_w);
+        let scale = art_w / moonlit::ARCH_COVER.2;
+        let tint = self.tinted.tint(window);
+        let light = md::c(tint.light);
         let entity = cx.entity().downgrade();
         let video = self.video && now.has_video;
         let slot = Slot {
@@ -436,6 +442,7 @@ impl Render for NowPanel {
             on_toggle: Rc::new(move |video, _, cx| {
                 entity.update(cx, |_, cx| cx.emit(NowEvent::Video(video))).ok();
             }),
+            radius: identity::shape::HERO,
         };
         let media = media_slot(
             slot,
@@ -444,23 +451,58 @@ impl Render for NowPanel {
             window,
             cx,
         );
-        // The obi wraps the cover's left edge: the catalogue number read top to bottom, the accent while the
-        // track plays (D-016). Not over the clip.
-        let playing_now = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
-        let media = div().relative().child(media).when(!video, |media| {
-            media.child(div().absolute().top_0().bottom_0().left(dp(OBI_LEFT)).child(obi::band(
-                &obi::catalogue_no(now.id),
-                playing_now,
-                OBI_W,
-            )))
-        });
+        // The cover's own light (D-017): a deep shadow under it and a soft halo of the cover's bright colour.
+        let media = div()
+            .relative()
+            .rounded(r(identity::shape::HERO))
+            .shadow(vec![
+                gpui::BoxShadow {
+                    color: gpui::black().opacity(0.55),
+                    offset: gpui::point(gpui::px(0.0), dp(24.0)),
+                    blur_radius: dp(60.0),
+                    spread_radius: gpui::px(0.0),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    // Inside the panel's scroll clip: a tight halo, the wide light is the shell's.
+                    color: light.opacity(0.30),
+                    offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+                    blur_radius: dp(40.0),
+                    spread_radius: gpui::px(0.0),
+                    inset: false,
+                },
+            ])
+            .child(media);
         #[cfg(feature = "video")]
         let status =
             video.then(|| super::media::video_status(&self.stage, "panel-video-retry", cx)).flatten();
         #[cfg(not(feature = "video"))]
         let status: Option<gpui::AnyElement> = None;
 
-        // Title, artist, the mono meta line and the heart (`text-primary`, not a pink).
+        // The arch: a thin line around the cover with a small crescent at its point, fading downwards.
+        let arch_line = md::alpha(scheme.primary, 0.40);
+        let crescent = md::c(scheme.primary);
+        let arch = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| moonlit::paint_arch(window, bounds, arch_line, crescent),
+        )
+        .absolute()
+        .left(dp(-moonlit::ARCH_COVER.0 * scale))
+        .top(dp(-moonlit::ARCH_COVER.1 * scale))
+        .w(dp(moonlit::ARCH_W * scale))
+        .h(dp(moonlit::ARCH_H * scale));
+        let stage = div()
+            .relative()
+            .w(dp(art_w))
+            .mt(dp(moonlit::ARCH_COVER.1 * scale))
+            .flex()
+            .flex_col()
+            .gap(dp(identity::space::S3))
+            .child(arch)
+            .child(media)
+            .children(status);
+
+        // Title, artist, the mono meta line (album and place in the queue) and the heart in a round button.
         let artist_id = now.artist_id;
         let liked = self.liked.contains(&now.id);
         let like_core = self.core.clone();
@@ -469,45 +511,55 @@ impl Render for NowPanel {
             .icon_on(sprite::ICON_HEART_FILL)
             .selected(liked)
             .on_style(OnStyle::Active)
+            .soft()
+            .size(identity::space::CONTROL_LARGE)
+            .glyph_size(20.0)
             .tooltip(if liked { "Togli dai preferiti" } else { "Mi piace" }, None)
             .on_click(move |_, _, cx| like_core.read(cx).library(LibraryCmd::ToggleLike(like_track.clone())));
-        let meta = [now.album.clone(), now.quality.as_ref().map(|(text, _)| text.clone())]
-            .into_iter()
-            .flatten()
-            .map(|part| part.to_uppercase())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let meta = [
+            now.album.clone(),
+            place(self.queue.position(), self.queue.len()),
+            now.quality
+                .as_ref()
+                .filter(|(_, kind)| *kind == BadgeKind::Quality)
+                .map(|(text, _)| text.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|part| part.to_uppercase())
+        .collect::<Vec<_>>()
+        .join(" · ");
         let info = div()
+            .w(dp(art_w))
             .flex()
             .items_start()
-            .gap(dp(identity::space::S2))
-            .px(dp(GUTTER))
-            .pt(dp(identity::space::S5))
+            .gap(dp(identity::space::S3))
+            .pt(dp(identity::space::S6))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(obi::mono(obi::catalogue_line(now.id, self.queue.position(), self.queue.len())))
                     .child(
                         div()
-                            .pt(dp(identity::space::S1))
                             .id_type(identity::typography::PAGE_TITLE)
+                            .text_size(dp(identity::typography::PAGE_TITLE.max_size))
                             .text_color(primary)
                             .truncate()
                             .child(now.title.clone()),
                     )
                     .child(
-                        div().flex().min_w_0().child(
+                        div().flex().min_w_0().pt(dp(identity::space::S1)).child(
                             div()
                                 .id("now-artist")
                                 .min_w_0()
-                                .id_type(identity::typography::BODY)
-                                .text_color(secondary)
+                                .id_type(identity::typography::TRACK_TITLE)
+                                .text_size(dp(identity::typography::TRACK_TITLE.max_size))
+                                .text_color(primary)
                                 .truncate()
                                 .cursor_pointer()
-                                .hover(|style| style.underline().text_color(primary))
+                                .hover(|style| style.underline())
                                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                     cx.emit(NowEvent::OpenArtist(artist_id))
                                 }))
@@ -517,7 +569,7 @@ impl Render for NowPanel {
                     .when(!meta.is_empty(), |column| {
                         column.child(
                             div()
-                                .pt(dp(identity::space::S2))
+                                .pt(dp(identity::space::S1))
                                 .id_type(identity::typography::METADATA)
                                 .text_color(secondary)
                                 .truncate()
@@ -525,45 +577,43 @@ impl Render for NowPanel {
                         )
                     }),
             )
-            .child(div().flex_none().mr(dp(-6.0)).child(heart));
+            .child(div().flex_none().child(heart));
 
-        // The seek line between the two mono times, as in the strip.
+        // The seek line: a gentle wave for the played part, flat for the rest, the mono times under it. The
+        // wave drifts with the position (so it moves only while playing) and stands still with reduced motion.
         let active = view.is_active();
         let position = if active { view.position(Instant::now()) } else { Duration::ZERO };
         let duration = now.duration;
         let fraction = if duration.is_zero() { 0.0 } else { position.as_secs_f32() / duration.as_secs_f32() };
+        let phase = if crate::motion::reduced(cx) { 0.0 } else { -position.as_secs_f32() * 0.9 };
         let seek_core = self.core.clone();
-        let time = |text: SharedString, right: bool| {
-            let cell = div()
-                .flex_none()
-                .w(dp(36.0))
-                .id_type(identity::typography::METADATA)
-                .text_color(secondary)
-                .child(text);
-            if right { cell.text_right() } else { cell }
+        let time = |text: SharedString| {
+            div().id_type(identity::typography::METADATA).text_color(secondary).child(text)
         };
         let seek = div()
-            .flex()
-            .items_center()
-            .gap(dp(identity::space::S2))
+            .w(dp(art_w))
             .pt(dp(identity::space::S4))
-            .px(dp(GUTTER))
-            .child(time(format::clock(position).into(), false))
+            .flex()
+            .flex_col()
             .child(
-                div().flex_1().min_w_0().child(
-                    ProgressBar::new("now-seek", fraction)
-                        .line()
-                        .width_out(self.line_px.clone())
-                        .disabled(!active)
-                        .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                        .on_change(move |fraction, _, cx| {
-                            seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                        }),
-                ),
+                ProgressBar::new("now-seek", fraction)
+                    .wave(phase, light)
+                    .width_out(self.line_px.clone())
+                    .disabled(!active)
+                    .label(move |fraction| format::clock(duration.mul_f32(fraction)))
+                    .on_change(move |fraction, _, cx| {
+                        seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+                    }),
             )
-            .child(time(now.total.clone(), true));
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(time(format::clock(position).into()))
+                    .child(time(now.total.clone())),
+            );
 
-        // The transport: shuffle and repeat at the ends, the 56 dp disc in the middle.
+        // The transport: round buttons, the 56 dp disc in the middle with a soft light of the cover.
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
             let core = core.clone();
@@ -576,151 +626,105 @@ impl Render for NowPanel {
             Repeat::One => (sprite::ICON_REPEAT_ONE, true, "Ripeti: questo brano"),
         };
         let transport = div()
-            .h(dp(76.0))
+            .w(dp(art_w + 2.0 * identity::space::S2))
+            .h(dp(88.0))
             .flex()
             .items_center()
             .justify_between()
-            .px(dp(GUTTER - 4.0))
             .child(
                 IconButton::new("now-shuffle", sprite::ICON_SHUFFLE)
+                    .size(identity::space::CONTROL_LARGE)
                     .selected(self.queue.shuffle())
                     .tooltip("Casuale", Some("Ctrl+S"))
                     .on_click(command(PlaybackCmd::ToggleShuffle)),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(identity::space::S5))
-                    .child(
-                        IconButton::new("now-prev", sprite::ICON_PREVIOUS)
-                            .size(identity::space::CONTROL)
-                            .tooltip("Precedente", Some("Ctrl+←"))
-                            .on_click(command(PlaybackCmd::Previous)),
-                    )
-                    .child(
-                        IconButton::new(
-                            "now-play",
-                            if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY },
-                        )
-                        .primary()
-                        .size(PLAY_DISC)
-                        .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
-                        .on_click(command(PlaybackCmd::Toggle)),
-                    )
-                    .child(
-                        IconButton::new("now-next", sprite::ICON_NEXT)
-                            .size(identity::space::CONTROL)
-                            .tooltip("Successivo", Some("Ctrl+→"))
-                            .on_click(command(PlaybackCmd::Next)),
-                    ),
+                IconButton::new("now-prev", sprite::ICON_PREVIOUS)
+                    .size(identity::space::CONTROL_LARGE)
+                    .glyph_size(22.0)
+                    .tooltip("Precedente", Some("Ctrl+←"))
+                    .on_click(command(PlaybackCmd::Previous)),
+            )
+            .child(
+                IconButton::new("now-play", if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
+                    .primary()
+                    .size(PLAY_DISC)
+                    .glyph_size(22.0)
+                    .halo(light.opacity(0.35))
+                    .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
+                    .on_click(command(PlaybackCmd::Toggle)),
+            )
+            .child(
+                IconButton::new("now-next", sprite::ICON_NEXT)
+                    .size(identity::space::CONTROL_LARGE)
+                    .glyph_size(22.0)
+                    .tooltip("Successivo", Some("Ctrl+→"))
+                    .on_click(command(PlaybackCmd::Next)),
             )
             .child(
                 IconButton::new("now-repeat", repeat_icon)
+                    .size(identity::space::CONTROL_LARGE)
                     .selected(repeat_on)
                     .tooltip(repeat_tip, Some("Ctrl+R"))
                     .on_click(command(PlaybackCmd::CycleRepeat)),
             );
 
-        // The numbered mono sections: a label, its action, a hairline.
-        let heading = |number: u32, title: &str, action: MonoToggle| {
-            div()
+        // «Dopo»: the next track as one quiet row; the queue button opens the whole queue.
+        let core = self.core.clone();
+        let queue_button = IconButton::new("now-queue", sprite::ICON_QUEUE)
+            .tooltip("Coda", Some("Q"))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenQueue)));
+        let after = match self.next.first() {
+            Some(item) => {
+                let position = item.position;
+                NextRow { data: item.clone() }
+                    .on_click(move |_, _, cx| core.read(cx).playback(PlaybackCmd::PlayAt(position)))
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .px(dp(GUTTER))
+                .child(div().id_type(identity::typography::METADATA).text_color(secondary).child("DOPO"))
                 .child(
                     div()
-                        .h(dp(36.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .id_type(identity::typography::METADATA)
-                                .text_color(secondary)
-                                .child(section::numbered(number, title)),
-                        )
-                        .child(div().mr(dp(-8.0)).child(action)),
-                )
-                .child(div().h(line).w_full().bg(md::c(scheme.outline_variant)))
-        };
-        let lyrics = div()
-            .flex()
-            .flex_col()
-            .pt(dp(identity::space::S3))
-            .child(heading(
-                2,
-                "Testo",
-                MonoToggle {
-                    id: "now-lyrics",
-                    text: "APRI",
-                    tip: "Testo",
-                    shortcut: Some("T"),
-                    on_click: Rc::new(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenLyrics))),
-                },
-            ))
-            // The excerpt pads its verses by `SPACE_4`: pulled back so the text sits on the margin.
-            .child(
-                div()
-                    .pl(dp(GUTTER - SPACE_4))
-                    .pr(dp(GUTTER))
-                    .pt(dp(identity::space::S3))
-                    .child(self.lyrics.clone()),
-            );
-        let core = self.core.clone();
-        let next = self.next.iter().enumerate().map(|(ix, item)| {
-            let position = item.position;
-            let core = core.clone();
-            NextRow { id: ix, data: item.clone(), line }
-                .on_click(move |_, _, cx| core.read(cx).playback(PlaybackCmd::PlayAt(position)))
-        });
-        let up_next = div()
-            .flex()
-            .flex_col()
-            .pt(dp(identity::space::S5))
-            .child(heading(
-                3,
-                "Prossimo",
-                MonoToggle {
-                    id: "now-queue",
-                    text: "CODA",
-                    tip: "Coda",
-                    shortcut: Some("Q"),
-                    on_click: Rc::new(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenQueue))),
-                },
-            ))
-            .when(self.next.is_empty(), |column| {
-                column.child(
-                    div()
-                        .px(dp(GUTTER))
-                        .pt(dp(identity::space::S3))
-                        .id_type(identity::typography::BODY)
+                        .id_type(identity::typography::SECONDARY_BODY)
                         .text_color(secondary)
-                        .child("Dopo questo brano la coda è finita."),
+                        .child("La coda finisce qui."),
                 )
-            })
-            .child(div().flex().flex_col().children(next));
-
-        // Volume: the mono toggle and its line (the capsule steps away while the deck is the player).
-        let volume = if view.muted { 0.0 } else { view.volume };
-        let (volume_core, commit_core, mute_core) = (self.core.clone(), self.core.clone(), self.core.clone());
-        let volume_row = div()
+                .into_any_element(),
+        };
+        let up_next = div()
+            .w(dp(art_w))
+            .pt(dp(identity::space::S2))
             .flex()
             .items_center()
             .gap(dp(identity::space::S2))
-            .px(dp(GUTTER - 8.0))
-            .child(MonoToggle {
+            .child(div().flex_1().min_w_0().child(after))
+            .child(queue_button);
+
+        // Volume: the mono toggle and its line, quiet under the transport.
+        let volume = if view.muted { 0.0 } else { view.volume };
+        let (volume_core, commit_core, mute_core) = (self.core.clone(), self.core.clone(), self.core.clone());
+        let volume_row = div()
+            .w(dp(art_w))
+            .pt(dp(identity::space::S3))
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S2))
+            .child(div().ml(dp(-identity::space::S2)).child(MonoToggle {
                 id: "now-mute",
                 text: if volume <= 0.0 { "MUTO" } else { "VOL" },
                 tip: if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" },
                 shortcut: None,
                 on_click: Rc::new(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
-            })
+            }))
             .child(
-                div().flex_1().min_w_0().pr(dp(8.0)).child(
+                div().flex_1().min_w_0().child(
                     ProgressBar::slider("now-volume", volume)
                         .neutral()
-                        .width((art_w - 64.0).max(80.0))
+                        .width((art_w - 56.0).max(80.0))
                         .label(|fraction| format!("{}%", (fraction * 100.0).round()))
                         .on_change(move |level, _, cx| {
                             volume_core.read(cx).playback(PlaybackCmd::Volume(level))
@@ -729,58 +733,88 @@ impl Render for NowPanel {
                 ),
             );
 
+        // The live excerpt of the lyrics, under a quiet mono label (no rule).
+        let lyrics = div()
+            .w(dp(art_w))
+            .pt(dp(identity::space::S5))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().id_type(identity::typography::METADATA).text_color(secondary).child("TESTO"))
+                    .child(div().mr(dp(-8.0)).child(MonoToggle {
+                        id: "now-lyrics",
+                        text: "APRI",
+                        tip: "Testo",
+                        shortcut: Some("T"),
+                        on_click: Rc::new(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenLyrics)),
+                        ),
+                    })),
+            )
+            // The excerpt pads its verses by `SPACE_4`: pulled back so the text sits on the column's edge.
+            .child(div().ml(dp(-SPACE_4)).pt(dp(identity::space::S2)).child(self.lyrics.clone()));
+
+        // Frameless on the page (D-017): no fill, no rule. The shell lights the space behind it.
         div()
             .id("now-panel")
             .relative()
             .size_full()
-            .bg(md::window())
-            // The double rule on the deck's edge: the shell draws the outer hairline, this is the inner one.
-            .child(
-                div().absolute().top_0().bottom_0().left(dp(3.0)).w(line).bg(md::c(scheme.outline_variant)),
-            )
             .child(
                 div().id("now-scroll").relative().size_full().overflow_y_scroll().child(
                     div()
                         .flex()
                         .flex_col()
+                        .items_center()
                         .pb(dp(identity::space::S6))
-                        .child(top_bar)
-                        .child(
-                            div()
-                                .px(dp(GUTTER))
-                                .pt(dp(identity::space::S1))
-                                .flex()
-                                .flex_col()
-                                .gap(dp(identity::space::S3))
-                                .child(media)
-                                .children(status),
-                        )
+                        .child(div().w_full().child(top_bar))
+                        .child(stage)
                         .child(info)
                         .child(seek)
                         .child(transport)
+                        .child(up_next)
                         .child(volume_row)
-                        .child(lyrics)
-                        .child(up_next),
+                        .child(lyrics),
                 ),
             )
             .into_any_element()
     }
 }
 
-/// The obi on the deck's cover: its width and its distance from the cover's left edge.
-const OBI_W: f32 = 22.0;
-const OBI_LEFT: f32 = 0.0;
+/// The stage cover's side for a deck `panel_w` dp wide: room for the arch at both sides, at most 300 dp.
+pub fn stage_art(panel_w: f32) -> f32 {
+    let room = panel_w * moonlit::ARCH_COVER.2 / (moonlit::ARCH_W + 24.0);
+    room.clamp(160.0, STAGE_ART_MAX)
+}
+
+/// The largest stage cover.
+const STAGE_ART_MAX: f32 = 300.0;
+
+/// The top of the stage cover, from the deck's top: the top bar and the arch's head.
+pub fn stage_cover_top(art: f32) -> f32 {
+    TOP_BAR_H + moonlit::ARCH_COVER.1 * art / moonlit::ARCH_COVER.2
+}
+
+/// The deck's top bar.
+const TOP_BAR_H: f32 = 48.0;
+
+/// The place in the queue, `03/12` (zero-padded to two digits). Pure.
+pub fn place(position: Option<usize>, len: usize) -> Option<SharedString> {
+    let position = position?;
+    (len > 0).then(|| SharedString::from(format!("{:02}/{:02}", position + 1, len)))
+}
 
 /// The transport disc of the panel.
 const PLAY_DISC: f32 = 56.0;
 
-/// A «Prossimo» row of the panel (D-013, compact): 44 dp, the mono position, a 32 dp `XS` cover, title over
-/// artist, a hairline under the row between the margins. Hover `surface-container-high`, pressed
-/// `surface-elevated`, the inset focus ring; a click (or Enter) plays it.
+/// «Dopo» (D-017): the next track as one quiet row, a 40 dp rounded cover, the mono label over the title and
+/// artist. Hover a faint pill of light, pressed `surface-elevated`, the inset focus ring; a click (or Enter)
+/// plays it.
 struct NextRow {
-    id: usize,
     data: UpNext,
-    line: gpui::Pixels,
 }
 
 impl NextRow {
@@ -798,72 +832,70 @@ struct NextRowClick {
 impl RenderOnce for NextRowClick {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         let scheme = md::scheme();
-        let NextRow { id, data, line } = self.row;
-        let id = gpui::ElementId::NamedInteger("now-next-row".into(), id as u64);
+        let NextRow { data } = self.row;
+        let id = gpui::ElementId::Name("now-next-row".into());
         let wired = wire(&id, false, Preview::Live, window, cx);
         let v = wired.visual;
         let fill = if v.pressed {
             Some(md::c(scheme.surface_container_highest))
         } else if v.hover_t > 0.0 {
-            Some(md::alpha(scheme.surface_container_high, v.hover_t))
+            Some(md::alpha(scheme.on_surface, 0.06 * v.hover_t))
         } else {
             None
         };
         let mut row = wired
             .element
             .relative()
-            .h(dp(identity::space::ROW_COMPACT))
+            .h(dp(56.0))
             .w_full()
-            .px(dp(GUTTER))
-            .flex()
-            .flex_col();
-        if let Some(fill) = fill {
-            row = row.bg(fill);
-        }
-        let content = div()
-            .flex_1()
-            .min_h_0()
+            .ml(dp(-identity::space::S2))
+            .px(dp(identity::space::S2))
+            .rounded(r(identity::shape::TILE))
             .flex()
             .items_center()
             .gap(dp(identity::space::S3))
-            .child(
-                div()
-                    .flex_none()
-                    .w(dp(20.0))
-                    .id_type(identity::typography::METADATA)
-                    .text_color(md::c(scheme.on_surface_variant))
-                    .child(SharedString::from(format!("{:02}", data.position + 1))),
-            )
-            .child(Cover::new(32.0).url(data.cover_url))
+            .child(Cover::new(40.0).url(data.cover_url).radius(identity::shape::SOFT))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_baseline()
-                    .gap(dp(identity::space::S2))
+                    .flex_col()
                     .child(
                         div()
-                            .min_w_0()
-                            .id_type(identity::typography::TRACK_TITLE)
-                            .text_color(md::c(scheme.on_surface))
-                            .truncate()
-                            .child(data.title),
+                            .id_type(identity::typography::METADATA)
+                            .text_color(md::c(scheme.on_surface_variant))
+                            .child("DOPO"),
                     )
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
-                            .id_type(identity::typography::SECONDARY_BODY)
-                            .text_color(md::c(scheme.on_surface_variant))
-                            .truncate()
-                            .child(data.artist),
+                            .flex()
+                            .items_baseline()
+                            .gap(dp(identity::space::S2))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .id_type(identity::typography::TRACK_TITLE)
+                                    .text_color(md::c(scheme.on_surface))
+                                    .truncate()
+                                    .child(data.title),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .id_type(identity::typography::SECONDARY_BODY)
+                                    .text_color(md::c(scheme.on_surface_variant))
+                                    .truncate()
+                                    .child(data.artist),
+                            ),
                     ),
             );
-        row = row
-            .child(content)
-            .child(div().flex_none().h(line).w_full().bg(md::c(scheme.outline_variant)))
-            .child(inset_ring(identity::shape::NONE, wired.focus.clone(), v.force_ring));
+        if let Some(fill) = fill {
+            row = row.bg(fill);
+        }
+        let row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
         with_click(row, Some(self.on_click))
     }
 }
@@ -871,6 +903,22 @@ impl RenderOnce for NextRowClick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_place_in_the_queue_is_padded() {
+        assert_eq!(place(Some(0), 9).as_deref(), Some("01/09"));
+        assert_eq!(place(Some(11), 12).as_deref(), Some("12/12"));
+        assert_eq!(place(None, 3), None);
+        assert_eq!(place(Some(0), 0), None);
+    }
+
+    #[test]
+    fn the_stage_cover_leaves_room_for_the_arch() {
+        assert!((stage_art(468.0) - 300.0).abs() < f32::EPSILON);
+        let art = stage_art(320.0);
+        assert!(art < 300.0 && art * moonlit::ARCH_W / moonlit::ARCH_COVER.2 <= 320.0);
+        assert!(stage_cover_top(280.0) > TOP_BAR_H);
+    }
 
     #[test]
     fn up_next_follows_the_play_order_and_stops_at_the_count() {

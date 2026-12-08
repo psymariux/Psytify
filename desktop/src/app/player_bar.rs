@@ -1,11 +1,10 @@
-//! The obi capsule (D-016): the desktop player whenever the Now deck is not on screen (a narrow window, the
-//! queue or lyrics tab, the panel closed). A `window` black capsule, at most 760 dp wide and 64 dp tall,
-//! centred under the page, with a double rule (hairline plus an inner hairline) and 2 dp corners. The seek
-//! line is the hairline on its top edge. Left: the 50 dp cover with the obi band on its edge (lit only while
-//! playing), the mono catalogue line (`PSY-0007 · 03/12`) over the title and artist; then the mono times, the
-//! transport around the 40 dp disc, a rule, and the small actions (heart, lyrics, queue, volume, stage). The
-//! controls give way as the capsule narrows (`plan`). Every command goes to the core. The cover and the title
-//! open the side panel on *In riproduzione*.
+//! The capsule (D-016, restyled by D-017 «Moonlit»): the desktop player whenever the Now deck is not on
+//! screen (a narrow window, the queue or lyrics tab, the panel closed). A soft pill on `surface`, at most
+//! 760 dp wide and 64 dp tall, centred under the page; the shell gives it a faint light of the cover. The seek
+//! line runs along the flat part of its top edge. Left: the 50 dp rounded cover, the title over the artist;
+//! then the mono times, the round transport around the 40 dp disc and the small round actions (heart,
+//! lyrics, queue, volume, stage). The controls give way as the capsule narrows (`plan`). Every command goes
+//! to the core. The cover and the title open the side panel on *In riproduzione*.
 //!
 //! With the `video` feature and a track that has a clip, «Videoclip» left of the lyrics button turns the clip
 //! on in the side panel's media slot (lit while the clip is on screen).
@@ -53,8 +52,6 @@ use crate::md::shape::focus_ring;
 use crate::motion::keep_running;
 use crate::theme::md;
 use crate::theme::{IdText, dp, r};
-
-use super::obi;
 
 /// What the bar asks of the window.
 pub enum BarEvent {
@@ -381,17 +378,15 @@ impl PlayerBar {
 }
 
 impl Render for PlayerBar {
-    /// The obi capsule (D-016): a detached player, deep black inside a double hairline rule with `XS`
-    /// corners, at most `CAPSULE_MAX_W` wide and floating above the foot of the page column. The playback
-    /// position is the hairline on its top edge (accent, seekable). At the left the cover with the obi on its
-    /// edge (accent while playing), the mono catalogue line and the strong white title with the artist; then
-    /// the mono times, the transport around the 40 dp `text-primary` disc (the one big control) and, after a
-    /// rule, the small secondary buttons. Lit toggles are the accent with a dot; the heart stays white.
+    /// The capsule (D-017): a soft `surface` pill, at most `CAPSULE_MAX_W` wide and floating above the foot of
+    /// the page column. The playback position is the line along the flat part of its top edge (accent,
+    /// seekable). At the left the rounded cover and the strong white title over the artist; then the mono
+    /// times, the round transport around the 40 dp `text-primary` disc (the one big control) and the small
+    /// round secondary buttons. Lit toggles are the accent with a dot; the heart stays white.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let swap = self.swap_progress(Instant::now());
         keep_running(window, swap.is_some());
         let scheme = md::scheme();
-        let line = crate::theme::hairline(window);
         let view = Arc::clone(&self.view);
         let active = view.is_active();
         let position = if active { view.position(Instant::now()) } else { Duration::ZERO };
@@ -498,16 +493,18 @@ impl Render for PlayerBar {
 
         // The playback position: the hairline on the top edge, seekable (its hit area straddles the edge).
         let seek_core = self.core.clone();
-        let seek = div().absolute().top(dp(-11.0)).left_0().right_0().child(
-            ProgressBar::new("seek", fraction)
-                .line()
-                .width_out(self.line_px.clone())
-                .disabled(!active)
-                .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                .on_change(move |fraction, _, cx| {
-                    seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                }),
-        );
+        // On the flat part of the pill's top edge, clear of the round ends.
+        let seek =
+            div().absolute().top(dp(-11.0)).left(dp(CAPSULE_H / 2.0)).right(dp(CAPSULE_H / 2.0)).child(
+                ProgressBar::new("seek", fraction)
+                    .line()
+                    .width_out(self.line_px.clone())
+                    .disabled(!active)
+                    .label(move |fraction| format::clock(duration.mul_f32(fraction)))
+                    .on_change(move |fraction, _, cx| {
+                        seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+                    }),
+            );
         let times = plan.seek.then(|| {
             div()
                 .flex_none()
@@ -542,20 +539,15 @@ impl Render for PlayerBar {
                             .top_0()
                             .left_0()
                             .opacity(1.0 - t)
-                            .child(Cover::new(COVER).url(old.clone())),
+                            .child(Cover::new(COVER).url(old.clone()).radius(identity::shape::SOFT)),
                     );
                 }
-                cover = cover
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .opacity(fade)
-                            .child(Cover::new(COVER).url(now.cover_url.clone())),
-                    )
-                    .child(div().absolute().top_0().bottom_0().left_0().child(obi::band("", playing, OBI_W)));
-                let catalogue = obi::catalogue_line(now.track.id, queue.position(), queue.len());
+                cover =
+                    cover.child(
+                        div().absolute().top_0().left_0().opacity(fade).child(
+                            Cover::new(COVER).url(now.cover_url.clone()).radius(identity::shape::SOFT),
+                        ),
+                    );
                 let second: gpui::AnyElement = match &view.state {
                     // A failure is a shape and a sentence, never a red paragraph.
                     PlaybackState::Error(message) => div()
@@ -577,8 +569,6 @@ impl Render for PlayerBar {
                         let artist = now.track.artist.id;
                         div()
                             .id("bar-artist")
-                            .flex_shrink_0()
-                            .max_w(dp(160.0))
                             .min_w_0()
                             .id_type(identity::typography::SECONDARY_BODY)
                             .text_color(md::c(scheme.on_surface_variant))
@@ -602,13 +592,11 @@ impl Render for PlayerBar {
                         .flex()
                         .flex_col()
                         .gap(dp(2.0))
-                        .child(obi::mono(catalogue))
                         .child(
                             div()
                                 .min_w_0()
                                 .flex()
-                                .items_baseline()
-                                .gap(dp(identity::space::S2))
+                                .flex_col()
                                 .child(
                                     div()
                                         .id("bar-title")
@@ -629,7 +617,7 @@ impl Render for PlayerBar {
                 );
             }
             None => {
-                track = track.child(Cover::new(COVER)).child(
+                track = track.child(Cover::new(COVER).radius(identity::shape::SOFT)).child(
                     div()
                         .id_type(identity::typography::SECONDARY_BODY)
                         .text_color(md::c(scheme.on_surface_variant))
@@ -733,34 +721,28 @@ impl Render for PlayerBar {
                     .disabled(self.now.is_none())
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleFocus))),
             );
-        let rule = div().flex_none().w(line).h(dp(28.0)).bg(md::c(scheme.outline_variant));
-
+        // A soft pill (D-017): `surface` with no rule; the shell gives it its light.
         div()
             .id("capsule")
             .relative()
             .size_full()
-            .bg(md::window())
-            .border(line)
-            .border_color(md::c(scheme.outline_variant))
-            .rounded(r(identity::shape::XS))
+            .bg(md::c(scheme.surface))
+            .rounded(dp(CAPSULE_H / 2.0))
             .child(probe)
-            .child(obi::inner_rule(RULE_GAP, line))
             .child(
                 div()
                     .absolute()
                     .top(dp(INSET))
                     .bottom(dp(INSET))
                     .left(dp(INSET))
-                    .right(dp(INSET))
+                    .right(dp(INSET + identity::space::S2))
                     .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(dp(identity::space::S3))
-                    .pr(dp(identity::space::S1))
                     .child(track)
                     .children(times)
                     .child(transport)
-                    .child(rule)
                     .child(actions),
             )
             .child(seek)
@@ -792,13 +774,13 @@ impl gpui::RenderOnce for MonoToggle {
             .flex_none()
             .h(dp(28.0))
             .px(dp(identity::space::S2))
-            .rounded(r(identity::shape::S))
+            .rounded(r(identity::shape::PILL))
             .flex()
             .items_center()
             .id_type(identity::typography::METADATA)
             .text_color(md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, v.hover_t)))
             .child(self.text)
-            .child(focus_ring(identity::shape::S, wired.focus.clone()));
+            .child(focus_ring(identity::shape::PILL, wired.focus.clone()));
         if v.pressed {
             element = element.bg(md::c(scheme.surface_container_highest));
         } else if v.hover_t > 0.0 {
@@ -816,14 +798,10 @@ impl gpui::RenderOnce for MonoToggle {
 pub const CAPSULE_H: f32 = 64.0;
 /// The capsule's widest (the shell centres it in the page column).
 pub const CAPSULE_MAX_W: f32 = 760.0;
-/// The gap between the outer and the inner rule of the double frame.
-const RULE_GAP: f32 = 3.0;
-/// The content's inset from the outer rule.
+/// The content's inset from the pill's edge.
 const INSET: f32 = 7.0;
 /// The cover side: the capsule's height inside the frame.
 const COVER: f32 = CAPSULE_H - 2.0 * INSET;
-/// The obi on the cover's edge.
-const OBI_W: f32 = 6.0;
 /// The transport disc, the one big control.
 const PLAY_DISC: f32 = 40.0;
 /// The small secondary buttons.

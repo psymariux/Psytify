@@ -1,20 +1,28 @@
-//! Shape and line tokens (design constitution, section 3; decision D-013). Corners are a short scale, not
-//! a pill: a circle stays only where the object is round (avatars, artist photos, the transport play disc,
-//! the toggle track, the slider thumb, swatches, status dots). Everything else is a rectangle with at most
-//! `M` of radius, and dividers are one hairline.
+//! Shape and line tokens (design constitution, section 3; decisions D-013 and D-017). D-013 set a short
+//! scale of nearly square corners; the Moonlit direction (D-017) makes the desktop rounder and softer:
+//! artwork tiles take [`TILE`], the hero and stage covers [`HERO`], small artwork in lists [`SOFT`], buttons
+//! are pills ([`PILL`]) and icon buttons circles. `NONE` to `M` stay for rows, menus, dialogs and fields.
 //!
 //! Lengths are in dp. The focus ring is drawn by the frontends from [`FOCUS_W`] and [`FOCUS_GAP`].
 
 /// No rounding: rows, panels, full-bleed regions.
 pub const NONE: f32 = 0.0;
-/// Artwork at every size (a print-like edge).
+/// Small artwork in dense rows (a print-like edge); larger art takes `SOFT`, `TILE` or `HERO` (D-017).
 pub const XS: f32 = 2.0;
-/// Controls: buttons, icon buttons, filter tags, fields, navigation items.
+/// Fields and filter tags. Buttons are pills and icon buttons round since D-017.
 pub const S: f32 = 4.0;
 /// Floating layers: menus, dialogs, tooltips.
 pub const M: f32 = 8.0;
+/// Small artwork in lists and the sidebar (32 to 50 dp covers), and the capsule's cover (D-017).
+pub const SOFT: f32 = 10.0;
+/// Artwork tiles: shelves, *Riprendi*, grids (D-017).
+pub const TILE: f32 = 16.0;
+/// The big covers: the Home hero and the player stage (D-017).
+pub const HERO: f32 = 20.0;
 /// A circle: larger than any half height.
 pub const ROUND: f32 = 1000.0;
+/// Buttons with a label: a pill, the two ends half circles (D-017).
+pub const PILL: f32 = ROUND;
 
 /// The one divider weight, in device pixels (never thinner, never two weights).
 pub const HAIRLINE: f32 = 1.0;
@@ -23,7 +31,7 @@ pub const FOCUS_W: f32 = 2.0;
 /// Gap between a control and its outset focus ring, dp.
 pub const FOCUS_GAP: f32 = 2.0;
 
-pub const SCALE: [f32; 4] = [NONE, XS, S, M];
+pub const SCALE: [f32; 7] = [NONE, XS, S, M, SOFT, TILE, HERO];
 
 #[cfg(test)]
 mod tests {
@@ -34,7 +42,7 @@ mod tests {
         for pair in SCALE.windows(2) {
             assert!(pair[0] < pair[1]);
         }
-        const { assert!(XS < S && S < M && M < ROUND && ROUND >= 500.0) };
+        const { assert!(XS < S && S < M && M < HERO && HERO < ROUND && ROUND >= 500.0 && PILL >= ROUND) };
     }
 
     #[test]

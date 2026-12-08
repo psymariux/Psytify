@@ -28,11 +28,26 @@ pub struct Cover {
     unavailable: bool,
     round: bool,
     url: Option<SharedString>,
+    /// The corner radii in dp (top left, top right, bottom right, bottom left): `XS` unless set.
+    corners: [f32; 4],
 }
 
 impl Cover {
     pub fn new(side: f32) -> Self {
-        Self { side, unavailable: false, round: false, url: None }
+        Self { side, unavailable: false, round: false, url: None, corners: [identity::shape::XS; 4] }
+    }
+
+    /// The corner radius in dp (`identity::shape::TILE`, `HERO`...), clamped to half the side.
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.corners = [radius; 4];
+        self
+    }
+
+    /// Each corner's radius (top left, top right, bottom right, bottom left): a mosaic rounds only its outer
+    /// corners.
+    pub fn corners(mut self, corners: [f32; 4]) -> Self {
+        self.corners = corners;
+        self
     }
 
     /// Kept for its callers: every cover now picks its tier (up to 512 px) from its drawn size.
@@ -69,7 +84,7 @@ enum Art {
 
 /// Draws the cover in its box, with the origin and the side rounded to physical pixels (the
 /// sampler stays near 1:1) and the smallest version that covers those pixels.
-fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>, radius: f32) {
+fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>, corners: [f32; 4]) {
     Covers::drain_retired(window, cx);
     let scale = window.scale_factor();
     let (x, y) = ((f32::from(slot.origin.x) * scale).round(), (f32::from(slot.origin.y) * scale).round());
@@ -80,8 +95,10 @@ fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::
     };
     let bounds = Bounds::new(point(px(x / scale), px(y / scale)), size(px(side / scale), px(side / scale)));
     // If the image does not fit in the atlas, the `GRAPHITE` field stays behind it.
-    let _ =
-        window.paint_image(bounds, bounds, Corners::all(px(radius.min(side / scale / 2.0))), image, 0, false);
+    let half = side / scale / 2.0;
+    let [tl, tr, br, bl] = corners.map(|radius| px(radius.min(half)));
+    let corners = Corners { top_left: tl, top_right: tr, bottom_right: br, bottom_left: bl };
+    let _ = window.paint_image(bounds, bounds, corners, image, 0, false);
 }
 
 impl RenderOnce for Cover {
@@ -96,12 +113,15 @@ impl RenderOnce for Cover {
             }
         });
         // The reference design's `ArtworkShape` (4 dp) or a circle; the placeholder is a tonal tile with the note.
-        let radius = if self.round { self.side / 2.0 } else { identity::shape::XS };
+        let half = self.side / 2.0;
+        let corners = if self.round { [half; 4] } else { self.corners.map(|radius| radius.min(half)) };
         let scheme = md::scheme();
         let content: AnyElement = match art {
             Some(art) => canvas(
                 |_, _, _| (),
-                move |bounds, (), window, cx| paint_cover(window, cx, &art, bounds, f32::from(dp(radius))),
+                move |bounds, (), window, cx| {
+                    paint_cover(window, cx, &art, bounds, corners.map(|radius| f32::from(dp(radius))))
+                },
             )
             .absolute()
             .size_full()
@@ -117,7 +137,10 @@ impl RenderOnce for Cover {
             .relative()
             .flex_none()
             .size(dp(self.side))
-            .rounded(dp(radius))
+            .rounded_tl(dp(corners[0]))
+            .rounded_tr(dp(corners[1]))
+            .rounded_br(dp(corners[2]))
+            .rounded_bl(dp(corners[3]))
             .bg(md::c(scheme.surface_container_highest))
             .flex()
             .items_center()
@@ -130,17 +153,23 @@ impl RenderOnce for Cover {
     }
 }
 
-/// Il mosaico 2 x 2 di un mix: quattro copertine di mezzo lato, a filo (niente spazio fra le quattro).
-fn mosaic(side: f32, urls: &[SharedString], disabled: bool) -> AnyElement {
+/// A mix's 2 x 2 mosaic: four half-side covers, flush, only the outer corners rounded by `radius`.
+fn mosaic(side: f32, urls: &[SharedString], disabled: bool, radius: f32) -> AnyElement {
     let half = side / 2.0;
+    let corners = |ix: usize| match ix {
+        0 => [radius, 0.0, 0.0, 0.0],
+        1 => [0.0, radius, 0.0, 0.0],
+        2 => [0.0, 0.0, 0.0, radius],
+        _ => [0.0, 0.0, radius, 0.0],
+    };
     div()
         .flex_none()
         .size(dp(side))
         .flex()
         .flex_wrap()
-        .children(
-            urls.iter().take(4).map(|url| Cover::new(half).url(Some(url.clone())).unavailable(disabled)),
-        )
+        .children(urls.iter().take(4).enumerate().map(|(ix, url)| {
+            Cover::new(half).url(Some(url.clone())).unavailable(disabled).corners(corners(ix))
+        }))
         .into_any_element()
 }
 
@@ -167,6 +196,10 @@ pub struct AlbumTile {
     /// A mix's 2 x 2 mosaic: up to four different covers in place of one.
     mosaic: Vec<SharedString>,
     meta: Option<SharedString>,
+    /// The subtitle in the mono metadata role, upper case («PLAYLIST · 4 DI 11»).
+    mono_subtitle: bool,
+    /// A thin line under the text, filled to this fraction (*Riprendi*: how much of the set was heard).
+    progress: Option<f32>,
     on_play: Option<OnClick>,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -192,6 +225,8 @@ impl AlbumTile {
             badge: None,
             mosaic: Vec::new(),
             meta: None,
+            mono_subtitle: false,
+            progress: None,
             on_play: None,
             preview: Preview::Live,
             on_click: None,
@@ -230,6 +265,18 @@ impl AlbumTile {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// The subtitle as a mono metadata line, upper case (the Home's *Riprendi*).
+    pub fn mono_subtitle(mut self) -> Self {
+        self.mono_subtitle = true;
+        self
+    }
+
+    /// A thin progress line under the text, `fraction` of it in the accent.
+    pub fn progress(mut self, fraction: f32) -> Self {
+        self.progress = Some(fraction.clamp(0.0, 1.0));
         self
     }
 
@@ -288,17 +335,18 @@ impl RenderOnce for AlbumTile {
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
         let art = if self.mosaic.len() >= 4 {
-            mosaic(self.side, &self.mosaic, self.disabled)
+            mosaic(self.side, &self.mosaic, self.disabled, identity::shape::TILE)
         } else {
             let url = self.mosaic.first().cloned().or_else(|| self.cover_url.clone());
-            let mut art = Cover::new(self.side).url(url).unavailable(self.disabled);
+            let mut art =
+                Cover::new(self.side).url(url).unavailable(self.disabled).radius(identity::shape::TILE);
             if self.round {
                 art = art.circle();
             }
             art.into_any_element()
         };
         let t = if self.disabled { 0.0 } else { v.hover_t };
-        let cover_radius = if self.round { identity::shape::ROUND } else { identity::shape::XS };
+        let cover_radius = if self.round { identity::shape::ROUND } else { identity::shape::TILE };
         let mut cover = div().relative().flex_none().size(dp(self.side)).child(art);
         if let Some(text) = self.badge.clone() {
             cover = cover
@@ -336,17 +384,23 @@ impl RenderOnce for AlbumTile {
         if self.round {
             subtitle = subtitle.justify_center();
         }
-        subtitle = subtitle.id_type(identity::typography::SECONDARY_BODY);
+        subtitle = subtitle.id_type(if self.mono_subtitle {
+            identity::typography::METADATA
+        } else {
+            identity::typography::SECONDARY_BODY
+        });
         if let Some(state) = self.playing {
             subtitle = subtitle.child(match &self.spot {
                 Some(spot) => spot.marker(state).into_any_element(),
                 None => Equalizer::new(state).into_any_element(),
             });
         }
-        let subtitle = subtitle.child(div().truncate().child(self.subtitle));
+        let subtitle_text =
+            if self.mono_subtitle { SharedString::from(self.subtitle.to_uppercase()) } else { self.subtitle };
+        let subtitle = subtitle.child(div().truncate().child(subtitle_text));
         let title_color =
             if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
-        let mut text = div().w(dp(self.side)).flex().flex_col().gap(dp(2.0)).pt(dp(8.0));
+        let mut text = div().w(dp(self.side)).flex().flex_col().gap(dp(2.0)).pt(dp(identity::space::S3));
         if self.round {
             text = text.items_center();
         }
@@ -362,6 +416,21 @@ impl RenderOnce for AlbumTile {
         if let Some(meta) = self.meta.clone() {
             text = text.child(
                 div().id_type(identity::typography::METADATA).text_color(muted).truncate().child(meta),
+            );
+        }
+        if let Some(fraction) = self.progress {
+            // A 3 dp line with round ends: the faint rest, the heard part in the accent.
+            let line = dp(3.0);
+            text = text.child(
+                div()
+                    .mt(dp(identity::space::S2))
+                    .w_full()
+                    .h(line)
+                    .rounded(line)
+                    .bg(md::alpha(scheme.on_surface, 0.10))
+                    .child(
+                        div().h_full().w(gpui::relative(fraction)).rounded(line).bg(md::c(scheme.primary)),
+                    ),
             );
         }
         let element = wired

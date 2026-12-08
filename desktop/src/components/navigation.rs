@@ -27,6 +27,8 @@ pub struct NavigationItem {
     count: Option<u32>,
     rail: bool,
     height: f32,
+    /// The Moonlit look (D-017): no fill, a small accent dot beside the selected item.
+    soft: bool,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -43,9 +45,17 @@ impl NavigationItem {
             count: None,
             rail: false,
             height: identity::space::CONTROL,
+            soft: false,
             preview: Preview::Live,
             on_click: None,
         }
+    }
+
+    /// The Moonlit look (D-017): no fill at rest or selected (a faint pill under the pointer), a 5 dp accent
+    /// dot left of the selected item, a 20 dp glyph and a 15 dp label.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     /// Full variant of the icon, used when the entry is selected.
@@ -115,7 +125,15 @@ impl RenderOnce for NavigationItem {
         } else {
             md::c(scheme.on_surface_variant)
         };
-        let fill = if v.pressed {
+        let fill = if self.soft {
+            if v.pressed {
+                Some(md::alpha(scheme.on_surface, 0.10))
+            } else if v.hover_t > 0.0 {
+                Some(md::alpha(scheme.on_surface, 0.05 * v.hover_t))
+            } else {
+                None
+            }
+        } else if v.pressed {
             Some(md::c(scheme.surface_container_highest))
         } else if self.selected {
             Some(md::c(scheme.surface))
@@ -133,18 +151,23 @@ impl RenderOnce for NavigationItem {
             window,
             cx,
         );
-        let weight = if self.selected { 500 } else { 400 };
+        let weight = if self.selected || self.soft { 500 } else { 400 };
+        let radius = if self.soft { identity::shape::PILL } else { identity::shape::S };
+        let glyph_side = if self.soft { 20.0 } else { identity::space::ICON_SMALL };
         let mut row = wired
             .element
             .relative()
             .h(dp(self.height))
             .flex()
             .items_center()
-            .rounded(r(identity::shape::S))
+            .rounded(r(radius))
             .text_color(color)
             .id_type(identity::typography::BODY)
             .font_weight(crate::theme::geist_weight(weight))
-            .child(crate::md::icons::Icon::new(glyph, color).size(identity::space::ICON_SMALL));
+            .child(crate::md::icons::Icon::new(glyph, color).size(glyph_side));
+        if self.soft {
+            row = row.text_size(dp(identity::typography::TRACK_TITLE.max_size));
+        }
         let label = self.label.clone();
         if self.rail {
             row = row.w(dp(self.height)).justify_center();
@@ -157,7 +180,21 @@ impl RenderOnce for NavigationItem {
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
-        if bar_t > 0.0 {
+        if self.soft {
+            if bar_t > 0.0 {
+                // A small accent dot, left of the item, that grows in with the selection.
+                let dot = 5.0 * bar_t;
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left(dp(-8.0 - dot / 2.0))
+                        .top(dp((self.height - dot) / 2.0))
+                        .size(dp(dot))
+                        .rounded(r(identity::shape::ROUND))
+                        .bg(md::c(scheme.primary)),
+                );
+            }
+        } else if bar_t > 0.0 {
             let full = (self.height - 16.0).max(0.0);
             row = row.child(
                 div()
@@ -170,7 +207,7 @@ impl RenderOnce for NavigationItem {
             );
         }
         let row = with_click(
-            row.child(inset_ring(identity::shape::S, wired.focus.clone(), v.force_ring)),
+            row.child(inset_ring(radius.min(self.height / 2.0), wired.focus.clone(), v.force_ring)),
             if self.disabled { None } else { self.on_click },
         );
         if self.rail { with_tooltip(row, label, None) } else { row }

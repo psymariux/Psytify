@@ -141,6 +141,8 @@ pub struct Shelf {
     more: Option<(SharedString, OnClick)>,
     on_page: Option<OnPage>,
     on_wheel: Option<OnWheel>,
+    /// A plain section title instead of the numbered mono label (D-017).
+    plain: bool,
 }
 
 impl Shelf {
@@ -165,6 +167,7 @@ impl Shelf {
             more: None,
             on_page: None,
             on_wheel: None,
+            plain: false,
         }
     }
 
@@ -179,6 +182,12 @@ impl Shelf {
     /// margin and keep the gap between them.
     pub fn bleed(mut self, bleed: f32) -> Self {
         self.bleed = bleed;
+        self
+    }
+
+    /// A plain section title (the section-title role, no number, no count) and round arrows (D-017).
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
         self
     }
 
@@ -226,9 +235,12 @@ impl Shelf {
 impl RenderOnce for Shelf {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let page = self.page;
-        let mut heading = section_heading_at(self.number, self.title, self.meta, self.margin)
-            .child(div().flex_1())
-            .children(self.actions);
+        let heading = if self.plain {
+            super::section::title_at(self.title, self.margin)
+        } else {
+            section_heading_at(self.number, self.title, self.meta, self.margin)
+        };
+        let mut heading = heading.child(div().flex_1()).children(self.actions);
         if page.overflows() {
             if let Some(on_page) = self.on_page.clone() {
                 let arrow = |suffix: &str, icon: &'static str, label: &str, enabled: bool, to: usize| {
@@ -271,7 +283,7 @@ impl RenderOnce for Shelf {
             .flex()
             .gap(dp(self.gap - 2.0 * self.bleed))
             .px(dp(self.margin - self.bleed))
-            .pb(dp(SPACE_6))
+            .pb(dp(if self.plain { 2.0 * SPACE_6 - 16.0 } else { SPACE_6 }))
             .children(self.tiles);
         if let Some(on_wheel) = self.on_wheel.filter(|_| page.overflows()) {
             row = row.on_scroll(move |event, window, cx| {

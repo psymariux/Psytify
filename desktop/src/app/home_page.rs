@@ -824,12 +824,12 @@ impl HomePage {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match *self.rows.get(ix)? {
             Row::Shortcuts(start) => self.shortcut_row(start, cx),
-            Row::Heading(head) => self.heading(head, cx),
+            Row::Heading(head) => self.heading(head, self.number(ix), cx),
             Row::Log(position) => self.log_row(position, cx)?,
             Row::LogSkeleton => log_skeleton(self.frame.margin),
             Row::Note(which) => self.note(which, cx),
-            Row::Shelf(kind) => self.shelf(kind, cx),
-            Row::SkeletonShelf(kind) => self.skeleton_shelf(kind),
+            Row::Shelf(kind) => self.shelf(kind, self.number(ix), cx),
+            Row::SkeletonShelf(kind) => self.skeleton_shelf(kind, self.number(ix)),
             Row::Grid(kind, start) => {
                 let end = (start + self.frame.grid.columns.max(1)).min(self.kind_count(kind));
                 TileGrid::row(
@@ -910,8 +910,14 @@ impl HomePage {
         }
     }
 
-    fn heading(&self, head: Head, cx: &mut Context<Self>) -> AnyElement {
-        let heading = section_heading_at(self.head_title(head), SharedString::default(), self.frame.margin);
+    /// The number of the section a row belongs to (sequential: the block of shortcuts counts as one).
+    fn number(&self, ix: usize) -> u32 {
+        self.sections.get(ix).map_or(1, |section| u32::try_from(*section).unwrap_or(u32::MAX).max(1))
+    }
+
+    fn heading(&self, head: Head, number: u32, cx: &mut Context<Self>) -> AnyElement {
+        let heading =
+            section_heading_at(number, self.head_title(head), SharedString::default(), self.frame.margin);
         match head {
             Head::Recent if self.library.feed.releases.len() > LOG => {
                 let label = if self.log_open { "Mostra meno" } else { "Mostra tutte" };
@@ -997,12 +1003,12 @@ impl HomePage {
         note_at(note, self.frame.margin).into_any_element()
     }
 
-    fn shelf(&self, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
+    fn shelf(&self, kind: Kind, number: u32, cx: &mut Context<Self>) -> AnyElement {
         let page = self.shelf_page(kind);
         let tiles: Vec<AnyElement> =
             page.range().filter_map(|position| self.tile(kind, position, cx)).collect();
         let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let mut shelf = Shelf::new(("home-shelf", kind.ix()), self.kind_title(kind), page)
+        let mut shelf = Shelf::new(("home-shelf", kind.ix()), number, self.kind_title(kind), page)
             .frame(self.frame.margin, TILE_GAP)
             .tiles(tiles)
             .on_page(move |start, _, cx| {
@@ -1108,7 +1114,7 @@ impl HomePage {
     }
 
     /// A shelf that waits: the header and the empty covers at the real size.
-    fn skeleton_shelf(&self, kind: Kind) -> AnyElement {
+    fn skeleton_shelf(&self, kind: Kind, number: u32) -> AnyElement {
         let tile = self.frame.grid.tile;
         let tiles = (0..self.frame.grid.columns.max(1)).map(|_| {
             div()
@@ -1123,7 +1129,12 @@ impl HomePage {
         div()
             .flex()
             .flex_col()
-            .child(section_heading_at(self.kind_title(kind), SharedString::default(), self.frame.margin))
+            .child(section_heading_at(
+                number,
+                self.kind_title(kind),
+                SharedString::default(),
+                self.frame.margin,
+            ))
             .child(TileGrid::row(self.frame.margin, tiles).pb(dp(SPACE_6)))
             .into_any_element()
     }
@@ -1331,19 +1342,9 @@ impl Render for HomePage {
         )
         .absolute()
         .size_full();
-        // The ambient glow: 360 dp of the accent colour fading into the page, in solid bands (a gradient this
-        // large cost about 7 % of a core per second while playing under a software renderer). The cover
-        // colours nothing here (D-015). Not in AMOLED.
-        let page_bg = crate::theme::md::panel();
-        let glow = (crate::style::current() == crate::style::Style::Material).then(|| {
-            let tint = crate::md::tint::Tint::accent();
-            div().absolute().top_0().left_0().right_0().h(dp(360.0)).child(crate::md::paint::banded_vertical(
-                crate::theme::md::c(tint.glow),
-                page_bg,
-                40,
-            ))
-        });
-        div().relative().size_full().bg(page_bg).children(glow).child(measure).child(
+        // Flat on the background: no glow, no cover colour (D-013, D-015).
+        let page_bg = crate::theme::md::window();
+        div().relative().size_full().bg(page_bg).child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),

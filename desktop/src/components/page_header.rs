@@ -1,29 +1,35 @@
 //! PageHeader: the head of a page that shows an object (album, artist, playlist, liked songs, a profile).
-//! The reference design's look: the cover's colour fades into the page behind it; the art (cover `ART_HEADER` 232, the artist photo `ART_ARTIST` 200 in
-//! the pixel circle, a person `AVATAR_L` 160, a playlist's 2 x 2 mosaic or a sprite on `GRAPHITE`); on the
-//! right the kicker (`TYPE_LABEL`), the name in `TYPE_DISPLAY` (two lines at most), an optional link (the
-//! album's artist), the data line (`TYPE_META`, with a quality badge) and the action row, led by the 56 dp
-//! primary play button (desktop v2 §6). Everything is in dp, so the head grows with the zoom.
+//! D-013: flat on `background`, no cover wash, left-aligned on the 12-column grid. The art sits in the first
+//! four columns (a cover 232 dp `XS`, an artist photo or a person 160 dp round, a playlist's 2 x 2 mosaic or
+//! a sprite on `surface-elevated`), the text in the others, bottom-aligned: a mono kicker ("ALBUM · 2025"),
+//! the name in display type (two lines at most), an optional link (the album's artist), the mono data line
+//! with a quality badge, and the action row led by the labelled primary "Riproduci" (44 dp). A hairline
+//! closes the head, with 24 dp under it. When the page is too narrow for both, the text wraps under the art.
+//! Everything is in dp, so the head grows with the zoom.
 //!
 //! App screens (Libreria, Scaricati) keep `PageTitle::screen`. [`PageHeader::loading`] is the skeleton at the
 //! same size.
 
 use gpui::{
     AnyElement, App, ClickEvent, CursorStyle, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
 };
+use psytify_design::identity;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{GRAPHITE, WARM_WHITE};
-use psytify_design::tokens::size::cover::{ART_ARTIST, ART_HEADER, AVATAR_L};
-use psytify_design::tokens::size::{FRAME_MARGIN, PLAY_HERO};
-use psytify_design::tokens::space::SPACE_3;
+use psytify_design::tokens::size::FRAME_MARGIN;
+use psytify_design::tokens::size::cover::{ART_HEADER, AVATAR_L};
 
 use super::badge::{Badge, BadgeKind};
+use super::button::Button;
 use super::control::OnClick;
-use super::icon_button::IconButton;
 use super::indicators::Skeleton;
+use super::separator::Separator;
 use super::tile::Cover;
-use crate::theme::{col, dp};
+use crate::theme::md;
+use crate::theme::{IdText, dp};
+
+/// The photo of an artist or a person: 160 dp, the circle.
+const PHOTO: f32 = AVATAR_L;
 
 /// The art on the left.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +43,7 @@ pub enum HeaderArt {
     /// The covers of a playlist's first tracks: a 2 x 2 mosaic with four different ones, else the first
     /// (or the placeholder).
     Mosaic(Vec<SharedString>),
-    /// A sprite on a `GRAPHITE` field (liked songs: the filled heart, `WARM_WHITE`).
+    /// A sprite on a `surface-elevated` field (liked songs: the filled heart, `text-primary`).
     Sprite(&'static str),
 }
 
@@ -45,8 +51,7 @@ impl HeaderArt {
     /// The side of the art: photos are smaller than covers.
     fn side(&self) -> f32 {
         match self {
-            Self::Round(_) => ART_ARTIST,
-            Self::Avatar(_) => AVATAR_L,
+            Self::Round(_) | Self::Avatar(_) => PHOTO,
             _ => ART_HEADER,
         }
     }
@@ -88,14 +93,15 @@ fn art(art: HeaderArt) -> AnyElement {
         HeaderArt::Sprite(name) => div()
             .flex_none()
             .size(dp(side))
-            .bg(col(GRAPHITE))
+            .rounded(crate::theme::r(identity::shape::XS))
+            .bg(md::c(md::scheme().surface_container_highest))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 crate::md::icons::Icon::new(
                     crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::LIBRARY_MUSIC),
-                    col(WARM_WHITE),
+                    md::c(md::scheme().on_surface),
                 )
                 .size(96.0),
             )
@@ -138,7 +144,7 @@ impl PageHeader {
         self
     }
 
-    /// The 56 dp primary play button that leads the action row.
+    /// The labelled primary "Riproduci" (44 dp) that leads the action row.
     pub fn play(
         mut self,
         id: impl Into<ElementId>,
@@ -165,7 +171,7 @@ impl PageHeader {
         self
     }
 
-    /// A quality badge after the data (`LOSSLESS`): not lime, quality is not a state.
+    /// A quality badge after the data (`LOSSLESS`): quality is not a state, so it is not accent.
     pub fn quality(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
         self
@@ -179,85 +185,79 @@ impl PageHeader {
 
     /// The skeleton of the head at the same size: art, kicker, title, data and the action row.
     pub fn loading(round: bool, margin: f32) -> impl IntoElement {
-        Self::skeleton(if round { ART_ARTIST } else { ART_HEADER }, round, margin)
+        Self::skeleton(if round { PHOTO } else { ART_HEADER }, round, margin)
     }
 
     /// The skeleton of a profile head (the avatar in the circle).
     pub fn loading_person(margin: f32) -> impl IntoElement {
-        Self::skeleton(AVATAR_L, true, margin)
+        Self::skeleton(PHOTO, true, margin)
     }
 
     fn skeleton(side: f32, round: bool, margin: f32) -> impl IntoElement {
-        frame(
-            margin,
-            if round {
-                Cover::new(side).circle().into_any_element()
-            } else {
-                Skeleton::new(side, side).into_any_element()
-            },
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .gap(dp(SPACE_3))
-                .child(Skeleton::new(64.0, 12.0))
-                .child(Skeleton::new(320.0, 32.0))
-                .child(Skeleton::new(200.0, 12.0))
-                .child(div().pt(dp(SPACE_3)).child(Skeleton::new(240.0, PLAY_HERO))),
-        )
+        let art = if round {
+            Cover::new(side).circle().into_any_element()
+        } else {
+            Skeleton::new(side, side).into_any_element()
+        };
+        let text = div()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(dp(identity::space::S3))
+            .child(Skeleton::new(64.0, 12.0))
+            .child(Skeleton::new(320.0, 36.0))
+            .child(Skeleton::new(200.0, 12.0))
+            .child(
+                div().pt(dp(identity::space::S3)).child(Skeleton::new(160.0, identity::space::CONTROL_LARGE)),
+            );
+        div().flex_none().w_full().px(dp(margin)).child(split(art, text)).child(rule())
     }
 }
 
-/// The skeleton's frame: the art centred, the text column under it (as the head lays out).
-fn frame(margin: f32, art: AnyElement, column: impl IntoElement) -> gpui::Div {
+/// The head's split: the art in the first third (four of twelve columns), the text bottom-aligned in the rest.
+/// Under about 560 dp the text wraps below the art.
+fn split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
     div()
-        .flex_none()
         .w_full()
         .flex()
-        .flex_col()
-        .items_center()
-        .gap(dp(20.0))
-        .px(dp(margin))
-        .pt(dp(32.0))
-        .pb(dp(24.0))
-        .child(art)
-        .child(div().w_full().min_w_0().flex().flex_col().child(column))
+        .flex_wrap()
+        .items_end()
+        .gap(dp(identity::space::GRID_GUTTER))
+        .pt(dp(identity::space::S6))
+        .pb(dp(identity::space::S5))
+        .child(div().flex_none().w(relative(1.0 / 3.0)).min_w(dp(ART_HEADER)).child(art))
+        .child(div().flex_1().min_w(dp(320.0)).child(text))
 }
 
-impl HeaderArt {
-    /// The cover whose colour tints the header.
-    fn tint_url(&self) -> Option<&str> {
-        match self {
-            Self::Cover(url) | Self::Round(url) | Self::Avatar(url) => url.as_deref(),
-            Self::Mosaic(urls) => urls.first().map(SharedString::as_ref),
-            Self::Sprite(_) => None,
-        }
-    }
+/// The hairline under the head, between the margins, with 24 dp under it before the list starts.
+fn rule() -> gpui::Div {
+    div().w_full().pb(dp(identity::space::S5)).child(Separator::horizontal())
+}
+
+/// A mono line of the head (kicker, data): metadata role, upper case, `text-secondary`.
+fn mono_line(text: &SharedString) -> impl IntoElement {
+    div()
+        .min_w_0()
+        .id_type(identity::typography::METADATA)
+        .text_color(md::c(md::scheme().on_surface_variant))
+        .truncate()
+        .child(SharedString::from(text.to_uppercase()))
 }
 
 impl RenderOnce for PageHeader {
-    /// The reference design's playlist / album head (`PlaylistScreen.kt`): the cover's colour fading into the page, the
-    /// art centred, then the name in `titleLarge`, the link, kicker and data in `bodySmall`, and the round
-    /// filled play button leading the actions.
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use crate::theme::md::{self, MdText};
+    /// The flat head (D-013): art left, text bottom-aligned right, a hairline under it.
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
-        if let HeaderArt::Round(url) = self.art.clone() {
-            return banner_head(self, url).into_any_element();
+        let mut text = div().w_full().flex().flex_col().gap(dp(identity::space::S2)).min_w_0();
+        if !self.kicker.is_empty() {
+            text = text.child(mono_line(&self.kicker));
         }
-        let tint = crate::md::tint::header_tint(
-            SharedString::from(format!("header-tint-{}", self.title)),
-            self.art.tint_url(),
-            window,
-            cx,
-        );
-        let mut text = div().w_full().flex().flex_col().gap(dp(4.0)).min_w_0();
         text = text.child(
             div()
                 .w_full()
-                .md_sized(md::type_::TITLE_LARGE, 26.0)
-                .text_color(md::title_color())
+                .id_type(identity::typography::DISPLAY)
+                .text_color(md::c(scheme.on_surface))
                 .line_clamp(2)
                 .text_ellipsis()
                 .child(self.title),
@@ -268,183 +268,54 @@ impl RenderOnce for PageHeader {
                     div()
                         .id(id)
                         .min_w_0()
-                        .md(md::type_::BODY_MEDIUM)
-                        .text_color(md::title_color())
+                        .id_type(identity::typography::TRACK_TITLE)
+                        .text_size(dp(15.0))
+                        .text_color(md::c(scheme.on_surface_variant))
                         .truncate()
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.underline())
+                        .hover(|style| style.underline().text_color(md::c(md::scheme().on_surface)))
                         .on_click(move |event, window, cx| handler(event, window, cx))
                         .child(label),
                 ),
             );
         }
-        let mut meta = div().flex().items_center().gap(dp(8.0)).min_w_0();
-        if !self.kicker.is_empty() {
-            meta = meta.child(
-                div()
-                    .flex_none()
-                    .md(md::type_::BODY_SMALL)
-                    .text_color(md::body_color())
-                    .child(self.kicker.clone()),
-            );
-        }
-        if !self.meta.is_empty() {
-            if !self.kicker.is_empty() {
-                meta = meta.child(div().md(md::type_::BODY_SMALL).text_color(md::body_color()).child("·"));
+        if !self.meta.is_empty() || self.badge.is_some() {
+            let mut meta = div().flex().items_center().gap(dp(identity::space::S2)).min_w_0();
+            if !self.meta.is_empty() {
+                meta = meta.child(mono_line(&self.meta));
             }
-            meta = meta.child(
-                div()
-                    .min_w_0()
-                    .md(md::type_::BODY_SMALL)
-                    .text_color(md::body_color())
-                    .truncate()
-                    .child(self.meta),
-            );
+            if let Some(badge) = self.badge {
+                meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
+            }
+            text = text.child(meta);
         }
-        if let Some(badge) = self.badge {
-            meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
-        }
-        text = text.child(meta);
         let play = self.play.map(|(id, handler)| {
-            IconButton::new(id, sprite::ICON_PLAY)
+            Button::new(id, "Riproduci")
                 .primary()
-                .size(48.0)
-                .tooltip("Riproduci", None)
+                .icon(sprite::ICON_PLAY)
+                .large()
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let actions = (play.is_some() || !self.actions.is_empty()).then(|| {
-            div()
-                .pt(dp(12.0))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(dp(8.0))
-                .children(play)
-                .children(self.actions)
-        });
-        let page = md::c(psytify_design::m3::color::DESKTOP_PANEL_DARK);
-        let mut root = div().relative().flex_none().w_full();
-        if let Some((colour, t)) = tint {
-            let top = md::c(colour).opacity(t);
-            root = root.child(
-                div().absolute().top_0().left_0().size_full().child(crate::md::paint::smooth_vertical(
-                    top,
-                    page.opacity(0.0),
-                    8,
-                )),
+        if play.is_some() || !self.actions.is_empty() {
+            text = text.child(
+                div()
+                    .pt(dp(identity::space::S3))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(dp(identity::space::S2))
+                    .children(play)
+                    .children(self.actions),
             );
         }
-        let _ = scheme;
-        root.child(
-            div()
-                .relative()
-                .w_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(dp(20.0))
-                .px(dp(self.margin))
-                .pt(dp(32.0))
-                .pb(dp(24.0))
-                .child(art(self.art))
-                .child(text.children(actions)),
-        )
-        .into_any_element()
-    }
-}
-
-/// The banner's height in dp.
-const BANNER_H: f32 = 260.0;
-
-/// An artist's head: the wide banner with the round photo at its bottom left, the name in display type and
-/// the data line over it, and the action row under it.
-fn banner_head(head: PageHeader, url: Option<SharedString>) -> impl IntoElement {
-    use crate::theme::md::{self, MdText};
-    let radius = md::round(md::shape::PANEL);
-    let white = gpui::white();
-    let mut meta = div().flex().items_center().gap(dp(8.0)).min_w_0();
-    if !head.kicker.is_empty() {
-        meta = meta.child(
-            div()
-                .flex_none()
-                .md(md::type_::BODY_SMALL)
-                .text_color(white.opacity(0.8))
-                .child(head.kicker.clone()),
-        );
-    }
-    if !head.meta.is_empty() {
-        meta = meta.child(div().md(md::type_::BODY_SMALL).text_color(white.opacity(0.8)).child("·")).child(
-            div()
-                .min_w_0()
-                .md(md::type_::BODY_SMALL)
-                .text_color(white.opacity(0.8))
-                .truncate()
-                .child(head.meta.clone()),
-        );
-    }
-    let text = div()
-        .min_w_0()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap(dp(4.0))
-        .child(
-            div()
-                .w_full()
-                .md_sized(md::type_::TITLE_LARGE, 44.0)
-                .text_color(white)
-                .line_clamp(2)
-                .text_ellipsis()
-                .child(head.title.clone()),
-        )
-        .child(meta);
-    let play = head.play.map(|(id, handler)| {
-        IconButton::new(id, sprite::ICON_PLAY)
-            .primary()
-            .size(48.0)
-            .tooltip("Riproduci", None)
-            .on_click(move |event, window, cx| handler(event, window, cx))
-    });
-    let actions = (play.is_some() || !head.actions.is_empty()).then(|| {
         div()
-            .px(dp(head.margin))
-            .pt(dp(16.0))
-            .pb(dp(8.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(dp(8.0))
-            .children(play)
-            .children(head.actions)
-    });
-    div()
-        .relative()
-        .flex_none()
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .h(dp(BANNER_H))
-                .child(super::banner::Banner::new(url.clone(), BANNER_H, radius))
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .px(dp(head.margin))
-                        .pb(dp(24.0))
-                        .flex()
-                        .items_end()
-                        .gap(dp(24.0))
-                        .child(Cover::new(ART_ARTIST - 40.0).url(url).circle())
-                        .child(text),
-                ),
-        )
-        .children(actions)
+            .flex_none()
+            .w_full()
+            .px(dp(self.margin))
+            .child(split(art(self.art), text))
+            .child(rule())
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -462,9 +333,9 @@ mod tests {
 
     #[test]
     fn an_artist_photo_is_smaller_than_a_cover() {
-        assert_eq!(HeaderArt::Round(None).side(), ART_ARTIST);
+        assert_eq!(HeaderArt::Round(None).side(), PHOTO);
         assert_eq!(HeaderArt::Cover(None).side(), ART_HEADER);
         assert_eq!(HeaderArt::Sprite("x").side(), ART_HEADER);
-        assert_eq!(HeaderArt::Avatar(None).side(), AVATAR_L, "a profile: a 160 avatar");
+        assert_eq!(HeaderArt::Avatar(None).side(), PHOTO, "a profile: a 160 avatar");
     }
 }

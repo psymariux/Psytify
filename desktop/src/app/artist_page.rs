@@ -664,7 +664,7 @@ impl ArtistPage {
         header
     }
 
-    fn heading(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
+    fn heading(&self, section: Section, number: u32, cx: &mut Context<Self>) -> AnyElement {
         let title: SharedString = match section {
             Section::Popular => "Popolari".into(),
             Section::Discography => "Discografia".into(),
@@ -674,7 +674,7 @@ impl ArtistPage {
             Section::About => "Informazioni".into(),
             Section::Credits => "Crediti".into(),
         };
-        let heading = section_heading_at(title, SharedString::default(), self.frame.margin());
+        let heading = section_heading_at(number, title, SharedString::default(), self.frame.margin());
         let more = self.extras.as_ref().is_some_and(|extras| extras.top.len() > POPULAR);
         if section == Section::Popular && more {
             let label = if self.more_popular { "Mostra meno" } else { "Mostra altri" };
@@ -695,7 +695,10 @@ impl ArtistPage {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match *self.rows.get(ix)? {
-            Row::Heading(section) => self.heading(section, cx),
+            Row::Heading(section) => {
+                let before = self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_)));
+                self.heading(section, 2 + u32::try_from(before.count()).unwrap_or(0), cx)
+            }
             Row::Tabs => {
                 let selected = Discography::ALL.iter().position(|f| *f == self.filter).unwrap_or(0);
                 let tabs = Discography::ALL
@@ -886,7 +889,7 @@ impl Render for ArtistPage {
         let page = div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(true, self.frame.margin())),

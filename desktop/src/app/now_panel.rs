@@ -35,9 +35,7 @@ use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons;
-use crate::md::paint::smooth_vertical;
 use crate::md::tap::Tap;
-use crate::md::tint::Tint;
 use crate::theme::md::{self, MdText};
 use crate::theme::{dp, to_dp};
 #[cfg(feature = "video")]
@@ -274,27 +272,11 @@ impl Render for NowPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "video")]
         self.spot.clear();
-        // The accent colours the panel, never the cover (D-015).
-        let tint = Tint::accent();
-        let white = md::immersive_title();
-        let soft = md::immersive_body();
-        let top = md::c(tint.player);
-        let backdrop_color = md::c(m3::color::PLAYER_BACKDROP);
-
-        // The colour backdrop: the gradient from the accent colour to black; in AMOLED it is black.
-        let mut background = div().absolute().top_0().left_0().size_full().overflow_hidden();
-        match crate::style::current() {
-            crate::style::Style::Material => {
-                background = background.bg(backdrop_color);
-                background =
-                    background.child(div().absolute().top_0().left_0().size_full().child(smooth_vertical(
-                        top.opacity(0.78),
-                        backdrop_color,
-                        12,
-                    )));
-            }
-            crate::style::Style::Amoled => background = background.bg(md::panel()),
-        }
+        // Flat `surface`: no cover colour, no gradient (D-013, D-015); the full redesign is step 9.
+        let scheme = md::scheme();
+        let white = md::c(scheme.on_surface);
+        let soft = md::c(scheme.on_surface_variant);
+        let background = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(md::panel());
 
         let close = Tap::new("now-close", icons::ARROW_FORWARD_IOS, white)
             .sized(22.0, 40.0)
@@ -388,7 +370,7 @@ impl Render for NowPanel {
         let heart = Tap::new(
             "now-like",
             if liked { icons::FAVORITE } else { icons::FAVORITE_BORDER },
-            if liked { md::c(m3::color::FAVORITE) } else { white },
+            if liked { md::primary() } else { white },
         )
         .sized(26.0, 40.0)
         .tip(if liked { "Togli dai preferiti" } else { "Mi piace" })
@@ -553,11 +535,7 @@ impl Render for NowPanel {
             );
 
         // The cards under the player: lyrics, then «Prossimo».
-        let card_bg = match crate::style::current() {
-            crate::style::Style::Material => md::c(md::lerp(tint.player, m3::color::PLAYER_BACKDROP, 0.35)),
-            // AMOLED: no colour.
-            crate::style::Style::Amoled => md::c(md::scheme().surface_container),
-        };
+        let card_bg = md::c(scheme.surface_container_high);
         let card = |title: &'static str| {
             div()
                 .mx(dp(GUTTER))

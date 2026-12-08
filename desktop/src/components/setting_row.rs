@@ -87,9 +87,10 @@ pub fn setting_gap() -> gpui::Div {
     div().w_full().h(dp(SPACE_5))
 }
 
-/// A group's label: the reference design's small category title in the primary colour.
-pub fn setting_label(title: SharedString, margin: f32) -> gpui::Div {
-    use crate::theme::md::{self, MdText};
+/// A group's label (D-013): the section's mono label, `"02 — INTERFACCIA"`, in `text-secondary`.
+pub fn setting_label(number: u32, title: SharedString, margin: f32) -> gpui::Div {
+    use crate::theme::IdText;
+    use crate::theme::md;
     div()
         .w_full()
         .h(dp(40.0))
@@ -97,7 +98,9 @@ pub fn setting_label(title: SharedString, margin: f32) -> gpui::Div {
         .items_end()
         .px(dp(margin))
         .pb(dp(8.0))
-        .child(div().md(md::type_::TITLE_SMALL).text_color(md::primary()).child(title))
+        .id_type(psytify_design::identity::typography::METADATA)
+        .text_color(md::c(md::scheme().on_surface_variant))
+        .child(super::section::numbered(number, &title))
 }
 
 /// A drawn key: the name in `TYPE_META` in a 1 AP `LINE_STRONG` box (like the search field's «Ctrl K» hint).

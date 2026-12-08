@@ -784,7 +784,9 @@ impl SearchPage {
         let margin = self.frame.margin();
         Some(match self.rows.get(ix)? {
             Row::Heading(section, _) => {
-                section_heading_at(section.title().into(), self.labels.get(ix)?.clone(), margin)
+                let before = self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(..)));
+                let number = 2 + u32::try_from(before.count()).unwrap_or(0);
+                section_heading_at(number, section.title().into(), self.labels.get(ix)?.clone(), margin)
                     .into_any_element()
             }
             Row::Waiting(section) => {
@@ -1050,7 +1052,7 @@ impl Render for SearchPage {
         div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(content)
     }

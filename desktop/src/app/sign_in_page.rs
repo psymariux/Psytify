@@ -804,7 +804,7 @@ impl Render for SignInPage {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .bg(md::panel())
+            .bg(md::window())
             .child(Self::backdrop())
             .child(
                 div()

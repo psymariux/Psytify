@@ -314,6 +314,7 @@ impl SourcePage {
         if let Some(extra) = ix.checked_sub(shown) {
             return Some(match extra {
                 0 => section_heading_at(
+                    2,
                     "Non trovati nel catalogo".into(),
                     format::tracks(self.unmatched_rows.len()).into(),
                     margin,
@@ -373,7 +374,7 @@ impl Render for SourcePage {
         let page = div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         if self.playlist.is_none() || self.body == Body::Loading {
             return page.child(skeleton_page(false, self.frame.margin()));

@@ -188,16 +188,11 @@ impl TrackRow {
     }
 }
 
-/// The row's hover fill: `surface` over the `background` page, one step up wherever the row sits on a
-/// `surface` backing (a side panel, or a shell that still paints its pages `surface`), where the plain
-/// `surface` would not show.
+/// The row's hover fill: `surface` over the `background` page, one step up on a `surface` backing (a side
+/// panel), where the plain `surface` would not show.
 pub fn row_hover_fill(on_panel: bool) -> psytify_design::tokens::color::Rgba {
     let scheme = md::scheme();
-    if on_panel || md::panel() == md::c(scheme.surface) {
-        scheme.surface_container_high
-    } else {
-        scheme.surface
-    }
+    if on_panel { scheme.surface_container_high } else { scheme.surface }
 }
 
 /// The hairline under a row, across its content (from the index to the duration), not the hover fill.

@@ -195,17 +195,6 @@ impl Tinted {
     }
 }
 
-/// The colour of a header: the accent's, the same under every cover (D-015), `None` in AMOLED. `id` and
-/// `url` are the cover's, kept for the callers until the headers drop the wash.
-pub fn header_tint(
-    _id: impl Into<gpui::ElementId>,
-    _url: Option<&str>,
-    _window: &mut Window,
-    _cx: &mut gpui::App,
-) -> Option<(Rgba, f32)> {
-    md::artwork_glow().then(|| (Tint::accent().immersive, 1.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

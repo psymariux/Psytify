@@ -1021,21 +1021,22 @@ impl SettingsPage {
             let header = self.header(cx);
             return self.frame.wrap(header, 0, window);
         }
+        let section = 1 + self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_))).count();
+        let number = u32::try_from(section).unwrap_or(u32::MAX);
         let element = match self.rows.get(ix - 1).copied() {
             // Rows carry `SPACE_6` each side: the rest of the frame margin goes around them.
-            Some(row @ (Row::Heading(_) | Row::Category(_))) => self.row(row, window, cx),
+            Some(row @ (Row::Heading(_) | Row::Category(_))) => self.row(row, number, window, cx),
             Some(row) => div()
                 .w_full()
                 .px(dp((self.frame.margin() - SPACE_6).max(0.0)))
-                .child(self.row(row, window, cx))
+                .child(self.row(row, number, window, cx))
                 .into_any_element(),
             None => div().into_any_element(),
         };
-        let section = 1 + self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_))).count();
         self.frame.wrap(element, section, window)
     }
 
-    fn row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, row: Row, number: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let margin = self.frame.margin();
         let m = &self.mirror;
         match row {
@@ -1096,7 +1097,7 @@ impl SettingsPage {
                     .into_any_element()
             }
             Row::Heading(title) => {
-                crate::components::setting_row::setting_label(title.into(), margin).into_any_element()
+                crate::components::setting_row::setting_label(number, title.into(), margin).into_any_element()
             }
             Row::Gap => setting_gap().into_any_element(),
             Row::Quality => {
@@ -1521,7 +1522,7 @@ impl Render for SettingsPage {
         div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .pb(dp(SPACE_7))
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(

@@ -368,7 +368,7 @@ impl PlayerBar {
 }
 
 impl Render for PlayerBar {
-    /// The reference design's desktop capsule (`MiniPlayer.kt`, flat): `surfaceContainer`, fully rounded, 60 dp high;
+    /// The desktop player strip (D-013): flat `surface`, 64 dp high, the hairline above it is the shell's;
     /// the small transport (200 dp), a divider, the track (cover 32, title and artist, the thin progress line
     /// at its foot), a divider, then the heart, the jam, the clip, lyrics, queue, volume and the stage.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -475,7 +475,7 @@ impl Render for PlayerBar {
                 )
             });
         let divider =
-            || div().flex_none().mx(dp(12.0)).w(dp(1.0)).h(dp(28.0)).bg(md::alpha(scheme.on_surface, 0.2));
+            || div().flex_none().mx(dp(12.0)).w(dp(1.0)).h(dp(28.0)).bg(md::c(scheme.outline_variant));
 
         // The track: cover, title and artist. With the seek line it has a fixed share of the width.
         let open_now = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow));
@@ -705,10 +705,7 @@ impl Render for PlayerBar {
         div()
             .id("capsule")
             .size_full()
-            .rounded_full()
-            .bg(md::c(scheme.surface_container))
-            .border_1()
-            .border_color(md::alpha(scheme.outline_variant, 0.4))
+            .bg(md::panel())
             .flex()
             .items_center()
             .px(dp(16.0))

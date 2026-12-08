@@ -290,11 +290,6 @@ pub mod md {
         token
     }
 
-    /// The artwork glow (Home, the Now panel's cover colour, the object headers) is drawn: not in AMOLED.
-    pub fn artwork_glow() -> bool {
-        current() != Style::Amoled
-    }
-
     /// A scheme role as `Hsla` (`md::c(scheme().primary)`).
     pub fn c(token: Rgba) -> Hsla {
         super::raw(token)

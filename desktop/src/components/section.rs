@@ -2,36 +2,51 @@
 //! (`crate::md::ROW_H`) so they sit in a `uniform_list` together with the rows, and the page title that
 //! sits above the list.
 //!
-//! A screen's title (Libreria, Scaricati) is the reference design's bold Material title, with
-//! under it a metadata line and the page's buttons. The name of an object (album, artist, playlist,
-//! «Brani che ti piacciono») is not a screen title: it sits in `PageHeader` (`page_header.rs`).
+//! A screen's title (Libreria, Scaricati) is the editorial header: a numbered mono label ("01 — LIBRERIA"),
+//! the title, a mono meta line, the page's buttons and a hairline. Sections continue the numbering ("02 —
+//! PLAYLIST"). The name of an object (album, artist, playlist, «Brani che ti piacciono») is not a screen
+//! title: it sits in `PageHeader` (`page_header.rs`).
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::identity;
-use psytify_design::tokens::space::{SPACE_3, SPACE_6};
+use psytify_design::tokens::space::SPACE_6;
 
-use crate::theme::md::{self, MdText};
+use super::separator::Separator;
+use crate::theme::md;
 use crate::theme::{IdText, dp};
 
-/// Section header: as tall as a row, so the list stays uniform. `meta` is the count
-/// («3 brani»), empty if not needed.
-pub fn section_heading(title: SharedString, meta: SharedString) -> gpui::Div {
-    section_heading_at(title, meta, SPACE_6)
+/// A mono label of the identity (D-013): `"02 — RECENTI"`, metadata role, upper case, `text-secondary`. The
+/// number is the page's own count: the page header is 01 and its sections continue from 02.
+pub fn numbered(number: u32, title: &str) -> SharedString {
+    SharedString::from(format!("{number:02} — {}", title.to_uppercase()))
+}
+
+/// Section header: one mono line, `"02 — RECENTI"`, as tall as a row so the list stays uniform. The label
+/// sits on the row's foot (12 dp under it); `meta` is the count («3 brani»), empty if not needed, in the same
+/// mono label after the title. A shelf adds its arrows and a Ghost action at the right.
+pub fn section_heading(number: u32, title: SharedString, meta: SharedString) -> gpui::Div {
+    section_heading_at(number, title, meta, SPACE_6)
 }
 
 /// [`section_heading`] with the page's canvas margin (`components::frame`).
-pub fn section_heading_at(title: SharedString, meta: SharedString, margin: f32) -> gpui::Div {
-    div()
+pub fn section_heading_at(number: u32, title: SharedString, meta: SharedString, margin: f32) -> gpui::Div {
+    let scheme = md::scheme();
+    let mut heading = div()
         .h(dp(crate::md::ROW_H))
         .w_full()
         .flex_none()
         .flex()
         .items_end()
-        .gap(dp(SPACE_3))
+        .gap(dp(identity::space::S3))
         .px(dp(margin))
-        .pb(dp(SPACE_3))
-        .child(div().md(md::type_::TITLE_LARGE).text_color(md::title_color()).truncate().child(title))
-        .child(div().md(md::type_::BODY_SMALL).text_color(md::body_color()).child(meta))
+        .pb(dp(identity::space::S3))
+        .id_type(identity::typography::METADATA)
+        .text_color(md::c(scheme.on_surface_variant))
+        .child(div().min_w_0().whitespace_nowrap().truncate().child(numbered(number, &title)));
+    if !meta.is_empty() {
+        heading = heading.child(div().flex_none().child(SharedString::from(meta.to_uppercase())));
+    }
+    heading
 }
 
 /// A status row (loading, error, a phrase that explains), as tall as the others.
@@ -114,7 +129,9 @@ impl RenderOnce for Note {
     }
 }
 
-/// The title at the top of a screen: pixel-type title, a metadata line and the buttons.
+/// The title at the top of a screen (D-013): the editorial header. Row 1 is the mono label `"01 — LIBRERIA"`;
+/// row 2 the page title (26/600); then an optional mono meta line, the page's buttons and a hairline under the
+/// block, between the margins, with 24 dp under it.
 #[derive(IntoElement)]
 pub struct PageTitle {
     title: SharedString,
@@ -163,20 +180,40 @@ impl PageTitle {
 }
 
 impl RenderOnce for PageTitle {
-    /// The reference design's screen title: `headlineMedium` bold over the `bodyMedium` meta, the actions below.
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let title = div()
-            .md_sized(md::type_::TITLE_LARGE, 28.0)
-            .text_color(md::title_color())
-            .truncate()
-            .child(self.title);
-        let mut text = div().flex().flex_col().gap(dp(4.0)).min_w_0().child(title);
+        let scheme = md::scheme();
+        let mono = |text: SharedString| {
+            div()
+                .min_w_0()
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface_variant))
+                .truncate()
+                .child(text)
+        };
+        let mut text = div()
+            .flex()
+            .flex_col()
+            .gap(dp(identity::space::S2))
+            .min_w_0()
+            .child(mono(numbered(1, &self.title)))
+            .child(
+                div()
+                    .id_type(identity::typography::PAGE_TITLE)
+                    .text_color(md::c(scheme.on_surface))
+                    .truncate()
+                    .child(self.title),
+            );
         if !self.meta.is_empty() {
-            text = text.child(div().md(md::type_::BODY_MEDIUM).text_color(md::body_color()).child(self.meta));
+            text = text.child(mono(SharedString::from(self.meta.to_uppercase())));
         }
         if !self.detail.is_empty() {
             text = text.child(
-                div().md(md::type_::BODY_SMALL).text_color(md::body_color()).truncate().child(self.detail),
+                div()
+                    .min_w_0()
+                    .id_type(identity::typography::SECONDARY_BODY)
+                    .text_color(md::c(scheme.on_surface_variant))
+                    .truncate()
+                    .child(self.detail),
             );
         }
         let mut column = div()
@@ -184,15 +221,15 @@ impl RenderOnce for PageTitle {
             .w_full()
             .flex()
             .flex_col()
-            .gap(dp(16.0))
+            .gap(dp(identity::space::S4))
             .px(dp(self.margin))
-            .pt(dp(24.0))
-            .pb(dp(8.0))
+            .pt(dp(identity::space::S5))
             .child(text);
         if !self.actions.is_empty() {
-            column =
-                column.child(div().flex().flex_wrap().items_center().gap(dp(8.0)).children(self.actions));
+            column = column.child(
+                div().flex().flex_wrap().items_center().gap(dp(identity::space::S2)).children(self.actions),
+            );
         }
-        column
+        column.child(div().w_full().pb(dp(identity::space::S5)).child(Separator::horizontal()))
     }
 }

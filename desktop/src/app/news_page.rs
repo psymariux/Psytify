@@ -400,8 +400,9 @@ impl NewsPage {
                     ))),
                 )
                 .into_any_element(),
-            Row::Artists => self.artists_shelf(cx),
+            Row::Artists => self.artists_shelf(self.number(ix), cx),
             Row::Heading(group) => section_heading_at(
+                self.number(ix),
                 match group {
                     Group::Fresh => "Da ascoltare",
                     Group::Earlier => "Uscite precedenti",
@@ -423,7 +424,13 @@ impl NewsPage {
         })
     }
 
-    fn artists_shelf(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The section number of row `ix`: the title is 01, the shelf and each group continue from 02.
+    fn number(&self, ix: usize) -> u32 {
+        let before = self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_) | Row::Artists));
+        2 + u32::try_from(before.count()).unwrap_or(0)
+    }
+
+    fn artists_shelf(&self, number: u32, cx: &mut Context<Self>) -> AnyElement {
         let page = self.page();
         let tiles =
             page.range().filter_map(|position| {
@@ -442,7 +449,7 @@ impl NewsPage {
             });
         let title = if self.library.followed.is_empty() { "Da cui iniziare" } else { "Artisti che segui" };
         let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Shelf::new("news-artists", title, page)
+        Shelf::new("news-artists", number, title, page)
             .frame(self.frame.margin(), TILE_GAP)
             .tiles(tiles.collect::<Vec<_>>())
             .on_page(move |start, _, cx| {
@@ -502,7 +509,7 @@ impl Render for NewsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, Some(&self.list));
         let measure = self.frame.measure(cx.entity().downgrade(), Self::set_frame);
-        div().relative().size_full().bg(crate::theme::md::panel()).child(measure).child(
+        div().relative().size_full().bg(crate::theme::md::window()).child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),

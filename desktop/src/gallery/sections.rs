@@ -502,7 +502,7 @@ fn settings(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         .w(dp(720.0))
         .flex()
         .flex_col()
-        .child(section_heading("Qualità".into(), SharedString::default()))
+        .child(section_heading(2, "Qualità".into(), SharedString::default()))
         .child(
             SettingRow::new("Qualità dei download")
                 .description("AAC 256 kbps: alta qualità, circa 8 MB a brano. Dal menu di un brano si sceglie caso per caso.")
@@ -514,7 +514,7 @@ fn settings(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
                 .control(toggle),
         )
         .child(setting_gap())
-        .child(section_heading("Informazioni".into(), SharedString::default()))
+        .child(section_heading(3, "Informazioni".into(), SharedString::default()))
         .child(SettingRow::new("Server").description("Indirizzo non valido.").error(true).control(Button::new("set-use", "Usa").secondary()));
     let gains = g.bands;
     let bank = SliderBank::new("gal-bands", gains.to_vec())
@@ -752,7 +752,7 @@ fn page_parts() -> AnyElement {
         ))
         .child(cell(
             "intestazione di sezione (48 dp, come una riga)",
-            framed(section_heading("Sul dispositivo".into(), "12 brani".into()).into_any_element()),
+            framed(section_heading(2, "Sul dispositivo".into(), "12 brani".into()).into_any_element()),
         ))
         .child(cell(
             "riga di lista: playlist, sprite, scaricato in corso, file perso, in hover",
@@ -959,7 +959,7 @@ fn shelves(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         }
         tile.into_any_element()
     });
-    let shelf = Shelf::new("shelf-demo", "Novità dai tuoi artisti", page)
+    let shelf = Shelf::new("shelf-demo", 2, "Novità dai tuoi artisti", page)
         .meta(format!("{}–{} di {}", page.range().start + 1, page.range().end, SHELF_DEMO.len()))
         .tiles(tiles)
         .on_page(value_cb(cx, |g, start, cx| {

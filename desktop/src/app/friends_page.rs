@@ -359,7 +359,9 @@ impl FriendsPage {
         Some(match *self.model.rows.get(ix)? {
             Row::Heading(section, count) => {
                 let meta = if count > 0 { count.to_string() } else { String::new() };
-                section_heading_at(section.title().into(), meta.into(), margin).into_any_element()
+                let before = self.model.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(..)));
+                let number = 2 + u32::try_from(before.count()).unwrap_or(0);
+                section_heading_at(number, section.title().into(), meta.into(), margin).into_any_element()
             }
             Row::Person(person) => return self.person(person, cx),
             Row::Note(line) => note_at(Note::empty(line.text()), margin).into_any_element(),
@@ -390,7 +392,7 @@ impl Render for FriendsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match self.model.gate {
             Gate::SignedOut => {

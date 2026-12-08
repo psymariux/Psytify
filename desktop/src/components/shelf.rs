@@ -128,6 +128,7 @@ type OnWheel = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Shelf {
     id: ElementId,
+    number: u32,
     title: SharedString,
     meta: SharedString,
     page: ShelfPage,
@@ -141,9 +142,16 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, page: ShelfPage) -> Self {
+    /// A shelf: `number` is its section number on the page ("04 — NOVITÀ").
+    pub fn new(
+        id: impl Into<ElementId>,
+        number: u32,
+        title: impl Into<SharedString>,
+        page: ShelfPage,
+    ) -> Self {
         Self {
             id: id.into(),
+            number,
             title: title.into(),
             meta: SharedString::default(),
             page,
@@ -208,7 +216,7 @@ impl Shelf {
 impl RenderOnce for Shelf {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let page = self.page;
-        let mut heading = section_heading_at(self.title, self.meta, self.margin)
+        let mut heading = section_heading_at(self.number, self.title, self.meta, self.margin)
             .child(div().flex_1())
             .children(self.actions);
         if page.overflows() {

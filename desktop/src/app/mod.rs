@@ -82,6 +82,7 @@ use crate::components::navigation::Tabs;
 use crate::components::overlay::{Toast, scrim};
 use crate::components::playing_spot::{PlayingSpot, overlay as spot_overlay};
 use crate::components::search_field::SearchField;
+use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
 use crate::motion::{Appear, Tween};
 use crate::notices::{Notice, Pushed, Seen, Toasts};
@@ -1848,9 +1849,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .bottom(dp(psytify_design::m3::space::CAPSULE_BOTTOM
-                    + psytify_design::m3::space::CAPSULE_H
-                    + 16.0))
+                .bottom(dp(PLAYER_H + 16.0))
                 .left_0()
                 .w_full()
                 .flex()
@@ -1864,22 +1863,24 @@ impl Shell {
         std::rc::Rc::new(crate::life::close)
     }
 
-    /// The reference design's desktop body on the black window: the sidebar and the page as two 12 dp panels with 8 dp
-    /// gutters, the capsule player floating at the bottom centre over them, and the open side panel as a third
-    /// panel on the right (beside them if there is room, otherwise over them).
+    /// The desktop body (D-013): flat planes split by hairlines. The sidebar and the page on the background,
+    /// the 64 dp player strip under the page column and the open side panel on the surface (the panel beside
+    /// the page if there is room, otherwise over it).
     #[allow(clippy::too_many_arguments)]
     fn body(
         &self,
         layout: SidebarLayout,
         width: f32,
-        window_w: f32,
+        window: &Window,
         docked: bool,
         panel_w: f32,
         panel_full: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let gutter = dp(PANEL_GAP);
-        let radius = dp(crate::theme::md::round(psytify_design::m3::shape::PANEL));
+        let line = crate::theme::hairline(window);
+        // Flat planes (D-013): the sidebar and the page are the background, the player strip and the side
+        // panel are the surface, one hairline between regions. No gutters, no rounded panels.
+        let plane = crate::theme::md::window();
         let panel_bg = crate::theme::md::panel();
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
         let sidebar = if layout.overlay.is_some() {
@@ -1902,16 +1903,8 @@ impl Shell {
                 view
             }
         };
-        let mut slot = div()
-            .relative()
-            .flex_none()
-            .h_full()
-            .w(dp(width))
-            .rounded(radius)
-            .bg(panel_bg)
-            .overflow_hidden()
-            .child(sidebar)
-            .child(panel_corners());
+        let mut slot =
+            div().relative().flex_none().h_full().w(dp(width)).bg(plane).overflow_hidden().child(sidebar);
         if self.intro_nudge > gpui::px(0.0) {
             slot = slot.left(-self.intro_nudge);
         }
@@ -1921,38 +1914,24 @@ impl Shell {
             .min_w_0()
             .min_h_0()
             .w_full()
-            .rounded(radius)
-            .bg(crate::theme::md::panel())
+            .bg(plane)
             .overflow_hidden()
             .child(self.page_with_search())
-            .children(self.page_spot().map(spot_overlay))
-            .child(panel_corners());
-        // The page column: the page, then the capsule in a row of its own under it, so the page's lists end
-        // above the capsule and the capsule never sits under the sidebar or over a floating side panel.
-        let mut column =
-            div().relative().flex_1().min_w_0().h_full().flex().flex_col().gap(gutter).child(page);
+            .children(self.page_spot().map(spot_overlay));
+        // The page column: the page, then the player strip under it, so the page's lists end above the strip
+        // and the strip never sits under the sidebar or beside a docked side panel.
+        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(page);
         if self.has_track {
-            let column_w = window_w - if docked { panel_w } else { 0.0 } - width - 4.0 * PANEL_GAP;
-            let capsule_w = CAPSULE_MAX.min(column_w.max(320.0));
-            column = column.child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .h(dp(psytify_design::m3::space::CAPSULE_H))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        // It rises 6 AP into place with opacity the first time a track is there.
-                        Appear::new(
-                            "capsule",
-                            MOTION_ENTER,
-                            -6,
-                            div()
-                                .relative()
-                                .rounded_full()
-                                .child(self.bar.clone().cached(bar_style(capsule_w))),
-                        ),
-                    ),
+            column = column.child(Separator::horizontal()).child(
+                div().relative().flex_none().w_full().h(dp(PLAYER_H)).bg(panel_bg).child(
+                    Appear::new(
+                        "capsule",
+                        MOTION_ENTER,
+                        0,
+                        div().size_full().child(self.bar.clone().cached(bar_style())),
+                    )
+                    .cover(),
+                ),
             );
         }
         let left = div()
@@ -1961,14 +1940,12 @@ impl Shell {
             .min_w_0()
             .h_full()
             .flex()
-            .gap(gutter)
-            .px(gutter)
-            .pb(gutter)
             .child(slot)
+            .child(Separator::vertical())
             .child(column);
         let mut body = div().relative().flex_1().min_h_0().flex().child(left);
         if panel_w > 0.0 {
-            let side = self.side_panel(panel_w, panel_full, cx);
+            let side = self.side_panel(panel_w, panel_full, line, cx);
             body = if docked {
                 body.child(side)
             } else {
@@ -2009,12 +1986,13 @@ impl Shell {
                     div()
                         .absolute()
                         .top_0()
-                        .bottom(gutter)
-                        .left(gutter)
+                        .bottom_0()
+                        .left_0()
                         .w(dp(over))
                         .occlude()
-                        .rounded(radius)
-                        .bg(panel_bg)
+                        .bg(crate::theme::md::c(crate::theme::md::scheme().surface_container_highest))
+                        .border_r(line)
+                        .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant))
                         .shadow(vec![gpui::BoxShadow {
                             color: gpui::black().opacity(0.5),
                             offset: gpui::point(gpui::px(0.), gpui::px(4.)),
@@ -2032,7 +2010,7 @@ impl Shell {
     /// The right panel, `width` dp of its `full` width while it slides open (the content keeps the full width
     /// and is clipped, so the cached views keep their size). *In riproduzione* has its own top bar; *Testo*
     /// and *Coda* show the three chips and a close button above their view.
-    fn side_panel(&self, width: f32, full: f32, cx: &mut Context<Self>) -> gpui::Div {
+    fn side_panel(&self, width: f32, full: f32, line: gpui::Pixels, cx: &mut Context<Self>) -> gpui::Div {
         let tab = self.panel.unwrap_or(self.panel_last);
         let content = match tab {
             SidePanel::Queue => div()
@@ -2086,14 +2064,14 @@ impl Shell {
         let inner = div()
             .absolute()
             .top_0()
-            .bottom(dp(PANEL_GAP))
+            .bottom_0()
             .left_0()
-            .w(dp(full - PANEL_GAP))
-            .rounded(dp(crate::theme::md::round(psytify_design::m3::shape::PANEL)))
+            .w(dp(full))
             .bg(crate::theme::md::panel())
+            .border_l(line)
+            .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant))
             .overflow_hidden()
-            .child(column)
-            .child(panel_corners());
+            .child(column);
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -2184,12 +2162,6 @@ fn account_chip(account: &Account) -> AccountChip {
     }
 }
 
-/// Laid over a window panel's content: the corner masks that round it (GPUI clips to rectangles).
-fn panel_corners() -> gpui::AnyElement {
-    crate::md::paint::corner_mask(psytify_design::m3::shape::PANEL, PANEL_GAP, crate::theme::md::window())
-        .into_any_element()
-}
-
 /// One's own username, if one has been chosen.
 fn own_handle(social: &SocialView) -> Option<String> {
     social.account.profile().map(|profile| profile.handle.clone())
@@ -2209,9 +2181,9 @@ fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
 
-/// The capsule player in `.cached()`: `width` dp wide, `CAPSULE_H` high.
-fn bar_style(width: f32) -> StyleRefinement {
-    StyleRefinement::default().w(dp(width)).h(dp(psytify_design::m3::space::CAPSULE_H)).flex_none()
+/// The player strip in `.cached()`: the page column's width, [`PLAYER_H`] high.
+fn bar_style() -> StyleRefinement {
+    StyleRefinement::default().size_full()
 }
 
 /// The page column keeps at least this width: when the sidebar, the open panel and the gutters would leave it
@@ -2222,11 +2194,13 @@ const FLOATING_PANEL_W: f32 = 352.0;
 
 /// The right panel sits beside the page (docked) when the page column keeps `MIN_PAGE_W`. Pure.
 fn panel_docks(window_w: f32, sidebar_w: f32, panel_full: f32) -> bool {
-    window_w - sidebar_w - panel_full - 4.0 * PANEL_GAP >= MIN_PAGE_W
+    window_w - sidebar_w - panel_full >= MIN_PAGE_W
 }
-/// The 8 dp gutter between the window's panels.
-const PANEL_GAP: f32 = psytify_design::m3::space::PANEL_GAP;
-/// The capsule's width when there is room: controls, the track and the actions, with air between them.
+/// No gutter between the window's planes (D-013): they are flat and meet at a hairline.
+const PANEL_GAP: f32 = 0.0;
+/// The player strip's height (one dp more than a control row of the sidebar, step 9 of the restyle).
+const PLAYER_H: f32 = 64.0;
+/// The width the player strip assumes before it has measured itself.
 pub(crate) const CAPSULE_MAX: f32 = 1120.0;
 
 /// The title bar row in `.cached()`: as wide as the window, `TITLE_BAR_H` high.
@@ -2395,7 +2369,7 @@ impl Render for Shell {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.body(layout, side_w, width, docked, panel_w, panel_full, cx));
+                .child(self.body(layout, side_w, window, docked, panel_w, panel_full, cx));
             if stage_moving {
                 below = below.child(
                     div().absolute().top_0().left_0().size_full().occlude().child(self.stage_view.clone()),

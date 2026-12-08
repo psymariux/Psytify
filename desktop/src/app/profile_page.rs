@@ -540,12 +540,13 @@ impl ProfilePage {
         }
     }
 
-    fn row(&self, row: Row, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn row(&self, row: Row, wide: bool, number: u32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match row {
             Row::Presence => return self.presence(cx),
             Row::Heading(section) => {
-                section_heading_at(section.title().into(), section.meta().into(), margin).into_any_element()
+                section_heading_at(number, section.title().into(), section.meta().into(), margin)
+                    .into_any_element()
             }
             Row::Artist(ix) => {
                 let (id, name, detail) = self.texts.artists.get(ix)?.clone();
@@ -608,7 +609,11 @@ impl ProfilePage {
             None => self.open().cloned().map(|open| self.header(&open, cx)),
             Some(row) => {
                 let wide = self.frame.frame.inner >= ALBUM_COLUMN_MIN;
-                self.rows.get(row).copied().and_then(|row| self.row(row, wide, cx))
+                let number = 2 + u32::try_from(
+                    self.rows.iter().take(row).filter(|r| matches!(r, Row::Heading(_))).count(),
+                )
+                .unwrap_or(0);
+                self.rows.get(row).copied().and_then(|r| self.row(r, wide, number, cx))
             }
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
@@ -629,7 +634,7 @@ impl Render for ProfilePage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(PageHeader::loading_person(self.frame.margin())),

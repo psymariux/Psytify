@@ -335,7 +335,12 @@ impl LibraryPage {
                     Section::Albums => self.albums.len(),
                     Section::Artists => self.artists.len(),
                 };
-                section_heading_at(section.title().into(), count.to_string().into(), margin)
+                let number = match section {
+                    Section::Playlists => 2,
+                    Section::Albums => 3,
+                    Section::Artists => 4,
+                };
+                section_heading_at(number, section.title().into(), count.to_string().into(), margin)
                     .into_any_element()
             }
             Row::Liked => {
@@ -469,7 +474,7 @@ impl Render for LibraryPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(title)
             .child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list))

@@ -612,18 +612,29 @@ impl JamPage {
         self.frame.wrap(element, section, window)
     }
 
+    /// The section number of row `ix`: the title is 01, each heading continues from 02.
+    fn number(&self, ix: usize) -> u32 {
+        let headings =
+            self.rows.iter().take(ix).filter(|row| {
+                matches!(row, Row::InvitesHeading(_) | Row::MembersHeading | Row::InviteHeading)
+            });
+        2 + u32::try_from(headings.count()).unwrap_or(0)
+    }
+
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix).copied() else { return div().into_any_element() };
         let margin = self.frame.margin();
         match row {
             Row::InvitesHeading(count) => {
-                section_heading_at("Inviti".into(), count.to_string().into(), margin).into_any_element()
+                section_heading_at(self.number(ix), "Inviti".into(), count.to_string().into(), margin)
+                    .into_any_element()
             }
             Row::Invite(ix) => self.invite_row(ix, cx),
             Row::Start => self.start_card(cx),
             Row::Room => self.room_card(window, cx),
             Row::MembersHeading => {
-                section_heading_at("Persone".into(), self.model.count.clone(), margin).into_any_element()
+                section_heading_at(self.number(ix), "Persone".into(), self.model.count.clone(), margin)
+                    .into_any_element()
             }
             Row::Member(ix) => match self.model.members.get(ix) {
                 Some(member) => {
@@ -636,10 +647,13 @@ impl JamPage {
                 }
                 None => div().into_any_element(),
             },
-            Row::InviteHeading => {
-                section_heading_at("Invita amici".into(), chosen_label(self.chosen.len()), margin)
-                    .into_any_element()
-            }
+            Row::InviteHeading => section_heading_at(
+                self.number(ix),
+                "Invita amici".into(),
+                chosen_label(self.chosen.len()),
+                margin,
+            )
+            .into_any_element(),
             Row::Friend(ix) => self.friend_row(ix, cx),
             Row::Note(line) => {
                 note_at(div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(line.text()), margin)
@@ -880,7 +894,7 @@ impl Render for JamPage {
         // Title and cards share one centred column: a room opens up to two columns, the other stages stay
         // as wide as a form.
         let max_w = if self.model.stage == Stage::Open { WIDE_COLUMN } else { FORM_COLUMN };
-        div().size_full().flex().justify_center().bg(crate::theme::md::panel()).child(
+        div().size_full().flex().justify_center().bg(crate::theme::md::window()).child(
             div()
                 .relative()
                 .h_full()

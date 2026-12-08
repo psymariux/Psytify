@@ -495,7 +495,7 @@ impl Render for CollectionPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         let Some(found) = self.found.as_ref() else {
             if let Collection::Public(id) = self.collection {

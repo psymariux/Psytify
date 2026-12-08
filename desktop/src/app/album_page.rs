@@ -411,7 +411,7 @@ impl AlbumPage {
             Row::Empty => note_at(Note::empty("Questo album non ha ancora brani pubblicati."), margin)
                 .into_any_element(),
             Row::CreditsHeading => {
-                section_heading_at("Crediti".into(), SharedString::default(), margin).into_any_element()
+                section_heading_at(2, "Crediti".into(), SharedString::default(), margin).into_any_element()
             }
             Row::Credit(position) => {
                 credit_line(self.credits.get(position)?.clone(), position + 1 == self.credits.len(), margin)
@@ -525,7 +525,7 @@ impl Render for AlbumPage {
         let page = div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(false, self.frame.margin())),

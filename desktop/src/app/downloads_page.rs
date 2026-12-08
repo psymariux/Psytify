@@ -309,7 +309,11 @@ impl DownloadsPage {
                     Section::InProgress => self.items.len(),
                     Section::OnDevice => self.saved.len(),
                 };
-                section_heading_at(section.title().into(), format::tracks(count).into(), margin)
+                let number = 2 + u32::try_from(
+                    self.rows.iter().take(ix).filter(|r| matches!(r, Row::Heading(_))).count(),
+                )
+                .unwrap_or(0);
+                section_heading_at(number, section.title().into(), format::tracks(count).into(), margin)
                     .into_any_element()
             }
             Row::NothingSaved => note_at(
@@ -501,7 +505,7 @@ impl Render for DownloadsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(title)
             .child(body)

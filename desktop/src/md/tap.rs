@@ -1,5 +1,5 @@
 //! A bare Material icon action (`IconButton` without a container, as the reference design's player uses them): the glyph
-//! at `icon` dp in a round `size` dp target with the 8 % state layer.
+//! at `icon` dp in a `size` dp target with `S` corners and the state layer.
 
 use gpui::{App, ClickEvent, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, Styled, Window};
 
@@ -73,7 +73,7 @@ impl RenderOnce for Tap {
             .element
             .flex_none()
             .size(dp(self.size))
-            .rounded_full()
+            .rounded(crate::theme::r(psytify_design::identity::shape::S))
             .flex()
             .items_center()
             .justify_center()

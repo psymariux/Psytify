@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
 ### Changed
 
 - New visual identity, "Contemporary Japanese Music Design": a quiet near-black palette with one restrained warm accent (`#B5A08A`), on desktop and Android. The new "Psytify" colour is the first choice in Settings › Aspetto › Colore and the default; colour from the artwork is still available there. If you never picked a colour, the app now uses Psytify instead of the cover colour.

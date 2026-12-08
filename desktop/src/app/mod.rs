@@ -30,6 +30,7 @@ mod media;
 mod nav;
 mod news_page;
 mod now_panel;
+mod obi;
 mod page_frame;
 mod page_list;
 mod people;
@@ -375,6 +376,11 @@ pub struct Shell {
     panel: Option<SidePanel>,
     /// The open panel floats over the page (no room beside it): Esc closes it.
     panel_floats: bool,
+    /// The Now deck was opened by the shell (at start or with the first track), not by a click: it steps away
+    /// when the window is too narrow to dock it, and the capsule takes over.
+    deck_auto: bool,
+    /// The auto deck stepped away for a narrow window: it comes back when the window docks it again.
+    deck_away: bool,
     panel_last: SidePanel,
     /// The mark in the title bar is lime only while it plays.
     playing: bool,
@@ -580,6 +586,8 @@ impl Shell {
                 None
             },
             panel_floats: false,
+            deck_auto: false,
+            deck_away: false,
             panel_last: SidePanel::Now,
             playing: snapshot.playback.is_playing(),
             toasts: Toasts::default(),
@@ -656,6 +664,8 @@ impl Shell {
                     }
                 }
                 NowEvent::Menu(menu) => this.open_track_menu(menu, cx),
+                NowEvent::Stage => this.toggle_focus(cx),
+                NowEvent::OpenJam => this.show(Page::Jam, cx),
             },
         ));
         #[cfg(feature = "video")]
@@ -760,6 +770,11 @@ impl Shell {
                 shell.panel = Some(SidePanel::Now);
             }
         }
+        if shell.panel.is_none() && shell.has_track && !shell.stage_open {
+            // A restored queue opens the deck, the desktop's player (D-016).
+            shell.panel = Some(SidePanel::Now);
+            shell.deck_auto = true;
+        }
         if let Some(tab) = shell.panel {
             shell.panel_last = tab;
         }
@@ -837,6 +852,12 @@ impl Shell {
             let has_track = snapshot.playback.queue.current().is_some();
             if has_track != self.has_track {
                 self.has_track = has_track;
+                if has_track && self.panel.is_none() && !self.stage_open {
+                    // The first track opens the deck, the desktop's player (D-016).
+                    self.panel = Some(SidePanel::Now);
+                    self.deck_auto = true;
+                    self.sync_panels(cx);
+                }
                 cx.notify();
             }
             if self.stage_open && snapshot.playback.queue.current().is_none() {
@@ -1550,6 +1571,8 @@ impl Shell {
 
     /// The queue (Q), lyrics (T) or now-playing (the bar cover) button: the panel on that tab, or shut.
     fn toggle_panel(&mut self, kind: SidePanel, cx: &mut Context<Self>) {
+        self.deck_auto = false;
+        self.deck_away = false;
         self.panel = toggled(self.panel, kind);
         if self.panel.is_some() && self.stage_open {
             // A panel button under the stage leaves it for the panel.
@@ -1661,9 +1684,10 @@ impl Shell {
         if let Some(tab) = panel {
             self.panel_last = tab;
         }
+        let deck = panel == Some(SidePanel::Now);
         self.bar.update(cx, |bar, cx| {
             bar.set_panel(panel, cx);
-            bar.set_hidden(stage, cx);
+            bar.set_hidden(stage || deck, cx);
         });
         let shown = |tab| panel == Some(tab) && !stage;
         self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(shown(SidePanel::Lyrics), cx));
@@ -1849,7 +1873,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .bottom(dp(PLAYER_H + 16.0))
+                .bottom(dp(player_bar::CAPSULE_H + PLAYER_INSET + PLAYER_INSET_TOP + 16.0))
                 .left_0()
                 .w_full()
                 .flex()
@@ -1863,9 +1887,10 @@ impl Shell {
         std::rc::Rc::new(crate::life::close)
     }
 
-    /// The desktop body (D-013): flat planes split by hairlines. The sidebar and the page on the background,
-    /// the 64 dp player strip under the page column and the open side panel on the surface (the panel beside
-    /// the page if there is room, otherwise over it).
+    /// The desktop body (D-013, D-016): flat planes split by hairlines. The sidebar and the page on the
+    /// background, the open side panel on `window` black (beside the page if there is room, otherwise over it).
+    /// The player is the Now deck in that panel; when the deck is not on screen, the obi capsule floats under
+    /// the page column.
     #[allow(clippy::too_many_arguments)]
     fn body(
         &self,
@@ -1878,10 +1903,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let line = crate::theme::hairline(window);
-        // Flat planes (D-013): the sidebar and the page are the background, the player strip and the side
-        // panel are the surface, one hairline between regions. No gutters, no rounded panels.
+        // Flat planes (D-013): the sidebar and the page are the background, one hairline between regions. No
+        // gutters, no rounded panels; only the capsule (D-016) floats.
         let plane = crate::theme::md::window();
-        let panel_bg = crate::theme::md::panel();
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
         let sidebar = if layout.overlay.is_some() {
             div().size_full().into_any_element()
@@ -1918,20 +1942,39 @@ impl Shell {
             .overflow_hidden()
             .child(self.page_with_search())
             .children(self.page_spot().map(spot_overlay));
-        // The page column: the page, then the player strip under it, so the page's lists end above the strip
-        // and the strip never sits under the sidebar or beside a docked side panel.
+        // The page column: the page, then the obi capsule floating in a band of the page's own black under
+        // it (D-016), centred and at most `CAPSULE_MAX_W` wide, so the page's lists end above it and it never
+        // sits under the sidebar. While the Now deck shows, the deck is the player and the capsule steps away.
         let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(page);
-        if self.has_track {
-            column = column.child(Separator::horizontal()).child(
-                div().relative().flex_none().w_full().h(dp(PLAYER_H)).bg(panel_bg).child(
-                    Appear::new(
-                        "capsule",
-                        MOTION_ENTER,
-                        0,
-                        div().size_full().child(self.bar.clone().cached(bar_style())),
-                    )
-                    .cover(),
-                ),
+        if self.has_track && !self.deck_shown() {
+            column = column.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .h(dp(player_bar::CAPSULE_H + PLAYER_INSET + PLAYER_INSET_TOP))
+                    .bg(plane)
+                    .pt(dp(PLAYER_INSET_TOP))
+                    .pb(dp(PLAYER_INSET))
+                    .px(dp(PLAYER_INSET))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_w(dp(player_bar::CAPSULE_MAX_W))
+                            .h(dp(player_bar::CAPSULE_H))
+                            .child(
+                                Appear::new(
+                                    "capsule",
+                                    MOTION_ENTER,
+                                    0,
+                                    div().size_full().child(self.bar.clone().cached(bar_style())),
+                                )
+                                .cover(),
+                            ),
+                    ),
             );
         }
         let left = div()
@@ -2071,12 +2114,18 @@ impl Shell {
             .bottom_0()
             .left_0()
             .w(dp(full))
-            .bg(crate::theme::md::panel())
+            // The deck's plane is the page's black (D-016): one plane, the rule between them.
+            .bg(crate::theme::md::window())
             .border_l(line)
             .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant))
             .overflow_hidden()
             .child(column);
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
+    }
+
+    /// The Now deck shows: it is the player, the capsule steps away.
+    fn deck_shown(&self) -> bool {
+        self.panel == Some(SidePanel::Now) && !self.stage_open
     }
 
     /// The equaliser spot of the current page, if it is a page with track rows.
@@ -2185,7 +2234,7 @@ fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
 
-/// The player strip in `.cached()`: the page column's width, [`PLAYER_H`] high.
+/// The obi capsule in `.cached()`: the width of its box (at most `CAPSULE_MAX_W`), `CAPSULE_H` high.
 fn bar_style() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
@@ -2202,10 +2251,12 @@ fn panel_docks(window_w: f32, sidebar_w: f32, panel_full: f32) -> bool {
 }
 /// No gutter between the window's planes (D-013): they are flat and meet at a hairline.
 const PANEL_GAP: f32 = 0.0;
-/// The player strip's height (one dp more than a control row of the sidebar, step 9 of the restyle).
-const PLAYER_H: f32 = 64.0;
-/// The width the player strip assumes before it has measured itself.
-pub(crate) const CAPSULE_MAX: f32 = 1120.0;
+/// The capsule's inset from the page column's sides and foot, and the room above it (the seek hairline's hit
+/// area straddles its top edge).
+const PLAYER_INSET: f32 = 16.0;
+const PLAYER_INSET_TOP: f32 = 12.0;
+/// The width the capsule assumes before it has measured itself.
+pub(crate) const CAPSULE_MAX: f32 = player_bar::CAPSULE_MAX_W;
 
 /// The title bar row in `.cached()`: as wide as the window, `TITLE_BAR_H` high.
 fn title_style() -> StyleRefinement {
@@ -2243,6 +2294,19 @@ impl Render for Shell {
         // The panel sits beside the page if there is room, otherwise it floats over it, wide enough for its
         // three tabs.
         let docked = panel_docks(width, layout.flow, panel_full);
+        if !docked && self.deck_auto && self.panel == Some(SidePanel::Now) {
+            // Too narrow for the deck: the capsule is the player.
+            self.deck_auto = false;
+            self.deck_away = true;
+            self.panel = None;
+            self.sync_panels(cx);
+        } else if docked && self.deck_away && self.panel.is_none() && self.has_track && !self.stage_open {
+            // Wide again: the deck comes back.
+            self.deck_away = false;
+            self.deck_auto = true;
+            self.panel = Some(SidePanel::Now);
+            self.sync_panels(cx);
+        }
         let panel_full = if docked { panel_full } else { panel_full.max(FLOATING_PANEL_W + PANEL_GAP) };
         let panel_target = if self.panel.is_some() { panel_full } else { 0.0 };
         let panel_w = crate::motion::follow("side-panel-width", panel_target, MOTION_PANEL, window, cx);

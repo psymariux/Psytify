@@ -1,9 +1,11 @@
-//! The right panel's *In riproduzione* (D-013, restyle step 9): a Quiet secondary panel on flat `surface`.
-//! A top bar (the equaliser and the mono «IN RIPRODUZIONE», more, close), the square cover (or the clip at
-//! 16:9 in the same slot), title and artist with the heart, a mono meta line, the seek line with mono times,
-//! the transport (shuffle, previous, the 56 dp disc, next, repeat), then the numbered sections «02 — TESTO»
-//! (the live excerpt) and «03 — PROSSIMO» (the next rows on hairlines). No cover colour, no gradient: the
-//! artwork's colour belongs to the stage (D-015).
+//! The right panel's *In riproduzione*, the desktop's player deck (D-016): opened by the shell with the first
+//! track, on `window` black with an inner rule on its left edge. A top bar (the equaliser and the mono
+//! «IN RIPRODUZIONE», the jam mark, the stage, more, close), the square cover with the obi band and its
+//! vertical catalogue number (or the clip at 16:9 in the same slot), the mono catalogue line, the title at
+//! page-title size, artist and heart, a mono meta line, the seek line with mono times, the transport (shuffle,
+//! previous, the 56 dp disc, next, repeat), the volume line, then the numbered sections «02 — TESTO» (the
+//! live excerpt) and «03 — PROSSIMO» (the next rows on hairlines). No cover colour, no gradient: the artwork's
+//! colour belongs to the stage (D-015).
 //!
 //! The 250 ms beat for the slider runs only while the track plays and the panel shows; the excerpt has its
 //! own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over the well.
@@ -30,9 +32,10 @@ use uuid::Uuid;
 
 use super::lyrics_view::{Look, LyricsEvent, LyricsView};
 use super::media::{Slot, media_slot};
-use super::player_bar::MonoToggle;
+use super::obi;
+use super::player_bar::{JamChip, MonoToggle, jam_chip};
 use super::track_menu::TrackMenu;
-use crate::components::badge::BadgeKind;
+use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
 use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::indicators::PlayState;
@@ -65,6 +68,10 @@ pub enum NowEvent {
     Close,
     /// The more and add-to-playlist buttons: the track's menu.
     Menu(Box<TrackMenu>),
+    /// The stage button: the expanded player.
+    Stage,
+    /// The jam mark: the Jam page.
+    OpenJam,
 }
 
 impl EventEmitter<NowEvent> for NowPanel {}
@@ -149,6 +156,8 @@ pub struct NowPanel {
     stage: Entity<VideoStage>,
     #[cfg(feature = "video")]
     spot: crate::video::stage::Spot,
+    /// The jam sign, as in the capsule.
+    jam: JamChip,
     /// The equaliser by the «IN RIPRODUZIONE» label: `Shell` paints it over the cached panel.
     eq: PlayingSpot,
     _subscriptions: Vec<Subscription>,
@@ -171,6 +180,13 @@ impl NowPanel {
                     this.liked = core.read(cx).liked();
                     cx.notify();
                 }
+                if changed.jam {
+                    let jam = jam_chip(&core.read(cx).jam_view());
+                    if jam != this.jam {
+                        this.jam = jam;
+                        cx.notify();
+                    }
+                }
             }),
             cx.subscribe(&lyrics, |_, _, event: &LyricsEvent, cx| match event {
                 LyricsEvent::Open => cx.emit(NowEvent::OpenLyrics),
@@ -191,6 +207,7 @@ impl NowPanel {
             now: None,
             next: Vec::new(),
             lyrics,
+            jam: jam_chip(&core.read(cx).jam_view()),
             video: false,
             visible: false,
             tick: None,
@@ -332,6 +349,34 @@ impl Render for NowPanel {
             .pl(dp(GUTTER))
             .pr(dp(identity::space::S3))
             .child(label)
+            .children(match &self.jam {
+                JamChip::None => None,
+                JamChip::Connecting => Some(
+                    IconButton::new("now-jam", sprite::ICON_PEOPLE)
+                        .loading(true)
+                        .tooltip("Jam: connessione in corso…", None)
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenJam)))
+                        .into_any_element(),
+                ),
+                JamChip::Live { tip } => Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            IconButton::new("now-jam", sprite::ICON_PEOPLE)
+                                .tooltip(tip.clone(), None)
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenJam))),
+                        )
+                        .child(Badge::new("LIVE", BadgeKind::Live))
+                        .into_any_element(),
+                ),
+            })
+            .child(
+                IconButton::new("now-stage", sprite::ICON_FOCUS)
+                    .tooltip("Palco", Some("F"))
+                    .disabled(self.now.is_none())
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::Stage))),
+            )
             .child(
                 IconButton::new("now-more", sprite::ICON_MORE)
                     .tooltip("Altro", None)
@@ -350,7 +395,7 @@ impl Render for NowPanel {
                 .id("now-panel")
                 .relative()
                 .size_full()
-                .bg(md::panel())
+                .bg(md::window())
                 .flex()
                 .flex_col()
                 .child(top_bar)
@@ -399,6 +444,16 @@ impl Render for NowPanel {
             window,
             cx,
         );
+        // The obi wraps the cover's left edge: the catalogue number read top to bottom, the accent while the
+        // track plays (D-016). Not over the clip.
+        let playing_now = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
+        let media = div().relative().child(media).when(!video, |media| {
+            media.child(div().absolute().top_0().bottom_0().left(dp(OBI_LEFT)).child(obi::band(
+                &obi::catalogue_no(now.id),
+                playing_now,
+                OBI_W,
+            )))
+        });
         #[cfg(feature = "video")]
         let status =
             video.then(|| super::media::video_status(&self.stage, "panel-video-retry", cx)).flatten();
@@ -434,9 +489,11 @@ impl Render for NowPanel {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .child(obi::mono(obi::catalogue_line(now.id, self.queue.position(), self.queue.len())))
                     .child(
                         div()
-                            .id_type(identity::typography::SECTION_TITLE)
+                            .pt(dp(identity::space::S1))
+                            .id_type(identity::typography::PAGE_TITLE)
                             .text_color(primary)
                             .truncate()
                             .child(now.title.clone()),
@@ -644,11 +701,43 @@ impl Render for NowPanel {
             })
             .child(div().flex().flex_col().children(next));
 
+        // Volume: the mono toggle and its line (the capsule steps away while the deck is the player).
+        let volume = if view.muted { 0.0 } else { view.volume };
+        let (volume_core, commit_core, mute_core) = (self.core.clone(), self.core.clone(), self.core.clone());
+        let volume_row = div()
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S2))
+            .px(dp(GUTTER - 8.0))
+            .child(MonoToggle {
+                id: "now-mute",
+                text: if volume <= 0.0 { "MUTO" } else { "VOL" },
+                tip: if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" },
+                shortcut: None,
+                on_click: Rc::new(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
+            })
+            .child(
+                div().flex_1().min_w_0().pr(dp(8.0)).child(
+                    ProgressBar::slider("now-volume", volume)
+                        .neutral()
+                        .width((art_w - 64.0).max(80.0))
+                        .label(|fraction| format!("{}%", (fraction * 100.0).round()))
+                        .on_change(move |level, _, cx| {
+                            volume_core.read(cx).playback(PlaybackCmd::Volume(level))
+                        })
+                        .on_commit(move |_, _, cx| commit_core.read(cx).playback(PlaybackCmd::Save)),
+                ),
+            );
+
         div()
             .id("now-panel")
             .relative()
             .size_full()
-            .bg(md::panel())
+            .bg(md::window())
+            // The double rule on the deck's edge: the shell draws the outer hairline, this is the inner one.
+            .child(
+                div().absolute().top_0().bottom_0().left(dp(3.0)).w(line).bg(md::c(scheme.outline_variant)),
+            )
             .child(
                 div().id("now-scroll").relative().size_full().overflow_y_scroll().child(
                     div()
@@ -669,6 +758,7 @@ impl Render for NowPanel {
                         .child(info)
                         .child(seek)
                         .child(transport)
+                        .child(volume_row)
                         .child(lyrics)
                         .child(up_next),
                 ),
@@ -676,6 +766,10 @@ impl Render for NowPanel {
             .into_any_element()
     }
 }
+
+/// The obi on the deck's cover: its width and its distance from the cover's left edge.
+const OBI_W: f32 = 22.0;
+const OBI_LEFT: f32 = 0.0;
 
 /// The transport disc of the panel.
 const PLAY_DISC: f32 = 56.0;

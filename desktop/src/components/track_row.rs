@@ -3,6 +3,7 @@
 //! States: rest, hover (the fill eases in, the index turns into the play glyph, the heart and «Altro» fade
 //! in), pressed, focus (inner ring), disabled (unavailable), selected, playing.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
@@ -48,6 +49,8 @@ pub struct TrackRow {
     show_more: bool,
     cover: bool,
     on_panel: bool,
+    /// The Moonlit row (D-017): no hairline, a rounded hover fill and softer cover corners.
+    soft: bool,
     on_click: Option<OnClick>,
     on_like: Option<OnClick>,
     on_download: Option<OnClick>,
@@ -91,6 +94,7 @@ impl TrackRow {
             show_more: true,
             cover: true,
             on_panel: false,
+            soft: false,
             on_click: None,
             on_like: None,
             on_download: None,
@@ -148,6 +152,13 @@ impl TrackRow {
     /// The row sits on a `surface` panel (queue, side panel): its hover fill is one step lighter.
     pub fn on_panel(mut self) -> Self {
         self.on_panel = true;
+        self
+    }
+
+    /// The Moonlit row (D-017): no hairline under it; spacing and a rounded (`SOFT`) hover fill separate the
+    /// rows, and the cover takes `SOFT` corners. Same height, columns, states and focus ring.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
         self
     }
 
@@ -329,7 +340,10 @@ impl RenderOnce for TrackRow {
             .px(dp(ROW_PAD))
             .child(div().w(dp(INDEX_W)).flex_none().flex().items_center().justify_end().child(index));
         if self.cover {
-            row = row.child(Cover::new(ROW_THUMB).url(self.data.cover_url.clone()).unavailable(!available));
+            let corner = if self.soft { identity::shape::SOFT } else { identity::shape::XS };
+            row = row.child(
+                Cover::new(ROW_THUMB).url(self.data.cover_url.clone()).radius(corner).unavailable(!available),
+            );
         }
         row = row.child(
             div()
@@ -384,13 +398,21 @@ impl RenderOnce for TrackRow {
                     .text_color(body_color)
                     .child(self.data.duration),
             )
-            .child(row_rule(window, ROW_PAD))
-            .child(inset_ring(identity::shape::NONE, wired.focus.clone(), v.force_ring));
+            .when(!self.soft, |row| row.child(row_rule(window, ROW_PAD)))
+            .child(inset_ring(corner_of(self.soft), wired.focus.clone(), v.force_ring));
+        if self.soft {
+            row = row.rounded(crate::theme::r(identity::shape::SOFT));
+        }
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
         with_click(row, if available { self.on_click } else { None })
     }
+}
+
+/// The corner of a row's fill and focus ring: square, or `SOFT` for the Moonlit rows (D-017).
+pub fn corner_of(soft: bool) -> f32 {
+    if soft { identity::shape::SOFT } else { identity::shape::NONE }
 }
 
 /// The row's side padding: the hover fill reaches this far past the content and the hairline.

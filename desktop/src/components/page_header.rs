@@ -121,6 +121,8 @@ pub struct PageHeader {
     play: Option<(ElementId, OnClick)>,
     actions: Vec<AnyElement>,
     margin: f32,
+    /// The Moonlit hero (D-017), see [`PageHeader::hero`].
+    hero: bool,
 }
 
 impl PageHeader {
@@ -135,7 +137,17 @@ impl PageHeader {
             play: None,
             actions: Vec::new(),
             margin: FRAME_MARGIN,
+            hero: false,
         }
+    }
+
+    /// The Moonlit hero (D-017), as the Home's: a big cover at `HERO` corners with a deep soft shadow (an
+    /// artist's portrait round), the mono kicker in the accent, the display title, the link, the mono meta, the
+    /// pill «Riproduci» and the actions (round soft icon buttons, given by the page). No hairline: space under
+    /// it. The text wraps under the art on a narrow page.
+    pub fn hero(mut self) -> Self {
+        self.hero = true;
+        self
     }
 
     /// The page's canvas margin (`components::frame`).
@@ -193,6 +205,35 @@ impl PageHeader {
         Self::skeleton(PHOTO, true, margin)
     }
 
+    /// The skeleton of a hero head (`hero`): the art at the hero's size and its text, no hairline.
+    pub fn loading_hero(round: bool, margin: f32) -> impl IntoElement {
+        let side = if round { HERO_PHOTO } else { HERO_COVER };
+        let art = if round {
+            Cover::new(side).circle().into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .size(dp(side))
+                .rounded(crate::theme::r(identity::shape::HERO))
+                .overflow_hidden()
+                .child(Skeleton::new(side, side))
+                .into_any_element()
+        };
+        let text = div()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(dp(identity::space::S3))
+            .child(Skeleton::new(96.0, 12.0))
+            .child(Skeleton::new(320.0, 44.0))
+            .child(Skeleton::new(200.0, 12.0))
+            .child(
+                div().pt(dp(identity::space::S4)).child(Skeleton::new(132.0, identity::space::CONTROL_LARGE)),
+            );
+        div().flex_none().w_full().px(dp(margin)).child(hero_split(art, text))
+    }
+
     fn skeleton(side: f32, round: bool, margin: f32) -> impl IntoElement {
         let art = if round {
             Cover::new(side).circle().into_any_element()
@@ -230,6 +271,94 @@ fn split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
         .child(div().flex_1().min_w(dp(320.0)).child(text))
 }
 
+/// A round action of a hero's button row (D-017, as the Home's): a soft 48 dp circle with a 20 dp glyph.
+pub fn hero_button(id: impl Into<ElementId>, icon: &'static str) -> super::icon_button::IconButton {
+    super::icon_button::IconButton::new(id, icon)
+        .soft()
+        .size(identity::space::CONTROL_LARGE + 4.0)
+        .glyph_size(20.0)
+}
+
+/// The cover's side in the hero head (D-017).
+pub const HERO_COVER: f32 = 248.0;
+/// The artist's portrait in the hero head: a circle a little smaller than a cover.
+pub const HERO_PHOTO: f32 = 220.0;
+
+/// The hero's split: the art, then the text centred beside it, airy; under about 600 dp the text wraps
+/// below the art.
+fn hero_split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(dp(identity::space::S7))
+        .gap_y(dp(identity::space::S5))
+        .pt(dp(identity::space::S7))
+        .pb(dp(identity::space::S7))
+        .child(div().flex_none().child(art))
+        .child(div().flex_1().min_w(dp(300.0)).child(text))
+}
+
+/// The deep soft shadow under a hero's art (as the Home's cover).
+fn hero_shadow() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: gpui::black().opacity(0.55),
+        offset: gpui::point(gpui::px(0.0), dp(24.0)),
+        blur_radius: dp(48.0),
+        spread_radius: gpui::px(0.0),
+        inset: false,
+    }]
+}
+
+/// The hero's art: `HERO` corners (a mosaic rounds its outer corners), a portrait round, all with the shadow.
+fn hero_art(art: HeaderArt) -> AnyElement {
+    use identity::shape::HERO;
+    let side = HERO_COVER;
+    let holder = |radius: gpui::Pixels| div().flex_none().rounded(radius).shadow(hero_shadow());
+    match art {
+        HeaderArt::Cover(url) => {
+            holder(crate::theme::r(HERO)).child(Cover::new(side).url(url).radius(HERO)).into_any_element()
+        }
+        HeaderArt::Round(url) | HeaderArt::Avatar(url) => holder(crate::theme::r(identity::shape::ROUND))
+            .child(Cover::new(HERO_PHOTO).url(url).circle())
+            .into_any_element(),
+        HeaderArt::Mosaic(urls) if urls.len() >= 4 => {
+            let half = side / 2.0;
+            let corners =
+                [[HERO, 0.0, 0.0, 0.0], [0.0, HERO, 0.0, 0.0], [0.0, 0.0, 0.0, HERO], [0.0, 0.0, HERO, 0.0]];
+            holder(crate::theme::r(HERO))
+                .size(dp(side))
+                .flex()
+                .flex_wrap()
+                .children(
+                    urls.iter()
+                        .take(4)
+                        .zip(corners)
+                        .map(|(url, corners)| Cover::new(half).url(Some(url.clone())).corners(corners)),
+                )
+                .into_any_element()
+        }
+        HeaderArt::Mosaic(urls) => holder(crate::theme::r(HERO))
+            .child(Cover::new(side).url(urls.first().cloned()).radius(HERO))
+            .into_any_element(),
+        HeaderArt::Sprite(name) => holder(crate::theme::r(HERO))
+            .size(dp(side))
+            .bg(md::c(md::scheme().surface_container_highest))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                crate::md::icons::Icon::new(
+                    crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::LIBRARY_MUSIC),
+                    md::c(md::scheme().on_surface),
+                )
+                .size(96.0),
+            )
+            .into_any_element(),
+    }
+}
+
 /// The hairline under the head, between the margins, with 24 dp under it before the list starts.
 fn rule() -> gpui::Div {
     div().w_full().pb(dp(identity::space::S5)).child(Separator::horizontal())
@@ -245,9 +374,100 @@ fn mono_line(text: &SharedString) -> impl IntoElement {
         .child(SharedString::from(text.to_uppercase()))
 }
 
+impl PageHeader {
+    /// The Moonlit hero (see [`PageHeader::hero`]).
+    fn render_hero(self) -> AnyElement {
+        let scheme = md::scheme();
+        let mono = |text: &SharedString, color: gpui::Hsla| {
+            div()
+                .min_w_0()
+                .id_type(identity::typography::METADATA)
+                .text_color(color)
+                .truncate()
+                .child(SharedString::from(text.to_uppercase()))
+        };
+        let mut text = div().w_full().flex().flex_col().min_w_0();
+        if !self.kicker.is_empty() {
+            text = text.child(mono(&self.kicker, md::c(scheme.primary)));
+        }
+        text = text.child(
+            div()
+                .w_full()
+                .pt(dp(identity::space::S2))
+                .id_type(identity::typography::DISPLAY)
+                .text_size(dp(crate::md::moonlit::OBJECT_TITLE))
+                .line_height(dp(crate::md::moonlit::OBJECT_TITLE_LINE))
+                .text_color(md::c(scheme.on_surface))
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(self.title),
+        );
+        if let Some((id, label, handler)) = self.link {
+            text = text.child(
+                div().flex().min_w_0().pt(dp(identity::space::S3)).child(
+                    div()
+                        .id(id)
+                        .min_w_0()
+                        .id_type(identity::typography::TRACK_TITLE)
+                        .text_size(dp(identity::typography::SECTION_TITLE.min_size))
+                        .text_color(md::c(scheme.on_surface))
+                        .truncate()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.underline())
+                        .on_click(move |event, window, cx| handler(event, window, cx))
+                        .child(label),
+                ),
+            );
+        }
+        if !self.meta.is_empty() || self.badge.is_some() {
+            let mut meta = div()
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S2))
+                .min_w_0()
+                .pt(dp(identity::space::S2));
+            if !self.meta.is_empty() {
+                meta = meta.child(mono(&self.meta, md::c(scheme.on_surface_variant)));
+            }
+            if let Some(badge) = self.badge {
+                meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
+            }
+            text = text.child(meta);
+        }
+        let play = self.play.map(|(id, handler)| {
+            Button::new(id, "Riproduci")
+                .primary()
+                .icon(sprite::ICON_PLAY)
+                .large()
+                .on_click(move |event, window, cx| handler(event, window, cx))
+        });
+        if play.is_some() || !self.actions.is_empty() {
+            text = text.child(
+                div()
+                    .pt(dp(identity::space::S5 + 4.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(dp(identity::space::S3))
+                    .children(play)
+                    .children(self.actions),
+            );
+        }
+        div()
+            .flex_none()
+            .w_full()
+            .px(dp(self.margin))
+            .child(hero_split(hero_art(self.art), text))
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for PageHeader {
-    /// The flat head (D-013): art left, text bottom-aligned right, a hairline under it.
+    /// The flat head (D-013): art left, text bottom-aligned right, a hairline under it; or the Moonlit hero.
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        if self.hero {
+            return self.render_hero();
+        }
         let scheme = md::scheme();
         let mut text = div().w_full().flex().flex_col().gap(dp(identity::space::S2)).min_w_0();
         if !self.kicker.is_empty() {

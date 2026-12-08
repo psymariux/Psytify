@@ -1941,7 +1941,8 @@ impl Shell {
         if !home {
             page = page.bg(plane);
         }
-        let page = page.child(self.page_with_search()).children(self.page_spot().map(spot_overlay));
+        let page =
+            page.child(self.page_with_search(width_dp(window))).children(self.page_spot().map(spot_overlay));
         // The page column: the page, then the capsule floating under it (D-016), centred and at most
         // `CAPSULE_MAX_W` wide, so the page's lists end above it and it never sits under the sidebar. While the
         // Now deck shows, the deck is the player and the capsule steps away.
@@ -2006,7 +2007,7 @@ impl Shell {
         }
         body = body.child(left);
         if panel_w > 0.0 {
-            let side = self.side_panel(panel_w, panel_full, docked, line, cx);
+            let side = self.side_panel(panel_w, panel_full, docked, cx);
             body = if docked {
                 body.child(side)
             } else {
@@ -2071,14 +2072,7 @@ impl Shell {
     /// The right panel, `width` dp of its `full` width while it slides open (the content keeps the full width
     /// and is clipped, so the cached views keep their size). *In riproduzione* has its own top bar; *Testo*
     /// and *Coda* show the three chips and a close button above their view.
-    fn side_panel(
-        &self,
-        width: f32,
-        full: f32,
-        docked: bool,
-        line: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn side_panel(&self, width: f32, full: f32, docked: bool, cx: &mut Context<Self>) -> gpui::Div {
         let tab = self.panel.unwrap_or(self.panel_last);
         let content = match tab {
             SidePanel::Queue => div()
@@ -2103,6 +2097,7 @@ impl Shell {
                     .collect(),
                 tab.ix(),
             )
+            .pills()
             .on_select(move |ix, _, cx| {
                 let tab = SidePanel::ALL.get(ix).copied().unwrap_or(SidePanel::Now);
                 shell.update(cx, |this, cx| this.select_tab(tab, cx)).ok();
@@ -2152,11 +2147,8 @@ impl Shell {
         } else {
             // The queue and the lyrics keep a plane of their own; floating, it lifts off the page.
             inner = inner.bg(crate::theme::md::window());
-            if docked {
-                inner = inner
-                    .border_l(line)
-                    .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant));
-            } else {
+            // Docked, no rule (D-017): page and panel share the plane and space parts them.
+            if !docked {
                 inner = inner.shadow(vec![gpui::BoxShadow {
                     color: gpui::black().opacity(0.5),
                     offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
@@ -2197,6 +2189,20 @@ impl Shell {
                 120.0,
                 md_light(ember, 0.20),
             ));
+        } else {
+            // Every other page keeps its opaque plane: the light fades into that plane over the stage's first
+            // stretch, so it never ends in a straight line where the page meets the stage.
+            let plane = crate::theme::md::window();
+            let clear = gpui::Hsla { a: 0.0, ..plane };
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(dp(window_w - panel_w - 1.0))
+                    .w(dp(STAGE_LIGHT_FADE))
+                    .child(crate::md::paint::smooth_horizontal(plane, clear, 12)),
+            );
         }
         layer
     }
@@ -2229,17 +2235,26 @@ impl Shell {
         Some(spot.clone())
     }
 
-    /// The page; on *Cerca* under the reference design's 56 dp search field (the field is `Shell`'s, Ctrl+K focuses it).
-    fn page_with_search(&self) -> gpui::AnyElement {
+    /// The page; on *Cerca* under the search pill (the field is `Shell`'s, Ctrl+K focuses it), open on the
+    /// page's own plane and on its margin (D-017: no band behind it).
+    fn page_with_search(&self, window_w: f32) -> gpui::AnyElement {
         if self.history.current() != Page::Search {
             return self.page_content();
         }
+        let margin = psytify_design::tokens::size::frame_margin(window_w);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
-            .child(div().flex_none().px(dp(15.0)).pt(dp(16.0)).pb(dp(8.0)).child(self.search.clone()))
+            .bg(crate::theme::md::window())
+            .child(
+                div()
+                    .flex_none()
+                    .px(dp(margin))
+                    .pt(dp(psytify_design::identity::space::S6))
+                    .pb(dp(psytify_design::identity::space::S2))
+                    .child(self.search.clone()),
+            )
             .child(div().flex_1().min_h_0().child(self.page_content()))
             .into_any_element()
     }
@@ -2311,6 +2326,9 @@ fn incoming(social: &SocialView) -> usize {
 fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
+
+/// How far into the stage the light takes to rise out of an opaque page's plane (D-017).
+const STAGE_LIGHT_FADE: f32 = 160.0;
 
 /// A cover colour at `alpha`, for the stage's light.
 fn md_light(color: psytify_design::tokens::color::Rgba, alpha: f32) -> gpui::Hsla {

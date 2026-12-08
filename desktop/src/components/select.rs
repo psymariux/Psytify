@@ -50,6 +50,8 @@ pub struct Select {
     preview: Preview,
     /// Gallery only: the drawn menu open.
     force_open: bool,
+    /// The Moonlit trigger (D-017), see [`Select::pill`].
+    pill: bool,
     on_select: Option<OnSelect>,
 }
 
@@ -64,6 +66,7 @@ impl Select {
             disabled: false,
             preview: Preview::Live,
             force_open: false,
+            pill: false,
             on_select: None,
         }
     }
@@ -85,6 +88,13 @@ impl Select {
 
     pub fn preview(mut self, preview: Preview) -> Self {
         self.preview = preview;
+        self
+    }
+
+    /// The Moonlit trigger (D-017): a soft pill (a faint `text-primary` wash, no border, `PILL` ends) with
+    /// the value and the arrow; the menu, keys and focus are the same.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
         self
     }
 
@@ -155,7 +165,11 @@ impl RenderOnce for Select {
                 .left(px(0.0))
                 .size_full()
         };
-        let mut trigger = pressable(wired, (None, dp(CONTROL_H)), NOTCH_1, look, ap, content).child(measure);
+        let mut trigger = if self.pill {
+            pill_trigger(wired, open, self.disabled, content).child(measure)
+        } else {
+            pressable(wired, (None, dp(CONTROL_H)), NOTCH_1, look, ap, content).child(measure)
+        };
         if !self.disabled {
             let toggle = state.clone();
             let menu = menu_focus.clone();
@@ -232,6 +246,42 @@ impl RenderOnce for Select {
         }
         root
     }
+}
+
+/// The pill trigger (D-017): a faint wash that rises on hover and while open, `PILL` ends, the outset ring.
+fn pill_trigger(
+    wired: super::control::Wired,
+    open: bool,
+    disabled: bool,
+    content: gpui::Div,
+) -> gpui::Stateful<gpui::Div> {
+    use psytify_design::identity;
+
+    use crate::theme::md;
+    let super::control::Wired { element, visual, focus } = wired;
+    let scheme = md::scheme();
+    let wash = if disabled {
+        0.03
+    } else if visual.pressed || open {
+        0.14
+    } else {
+        0.06 + 0.05 * visual.hover_t
+    };
+    let ring = if visual.force_ring {
+        crate::md::shape::static_ring(identity::shape::PILL)
+    } else {
+        crate::md::shape::focus_ring(identity::shape::PILL, focus)
+    };
+    element
+        .relative()
+        .flex_none()
+        .h(dp(identity::space::CONTROL_LARGE))
+        .flex()
+        .items_center()
+        .rounded(crate::theme::r(identity::shape::PILL))
+        .bg(md::alpha(scheme.on_surface, wash))
+        .child(content.pl(dp(SPACE_4 + 2.0)).pr(dp(SPACE_3)))
+        .child(ring)
 }
 
 fn close_menu(state: &mut SelectState, cx: &mut Context<SelectState>) {

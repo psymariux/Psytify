@@ -44,7 +44,6 @@ use psytify_design::tokens::type_::{
 use crate::components::button::Button;
 use crate::components::indicators::Skeleton;
 use crate::components::overlay::EmptyState;
-use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::theme::{Ap, TypeStyle, col, dp, to_dp};
@@ -662,14 +661,16 @@ impl LyricsView {
     /// The *Testo* header: 64 dp with the 56 dp cover, title and artist.
     fn header(&self) -> gpui::Div {
         let (title, artist, cover) = self.header.clone().unwrap_or_default();
+        // The Moonlit head (D-017): the cover at `SOFT` corners and space under it instead of a rule.
         div()
             .flex_none()
             .h(dp(64.0))
+            .mb(dp(SPACE_3))
             .px(dp(SPACE_5))
             .flex()
             .items_center()
             .gap(dp(SPACE_4))
-            .child(Cover::new(ART_SHORTCUT).url(cover))
+            .child(Cover::new(ART_SHORTCUT).url(cover).radius(psytify_design::identity::shape::SOFT))
             .child(
                 div()
                     .flex_1()
@@ -813,7 +814,6 @@ impl Render for LyricsView {
                 .flex()
                 .flex_col()
                 .child(self.header())
-                .child(Separator::horizontal())
                 .child(div().flex_1().min_h_0().mr(dp(SPACE_5)).ml(dp(SPACE_4)).child(self.frame(window, cx)))
                 .child(
                     div()

@@ -7,6 +7,17 @@ use gpui::{Bounds, Div, Hsla, PathBuilder, Pixels, Point, Styled, Window, div, p
 
 use crate::theme::dp;
 
+/// The Home hero's display title on a wide page (D-017): larger than the `display` role, towards the concept.
+pub const HERO_TITLE: f32 = 56.0;
+/// Its line height.
+pub const HERO_TITLE_LINE: f32 = 60.0;
+/// The content width (dp) from which the Home hero's title takes [`HERO_TITLE`]; under it, the `display` role.
+pub const HERO_TITLE_FROM: f32 = 680.0;
+/// The display title of an object page's hero (album, artist, playlist): between the role and the Home's.
+pub const OBJECT_TITLE: f32 = 48.0;
+/// Its line height.
+pub const OBJECT_TITLE_LINE: f32 = 54.0;
+
 /// A point in the units of a drawing (scaled and placed by the caller).
 pub type Pt = (f32, f32);
 

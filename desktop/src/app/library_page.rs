@@ -23,7 +23,7 @@ use crate::components::button::Button;
 use crate::components::frame::{Flow, Frame, Line, TileGrid, flow_lines};
 use crate::components::icon_button::IconButton;
 use crate::components::list_row::{ListRow, RowArt};
-use crate::components::section::{Note, PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, plain_heading_at};
 use crate::components::tile::AlbumTile;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -239,7 +239,7 @@ impl LibraryPage {
         let margin = self.frame.margin();
         let element = match self.lines.get(ix) {
             Some(Line::One(row)) => self.row(*row, cx).map(|row| {
-                div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(row).into_any_element()
+                div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(row).into_any_element()
             }),
             Some(Line::Cells(cells)) => Some(
                 TileGrid::row(margin - 10.0, cells.iter().filter_map(|row| self.tile(*row, cx)))
@@ -321,7 +321,7 @@ impl LibraryPage {
         let section =
             self.lines.iter().take(ix + 1).filter(|line| matches!(line, Line::One(Row::Heading(_)))).count();
         let element =
-            div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(element).into_any_element();
+            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -335,17 +335,12 @@ impl LibraryPage {
                     Section::Albums => self.albums.len(),
                     Section::Artists => self.artists.len(),
                 };
-                let number = match section {
-                    Section::Playlists => 2,
-                    Section::Albums => 3,
-                    Section::Artists => 4,
-                };
-                section_heading_at(number, section.title().into(), count.to_string().into(), margin)
-                    .into_any_element()
+                plain_heading_at(section.title().into(), count.to_string().into(), margin).into_any_element()
             }
             Row::Liked => {
                 ListRow::new("lib-liked", RowArt::Sprite(sprite::ICON_HEART_FILL), "Brani che ti piacciono")
                     .inset(SPACE_3)
+                    .soft()
                     .detail(self.liked.clone())
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Liked))))
                     .into_any_element()
@@ -365,6 +360,7 @@ impl LibraryPage {
                     entry.title.clone(),
                 )
                 .inset(SPACE_3)
+                .soft()
                 .detail(entry.detail.clone())
                 .hover_action(
                     IconButton::new(("lib-rename", position), sprite::ICON_EDIT)
@@ -394,6 +390,7 @@ impl LibraryPage {
                     entry.title.clone(),
                 )
                 .inset(SPACE_3)
+                .soft()
                 .detail(entry.detail.clone())
                 .on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Album(id)))),
@@ -409,6 +406,7 @@ impl LibraryPage {
                     entry.title.clone(),
                 )
                 .inset(SPACE_3)
+                .soft()
                 .detail(entry.detail.clone())
                 .on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Artist(id)))),
@@ -423,6 +421,7 @@ impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, None);
         let title = PageTitle::screen("Libreria")
+            .plain()
             .margin(self.frame.margin())
             .meta(self.summary.clone())
             .action(Button::new("lib-new", "Nuova playlist").secondary().icon(sprite::ICON_PLUS).on_click(

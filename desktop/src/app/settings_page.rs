@@ -50,7 +50,9 @@ use crate::components::indicators::DownloadSteps;
 use crate::components::search_field::SearchField;
 use crate::components::section::PageTitle;
 use crate::components::select::Select;
-use crate::components::setting_row::{CardPlace, SettingCategory, SettingRow, setting_gap, shortcut_row};
+use crate::components::setting_row::{
+    CardPlace, SettingCategory, SettingRow, setting_gap, soft_shortcut_row,
+};
 use crate::components::slider::SliderBank;
 use crate::components::swatches::{Fill, Swatch, Swatches};
 use crate::components::toggle::Toggle;
@@ -971,7 +973,7 @@ impl SettingsPage {
             return div()
                 .w_full()
                 .pb(dp(SPACE_5))
-                .child(PageTitle::screen("Impostazioni").margin(margin))
+                .child(PageTitle::screen("Impostazioni").plain().margin(margin))
                 .into_any_element();
         };
         use crate::theme::md::{self, MdText};
@@ -999,7 +1001,7 @@ impl SettingsPage {
                             .child("Impostazioni"),
                     ),
             )
-            .child(PageTitle::screen(section.label()).margin(margin))
+            .child(PageTitle::screen(section.label()).plain().margin(margin))
             .into_any_element()
     }
 
@@ -1022,21 +1024,20 @@ impl SettingsPage {
             return self.frame.wrap(header, 0, window);
         }
         let section = 1 + self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_))).count();
-        let number = u32::try_from(section).unwrap_or(u32::MAX);
         let element = match self.rows.get(ix - 1).copied() {
             // Rows carry `SPACE_6` each side: the rest of the frame margin goes around them.
-            Some(row @ (Row::Heading(_) | Row::Category(_))) => self.row(row, number, window, cx),
+            Some(row @ (Row::Heading(_) | Row::Category(_))) => self.row(row, window, cx),
             Some(row) => div()
                 .w_full()
                 .px(dp((self.frame.margin() - SPACE_6).max(0.0)))
-                .child(self.row(row, number, window, cx))
+                .child(self.row(row, window, cx))
                 .into_any_element(),
             None => div().into_any_element(),
         };
         self.frame.wrap(element, section, window)
     }
 
-    fn row(&mut self, row: Row, number: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let margin = self.frame.margin();
         let m = &self.mirror;
         match row {
@@ -1049,6 +1050,7 @@ impl SettingsPage {
                     self.texts.summaries.get(ix).cloned().unwrap_or_default(),
                 )
                 .place(CardPlace { first: ix == 0, last: ix + 1 == Section::ALL.len() })
+                .soft()
                 .margin(margin)
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(PageEvent::Open(Page::Settings(Some(section))))
@@ -1061,6 +1063,7 @@ impl SettingsPage {
                     .description(m.style.detail())
                     .control(
                         Select::new("set-style", self.style_options.clone(), current)
+                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(style) = Style::ALL.get(ix) {
@@ -1097,7 +1100,7 @@ impl SettingsPage {
                     .into_any_element()
             }
             Row::Heading(title) => {
-                crate::components::setting_row::setting_label(number, title.into(), margin).into_any_element()
+                crate::components::setting_row::setting_title(title.into(), margin).into_any_element()
             }
             Row::Gap => setting_gap().into_any_element(),
             Row::Quality => {
@@ -1106,6 +1109,7 @@ impl SettingsPage {
                     .description(quality_detail(m.quality))
                     .control(
                         Select::new("set-quality", self.quality_options.clone(), Some(current))
+                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 let quality = if ix == 0 { Quality::Lossless } else { Quality::Standard };
@@ -1131,6 +1135,7 @@ impl SettingsPage {
                 .description("Ferma la musica dopo un tempo o alla fine del brano.")
                 .control(
                     Select::new("set-sleep", self.sleep_options.clone(), Some(sleep_index(m.sleep)))
+                        .pill()
                         .min_width(MENU_W / 2.0)
                         .on_select(self.select(|this, ix, cx| {
                             let choice = ix.checked_sub(1).and_then(|ix| SleepChoice::ALL.get(ix).copied());
@@ -1158,6 +1163,7 @@ impl SettingsPage {
                     )
                     .control(
                         Select::new("set-zoom", self.zoom_options.clone(), current)
+                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(pref) = ZoomPref::options().get(ix) {
@@ -1173,6 +1179,7 @@ impl SettingsPage {
                     .description(self.texts.motion_detail.clone())
                     .control(
                         Select::new("set-motion", self.motion_options.clone(), current)
+                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(pref) = MotionPref::ALL.get(ix) {
@@ -1195,6 +1202,7 @@ impl SettingsPage {
                 .description("Regolazioni pronte. Muovere una banda le personalizza.")
                 .control(
                     Select::new("set-preset", self.preset_options.clone(), preset_index(&m.eq.gains))
+                        .pill()
                         .placeholder("Personalizzato")
                         .min_width(MENU_W / 2.0)
                         .on_select(self.select(|this, ix, cx| {
@@ -1211,6 +1219,7 @@ impl SettingsPage {
                     .description(self.texts.download_detail.clone())
                     .control(
                         Select::new("set-download", self.download_options.clone(), current)
+                            .pill()
                             .min_width(MENU_W * 0.75)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(quality) = DownloadQuality::ALL.get(ix) {
@@ -1288,7 +1297,7 @@ impl SettingsPage {
             Row::Server => self.server_row(cx),
             Row::Update => self.update(cx),
             Row::Shortcut(ix) => match SHORTCUTS.get(ix) {
-                Some((what, keys)) => shortcut_row(*what, keys).into_any_element(),
+                Some((what, keys)) => soft_shortcut_row(*what, keys).into_any_element(),
                 None => div().into_any_element(),
             },
             Row::Credit(ix) => match CREDITS.get(ix) {

@@ -77,6 +77,42 @@ pub fn title_at(title: SharedString, margin: f32) -> gpui::Div {
         ))
 }
 
+/// A plain section title for a uniform list (D-017): [`title_at`]'s look, as tall as a row (`ROW_H`) so it
+/// sits in a `uniform_list` with the rows; `meta` (a count, empty if not needed) follows in a quiet mono
+/// label. A shelf or a page adds its actions at the right on the same centre line.
+pub fn plain_heading_at(title: SharedString, meta: SharedString, margin: f32) -> gpui::Div {
+    let scheme = md::scheme();
+    let mut heading = div()
+        .h(dp(crate::md::ROW_H))
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(dp(identity::space::S3))
+        .px(dp(margin))
+        .pb(dp(identity::space::S1))
+        .child(label_box(
+            div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .truncate()
+                .id_type(identity::typography::SECTION_TITLE)
+                .text_size(dp(identity::typography::SECTION_TITLE.max_size))
+                .text_color(md::c(scheme.on_surface))
+                .child(title),
+        ));
+    if !meta.is_empty() {
+        heading = heading.child(label_box(
+            div()
+                .flex_none()
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface_variant))
+                .child(SharedString::from(meta.to_uppercase())),
+        ));
+    }
+    heading
+}
+
 /// A heading label in a control-tall box, centred on it.
 fn label_box(label: gpui::Div) -> gpui::Div {
     label.h(dp(identity::space::CONTROL)).flex().items_center()
@@ -173,6 +209,8 @@ pub struct PageTitle {
     detail: SharedString,
     actions: Vec<AnyElement>,
     margin: f32,
+    /// The Moonlit title (D-017): no number, no hairline.
+    plain: bool,
 }
 
 impl PageTitle {
@@ -184,7 +222,15 @@ impl PageTitle {
             detail: SharedString::default(),
             actions: Vec::new(),
             margin: SPACE_6,
+            plain: false,
         }
+    }
+
+    /// The Moonlit title (D-017): the title alone (no numbered label), the mono meta and the buttons under
+    /// it, and space instead of the hairline.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
     }
 
     /// The page's canvas margin (`components::frame`).
@@ -223,19 +269,15 @@ impl RenderOnce for PageTitle {
                 .truncate()
                 .child(text)
         };
-        let mut text = div()
-            .flex()
-            .flex_col()
-            .gap(dp(identity::space::S2))
-            .min_w_0()
-            .child(mono(numbered(1, &self.title)))
-            .child(
-                div()
-                    .id_type(identity::typography::PAGE_TITLE)
-                    .text_color(md::c(scheme.on_surface))
-                    .truncate()
-                    .child(self.title),
-            );
+        let mut text = div().flex().flex_col().gap(dp(identity::space::S2)).min_w_0();
+        if !self.plain {
+            text = text.child(mono(numbered(1, &self.title)));
+        }
+        let mut title = div().id_type(identity::typography::PAGE_TITLE);
+        if self.plain {
+            title = title.text_size(dp(identity::typography::PAGE_TITLE.max_size));
+        }
+        text = text.child(title.text_color(md::c(scheme.on_surface)).truncate().child(self.title));
         if !self.meta.is_empty() {
             text = text.child(mono(SharedString::from(self.meta.to_uppercase())));
         }
@@ -256,12 +298,22 @@ impl RenderOnce for PageTitle {
             .flex_col()
             .gap(dp(identity::space::S4))
             .px(dp(self.margin))
-            .pt(dp(identity::space::S5))
+            .pt(dp(if self.plain { identity::space::S6 } else { identity::space::S5 }))
             .child(text);
         if !self.actions.is_empty() {
+            let gap = if self.plain { identity::space::S3 } else { identity::space::S2 };
             column = column.child(
-                div().flex().flex_wrap().items_center().gap(dp(identity::space::S2)).children(self.actions),
+                div()
+                    .pt(dp(if self.plain { identity::space::S2 } else { 0.0 }))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(dp(gap))
+                    .children(self.actions),
             );
+        }
+        if self.plain {
+            return column.pb(dp(identity::space::S3));
         }
         column.child(div().w_full().pb(dp(identity::space::S5)).child(Separator::horizontal()))
     }

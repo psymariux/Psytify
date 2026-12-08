@@ -48,10 +48,9 @@ use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::Frame;
-use crate::components::icon_button::IconButton;
 use crate::components::indicators::{DownloadState, PlayState};
 use crate::components::overlay::EmptyState;
-use crate::components::page_header::{HeaderArt, PageHeader, mosaic_urls};
+use crate::components::page_header::{HeaderArt, PageHeader, hero_button, mosaic_urls};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::note_at;
 use crate::components::track_row::{TrackData, TrackRow};
@@ -370,6 +369,7 @@ impl CollectionPage {
         let liked_track = track.clone();
         let download_track = track.clone();
         let mut row = TrackRow::new(("collection-row", position), data)
+            .soft()
             .show_album(wide)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 // A click selects nothing; double click or Enter plays.
@@ -412,6 +412,7 @@ impl CollectionPage {
         let kicker = if found.owner.is_some() { "Playlist pubblica" } else { "Playlist" };
         let mut title = PageHeader::new(art, kicker, found.name.clone())
             .margin(self.frame.margin())
+            .hero()
             .meta(self.meta.clone());
         if let Some((handle, name)) = found.owner.clone() {
             title = title.link(
@@ -433,7 +434,7 @@ impl CollectionPage {
                     }),
                 )
                 .action(
-                    IconButton::new("col-shuffle", sprite::ICON_SHUFFLE)
+                    hero_button("col-shuffle", sprite::ICON_SHUFFLE)
                         .tooltip("Riproduci in ordine casuale", None)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(tracks) = this.tracks() {
@@ -450,7 +451,7 @@ impl CollectionPage {
                 }
                 (None, Some(label)) => {
                     title = title.action(
-                        IconButton::new("col-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
+                        hero_button("col-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if let Some(tracks) = this.tracks() {
                                     this.core
@@ -468,13 +469,13 @@ impl CollectionPage {
             let rename = found.name.clone();
             let delete = found.name.clone();
             title = title
-                .action(IconButton::new("col-rename", sprite::ICON_EDIT).tooltip("Rinomina", None).on_click(
+                .action(hero_button("col-rename", sprite::ICON_EDIT).tooltip("Rinomina", None).on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::Dialog(DialogRequest::Rename { id, name: rename.clone() }))
                     }),
                 ))
                 .action(
-                    IconButton::new("col-delete", sprite::ICON_TRASH)
+                    hero_button("col-delete", sprite::ICON_TRASH)
                         .tooltip("Elimina la playlist", None)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.emit(PageEvent::Dialog(DialogRequest::Delete { id, name: delete.clone() }))
@@ -509,7 +510,7 @@ impl Render for CollectionPage {
                             this.core.read(cx).social(SocialCmd::OpenFriendPlaylist { handle, id });
                         }),
                     )),
-                    _ => page.child(PageHeader::loading(false, self.frame.margin())),
+                    _ => page.child(PageHeader::loading_hero(false, self.frame.margin())),
                 };
             }
             return page.child(centered(

@@ -36,7 +36,7 @@ use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, measure};
 use crate::components::page_header::{HeaderArt, PageHeader};
-use crate::components::section::{Note, note_at, section_heading_at};
+use crate::components::section::{Note, note_at, plain_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -280,6 +280,7 @@ impl SourcePage {
             playlist.title.clone(),
         )
         .margin(self.frame.margin())
+        .hero()
         .meta(self.meta.clone());
         if self.body == Body::Items {
             header = header
@@ -313,8 +314,7 @@ impl SourcePage {
         let shown = if self.body == Body::Items { self.rows.len() } else { 1 };
         if let Some(extra) = ix.checked_sub(shown) {
             return Some(match extra {
-                0 => section_heading_at(
-                    2,
+                0 => plain_heading_at(
                     "Non trovati nel catalogo".into(),
                     format::tracks(self.unmatched_rows.len()).into(),
                     margin,

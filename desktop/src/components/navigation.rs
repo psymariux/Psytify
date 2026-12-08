@@ -239,12 +239,20 @@ pub struct Tabs {
     /// Side padding of each tab, in dp (`SPACE_4`; the sidebar uses `SPACE_3` to keep its left edge).
     inset: f32,
     previews: Vec<(usize, Preview)>,
+    /// The Moonlit pills (D-017) instead of the D-013 tags.
+    pills: bool,
     on_select: Option<OnSelect>,
 }
 
 impl Tabs {
     pub fn new(tabs: Vec<Tab>, selected: usize) -> Self {
-        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), on_select: None }
+        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), pills: false, on_select: None }
+    }
+
+    /// The tabs as Moonlit filter pills (D-017, `Chip::pill`): same keys, focus and selection.
+    pub fn pills(mut self) -> Self {
+        self.pills = true;
+        self
     }
 
     pub fn inset(mut self, inset: f32) -> Self {
@@ -274,6 +282,9 @@ impl RenderOnce for Tabs {
                 .selected(ix == self.selected)
                 .disabled(tab.disabled)
                 .preview(preview);
+            if self.pills {
+                chip = chip.pill();
+            }
             if let Some(on_select) = self.on_select.clone() {
                 chip = chip.on_click(move |_, w, c| on_select(ix, w, c));
             }

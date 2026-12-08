@@ -8,6 +8,7 @@
 //! can be an error (`error`). Actions are always visible (cancel a download) or fade in on hover with the
 //! space kept (rename, remove).
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
@@ -20,7 +21,7 @@ use super::icon_button::IconButton;
 use super::indicators::{DownloadSteps, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
-use super::track_row::{INDEX_W, ROW_PAD, row_hover_fill, row_rule};
+use super::track_row::{INDEX_W, ROW_PAD, corner_of, row_hover_fill, row_rule};
 use crate::md::icons::{self, Icon};
 use crate::md::shape::inset_ring;
 use crate::theme::md;
@@ -58,6 +59,8 @@ pub struct ListRow {
     actions: Vec<IconButton>,
     hover_actions: Vec<IconButton>,
     inset: Option<f32>,
+    /// The Moonlit row (D-017): taller, no hairline, a rounded hover fill, softer art.
+    soft: bool,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -80,6 +83,7 @@ impl ListRow {
             actions: Vec::new(),
             hover_actions: Vec::new(),
             inset: None,
+            soft: false,
             preview: Preview::Live,
             on_click: None,
         }
@@ -159,6 +163,13 @@ impl ListRow {
         self
     }
 
+    /// The Moonlit row (D-017): as tall as a track row (`ROW`) with 40 dp art at `SOFT` corners, no hairline
+    /// under it; spacing and a rounded hover fill separate the rows. Same states and focus ring.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
+    }
+
     pub fn preview(mut self, preview: Preview) -> Self {
         self.preview = preview;
         self
@@ -226,10 +237,11 @@ impl RenderOnce for ListRow {
             None
         };
         let numbered = self.index.is_some() || self.playing.is_some();
+        let row_h = if self.soft { identity::space::ROW } else { identity::space::ROW_COMPACT };
         let mut row = wired
             .element
             .relative()
-            .h(dp(identity::space::ROW_COMPACT))
+            .h(dp(row_h))
             .w_full()
             .flex_none()
             .flex()
@@ -256,7 +268,11 @@ impl RenderOnce for ListRow {
                 row.child(div().w(dp(INDEX_W)).flex_none().flex().items_center().justify_end().child(index));
         }
         if self.art != RowArt::None {
-            row = row.child(row_art(self.art, ART));
+            row = row.child(if self.soft {
+                row_art_rounded(self.art, SOFT_ART, identity::shape::SOFT)
+            } else {
+                row_art(self.art, ART)
+            });
         }
         row = row.child(
             div()
@@ -314,8 +330,11 @@ impl RenderOnce for ListRow {
         let actions = self.actions.into_iter().map(stop_propagation);
         row = row
             .child(div().flex().flex_none().items_center().children(actions).children(hover_actions))
-            .child(row_rule(window, ROW_PAD))
-            .child(inset_ring(identity::shape::NONE, wired.focus.clone(), v.force_ring));
+            .when(!self.soft, |row| row.child(row_rule(window, ROW_PAD)))
+            .child(inset_ring(corner_of(self.soft), wired.focus.clone(), v.force_ring));
+        if self.soft {
+            row = row.rounded(crate::theme::r(identity::shape::SOFT));
+        }
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
@@ -325,3 +344,5 @@ impl RenderOnce for ListRow {
 
 /// The art of a list row: 32 dp.
 pub const ART: f32 = 32.0;
+/// The art of a soft (Moonlit) list row: 40 dp, as the track row's cover.
+pub const SOFT_ART: f32 = 40.0;

@@ -292,6 +292,22 @@ fn feature_cover(inner: f32) -> (f32, bool) {
     ((inner * 0.42).clamp(220.0, FEATURE_COVER_MAX), true)
 }
 
+/// The hero title's size and line height (D-017): the concept's large display (`moonlit::HERO_TITLE`) when
+/// the content is wide and the longest line fits beside the cover with room to spare; otherwise the `display`
+/// role's size. `longest` is the longest line in characters (a generous width per character keeps it from
+/// clipping). Pure.
+fn feature_title_size(inner: f32, side: f32, split: bool, longest: usize) -> (f32, f32) {
+    use crate::md::moonlit::{HERO_TITLE, HERO_TITLE_FROM, HERO_TITLE_LINE};
+    #[allow(clippy::cast_precision_loss)]
+    let wide = HERO_TITLE * 0.62 * longest as f32;
+    let room = if split { inner - side - FEATURE_INDENT } else { inner };
+    if split && inner >= HERO_TITLE_FROM && wide <= room {
+        (HERO_TITLE, HERO_TITLE_LINE)
+    } else {
+        (DISPLAY.max_size, DISPLAY.line)
+    }
+}
+
 /// How many *Riprendi* tiles fit across `inner` dp: tiles of at least 120 dp with `RESUME_GAP` between,
 /// two to four, never more than `items`. Pure.
 fn resume_count(inner: f32, items: usize) -> usize {
@@ -1030,12 +1046,16 @@ impl HomePage {
         let mono = |text: SharedString, color: gpui::Hsla| {
             div().id_type(METADATA).text_color(color).whitespace_nowrap().truncate().child(text)
         };
+        let (first, second) = feature.title.clone();
+        let longest = first.chars().count().max(second.as_ref().map_or(0, |line| line.chars().count()));
+        let (title_size, title_line_h) = feature_title_size(self.frame.inner, side, split, longest);
         // The title over the cover's edge: a soft dark light behind each line keeps it readable on the art.
         let title_line = |text: SharedString| {
             div().flex().child(
                 div()
                     .id_type(DISPLAY)
-                    .text_size(dp(DISPLAY.max_size))
+                    .text_size(dp(title_size))
+                    .line_height(dp(title_line_h))
                     .text_color(md::c(scheme.on_surface))
                     .whitespace_nowrap()
                     .rounded(dp(S5))
@@ -1050,7 +1070,6 @@ impl HomePage {
             )
         };
         let indent = if split { FEATURE_OVERLAP + FEATURE_INDENT } else { 0.0 };
-        let (first, second) = feature.title.clone();
         let mut title = div().flex().flex_col().pt(dp(S3)).child(title_line(first));
         if let Some(second) = second {
             title = title.child(div().pl(dp(indent)).child(title_line(second)));
@@ -1660,6 +1679,15 @@ mod tests {
             Row::Listening,
         ];
         assert_eq!(sections(&rows), vec![1, 2, 2, 3, 4, 4]);
+    }
+
+    #[test]
+    fn the_hero_title_is_large_only_when_wide_and_it_fits() {
+        let (side, split) = feature_cover(696.0);
+        assert_eq!(feature_title_size(696.0, side, split, 8).0, crate::md::moonlit::HERO_TITLE);
+        assert_eq!(feature_title_size(696.0, side, split, 30).0, DISPLAY.max_size, "a long line stays 40");
+        let (side, split) = feature_cover(560.0);
+        assert_eq!(feature_title_size(560.0, side, split, 8).0, DISPLAY.max_size, "narrow stays 40");
     }
 
     #[test]

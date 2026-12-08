@@ -25,7 +25,6 @@ use crate::components::indicators::PlayState;
 use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::queue_row::{QueueRow, QueueRowData};
-use crate::components::separator::Separator;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::motion;
@@ -273,7 +272,8 @@ impl Render for QueuePanel {
                 .into_any_element()
         };
 
-        div().size_full().flex().flex_col().child(header).child(Separator::horizontal()).child(body)
+        // No rule under the head (D-017): space separates it from the list.
+        div().size_full().flex().flex_col().child(header.pb(dp(SPACE_5))).child(body)
     }
 }
 

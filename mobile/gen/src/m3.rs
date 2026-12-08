@@ -148,8 +148,8 @@ const EASINGS: &[(&str, motion::Easing)] = &[
 
 fn text_style(role: &type_::TextRole, color: &str) -> String {
     let family = match role.family {
-        type_::Family::Poppins => "PsytifyM3Fonts.poppins",
-        type_::Family::SpaceMono => "PsytifyM3Fonts.spaceMono",
+        type_::Family::Geist => "PsytifyM3Fonts.geist",
+        type_::Family::GeistMono => "PsytifyM3Fonts.geistMono",
     };
     // No line height: like the reference design, Compose takes the font's own (`line_height` is for GPUI).
     format!(
@@ -220,10 +220,14 @@ pub fn kotlin_m3() -> String {
     out.push_str("}\n\n");
 
     out.push_str(
-        "/** Poppins as the reference design loads it (only Medium: Compose synthesises the bold), and Space Mono. */\n\
+        "/** Geist in the three weights the roles use (700 matches SemiBold), and Geist Mono (D-012). */\n\
          object PsytifyM3Fonts {\n    \
-             val poppins = FontFamily(Font(R.font.poppins_medium, FontWeight.Normal))\n    \
-             val spaceMono = FontFamily(Font(R.font.spacemono_regular, FontWeight.Normal))\n\
+             val geist = FontFamily(\n        \
+                 Font(R.font.geist_regular, FontWeight.Normal),\n        \
+                 Font(R.font.geist_medium, FontWeight.Medium),\n        \
+                 Font(R.font.geist_semibold, FontWeight.SemiBold),\n    \
+             )\n    \
+             val geistMono = FontFamily(Font(R.font.geistmono_regular, FontWeight.Normal))\n\
          }\n\n",
     );
     out.push_str(
@@ -295,7 +299,7 @@ mod tests {
     fn type_follows_typo_kt() {
         let kotlin = kotlin_m3();
         assert!(kotlin.contains(
-            "    titleLarge = TextStyle(fontSize = 25.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.poppins, color = title),"
+            "    titleLarge = TextStyle(fontSize = 25.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.geist, color = title),"
         ));
         assert!(
             kotlin.contains("    bodySmall = TextStyle(fontSize = 11.0f.sp, fontWeight = FontWeight(400)")

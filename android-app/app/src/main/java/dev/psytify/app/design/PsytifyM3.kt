@@ -307,10 +307,14 @@ object PsytifyM3Colors {
     const val SCRIM_STEPS = 24
 }
 
-/** Poppins as the reference design loads it (only Medium: Compose synthesises the bold), and Space Mono. */
+/** Geist in the three weights the roles use (700 matches SemiBold), and Geist Mono (D-012). */
 object PsytifyM3Fonts {
-    val poppins = FontFamily(Font(R.font.poppins_medium, FontWeight.Normal))
-    val spaceMono = FontFamily(Font(R.font.spacemono_regular, FontWeight.Normal))
+    val geist = FontFamily(
+        Font(R.font.geist_regular, FontWeight.Normal),
+        Font(R.font.geist_medium, FontWeight.Medium),
+        Font(R.font.geist_semibold, FontWeight.SemiBold),
+    )
+    val geistMono = FontFamily(Font(R.font.geistmono_regular, FontWeight.Normal))
 }
 
 /**
@@ -318,21 +322,21 @@ object PsytifyM3Fonts {
  * the rest in [body] (`onSurfaceVariant`, `IMMERSIVE_BODY`).
  */
 fun psytifyTypography(title: Color, body: Color): Typography = Typography(
-    titleSmall = TextStyle(fontSize = 13.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.poppins, color = title),
-    titleMedium = TextStyle(fontSize = 18.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.poppins, color = title),
-    titleLarge = TextStyle(fontSize = 25.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.poppins, color = title),
-    bodySmall = TextStyle(fontSize = 11.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    bodyMedium = TextStyle(fontSize = 13.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    bodyLarge = TextStyle(fontSize = 18.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    displayLarge = TextStyle(fontSize = 20.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    headlineMedium = TextStyle(fontSize = 20.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    headlineLarge = TextStyle(fontSize = 23.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    labelMedium = TextStyle(fontSize = 16.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.poppins, color = body),
-    labelSmall = TextStyle(fontSize = 14.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.poppins, color = body),
+    titleSmall = TextStyle(fontSize = 13.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.geist, color = title),
+    titleMedium = TextStyle(fontSize = 18.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.geist, color = title),
+    titleLarge = TextStyle(fontSize = 25.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.geist, color = title),
+    bodySmall = TextStyle(fontSize = 11.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist, color = body),
+    bodyMedium = TextStyle(fontSize = 13.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist, color = body),
+    bodyLarge = TextStyle(fontSize = 18.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist, color = body),
+    displayLarge = TextStyle(fontSize = 20.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist, color = body),
+    headlineMedium = TextStyle(fontSize = 20.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.geist, color = body),
+    headlineLarge = TextStyle(fontSize = 23.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.geist, color = body),
+    labelMedium = TextStyle(fontSize = 16.0f.sp, fontWeight = FontWeight(700), fontFamily = PsytifyM3Fonts.geist, color = body),
+    labelSmall = TextStyle(fontSize = 14.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.geist, color = body),
 )
 
 /** Monospaced labels (Space Mono). */
-fun psytifyMono(color: Color): TextStyle = TextStyle(fontSize = 13.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.spaceMono, color = color)
+fun psytifyMono(color: Color): TextStyle = TextStyle(fontSize = 13.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geistMono, color = color)
 
 /** Corner radii, gutters and component sizes. A pill is `RoundedCornerShape(50)`. */
 object PsytifyM3Space {

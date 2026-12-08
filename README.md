@@ -6,8 +6,8 @@
   <a href="https://github.com/psymariux/Psytify/actions/workflows/ci.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/psymariux/Psytify/actions/workflows/security.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/security.yml/badge.svg" alt="Security"></a>
   <a href="https://github.com/psymariux/Psytify/actions/workflows/codeql.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-c6f24e?labelColor=121212" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/platforms-Arch%20Linux%20%C2%B7%20Windows%20%C2%B7%20Android-c6f24e?labelColor=121212" alt="Platforms">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-B5A08A?labelColor=0B0B0C" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/platforms-Arch%20Linux%20%C2%B7%20Windows%20%C2%B7%20Android-B5A08A?labelColor=0B0B0C" alt="Platforms">
 </p>
 
 **Psytify** is a native music player for the desktop and Android, written in Rust. It is built to
@@ -55,12 +55,18 @@ footprint even while it plays.
 
 ## Design
 
-A Material 3 interface, dark first. Colours are taken from the artwork of the track playing and sit on
-blurred artwork backgrounds; the desktop has a capsule player and Android a floating bottom bar and mini
-player. The logo is the lava-lamp P ([`design/assets/brand`](design/assets/brand), see
-[`LOGO.md`](design/assets/brand/LOGO.md)). Text is set in Poppins, with Space Mono for times and codes.
-Animations stop under *Reduce motion*, which follows the system setting by default. The rules are in
+Psytify follows **Contemporary Japanese Music Design**: a quiet interface that lets the music be expressive,
+built on Japanese editorial minimalism and Swiss grid discipline, with controlled asymmetry and generous
+negative space. The logo is the lava-lamp P ([`design/assets/brand`](design/assets/brand), see
+[`LOGO.md`](design/assets/brand/LOGO.md)). Animations stop under *Reduce motion*, which follows the system
+setting by default. The full rules are in the
+[Design Constitution](docs/design/PSYTIFY_DESIGN_CONSTITUTION.md); the other design notes are in
 [`docs/design`](docs/design).
+
+- **Three intensity levels.** Quiet (settings, search, library), Balanced (home, albums, standard player) and Expressive (full-screen player, Companion): one language at three volumes.
+- **A canonical palette.** Near-black `#0B0B0C` surfaces with warm off-white text and a single restrained warm accent, `#B5A08A`, for selection and progress.
+- **Geist typography.** Geist Sans for the interface, Geist Mono only for metadata, numbers and times, Noto Sans JP for Japanese glyphs.
+- **Artwork never recolours the interface.** Cover colours stay inside artwork-presenting regions; the rest of the UI keeps its palette.
 
 Keyboard: <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek ±5 s · <kbd>Ctrl</kbd>+<kbd>F</kbd> search.
 
@@ -221,7 +227,7 @@ fix, so the direction can be agreed before you invest time. Be kind: the project
 
 Psytify is free software under the [GNU Affero General Public License v3.0](LICENSE).
 
-The interface uses the Poppins and Space Mono typefaces under the SIL Open Font License 1.1 ([Poppins](design/assets/fonts/Poppins-OFL.txt), [Space Mono](design/assets/fonts/SpaceMono-OFL.txt)). Psytify is built on
+The interface uses the Geist and Geist Mono typefaces under the SIL Open Font License 1.1 ([Geist](design/assets/fonts/Geist-OFL.txt)). Psytify is built on
 [GPUI](https://github.com/zed-industries/zed), [Jetpack Compose](https://developer.android.com/compose), [rodio](https://github.com/RustAudio/rodio),
 [Symphonia](https://github.com/pdeljanov/Symphonia), [Tokio](https://tokio.rs) and
 [reqwest](https://github.com/seanmonstar/reqwest) — thank you to their authors.

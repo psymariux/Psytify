@@ -3,9 +3,9 @@
 //! and are the exploration ranges of the constitution with one default each; the final values are
 //! confirmed against real GPUI rendering in restyle phase 1.
 //!
-//! Status: the fonts are not bundled yet. `design/assets/fonts` still holds Inter, Poppins, Space Mono
-//! and Departure Mono, and the app renders with those until the Geist files pass the checks listed in
-//! the constitution (licence, GPUI rendering, glyph coverage, Japanese fallback).
+//! Status: Geist and Geist Mono are bundled (D-012) and every screen draws with them through
+//! `m3::type_`; these role sizes are not read by screens yet. Noto Sans JP is not bundled: Japanese text
+//! uses the system fallback.
 
 /// Font families by the name a text system looks up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -32,3 +32,9 @@ Project documentation is in English (README convention); conversation with the o
 
 ## D-010 (2026-12-08) Tokens before screens
 `design/src/identity` is added as plain data with tests. Screens migrate in phases; nothing is called implemented until a screen reads it (`tokens.md`, Status column).
+
+## D-011 (2026-12-08) Identity scheme replaces the generated dark scheme by default
+`identity::scheme::SCHEME` maps the canonical palette onto every Material 3 role by hand (no tonal generation), and ships as the first accent, `psytify`, which is now the default on desktop and Android. Cover-tinted colour stays available as an opt-in choice. Reason: the generated schemes drifted from the palette (blue seed, saturated containers); a hand map keeps the Quiet surfaces exact. Reviewed by two proposers and a judge; the judge's fix (`inverse_primary #64584C`, so it reads on the light inverse surface) is in. Alternatives: generate from seed `#B5A08A` (rejected: tonal palettes add hue the identity does not have).
+
+## D-012 (2026-12-08) Geist bundled; Poppins and Space Mono retired from the UI
+Geist 400/500/600 and Geist Mono 400 (SIL OFL 1.1, `Geist-OFL.txt`) replace Poppins and Space Mono in every type role on desktop and Android. Real weights are used (GPUI does not synthesise bold, so 600 maps to Geist SemiBold). Pixel-era caption roles render in Geist Mono at their own size; pixel display roles render in Geist SemiBold at 70 %. Noto Sans JP is not bundled (9.6 MB): Japanese text uses the system fallback (Noto CJK on Linux, the system font on Windows and Android). The Poppins and Space Mono files stay in the repository until no build reads them.

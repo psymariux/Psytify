@@ -6,13 +6,14 @@
 //!   pixel grid (borders, ledges, sprites, the focus ring), from `art_px(scale * zoom)`;
 //! - text: [`TypeStyle::type_role`] applies a type role (family, size, line height, weight, tabular
 //!   figures), the pixel face snapped to its 11 px grid;
-//! - fonts: [`install_fonts`] loads Inter and Departure Mono at start.
+//! - fonts: [`install_fonts`] loads Geist and Geist Mono at start.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use gpui::{App, FontFeatures, FontWeight, Hsla, Pixels, SharedString, Styled, Window, px};
+use psytify_design::m3::type_ as m3_type;
 use psytify_design::scale::art_px;
 use psytify_design::tokens::color::Rgba;
 use psytify_design::tokens::type_::{self, TypeRole};
@@ -145,34 +146,33 @@ impl Ap {
     }
 }
 
-const INTER_REGULAR: &[u8] = include_bytes!("../../design/assets/fonts/Inter-Regular.ttf");
-const INTER_MEDIUM: &[u8] = include_bytes!("../../design/assets/fonts/Inter-Medium.ttf");
-const INTER_SEMIBOLD: &[u8] = include_bytes!("../../design/assets/fonts/Inter-SemiBold.ttf");
-const DEPARTURE_MONO: &[u8] = include_bytes!("../../design/assets/fonts/DepartureMono-Regular.otf");
-// The Material 3 type (`psytify_design::m3::type_`): Poppins as the reference design ships it, plus the real Bold
-// for weights >= 600 (GPUI does not synthesise bold), and Space Mono for monospaced labels.
-const POPPINS_REGULAR: &[u8] = include_bytes!("../../design/assets/fonts/Poppins-Regular.ttf");
-const POPPINS_MEDIUM: &[u8] = include_bytes!("../../design/assets/fonts/Poppins-Medium.ttf");
-const POPPINS_BOLD: &[u8] = include_bytes!("../../design/assets/fonts/Poppins-Bold.ttf");
-const SPACE_MONO: &[u8] = include_bytes!("../../design/assets/fonts/SpaceMono-Regular.ttf");
+// The identity type (D-012): Geist in the three weights the roles use (GPUI does not synthesise bold) and
+// Geist Mono for times, metadata and monospaced labels. Japanese text falls back to the system font.
+const GEIST_REGULAR: &[u8] = include_bytes!("../../design/assets/fonts/Geist-Regular.ttf");
+const GEIST_MEDIUM: &[u8] = include_bytes!("../../design/assets/fonts/Geist-Medium.ttf");
+const GEIST_SEMIBOLD: &[u8] = include_bytes!("../../design/assets/fonts/Geist-SemiBold.ttf");
+const GEIST_MONO: &[u8] = include_bytes!("../../design/assets/fonts/GeistMono-Regular.ttf");
 
-/// Registers Inter (400, 500, 600), Departure Mono, Poppins (400, 500, 700) and Space Mono. Call at start,
-/// before opening a window. A font that does not load falls back to the system font: the error goes to
-/// stderr and the app stays usable.
+/// Registers Geist (400, 500, 600) and Geist Mono. Call at start, before opening a window. A font that does
+/// not load falls back to the system font: the error goes to stderr and the app stays usable.
 pub fn install_fonts(cx: &mut App) {
-    let fonts = [
-        INTER_REGULAR,
-        INTER_MEDIUM,
-        INTER_SEMIBOLD,
-        DEPARTURE_MONO,
-        POPPINS_REGULAR,
-        POPPINS_MEDIUM,
-        POPPINS_BOLD,
-        SPACE_MONO,
-    ];
+    let fonts = [GEIST_REGULAR, GEIST_MEDIUM, GEIST_SEMIBOLD, GEIST_MONO];
     let blobs = fonts.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
     if let Err(error) = cx.text_system().add_fonts(blobs) {
         eprintln!("psytify: font non caricati: {error:#}");
+    }
+}
+
+/// Pixel-era roles up to this size (captions, badges, kbd hints) are drawn as Geist Mono metadata.
+const MONO_CAPTION_MAX: f32 = 14.0;
+
+/// The Geist face for a CSS weight: Regular under 500, Medium under 600, SemiBold from 600 (no Bold is
+/// shipped, and GPUI does not synthesise one).
+pub fn geist_weight(weight: u16) -> FontWeight {
+    match weight {
+        0..500 => FontWeight::NORMAL,
+        500..600 => FontWeight::MEDIUM,
+        _ => FontWeight::SEMIBOLD,
     }
 }
 
@@ -187,20 +187,23 @@ pub trait TypeStyle: Styled + Sized {
     /// Family, size, line height, weight and tabular figures of the role. Tracking does not exist in GPUI
     /// and is not applied; upper case comes from [`cased`].
     fn type_role(self, role: TypeRole) -> Self {
-        // Every old role is drawn in the reference design's Poppins: Medium under 600, Bold from 600; the pixel display
-        // roles become a bold title at 70 % of their size.
-        let (size, line) = if role.family == type_::FAMILY_PIXEL {
+        // Every old role is drawn in Geist with its real weight. The pixel-era roles split: small captions
+        // and badges become Geist Mono metadata at their own size, display roles a SemiBold title at 70 %.
+        let pixel = role.family == type_::FAMILY_PIXEL;
+        let mono = pixel && role.size <= MONO_CAPTION_MAX;
+        let (family, size, line, weight) = if mono {
+            (m3_type::Family::GeistMono, dp(role.size), dp(role.line_height), FontWeight::NORMAL)
+        } else if pixel {
             let size = (role.size * 0.7).max(12.0);
-            (dp(size), dp(size * 1.3))
+            (m3_type::Family::Geist, dp(size), dp(size * 1.3), FontWeight::SEMIBOLD)
         } else {
-            (dp(role.size), dp(role.line_height))
+            (m3_type::Family::Geist, dp(role.size), dp(role.line_height), geist_weight(role.weight))
         };
-        let bold = role.weight >= 600 || role.family == type_::FAMILY_PIXEL;
         let styled = self
-            .font_family(SharedString::new_static(psytify_design::m3::type_::Family::Poppins.name()))
+            .font_family(SharedString::new_static(family.name()))
             .text_size(size)
             .line_height(line)
-            .font_weight(if bold { FontWeight::BOLD } else { FontWeight::MEDIUM });
+            .font_weight(weight);
         if role.tabular { styled.font_features(tabular_features()) } else { styled }
     }
 
@@ -337,10 +340,9 @@ pub mod md {
         alpha(content, m3::color::RIPPLE_PRESSED * 3.0)
     }
 
-    /// Poppins as the reference design draws it: Medium for every weight under 600 (it loads only `poppins_medium`) and
-    /// the real Bold for 600 and 700 (Compose synthesises a bold there, GPUI cannot).
+    /// The Geist face of the role's weight (700 is drawn SemiBold, the heaviest face shipped).
     fn weight(role: type_::TextRole) -> FontWeight {
-        if role.weight >= type_::SEMI_BOLD { FontWeight::BOLD } else { FontWeight::MEDIUM }
+        super::geist_weight(role.weight)
     }
 
     /// Applies a Material type role to a text element (family, size, natural line height, weight).

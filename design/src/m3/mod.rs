@@ -1,6 +1,6 @@
 //! The Material 3 design system of the Psytify UI, ported from the reference design (owner decision of
-//! 2026-11-29). Dark first, colour from the artwork,
-//! Poppins. Values come from the reference code (paths in each module); frontends read them from here
+//! 2026-11-29), recoloured and retyped by the identity (`identity::scheme`, Geist; D-011, D-012).
+//! Values come from the reference code (paths in each module); frontends read them from here
 //! (GPUI: `desktop/src/theme.rs`, Compose: the generated `PsytifyM3.kt`), never copy them.
 //!
 //! - [`accent`]: the fixed accent colours (seeds) of Settings › Aspetto › Colore.

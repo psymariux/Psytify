@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TextRun,
     Window, canvas, div,
 };
@@ -476,10 +476,10 @@ impl LyricsView {
         }
         let role = self.look.role();
         // The face `type_role` draws with, so a verse measures the rows it will wrap into.
-        let family = psytify_design::m3::type_::Family::Poppins.name();
+        let family = psytify_design::m3::type_::Family::Geist.name();
         let font = gpui::Font {
             family: SharedString::new_static(family),
-            weight: if role.weight >= 600 { FontWeight::BOLD } else { FontWeight::MEDIUM },
+            weight: crate::theme::geist_weight(role.weight),
             ..gpui::font(family)
         };
         let heights: Vec<f32> = self

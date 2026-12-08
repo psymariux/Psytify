@@ -1,18 +1,18 @@
 # Design tokens
 
-Canonical values come from the [Design Constitution](PSYTIFY_DESIGN_CONSTITUTION.md). Code lives in `design/src/identity/` (crate `psytify-design`). **Status** is stated honestly: *Defined* means the value exists in code and is tested; *Wired* means a running screen reads it. Nothing is Wired yet.
+Canonical values come from the [Design Constitution](PSYTIFY_DESIGN_CONSTITUTION.md). Code lives in `design/src/identity/` (crate `psytify-design`). **Status** is stated honestly: *Defined* means the value exists in code and is tested; *Wired* means a running screen reads it.
 
 ## Colour
 
 | Token | Hex | Rust | Status |
 |---|---|---|---|
-| background | `#0B0B0C` | `identity::palette::BACKGROUND` | Defined |
-| surface | `#151517` | `identity::palette::SURFACE` | Defined |
-| surface-elevated | `#252528` | `identity::palette::SURFACE_ELEVATED` | Defined |
-| text-primary | `#EAE9E6` | `identity::palette::TEXT_PRIMARY` | Defined |
-| text-secondary | `#929296` | `identity::palette::TEXT_SECONDARY` | Defined |
-| border | `#343438` | `identity::palette::BORDER` | Defined |
-| accent-warm | `#B5A08A` | `identity::palette::ACCENT_WARM` | Defined |
+| background | `#0B0B0C` | `identity::palette::BACKGROUND` | Wired (via `identity::scheme`) |
+| surface | `#151517` | `identity::palette::SURFACE` | Wired (via `identity::scheme`) |
+| surface-elevated | `#252528` | `identity::palette::SURFACE_ELEVATED` | Wired (via `identity::scheme`) |
+| text-primary | `#EAE9E6` | `identity::palette::TEXT_PRIMARY` | Wired (via `identity::scheme`) |
+| text-secondary | `#929296` | `identity::palette::TEXT_SECONDARY` | Wired (via `identity::scheme`) |
+| border | `#343438` | `identity::palette::BORDER` | Wired (via `identity::scheme`) |
+| accent-warm | `#B5A08A` | `identity::palette::ACCENT_WARM` | Wired (via `identity::scheme`) |
 
 Tests: text-primary and text-secondary reach 4.5:1 on background, surface and surface-elevated; accent-warm reaches 4.5:1 on all three; surfaces step up in luminance. `border` is a decorative hairline and is not claimed to meet 3:1.
 
@@ -34,7 +34,9 @@ Tests: text-primary and text-secondary reach 4.5:1 on background, surface and su
 | numeric | Geist Mono | 11-13 (12) | 400 | `typography::NUMERIC` |
 | japanese-fallback | Noto Sans JP | role's size | role's weight | `typography::JAPANESE_FALLBACK` |
 
-Roles Defined. **Fonts are not bundled**: `design/assets/fonts` contains Inter, Poppins, Space Mono and Departure Mono, and the app renders with those. Geist and Noto Sans JP enter in restyle phase 1 after the checks in the Constitution (section 4).
+Roles Defined. **Fonts Wired** (D-012): Geist 400/500/600 and Geist Mono 400 are bundled and every screen on desktop and Android draws with them, through the older `m3::type_` scale and `theme::TypeStyle` (checked in a desktop `--gallery` screenshot on 2026-12-08; Android not built here). The identity role sizes above are not read by screens yet. Noto Sans JP is not bundled: Japanese text uses the system fallback.
+
+Colour status: the palette reaches every screen through `identity::scheme::SCHEME`, the default accent `psytify` (D-011), seen in a desktop `--gallery` screenshot on 2026-12-08. Screens still read Material role names, not the palette constants directly.
 
 ## Motion
 

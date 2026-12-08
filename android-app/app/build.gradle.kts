@@ -114,8 +114,10 @@ val designResources = tasks.register<DesignResources>("designResources") {
         repo.resolve("design/assets/fonts/Inter-Medium.ttf"),
         repo.resolve("design/assets/fonts/Inter-SemiBold.ttf"),
         repo.resolve("design/assets/fonts/DepartureMono-Regular.otf"),
-        repo.resolve("design/assets/fonts/Poppins-Medium.ttf"),
-        repo.resolve("design/assets/fonts/SpaceMono-Regular.ttf"),
+        repo.resolve("design/assets/fonts/Geist-Regular.ttf"),
+        repo.resolve("design/assets/fonts/Geist-Medium.ttf"),
+        repo.resolve("design/assets/fonts/Geist-SemiBold.ttf"),
+        repo.resolve("design/assets/fonts/GeistMono-Regular.ttf"),
     )
     output.set(layout.buildDirectory.dir("generated/design-res"))
 }

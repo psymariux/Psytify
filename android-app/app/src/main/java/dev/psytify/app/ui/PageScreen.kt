@@ -3,7 +3,7 @@
 // (the header: the artwork's colour fading into the page, the centred artwork, title, subtitle, the year
 // and kind line, the row of round actions; the top bar that shows the title once the header scrolls away).
 // Changes: one screen for every object page the Rust core builds (album, artist, playlist, external
-// source, profile, downloads); the buttons come from the core's `Header`; no liquid glass (flat fallback).
+// source, profile, downloads); the buttons come from the core's `Header`.
 package dev.psytify.app.ui
 
 import dev.psytify.app.design.LocalUiStyle
@@ -50,9 +50,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.artworkTintsApp
-import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.Header
 import dev.psytify.app.rust.HeaderButton
@@ -192,16 +189,10 @@ private fun BackButton(onBack: () -> Unit) {
  */
 @Composable
 private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit) {
-    val url = when (val art = header.art) {
-        is Art.Cover -> art.url
-        is Art.Round -> art.url
-        else -> null
-    }
-    val theme = rememberArtworkTheme(url)
+    // The accent colours the header, never the artwork (D-015); AMOLED has no glow.
     val amoled = LocalUiStyle.current == StyleChoice.AMOLED
-    val glow = theme?.takeIf { !amoled }?.let { argbColor(it.player) } ?: if (artworkTintsApp()) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primaryContainer
     val page = MaterialTheme.colorScheme.background
-    val flatGlow = if (amoled) page else glow
+    val flatGlow = if (amoled) page else MaterialTheme.colorScheme.primaryContainer
     Column(
         Modifier
             .fillMaxWidth()

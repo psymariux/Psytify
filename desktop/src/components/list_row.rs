@@ -1,18 +1,18 @@
-//! ListRow: a 48 dp row (`crate::md::ROW_H`, `uniform_list`-ready) for what is not a catalogue track row: the
+//! ListRow (D-013): a 44 dp row (`identity::space::ROW_COMPACT`) for what is not a catalogue track row: the
 //! library items (playlists, liked songs, saved albums, followed artists), running downloads and the tracks
-//! on the device. Grid: optional index | 40 dp art (`ART_ROW`) | title over detail | optional ten-step bar |
+//! on the device. Grid: optional index | 32 dp art | title over detail | optional ten-step bar |
 //! actions.
 //!
-//! States as TrackRow: rest, hover (the `SURFACE_RAISED` tone eases in; the index becomes `icon_play`),
-//! pressed (`SURFACE_SELECTED`), focus (inner ring), playing (the equalizer instead of the index, lime only
-//! while it plays). The detail can be an error (`TEXT_ERROR`). Actions are always visible (cancel a download)
-//! or come in on hover, sliding 2 AP from the right with the space kept (rename, remove).
+//! States as TrackRow: rest, hover (the fill eases in; the index becomes the play glyph), pressed and
+//! selected (`surface-elevated`), focus (inner ring), playing (accent bars instead of the index). The detail
+//! can be an error (`error`). Actions are always visible (cancel a download) or fade in on hover with the
+//! space kept (rename, remove).
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
 };
-use psytify_design::tokens::size::TRACK_INDEX_W;
+use psytify_design::identity;
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click};
@@ -20,10 +20,11 @@ use super::icon_button::IconButton;
 use super::indicators::{DownloadSteps, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
-use super::track_row::ROW_THUMB;
+use super::track_row::{INDEX_W, ROW_PAD, row_hover_fill, row_rule};
 use crate::md::icons::{self, Icon};
-use crate::theme::dp;
-use crate::theme::md::{self, MdText};
+use crate::md::shape::inset_ring;
+use crate::theme::md;
+use crate::theme::{IdText, dp};
 
 /// L'arte a sinistra del testo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub struct ListRow {
     /// Where `Shell` paints the equaliser in place of the row (see `playing_spot`).
     spot: Option<PlayingSpot>,
     selected: bool,
+    on_panel: bool,
     actions: Vec<IconButton>,
     hover_actions: Vec<IconButton>,
     inset: Option<f32>,
@@ -74,6 +76,7 @@ impl ListRow {
             playing: None,
             spot: None,
             selected: false,
+            on_panel: false,
             actions: Vec::new(),
             hover_actions: Vec::new(),
             inset: None,
@@ -126,6 +129,12 @@ impl ListRow {
         self
     }
 
+    /// The row sits on a `surface` panel: its hover fill is one step lighter.
+    pub fn on_panel(mut self) -> Self {
+        self.on_panel = true;
+        self
+    }
+
     /// The entry is the open page: `SURFACE_SELECTED` fill.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -162,8 +171,8 @@ impl ListRow {
     }
 }
 
-/// The art of a row, `side` dp: a 4 dp cover, a circle, or a glyph on a tonal tile (the reference design's pinned
-/// Favourite / Downloaded rows: `surfaceContainerHighest` with the icon in its colour).
+/// The art of a row, `side` dp: a 2 dp cover, a circle, or a `text-primary` glyph on a `surface-elevated`
+/// tile (the pinned Favourite / Downloaded rows).
 pub fn row_art(art: RowArt, side: f32) -> AnyElement {
     let scheme = md::scheme();
     match art {
@@ -171,15 +180,12 @@ pub fn row_art(art: RowArt, side: f32) -> AnyElement {
         RowArt::Round(url) => Cover::new(side).url(url).circle().into_any_element(),
         RowArt::Sprite(name) => {
             let glyph = icons::for_sprite(name).unwrap_or(icons::MUSIC_NOTE);
-            let tint = match name {
-                "icon_heart_fill" | "icon_heart" => md::c(psytify_design::m3::color::FAVORITE),
-                "icon_download" | "icon_downloaded" => md::c(scheme.primary),
-                _ => md::c(scheme.on_surface),
-            };
+            // One tint for every glyph tile: the palette has no pink and no second accent.
+            let tint = md::c(scheme.on_surface);
             div()
                 .flex_none()
                 .size(dp(side))
-                .rounded(dp(md::shape::ARTWORK))
+                .rounded(dp(identity::shape::XS))
                 .bg(md::c(scheme.surface_container_highest))
                 .flex()
                 .items_center()
@@ -200,15 +206,17 @@ fn stop_propagation(button: IconButton) -> AnyElement {
 }
 
 impl RenderOnce for ListRow {
-    /// The reference design's list row: 56 dp, 8 dp state layer, 44 dp art, `titleSmall` over `bodySmall`.
+    /// The identity list row (D-013): 44 dp, art 32 dp (`XS`), radius 0, a hairline under the content. Same
+    /// states as the track row: hover fill, the index becomes the play glyph, pressed `surface-elevated`,
+    /// selected `surface-elevated`, inset focus ring, accent bars while playing.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
-        let layer = if v.pressed || self.selected {
-            Some(md::alpha(scheme.on_surface, 0.10))
+        let fill = if v.pressed || self.selected {
+            Some(md::c(scheme.surface_container_highest))
         } else if v.hover_t > 0.0 {
-            Some(md::hover_layer(scheme.on_surface, v.hover_t))
+            Some(md::alpha(row_hover_fill(self.on_panel), v.hover_t))
         } else {
             None
         };
@@ -216,38 +224,34 @@ impl RenderOnce for ListRow {
         let mut row = wired
             .element
             .relative()
-            .h(dp(crate::md::ROW_H))
+            .h(dp(identity::space::ROW_COMPACT))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
             .gap(dp(12.0))
-            .rounded(dp(md::shape::CARD))
-            .pl(dp(self.inset.unwrap_or(8.0)))
-            .pr(dp(8.0));
+            .pl(dp(self.inset.unwrap_or(ROW_PAD)))
+            .pr(dp(ROW_PAD));
         if numbered {
             let index: AnyElement = match (self.playing, v.hovered) {
                 (Some(state), false) => match &self.spot {
                     Some(spot) => spot.marker(state).into_any_element(),
                     None => Equalizer::new(state).into_any_element(),
                 },
-                (_, true) => {
-                    Icon::new(icons::PLAY_ARROW, md::c(scheme.on_surface)).size(20.0).into_any_element()
-                }
+                (_, true) => Icon::new(icons::PLAY_ARROW, md::c(scheme.on_surface))
+                    .size(identity::space::ICON_SMALL)
+                    .into_any_element(),
                 (None, false) => div()
-                    .md(md::type_::BODY_MEDIUM)
+                    .id_type(identity::typography::NUMERIC)
                     .text_color(md::c(scheme.on_surface_variant))
-                    .child(SharedString::from(self.index.unwrap_or_default().to_string()))
+                    .child(SharedString::from(format!("{:02}", self.index.unwrap_or_default())))
                     .into_any_element(),
             };
-            row = row.child(
-                div().w(dp(TRACK_INDEX_W)).flex_none().flex().items_center().justify_center().child(index),
-            );
+            row =
+                row.child(div().w(dp(INDEX_W)).flex_none().flex().items_center().justify_end().child(index));
         }
-        let detail_color = if self.detail_error { scheme.error } else { scheme.on_surface_variant };
-        let title_color = if self.playing.is_some() { scheme.primary } else { scheme.on_surface };
         if self.art != RowArt::None {
-            row = row.child(row_art(self.art, ROW_THUMB));
+            row = row.child(row_art(self.art, ART));
         }
         row = row.child(
             div()
@@ -264,8 +268,8 @@ impl RenderOnce for ListRow {
                         .child(
                             div()
                                 .min_w_0()
-                                .md(md::type_::TITLE_SMALL)
-                                .text_color(md::c(title_color))
+                                .id_type(identity::typography::TRACK_TITLE)
+                                .text_color(md::c(scheme.on_surface))
                                 .truncate()
                                 .child(self.title),
                         )
@@ -273,10 +277,22 @@ impl RenderOnce for ListRow {
                 )
                 .child(
                     div()
-                        .md(md::type_::BODY_SMALL)
-                        .text_color(md::c(detail_color))
-                        .truncate()
-                        .child(self.detail),
+                        .flex()
+                        .items_center()
+                        .gap(dp(6.0))
+                        .min_w_0()
+                        // A problem is a 6 dp `error` square before the text, which stays `text-secondary`.
+                        .children(self.detail_error.then(|| {
+                            div().flex_none().size(dp(6.0)).bg(md::c(scheme.error)).into_any_element()
+                        }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id_type(identity::typography::SECONDARY_BODY)
+                                .text_color(md::c(scheme.on_surface_variant))
+                                .truncate()
+                                .child(self.detail),
+                        ),
                 ),
         );
         if let Some(progress) = self.steps {
@@ -287,14 +303,20 @@ impl RenderOnce for ListRow {
             if t > 0.0 {
                 div().opacity(t).child(stop_propagation(button)).into_any_element()
             } else {
-                div().size(dp(40.0)).into_any_element()
+                div().size(dp(identity::space::CONTROL - 4.0)).into_any_element()
             }
         });
         let actions = self.actions.into_iter().map(stop_propagation);
-        row = row.child(div().flex().flex_none().items_center().children(actions).children(hover_actions));
-        if let Some(layer) = layer {
-            row = row.bg(layer);
+        row = row
+            .child(div().flex().flex_none().items_center().children(actions).children(hover_actions))
+            .child(row_rule(window, ROW_PAD))
+            .child(inset_ring(identity::shape::NONE, wired.focus.clone(), v.force_ring));
+        if let Some(fill) = fill {
+            row = row.bg(fill);
         }
         with_click(row, self.on_click)
     }
 }
+
+/// The art of a list row: 32 dp.
+pub const ART: f32 = 32.0;

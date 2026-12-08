@@ -12,9 +12,7 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
 };
-use psytify_design::tokens::color::{
-    LIME, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use psytify_design::tokens::color::{LIME, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
@@ -154,7 +152,7 @@ impl RenderOnce for PersonRow {
                     .gap(dp(SPACE_3))
                     .children(self.actions.into_iter().map(isolated)),
             )
-            .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
+            .child(inset_ring(0.0, wired.focus.clone(), v.force_ring));
         if v.pressed {
             row = row.bg(col(SURFACE_SELECTED));
         } else if v.hover_t > 0.0 {

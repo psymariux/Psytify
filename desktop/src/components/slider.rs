@@ -17,6 +17,7 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
+use psytify_design::identity;
 use psytify_design::tokens::color::{
     CHARCOAL, GRAPHITE, LINE_STRONG, PURE_WHITE, TEXT_PRIMARY, TEXT_TERTIARY, WARM_WHITE,
 };
@@ -242,9 +243,9 @@ fn band(
     let (down_change, wheel_change, key_change) = (on_change.clone(), on_change.clone(), on_change);
     let (wheel_commit, key_commit) = (on_commit.clone(), on_commit);
     let ring = if preview == Preview::Focused {
-        static_ring(1, col(PURE_WHITE), ap)
+        static_ring(identity::shape::S)
     } else {
-        focus_ring(1, col(PURE_WHITE), focus.clone(), ap)
+        focus_ring(identity::shape::S, focus.clone())
     };
     div()
         .id(id)

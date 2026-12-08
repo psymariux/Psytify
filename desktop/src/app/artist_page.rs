@@ -25,10 +25,10 @@ use psytify_core::config::FollowedArtist;
 use psytify_core::feed::{self, ArtistCard};
 use psytify_core::snapshot::{ArtistExtras, CatalogView, DownloadsView, ExternalView, LibraryView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::{BP_FLOW_3, TILE_GAP};
 use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META, TYPE_NUMERIC};
+use psytify_design::tokens::type_::{TYPE_META, TYPE_NUMERIC};
 use uuid::Uuid;
 
 use super::album_page::{credit_line, credits, failure, skeleton_page, skeleton_row};
@@ -48,7 +48,7 @@ use crate::components::indicators::PlayState;
 use crate::components::navigation::{Tab, Tabs};
 use crate::components::page_header::{HeaderArt, PageHeader};
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, section_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::components::tile::AlbumTile;
 use crate::components::track_row::{TrackData, TrackRow};
@@ -717,22 +717,13 @@ impl ArtistPage {
             Row::Popular(line) => self.popular_line(line, cx),
             Row::Releases(start) => self.releases_row(start, cx),
             Row::ExtrasLoading => skeleton_row(margin).into_any_element(),
-            Row::ExtrasFailed => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_ERROR))
-                    .child("Il catalogo ufficiale non risponde: riprova più tardi."),
-                margin,
-            )
-            .into_any_element(),
-            Row::Empty => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Il catalogo non ha brani di questo artista."),
-                margin,
-            )
-            .into_any_element(),
+            Row::ExtrasFailed => {
+                note_at(Note::error("Il catalogo ufficiale non risponde: riprova più tardi."), margin)
+                    .into_any_element()
+            }
+            Row::Empty => {
+                note_at(Note::empty("Il catalogo non ha brani di questo artista."), margin).into_any_element()
+            }
             Row::Track(position) => self.frame.row(self.track_row(position, cx)?),
             Row::Related => self.related_row(cx),
             Row::About => self.about_card(cx),

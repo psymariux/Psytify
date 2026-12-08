@@ -38,3 +38,24 @@ Project documentation is in English (README convention); conversation with the o
 
 ## D-012 (2026-12-08) Geist bundled; Poppins and Space Mono retired from the UI
 Geist 400/500/600 and Geist Mono 400 (SIL OFL 1.1, `Geist-OFL.txt`) replace Poppins and Space Mono in every type role on desktop and Android. Real weights are used (GPUI does not synthesise bold, so 600 maps to Geist SemiBold). Pixel-era caption roles render in Geist Mono at their own size; pixel display roles render in Geist SemiBold at 70 %. Noto Sans JP is not bundled (9.6 MB): Japanese text uses the system fallback (Noto CJK on Linux, the system font on Windows and Android). The Poppins and Space Mono files stay in the repository until no build reads them.
+
+## D-013 (2026-12-08) Shape, line, space and component geometry for Quiet and Balanced surfaces
+The Material 3 pill is the generic signature of the previous direction (Constitution sections 1 and 10). Replaced by Swiss discipline: flat planes, one hairline, a short radius scale, a visible focus ring.
+
+- **Radii** (`identity::shape`): `NONE 0`, `XS 2` (artwork at every size), `S 4` (buttons, icon buttons, filter tags, fields, navigation items), `M 8` (menus, dialogs, tooltips), `ROUND` (a circle). Circles stay only for avatars and artist photos, the transport play disc, the toggle track, the slider thumb, swatches and status dots.
+- **Hairline**: one divider weight, `HAIRLINE`, snapped to whole device pixels (at least one), colour `border #343438`. The art pixel (2 px at scale 1) is no longer a line weight.
+- **Focus ring**: `FOCUS_W 2` dp in the accent, `FOCUS_GAP 2` dp outset on controls (a circle around the play disc), inset on rows and navigation items, keyboard only. Replaces the `PURE_WHITE` ring (Constitution section 3: accent = focus; section 11: visible focus).
+- **Space and sizes** (`identity::space`): 4 dp scale `S1..S8` (4 to 64), 12-column grid with 24 dp gutters, `ROW 52` (track row with cover), `ROW_COMPACT 44` (no cover, sidebar, ledgers), `CONTROL 36`, `CONTROL_LARGE 44`, `ICON 18`, `ICON_SMALL 16`.
+- **Line heights** (`identity::typography::Role::line`): display 36/42, page-title 26/32, section-title 18/24, track-title 14/20, body 14/20, secondary-body 13/18, metadata 11/14, numeric 12/16.
+- **Motion** (`identity::motion`): the timings stay; added `ENTER_RISE 6` dp, `STAGGER_MS 40` and the one easing curve `FAST_OUT_SLOW_IN`.
+- **Primary button fill** is `text-primary`, not the accent. **Playing** is signalled by accent equaliser bars in the index slot (the title stays `text-primary`), so it is a shape, not colour alone. **Errors** are quiet: a mono kicker with a 6 dp `error` square, a sentence in `text-secondary`, one action; no red paragraphs. The pink `m3::color::FAVORITE` is outside the palette and leaves list rows.
+- **Surfaces** (applied by the shell in a later step): window, titlebar, sidebar, page `background`; player strip and side panels `surface`; menus, dialogs and tooltips `surface-elevated` plus hairline.
+
+Alternatives rejected: keeping the M3 pill (generic, Constitution section 10); a 1 AP (2 px) divider (heavier than the type it separates); radius 12 on panels (floating rounded panels are the M3 desktop look).
+Status: tokens Defined and tested; wired in the desktop components of step 3 of phase 3 (buttons, icon buttons, filter tags, track and list rows, album tiles, status notes, separators). The shell, headers and the remaining screens follow in later steps; Android follows the desktop (generator extension pending).
+
+## D-014 (2026-12-08) Glass style removed
+The Liquid Glass style is removed on desktop and Android; the styles are Material (default) and AMOLED. A stored `liquid-glass` value reads as Material. Reason: the Constitution allows glass only where it serves a purpose, and the style applied it to every surface. Owner decision.
+
+## D-015 (2026-12-08) Artwork colour only on Expressive surfaces
+The "Dalla copertina" accent is removed from Settings on desktop and Android; a stored `cover` accent reads as `psytify`. Artwork colour is followed only by the stage and expanded player, never by the shell, lists or settings. Reason: Quiet surfaces stay neutral; music brings the colour where listening happens. Owner decision.

@@ -51,7 +51,7 @@ use crate::components::indicators::{LoadingIndicator, PlayState};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, section_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
@@ -775,7 +775,7 @@ impl SearchPage {
     fn row(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let row = self.row_at(ix, cx)?;
         // A fixed height: the uniform list measures only the first row.
-        let row = div().h(dp(crate::md::ROW_H)).w_full().child(row).into_any_element();
+        let row = div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(row).into_any_element();
         let row = self.frame.wrap(row, self.sections.get(ix).copied().unwrap_or(0), window);
         Some(self.frame.fade(row, ix))
     }
@@ -790,14 +790,9 @@ impl SearchPage {
             Row::Waiting(section) => {
                 note_at(LoadingIndicator::new().caption(section.waiting()), margin).into_any_element()
             }
-            Row::Problem(section, text) => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_ERROR))
-                    .child(format!("{}: {text}", section.title())),
-                margin,
-            )
-            .into_any_element(),
+            Row::Problem(section, text) => {
+                note_at(Note::error(format!("{}: {text}", section.title())), margin).into_any_element()
+            }
             Row::PlayVideo => {
                 let url = self.pasted_video.clone()?;
                 self.frame.row(

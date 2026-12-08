@@ -3,7 +3,7 @@
 // (FlatTabBar, FlatSearchButton, unfoldingTabs, foldedCircle) and
 // composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/ui/component/LiquidGlassAppBottomNavigationBar.android.kt
 // (the folding phone bar with the mini player).
-// Changes: the glass is `Modifier.glass` (flat in Material and AMOLED); the ConstraintLayout morph between the two
+// Changes: the flat capsule only; the ConstraintLayout morph between the two
 // constraint sets is a Layout driven by one animated fold fraction (constraintlayout-compose is not a
 // dependency here); tabs are Psytify's (Home, Libreria, Profilo) with Search as the round button.
 package dev.psytify.app.ui.m3
@@ -227,7 +227,7 @@ private fun FlatTabBar(
 ) {
     val tabs = CapsuleTabs
     val capsuleColor = MaterialTheme.colorScheme.surfaceContainer
-    val indicatorColor = if (isGlass()) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHighest
+    val indicatorColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val tabWidth = flatTabWidth(tabs.size, availableWidth)
     val fullWidth = tabWidth * tabs.size + CapsuleInset * 2
     val selectedPosition = tabs.indexOf(selected)
@@ -244,7 +244,7 @@ private fun FlatTabBar(
         Modifier
             .height(FlatBarHeight)
             .width(fullWidth)
-            .glass(RoundedCornerShape(FlatBarHeight / 2), capsuleColor)
+            .background(capsuleColor, RoundedCornerShape(FlatBarHeight / 2))
             .clip(RoundedCornerShape(FlatBarHeight / 2)),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -322,7 +322,7 @@ private fun FlatSearchButton(selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(FlatIndicatorHeight)
-            .glass(CircleShape, if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer)
+            .background(if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer, CircleShape)
             .clip(CircleShape)
             .clickable(onClick = onClick)
             .semantics {

@@ -1,21 +1,24 @@
-//! IconButton: Material 3 (the reference design), a 40 dp round target with a 24 dp Lucide glyph and a tooltip
-//! (name and shortcut). The "primary" look is the filled disc of the play buttons.
+//! IconButton (D-013): a 32 dp `S`-cornered target with an 18 dp Lucide glyph and a tooltip (name and
+//! shortcut). The "primary" look is the filled disc of the play buttons.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
+use psytify_design::identity;
+
 use super::control::{OnClick, Preview, Visual, wire, with_click};
 use super::tooltip::with_tooltip;
-use crate::theme::{dp, md};
+use crate::md::shape::{focus_ring, static_ring};
+use crate::theme::{dp, md, r};
 
-/// Material's standard icon button: a 40 dp target.
-const ICON_BUTTON: f32 = 40.0;
+/// The default target: 32 dp (the player passes 36).
+const ICON_BUTTON: f32 = 32.0;
 
 /// How a lit state is marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnStyle {
-    /// `STATE_ON` icon (lime) plus a lime dot below: shuffle, repeat.
+    /// Accent icon plus a 4 dp accent dot below: shuffle, repeat.
     Lime,
-    /// `ICON_ACTIVE` icon, without lime: the "like" heart (it is not a playback state).
+    /// `text-primary` icon, without the accent: the "like" heart (it is not a playback state).
     Active,
 }
 
@@ -111,63 +114,91 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    /// Material 3 icon button (the reference design's `IconButton`): a round state layer, the Lucide glyph in
-    /// `onSurfaceVariant` at rest and `onSurface` on hover; lit = `primary` (shuffle, repeat) or `onSurface`
-    /// (the heart); the primary look is a filled `onSurface` disc with a dark glyph (play buttons).
+    /// The identity icon button (D-013): a 32 dp square (36 for the player), `S` corners, an 18 dp Lucide glyph
+    /// in `text-secondary` that rises to `text-primary` on hover over a `surface` fill; pressed is
+    /// `surface-elevated`. Lit (shuffle, repeat) is an accent glyph with a 4 dp dot under it, so the state
+    /// is not colour alone; the heart stays `text-primary`. `primary()` is the filled transport disc, the
+    /// one circle of the controls. Keyboard focus is an outset 2 dp ring (a circle around the disc).
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let v = if self.loading { Visual::default() } else { wired.visual };
+        let t = v.hover_t;
         let icon_name = match (self.selected, self.icon_on) {
             (true, Some(on)) => on,
             _ => self.icon,
         };
+        let radius = if self.primary { identity::shape::ROUND } else { identity::shape::S };
+        let lit_accent = self.selected && self.on_style == OnStyle::Lime && !self.primary;
         let (fill, tint) = if self.primary {
-            let fill = if inert { md::alpha(scheme.on_surface, 0.12) } else { md::c(scheme.on_surface) };
-            let fill = if v.hovered && !inert { fill.blend(md::alpha(scheme.surface, 0.08)) } else { fill };
-            (Some(fill), if inert { scheme.on_surface_variant } else { scheme.surface })
+            let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(scheme.on_surface) };
+            let layer = if inert {
+                None
+            } else if v.pressed {
+                Some(md::alpha(scheme.background, 0.12))
+            } else if t > 0.0 {
+                Some(md::alpha(scheme.background, 0.08 * t))
+            } else {
+                None
+            };
+            let fill = layer.map_or(fill, |layer| layer_over(fill, layer));
+            (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.background) })
         } else {
-            let layer = if v.pressed {
-                Some(md::pressed_layer(scheme.on_surface))
-            } else if v.hover_t > 0.0 {
-                Some(md::hover_layer(scheme.on_surface, v.hover_t))
+            let fill = if inert {
+                None
+            } else if v.pressed {
+                Some(md::c(scheme.surface_container_highest))
+            } else if t > 0.0 {
+                Some(md::alpha(scheme.surface_container_high, t))
             } else {
                 None
             };
             let tint = if self.disabled {
-                scheme.on_surface.with_alpha(97)
+                md::alpha(scheme.on_surface_variant, 0.38)
+            } else if lit_accent {
+                md::c(scheme.primary)
             } else if self.selected {
-                match self.on_style {
-                    OnStyle::Lime => scheme.primary,
-                    OnStyle::Active => scheme.on_surface,
-                }
-            } else if v.hovered || v.pressed {
-                scheme.on_surface
+                md::c(scheme.on_surface)
             } else {
-                scheme.on_surface_variant
+                md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, if v.pressed { 1.0 } else { t }))
             };
-            (layer, tint)
+            (fill, tint)
         };
         let side = dp(self.size);
         let mut content =
-            div().relative().flex_none().size(side).rounded_full().flex().items_center().justify_center();
+            div().relative().flex_none().size(side).rounded(r(radius)).flex().items_center().justify_center();
         if let Some(fill) = fill {
             content = content.bg(fill);
         }
         content = if self.loading {
-            content.child(crate::md::progress::Spinner::new().color(md::c(tint)))
+            content.child(crate::md::progress::Spinner::new().side(identity::space::ICON).color(tint))
         } else {
             let glyph = crate::md::icons::for_sprite(icon_name).unwrap_or(crate::md::icons::MUSIC_NOTE);
-            let icon = (self.size * 0.6).clamp(16.0, 24.0);
-            content.child(crate::md::icons::Icon::new(glyph, md::c(tint)).size(icon))
+            content.child(crate::md::icons::Icon::new(glyph, tint).size(identity::space::ICON))
         };
+        if lit_accent && !self.disabled {
+            // The state is also a shape: a 4 dp dot under the glyph.
+            content =
+                content.child(
+                    div().absolute().bottom(dp(3.0)).left_0().w_full().flex().justify_center().child(
+                        div().size(dp(4.0)).rounded(r(identity::shape::ROUND)).bg(md::c(scheme.primary)),
+                    ),
+                );
+        }
+        let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
-        let element = wired.element.flex_none().size(side).rounded_full().child(content);
+        let element =
+            wired.element.relative().flex_none().size(side).rounded(r(radius)).child(content).child(ring);
         let element = with_click(element, on_click);
         match self.tooltip {
             Some((text, shortcut)) => with_tooltip(element, text, shortcut),
             None => element,
         }
     }
+}
+
+/// `layer` painted over an opaque `fill`.
+fn layer_over(fill: gpui::Hsla, layer: gpui::Hsla) -> gpui::Hsla {
+    fill.blend(layer)
 }

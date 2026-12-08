@@ -2,9 +2,10 @@
 //! The Card has no border or shadow at rest; if clickable it has hover, pressed, focus and selected states.
 
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
+use psytify_design::identity;
 use psytify_design::tokens::color::{
-    CONTROL_BORDER_HOVER, LINE_STRONG, PURE_WHITE, SURFACE_CHROME, SURFACE_RAISED, SURFACE_SELECTED,
-    TEXT_DISABLED, TEXT_PRIMARY, TEXT_TERTIARY,
+    CONTROL_BORDER_HOVER, LINE_STRONG, SURFACE_CHROME, SURFACE_RAISED, SURFACE_SELECTED, TEXT_DISABLED,
+    TEXT_PRIMARY, TEXT_TERTIARY,
 };
 use psytify_design::tokens::shape::NOTCH_2;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
@@ -13,7 +14,7 @@ use psytify_design::tokens::type_::TYPE_LABEL;
 use super::control::{OnClick, Preview, wire, with_click};
 use super::separator::Separator;
 use crate::md::shape::{focus_ring, notch_box, static_ring};
-use crate::theme::{Ap, TypeStyle, cased, col, dp, fade};
+use crate::theme::{TypeStyle, cased, col, dp, fade};
 
 #[derive(IntoElement)]
 pub struct Card {
@@ -78,7 +79,6 @@ impl ParentElement for Card {
 
 impl RenderOnce for Card {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
         let body = div().relative().p(dp(SPACE_5)).text_color(col(TEXT_PRIMARY));
         let Some(id) = self.id else {
             return body
@@ -98,9 +98,9 @@ impl RenderOnce for Card {
             None
         };
         let ring = if v.force_ring {
-            static_ring(NOTCH_2, col(PURE_WHITE), ap)
+            static_ring(identity::shape::M)
         } else {
-            focus_ring(NOTCH_2, col(PURE_WHITE), wired.focus.clone(), ap)
+            focus_ring(identity::shape::M, wired.focus.clone())
         };
         let element = wired
             .element

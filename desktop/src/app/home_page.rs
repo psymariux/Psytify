@@ -30,11 +30,11 @@ use psytify_core::config::taste;
 use psytify_core::feed::{self, Release};
 use psytify_core::snapshot::{CatalogView, DownloadsView, LibraryView, PlaybackView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::size::{TILE_GAP, TRACK_ROW_DENSE_H};
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_LABEL, TYPE_META};
+use psytify_design::tokens::type_::{TYPE_HEADING, TYPE_LABEL, TYPE_META};
 use uuid::Uuid;
 
 use super::page_list::{new_list, remeasure_header, set_rows};
@@ -50,7 +50,7 @@ use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::page_header::mosaic_urls;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note as StatusNote, note_at, section_heading_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::shortcut::Shortcut;
 use crate::components::tile::AlbumTile;
@@ -402,8 +402,6 @@ pub struct HomePage {
     list: ListState,
     /// The equaliser spots of the playing track: `Shell` paints them (BACKLOG 23).
     spot: PlayingSpot,
-    /// The ambient glow's colour, from the newest release's cover (the reference design's `AmbientThemeGlow`).
-    glow: crate::md::tint::Tinted,
     _changes: Subscription,
 }
 
@@ -465,7 +463,6 @@ impl HomePage {
             list: new_list(0),
             core,
             spot: PlayingSpot::new(),
-            glow: crate::md::tint::Tinted::new(),
             _changes: changes,
         };
         page.rebuild();
@@ -978,24 +975,17 @@ impl HomePage {
     fn note(&self, which: Note, cx: &mut Context<Self>) -> AnyElement {
         let (text, error) = match which {
             Note::RecentFailed => {
+                let retry = Button::new("home-retry", "Riprova").secondary().on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).catalog(CatalogCmd::Retry(Resource::Home));
+                    },
+                ));
                 let message = match &self.recent {
                     Load::Failed(error) => format!("Le novità non sono arrivate. {error}"),
-                    _ => "Le novità non sono arrivate.".to_owned(),
+                    _ => "Le novità non sono arrivate: riprova.".to_owned(),
                 };
-                return note_at(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(dp(SPACE_5))
-                        .child(div().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(message))
-                        .child(Button::new("home-retry", "Riprova").secondary().on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.core.read(cx).catalog(CatalogCmd::Retry(Resource::Home));
-                            },
-                        ))),
-                    self.frame.margin,
-                )
-                .into_any_element();
+                return note_at(StatusNote::error(message).action(retry), self.frame.margin)
+                    .into_any_element();
             }
             Note::RecentEmpty => ("Il catalogo non ha ancora brani pubblicati.", false),
             Note::AlbumsFailed => ("Gli album non sono arrivati: riprova più tardi.", true),
@@ -1003,14 +993,8 @@ impl HomePage {
             Note::AlphabeticalFailed => ("Il catalogo non è arrivato: riprova più tardi.", true),
             Note::AlphabeticalEmpty => ("Nessun brano pubblicato.", false),
         };
-        note_at(
-            div()
-                .type_role(TYPE_BODY)
-                .text_color(col(if error { TEXT_ERROR } else { TEXT_SECONDARY }))
-                .child(text),
-            self.frame.margin,
-        )
-        .into_any_element()
+        let note = if error { StatusNote::error(text) } else { StatusNote::empty(text) };
+        note_at(note, self.frame.margin).into_any_element()
     }
 
     fn shelf(&self, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
@@ -1347,15 +1331,12 @@ impl Render for HomePage {
         )
         .absolute()
         .size_full();
-        // The ambient glow: 360 dp of the cover colour fading into the page, in solid bands (a gradient this
-        // large cost about 7 % of a core per second while playing under a software renderer).
-        // Only in Material: glass already lies over the playing cover, AMOLED has no glow.
+        // The ambient glow: 360 dp of the accent colour fading into the page, in solid bands (a gradient this
+        // large cost about 7 % of a core per second while playing under a software renderer). The cover
+        // colours nothing here (D-015). Not in AMOLED.
         let page_bg = crate::theme::md::panel();
         let glow = (crate::style::current() == crate::style::Style::Material).then(|| {
-            let glow_url = self.library.feed.releases.first().and_then(|release| release.cover_url.clone());
-            let core = self.core.clone();
-            self.glow.follow(glow_url.as_deref(), &core, |page: &mut Self| &mut page.glow, cx);
-            let tint = self.glow.tint(window);
+            let tint = crate::md::tint::Tint::accent();
             div().absolute().top_0().left_0().right_0().h(dp(360.0)).child(crate::md::paint::banded_vertical(
                 crate::theme::md::c(tint.glow),
                 page_bg,

@@ -14,9 +14,7 @@ use gpui::{
 };
 use psytify_core::snapshot::LibraryView;
 use psytify_design::sprite;
-use psytify_design::tokens::color::TEXT_SECONDARY;
 use psytify_design::tokens::space::SPACE_3;
-use psytify_design::tokens::type_::TYPE_BODY;
 
 use super::page_frame::PageFrame;
 use super::playlist_dialog::DialogRequest;
@@ -25,13 +23,13 @@ use crate::components::button::Button;
 use crate::components::frame::{Flow, Frame, Line, TileGrid, flow_lines};
 use crate::components::icon_button::IconButton;
 use crate::components::list_row::{ListRow, RowArt};
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, section_heading_at};
 use crate::components::tile::AlbumTile;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons;
 use crate::md::tap::Tap;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -240,9 +238,9 @@ impl LibraryPage {
     fn grid_line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let margin = self.frame.margin();
         let element = match self.lines.get(ix) {
-            Some(Line::One(row)) => self
-                .row(*row, cx)
-                .map(|row| div().h(dp(crate::md::ROW_H)).w_full().child(row).into_any_element()),
+            Some(Line::One(row)) => self.row(*row, cx).map(|row| {
+                div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(row).into_any_element()
+            }),
             Some(Line::Cells(cells)) => Some(
                 TileGrid::row(margin - 10.0, cells.iter().filter_map(|row| self.tile(*row, cx)))
                     .pb(dp(8.0))
@@ -322,7 +320,8 @@ impl LibraryPage {
         };
         let section =
             self.lines.iter().take(ix + 1).filter(|line| matches!(line, Line::One(Row::Heading(_)))).count();
-        let element = div().h(dp(crate::md::ROW_H)).w_full().child(element).into_any_element();
+        let element =
+            div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -346,14 +345,10 @@ impl LibraryPage {
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Liked))))
                     .into_any_element()
             }
-            Row::NoPlaylists => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Nessuna playlist, per ora: creane una con «Nuova playlist»."),
-                margin,
-            )
-            .into_any_element(),
+            Row::NoPlaylists => {
+                note_at(Note::empty("Nessuna playlist, per ora: creane una con «Nuova playlist»."), margin)
+                    .into_any_element()
+            }
             Row::Playlist(position) => {
                 let entry = self.playlists.get(position)?;
                 let playlist = self.view.playlists.get(position)?;

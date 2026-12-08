@@ -8,7 +8,6 @@
 // Psytify's profile and settings.
 package dev.psytify.app.ui.m3
 
-import androidx.compose.ui.graphics.RectangleShape
 import dev.psytify.app.design.LocalUiStyle
 import dev.psytify.app.rust.StyleChoice
 import androidx.compose.animation.AnimatedContent
@@ -78,10 +77,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
-import dev.psytify.app.design.LocalIsDarkTheme
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.artworkTintsApp
-import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.HomeSnapshot
 import dev.psytify.app.rust.HomeStatus
@@ -127,18 +122,13 @@ fun HomeScreen(
     val shelves = home?.shelves.orEmpty()
     val version = home?.version ?: 0UL
     val pageBackground = MaterialTheme.colorScheme.background
-    val dark = LocalIsDarkTheme.current
-    val firstCover = shelves.firstOrNull()?.tiles?.firstOrNull()?.coverUrl
-    val theme = rememberArtworkTheme(firstCover)
-    // The core computes the reference design's glow (dominant colour, darkened or whitened) once per cover.
+    // The accent colours the glow, never a cover (D-015); AMOLED has none.
     val amoled = LocalUiStyle.current == StyleChoice.AMOLED
-    val glow = theme?.takeIf { !amoled }?.let { if (dark) it.glowDark else it.glowLight }?.let(::argbColor)
-        ?: if (!amoled && !artworkTintsApp()) MaterialTheme.colorScheme.primaryContainer else pageBackground
+    val glow = if (amoled) pageBackground else MaterialTheme.colorScheme.primaryContainer
     val animatedColor by animateColorAsState(glow, tween(500), label = "homeGlow")
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(home?.version, status) { if (status != HomeStatus.Loading) refreshing = false }
 
-    val pageGlass = rememberPageGlass()
     Box(modifier) {
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -146,7 +136,7 @@ fun HomeScreen(
                 refreshing = true
                 onRetry()
             },
-            modifier = Modifier.fillMaxSize().pageSource(pageGlass),
+            modifier = Modifier.fillMaxSize(),
         ) {
             when {
                 status is HomeStatus.Failed && shelves.isEmpty() -> Column(Modifier.fillMaxSize().padding(top = with(density) { topAppBarHeightPx.toDp() })) {
@@ -205,9 +195,9 @@ fun HomeScreen(
             transitionSpec = { fadeIn(tween(300)).togetherWith(fadeOut(tween(300))) },
             label = "homeHeader",
         ) { top ->
-            OverPage(pageGlass) { Column(
+            Column(
                 Modifier
-                    .then(if (top) Modifier else Modifier.glass(RectangleShape, pageBackground.copy(alpha = 0.95f), GlassLook.Frosted))
+                    .then(if (top) Modifier else Modifier.background(pageBackground.copy(alpha = 0.95f)))
                     .onGloballyPositioned { topAppBarHeightPx = it.size.height },
             ) {
                 Spacer(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars))
@@ -229,7 +219,7 @@ fun HomeScreen(
                         }
                     }
                 }
-            } }
+            }
         }
     }
 }

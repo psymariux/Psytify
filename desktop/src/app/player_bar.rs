@@ -706,13 +706,9 @@ impl Render for PlayerBar {
             .id("capsule")
             .size_full()
             .rounded_full()
-            // In glass the window draws the capsule's pane under this view.
-            .when(!crate::style::glass(), |capsule| {
-                capsule
-                    .bg(md::c(scheme.surface_container))
-                    .border_1()
-                    .border_color(md::alpha(scheme.outline_variant, 0.4))
-            })
+            .bg(md::c(scheme.surface_container))
+            .border_1()
+            .border_color(md::alpha(scheme.outline_variant, 0.4))
             .flex()
             .items_center()
             .px(dp(16.0))

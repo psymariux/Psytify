@@ -7,10 +7,11 @@
 //! «Brani che ti piacciono») is not a screen title: it sits in `PageHeader` (`page_header.rs`).
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use psytify_design::identity;
 use psytify_design::tokens::space::{SPACE_3, SPACE_6};
 
-use crate::theme::dp;
 use crate::theme::md::{self, MdText};
+use crate::theme::{IdText, dp};
 
 /// Section header: as tall as a row, so the list stays uniform. `meta` is the count
 /// («3 brani»), empty if not needed.
@@ -41,6 +42,76 @@ pub fn note(content: impl IntoElement) -> gpui::Div {
 /// [`note`] with the page's canvas margin.
 pub fn note_at(content: impl IntoElement, margin: f32) -> gpui::Div {
     div().h(dp(crate::md::ROW_H)).w_full().flex_none().flex().items_center().px(dp(margin)).child(content)
+}
+
+/// A quiet status line (D-013): a mono kicker in `text-secondary`, a sentence in `text-secondary` and an
+/// optional action. An error puts a 6 dp `error` square before the kicker ("NON ARRIVATO"), so the state is
+/// a shape and a word, not a colour: the sentence itself is never red. An empty state is the same without
+/// the square. One plain sentence: what happened and what to do, no blame, no exclamation.
+#[derive(IntoElement)]
+pub struct Note {
+    error: bool,
+    kicker: SharedString,
+    sentence: SharedString,
+    action: Option<AnyElement>,
+}
+
+impl Note {
+    /// Something did not arrive.
+    pub fn error(sentence: impl Into<SharedString>) -> Self {
+        Self { error: true, kicker: "Non arrivato".into(), sentence: sentence.into(), action: None }
+    }
+
+    /// There is nothing to show.
+    pub fn empty(sentence: impl Into<SharedString>) -> Self {
+        Self { error: false, kicker: "Vuoto".into(), sentence: sentence.into(), action: None }
+    }
+
+    /// Another kicker word (kept to one or two words).
+    pub fn kicker(mut self, kicker: impl Into<SharedString>) -> Self {
+        self.kicker = kicker.into();
+        self
+    }
+
+    /// The one action ("Riprova"), after the sentence.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Note {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
+        let mut kicker = div().flex().flex_none().items_center().gap(dp(6.0));
+        if self.error {
+            kicker = kicker.child(div().flex_none().size(dp(6.0)).bg(md::c(scheme.error)));
+        }
+        let kicker = kicker.child(
+            div()
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface_variant))
+                .whitespace_nowrap()
+                .child(SharedString::from(self.kicker.to_uppercase())),
+        );
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(dp(12.0))
+            .child(kicker)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .id_type(identity::typography::BODY)
+                    .text_color(md::c(scheme.on_surface_variant))
+                    .truncate()
+                    .child(self.sentence),
+            )
+            .children(self.action)
+    }
 }
 
 /// The title at the top of a screen: pixel-type title, a metadata line and the buttons.

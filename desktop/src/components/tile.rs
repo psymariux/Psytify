@@ -10,19 +10,16 @@ use gpui::{
     AnyElement, App, Bounds, Corners, ElementId, IntoElement, ParentElement, RenderImage, RenderOnce,
     SharedString, Styled, Window, canvas, div, point, px, size,
 };
-use psytify_design::sprite;
+use psytify_design::identity;
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click};
-use super::icon_button::IconButton;
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use crate::covers::{CoverArt, Covers};
-use crate::theme::dp;
-use crate::theme::md::{self, MdText};
-
-/// The tile's play button.
-const PLAY_SIDE: f32 = 40.0;
+use crate::md::shape::{focus_ring, hairline_border, static_ring};
+use crate::theme::md;
+use crate::theme::{IdText, dp, hairline, r};
 
 /// Copertina quadrata di `side` dp. `unavailable` la copre con un dither al 50 % di `DEEP_BLACK`.
 #[derive(IntoElement)]
@@ -99,7 +96,7 @@ impl RenderOnce for Cover {
             }
         });
         // The reference design's `ArtworkShape` (4 dp) or a circle; the placeholder is a tonal tile with the note.
-        let radius = if self.round { self.side / 2.0 } else { md::shape::ARTWORK };
+        let radius = if self.round { self.side / 2.0 } else { identity::shape::XS };
         let scheme = md::scheme();
         let content: AnyElement = match art {
             Some(art) => canvas(
@@ -159,7 +156,6 @@ pub struct AlbumTile {
     subtitle: SharedString,
     cover_url: Option<SharedString>,
     round: bool,
-    on_play: Option<OnClick>,
     side: f32,
     selected: bool,
     disabled: bool,
@@ -170,6 +166,8 @@ pub struct AlbumTile {
     badge: Option<SharedString>,
     /// A mix's 2 x 2 mosaic: up to four different covers in place of one.
     mosaic: Vec<SharedString>,
+    meta: Option<SharedString>,
+    on_play: Option<OnClick>,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -186,7 +184,6 @@ impl AlbumTile {
             subtitle: subtitle.into(),
             cover_url: None,
             round: false,
-            on_play: None,
             side: 160.0,
             selected: false,
             disabled: false,
@@ -194,6 +191,8 @@ impl AlbumTile {
             spot: None,
             badge: None,
             mosaic: Vec::new(),
+            meta: None,
+            on_play: None,
             preview: Preview::Live,
             on_click: None,
         }
@@ -216,9 +215,16 @@ impl AlbumTile {
         self
     }
 
-    /// The Play on the cover (on hover): without it, the tile only opens.
+    /// Play, on Enter or Space with the tile focused (a mouse click opens it). There is no play disc on the
+    /// cover; the context menu is the other way to play.
     pub fn on_play(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_play = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// A mono line under the artist (year, kind): the discography only.
+    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.meta = Some(meta.into());
         self
     }
 
@@ -268,9 +274,11 @@ impl AlbumTile {
 }
 
 impl RenderOnce for AlbumTile {
-    /// The reference design's shelf card (`HomeItemContentPlaylist`, `HomeItemArtist`): an 8 dp clickable card padded
-    /// 10 dp, the cover (4 dp, or a circle for an artist), the title in `titleSmall` (two lines) and the
-    /// subtitle in `bodySmall`; on hover a state layer, and the round play button over the cover.
+    /// The identity tile (D-013): the cover (`XS` corners, or a circle for an artist) with no card fill; the
+    /// title in the track-title role on one line over the artist in secondary body, and in a discography a
+    /// mono line (year, kind). Hover: a 6 % `text-primary` layer over the cover and an underlined title;
+    /// pressed 10 %. There is no floating play disc: the tile opens, and Enter or Space plays.
+    /// Focus: an outset ring around the cover. Selected: a hairline in the accent around the cover.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
@@ -286,31 +294,45 @@ impl RenderOnce for AlbumTile {
             art.into_any_element()
         };
         let t = if self.disabled { 0.0 } else { v.hover_t };
+        let cover_radius = if self.round { identity::shape::ROUND } else { identity::shape::XS };
         let mut cover = div().relative().flex_none().size(dp(self.side)).child(art);
         if let Some(text) = self.badge.clone() {
             cover = cover
                 .child(div().absolute().left(dp(8.0)).top(dp(8.0)).child(Badge::new(text, BadgeKind::Count)));
         }
-        let show_play = self.playing.is_some() || t > 0.5;
-        if let Some(play) = self.on_play.clone().filter(|_| show_play && !self.disabled) {
-            let icon =
-                if self.playing == Some(PlayState::Playing) { sprite::ICON_PAUSE } else { sprite::ICON_PLAY };
+        // The hover and press layers sit over the artwork.
+        let layer = if v.pressed && !self.disabled {
+            Some(md::alpha(scheme.on_surface, 0.10))
+        } else if t > 0.0 {
+            Some(md::alpha(scheme.on_surface, 0.06 * t))
+        } else {
+            None
+        };
+        if let Some(layer) = layer {
+            cover =
+                cover.child(div().absolute().top_0().left_0().size_full().rounded(r(cover_radius)).bg(layer));
+        }
+        if self.selected {
             cover = cover.child(
-                div().absolute().right(dp(8.0)).bottom(dp(8.0)).child(
-                    IconButton::new(SharedString::from(format!("{:?}-play", self.id)), icon)
-                        .primary()
-                        .size(PLAY_SIDE)
-                        .on_click(move |event, window, cx| {
-                            // The Play just plays: it does not also open the tile.
-                            cx.stop_propagation();
-                            play(event, window, cx);
-                        }),
-                ),
+                hairline_border(
+                    div().absolute().top_0().left_0().size_full().rounded(r(cover_radius)),
+                    hairline(window),
+                )
+                .border_color(md::c(scheme.primary)),
             );
         }
-        let muted = if self.disabled { scheme.on_surface.with_alpha(97) } else { scheme.on_surface_variant };
-        let mut subtitle =
-            div().flex().items_center().gap(dp(4.0)).md(md::type_::BODY_SMALL).text_color(md::c(muted));
+        cover = cover.child(if v.force_ring {
+            static_ring(cover_radius)
+        } else {
+            focus_ring(cover_radius, wired.focus.clone())
+        });
+        let muted =
+            if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface_variant) };
+        let mut subtitle = div().flex().items_center().gap(dp(4.0)).min_w_0().text_color(muted);
+        if self.round {
+            subtitle = subtitle.justify_center();
+        }
+        subtitle = subtitle.id_type(identity::typography::SECONDARY_BODY);
         if let Some(state) = self.playing {
             subtitle = subtitle.child(match &self.spot {
                 Some(spot) => spot.marker(state).into_any_element(),
@@ -318,35 +340,53 @@ impl RenderOnce for AlbumTile {
             });
         }
         let subtitle = subtitle.child(div().truncate().child(self.subtitle));
-        let title_color = if self.disabled {
-            md::alpha(scheme.on_surface, 0.38)
-        } else if self.selected {
-            md::c(scheme.primary)
-        } else {
-            md::c(scheme.on_surface)
-        };
+        let title_color =
+            if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
         let mut text = div().w(dp(self.side)).flex().flex_col().gap(dp(2.0)).pt(dp(8.0));
         if self.round {
             text = text.items_center();
         }
-        let title = div().md(md::type_::TITLE_SMALL).text_color(title_color).line_clamp(2).child(self.title);
-        let mut element = wired
+        let mut title = div()
+            .id_type(identity::typography::TRACK_TITLE)
+            .text_color(title_color)
+            .truncate()
+            .child(self.title);
+        if v.hovered && !self.disabled {
+            title = title.underline();
+        }
+        let mut text = text.child(title).child(subtitle);
+        if let Some(meta) = self.meta.clone() {
+            text = text.child(
+                div().id_type(identity::typography::METADATA).text_color(muted).truncate().child(meta),
+            );
+        }
+        let element = wired
             .element
             .relative()
             .flex()
             .flex_col()
             .flex_none()
-            .rounded(dp(md::shape::CARD))
             .pt(dp(10.0))
             .px(dp(10.0))
             .pb(dp(6.0))
             .child(cover)
-            .child(text.child(title).child(subtitle));
-        if v.pressed {
-            element = element.bg(md::pressed_layer(scheme.on_surface));
-        } else if t > 0.0 {
-            element = element.bg(md::hover_layer(scheme.on_surface, t));
-        }
-        with_click(element, if self.disabled { None } else { self.on_click })
+            .child(text);
+        let (open, play) = (self.on_click, self.on_play);
+        let handler: Option<OnClick> = match (open, play) {
+            (None, None) => None,
+            (open, play) => {
+                Some(std::rc::Rc::new(move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    match (&play, event.is_keyboard()) {
+                        (Some(play), true) => play(event, window, cx),
+                        _ => {
+                            if let Some(open) = &open {
+                                open(event, window, cx);
+                            }
+                        }
+                    }
+                }))
+            }
+        };
+        with_click(element, if self.disabled { None } else { handler })
     }
 }

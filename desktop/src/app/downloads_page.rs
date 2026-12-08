@@ -24,9 +24,7 @@ use psytify_core::api::Track;
 use psytify_core::command::{DownloadsCmd, PlaybackCmd};
 use psytify_core::snapshot::{DownloadsView, Item, ItemState, LostReason, SavedTrack};
 use psytify_design::sprite;
-use psytify_design::tokens::color::TEXT_SECONDARY;
 use psytify_design::tokens::space::SPACE_3;
-use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
@@ -39,10 +37,10 @@ use crate::components::indicators::PlayState;
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, section_heading_at};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
 
 /// The two sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,7 +296,8 @@ impl DownloadsPage {
             _ => self.frame.row(self.row(ix, cx)?),
         };
         let section = 1 + self.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(_))).count();
-        let element = div().h(dp(crate::md::ROW_H)).w_full().child(element).into_any_element();
+        let element =
+            div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -314,10 +313,7 @@ impl DownloadsPage {
                     .into_any_element()
             }
             Row::NothingSaved => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Niente sul dispositivo, per ora: i brani arrivano qui appena scaricati."),
+                Note::empty("Niente sul dispositivo, per ora: i brani arrivano qui appena scaricati."),
                 margin,
             )
             .into_any_element(),

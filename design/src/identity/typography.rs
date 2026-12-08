@@ -3,8 +3,9 @@
 //! and are the exploration ranges of the constitution with one default each; the final values are
 //! confirmed against real GPUI rendering in restyle phase 1.
 //!
-//! Status: Geist and Geist Mono are bundled (D-012) and every screen draws with them through
-//! `m3::type_`; these role sizes are not read by screens yet. Noto Sans JP is not bundled: Japanese text
+//! Status: Geist and Geist Mono are bundled (D-012). The desktop bridge (`theme::IdText`) reads these
+//! roles, with their line heights (D-013), in the components migrated so far; the rest still draw through
+//! `m3::type_`. Noto Sans JP is not bundled: Japanese text
 //! uses the system fallback.
 
 /// Font families by the name a text system looks up.
@@ -33,6 +34,8 @@ pub struct Role {
     pub min_size: f32,
     pub max_size: f32,
     pub size: f32,
+    /// Line height in dp (D-013).
+    pub line: f32,
     pub weight: u16,
 }
 
@@ -42,21 +45,23 @@ const fn role(
     min_size: f32,
     max_size: f32,
     size: f32,
+    line: f32,
     weight: u16,
 ) -> Role {
-    Role { name, family, min_size, max_size, size, weight }
+    Role { name, family, min_size, max_size, size, line, weight }
 }
 
-pub const DISPLAY: Role = role("display", Family::GeistSans, 32.0, 40.0, 36.0, 600);
-pub const PAGE_TITLE: Role = role("page-title", Family::GeistSans, 25.0, 28.0, 26.0, 600);
-pub const SECTION_TITLE: Role = role("section-title", Family::GeistSans, 18.0, 20.0, 18.0, 600);
-pub const TRACK_TITLE: Role = role("track-title", Family::GeistSans, 14.0, 15.0, 14.0, 500);
-pub const BODY: Role = role("body", Family::GeistSans, 14.0, 14.0, 14.0, 400);
-pub const SECONDARY_BODY: Role = role("secondary-body", Family::GeistSans, 12.0, 13.0, 13.0, 400);
-pub const METADATA: Role = role("metadata", Family::GeistMono, 11.0, 12.0, 11.0, 400);
-pub const NUMERIC: Role = role("numeric", Family::GeistMono, 11.0, 13.0, 12.0, 400);
+pub const DISPLAY: Role = role("display", Family::GeistSans, 32.0, 40.0, 36.0, 42.0, 600);
+pub const PAGE_TITLE: Role = role("page-title", Family::GeistSans, 25.0, 28.0, 26.0, 32.0, 600);
+pub const SECTION_TITLE: Role = role("section-title", Family::GeistSans, 18.0, 20.0, 18.0, 24.0, 600);
+pub const TRACK_TITLE: Role = role("track-title", Family::GeistSans, 14.0, 15.0, 14.0, 20.0, 500);
+pub const BODY: Role = role("body", Family::GeistSans, 14.0, 14.0, 14.0, 20.0, 400);
+pub const SECONDARY_BODY: Role = role("secondary-body", Family::GeistSans, 12.0, 13.0, 13.0, 18.0, 400);
+pub const METADATA: Role = role("metadata", Family::GeistMono, 11.0, 12.0, 11.0, 14.0, 400);
+pub const NUMERIC: Role = role("numeric", Family::GeistMono, 11.0, 13.0, 12.0, 16.0, 400);
 /// Japanese text takes the weight and size of the role it appears in; only the family changes.
-pub const JAPANESE_FALLBACK: Role = role("japanese-fallback", Family::NotoSansJp, 11.0, 40.0, 14.0, 400);
+pub const JAPANESE_FALLBACK: Role =
+    role("japanese-fallback", Family::NotoSansJp, 11.0, 40.0, 14.0, 20.0, 400);
 
 pub const ALL: [Role; 9] = [
     DISPLAY,
@@ -78,6 +83,14 @@ mod tests {
     fn defaults_sit_inside_their_range() {
         for r in ALL {
             assert!(r.min_size <= r.size && r.size <= r.max_size, "{}", r.name);
+        }
+    }
+
+    #[test]
+    fn a_line_is_never_shorter_than_its_text() {
+        for r in ALL {
+            assert!(r.line >= r.size, "{}", r.name);
+            assert!(r.line <= r.size * 1.4 + 0.5, "{}", r.name);
         }
     }
 

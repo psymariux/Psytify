@@ -24,7 +24,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import dev.psytify.app.design.ACCENT_COVER
 import dev.psytify.app.design.ACCENT_PSYTIFY
 import dev.psytify.app.design.ACCENT_SYSTEM
 import dev.psytify.app.design.AccentSwatches
@@ -115,8 +114,6 @@ import dev.psytify.app.ui.icon.Check
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.m3.BottomBarClearance
 import dev.psytify.app.ui.m3.DialogShape
-import dev.psytify.app.ui.m3.dialogContainer
-import dev.psytify.app.ui.m3.glassDialog
 
 /** A choice list open in the select-one dialog: its title, the options, what to send. */
 private class Choosing(val title: String, val select: Select, val onChoose: (Int) -> Unit)
@@ -259,30 +256,27 @@ private fun LazyListScope.look(
     }
 }
 
-/** «Colore»: a row of round swatches (the cover, Material You on Android 12+, then the fixed colours). */
+/** «Colore»: a row of round swatches (Psytify, Material You on Android 12+, then the fixed colours). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccentItem(chosen: String, onChoose: (String) -> Unit) {
     val context = LocalContext.current
     val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val system = remember(dynamic) { if (dynamic) dynamicDarkColorScheme(context).primary else null }
-    val scheme = MaterialTheme.colorScheme
     val name = when (chosen) {
-        ACCENT_COVER -> "Dalla copertina"
         ACCENT_SYSTEM -> "Dal sistema"
-        else -> AccentSwatches.firstOrNull { it.key == chosen }?.label ?: "Dalla copertina"
+        else -> AccentSwatches.firstOrNull { it.key == chosen }?.label ?: AccentSwatches.first { it.key == ACCENT_PSYTIFY }.label
     }
-    val detail = if (chosen == ACCENT_COVER) {
-        "$name: il player e i pannelli prendono il colore del brano in ascolto."
+    val detail = if (chosen == ACCENT_PSYTIFY) {
+        "$name: l'identità dell'app, scura e sobria."
     } else {
-        "$name: tutta l'app, player compreso, usa questo colore."
+        "$name: tutta l'app usa questo colore."
     }
     SettingItem("Colore", detail, otherView = {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             AccentSwatches.firstOrNull { it.key == ACCENT_PSYTIFY }?.let { accent ->
                 Swatch(accent.label, argbColor(accent.dark.primary), chosen == accent.key, null) { onChoose(accent.key) }
             }
-            Swatch("Dalla copertina", scheme.surfaceContainerHighest, chosen == ACCENT_COVER, SimpIcons.Album) { onChoose(ACCENT_COVER) }
             system?.let { Swatch("Dal sistema", it, chosen == ACCENT_SYSTEM, null) { onChoose(ACCENT_SYSTEM) } }
             for (accent in AccentSwatches.filter { it.key != ACCENT_PSYTIFY }) {
                 Swatch(accent.label, argbColor(accent.dark.primary), chosen == accent.key, null) { onChoose(accent.key) }
@@ -312,16 +306,10 @@ private fun Swatch(label: String, fill: Color, selected: Boolean, glyph: ImageVe
     }
 }
 
-/** What a style does; Liquid Glass says so when the phone cannot blur (before Android 12). */
+/** What a style does. */
 private fun styleDetail(style: StyleChoice): String = when (style) {
-    StyleChoice.MATERIAL -> "Il look di sempre."
-    StyleChoice.LIQUID_GLASS ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            "Vetro sulla barra, sul mini player, sulle barre in alto, sui fogli e sui dialoghi."
-        } else {
-            "Su questa versione di Android il vetro è una trasparenza, senza sfocatura."
-        }
-    StyleChoice.AMOLED -> "Nero vero, senza il bagliore delle copertine."
+    StyleChoice.MATERIAL -> "Superfici piene e scure, sobrie."
+    StyleChoice.AMOLED -> "Nero vero: consuma meno sugli schermi OLED."
 }
 
 private fun LazyListScope.playback(shown: SettingsSnapshot, send: (SettingsAction) -> Unit, choose: (String, Select, (Int) -> Unit) -> Unit) {
@@ -493,9 +481,7 @@ private fun SelectDialog(open: Choosing, onClose: () -> Unit) {
     var picked by remember(open) { mutableStateOf(open.select.chosen?.toInt()) }
     AlertDialog(
         onDismissRequest = onClose,
-        modifier = Modifier.glassDialog(),
         shape = DialogShape,
-        containerColor = dialogContainer(),
         title = { Text(open.title, style = MaterialTheme.typography.titleSmall) },
         text = {
             Column(Modifier.selectableGroup().padding(vertical = 6.dp)) {

@@ -23,8 +23,8 @@ use psytify_core::catalog::Load;
 use psytify_core::command::ExternalCmd;
 use psytify_core::snapshot::ExternalView;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::space::{SPACE_5, SPACE_6};
+use psytify_design::tokens::color::{TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::space::SPACE_5;
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 
 use super::album_page::skeleton_page;
@@ -36,7 +36,7 @@ use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, measure};
 use crate::components::page_header::{HeaderArt, PageHeader};
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, section_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -332,25 +332,20 @@ impl SourcePage {
         Some(match &self.body {
             Body::Loading => div().into_any_element(),
             Body::Failed(error) => note_at(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_6))
-                    .child(div().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(error.clone()))
-                    .child(Button::new("source-retry", "Riprova").secondary().on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.core.read(cx).external(ExternalCmd::RetryPlaylist),
-                    ))),
+                Note::error(error.clone()).action(
+                    Button::new("source-retry", "Riprova").secondary().on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.core.read(cx).external(ExternalCmd::RetryPlaylist);
+                        },
+                    )),
+                ),
                 margin,
             )
             .into_any_element(),
-            Body::Empty => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Questa playlist non ha brani che si possano ascoltare."),
-                margin,
-            )
-            .into_any_element(),
+            Body::Empty => {
+                note_at(Note::empty("Questa playlist non ha brani che si possano ascoltare."), margin)
+                    .into_any_element()
+            }
             Body::Items => {
                 let item = self.items.as_ref()?.get(ix)?;
                 self.frame.row(

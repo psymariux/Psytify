@@ -2,7 +2,7 @@
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/theme/Theme.kt and
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/extension/UIExt.kt (rememberPaletteColor).
 // Changes: the schemes come from psytify-design (PsytifyM3.kt) and the per-track scheme from the Rust
-// core (`PsytifyCore.artworkTheme`) instead of MaterialKolor and kmpalette; no glass, no wallpaper colour.
+// core (`PsytifyCore.artworkTheme`) instead of MaterialKolor and kmpalette; no wallpaper colour.
 package dev.psytify.app.design
 
 import androidx.compose.animation.core.tween
@@ -49,23 +49,18 @@ val LocalForcedDarkColorScheme = staticCompositionLocalOf<ColorScheme?> { null }
 
 /**
  * The accent colour chosen in Settings («Colore»): `psytify` (the default, the fixed identity scheme),
- * `cover` (the artwork tints the player and the panels), `system` (Material You) or a fixed colour's key.
- * Provided at the root so a change applies live.
+ * `system` (Material You) or a fixed colour's key. The artwork never colours the app through it: its
+ * colour belongs to the expanded player alone (D-015). Provided at the root so a change applies live.
  */
 val LocalAccent = staticCompositionLocalOf { ACCENT_PSYTIFY }
 
 const val ACCENT_PSYTIFY = "psytify"
-const val ACCENT_COVER = "cover"
 const val ACCENT_SYSTEM = "system"
-
-/** True when a fixed colour or the wallpaper colours the app and the artwork tints nothing. */
-@Composable
-fun artworkTintsApp(): Boolean = LocalAccent.current == ACCENT_COVER
 
 /** The fixed accents with their dark schemes, built once by the core (`accentSwatches`). */
 val AccentSwatches: List<AccentSwatch> by lazy { accentSwatches() }
 
-/** The dark scheme of the accent [key]: a fixed colour's, Material You's on Android 12+, else null (the cover). */
+/** The dark scheme of the accent [key]: a fixed colour's, Material You's on Android 12+, else null (the static scheme). */
 @Composable
 fun accentScheme(key: String): ColorScheme? {
     val context = LocalContext.current
@@ -148,17 +143,16 @@ fun ForceDarkContent(content: @Composable () -> Unit) {
 }
 
 /**
- * The theme of the cover at [url], from the core (computed once there, cached). The last theme that
- * resolved is held while the next one loads, so the scheme fades from it instead of jumping back to
- * the seed; null until the first one arrives or without a cover.
+ * The theme of the cover at [url], from the core (computed once there, cached), for the expanded player
+ * only: the shell, the lists, the headers and Settings never take the artwork's colour (D-015). The last
+ * theme that resolved is held while the next one loads, so the scheme fades from it instead of jumping
+ * back to the seed; null until the first one arrives or without a cover.
  */
 @Composable
 fun rememberArtworkTheme(url: String?): ArtworkTheme? {
     var held by remember { mutableStateOf<ArtworkTheme?>(null) }
-    // A fixed colour or Material You colours the app: the cover tints nothing.
-    val tints = artworkTintsApp()
-    LaunchedEffect(url, tints) {
-        if (url == null || !tints) {
+    LaunchedEffect(url) {
+        if (url == null) {
             held = null
             return@LaunchedEffect
         }

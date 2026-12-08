@@ -10,6 +10,8 @@ All notable changes are documented here. The format follows
 
 - Icons are now Lucide on desktop and Android: one thin, even stroke, with filled shapes only for active states (favourite, star, playback controls). Generated from one table by `design/tools/icons.py`, so both apps use the same drawing for each name.
 - The Psytify mark inside the app is drawn in one colour (the text colour) in the title bar, intro, sign-in and About; the coloured mark stays on the app icon.
+- The Liquid Glass style is removed on desktop and Android: Settings › Aspetto › Stile offers Material and AMOLED. A saved Liquid Glass reads as Material.
+- The "Dalla copertina" accent is removed from Settings on desktop and Android, and a saved one reads as Psytify. Artwork no longer colours the shell, lists, headers or Settings; its colour stays for the stage and the expanded player.
 
 ## [0.5.0] - 2026-12-08
 

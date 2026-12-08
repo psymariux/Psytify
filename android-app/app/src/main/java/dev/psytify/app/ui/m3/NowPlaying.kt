@@ -107,7 +107,6 @@ import dev.psytify.app.design.LocalUiStyle
 import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyM3Motion
 import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.artworkTintsApp
 import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.LyricLine
 import dev.psytify.app.rust.LyricsCursor
@@ -195,17 +194,11 @@ private fun NowPlayingContentSpotify(
         onStopOrDispose { core.showLyrics(false) }
     }
     val theme = rememberArtworkTheme(track.coverUrl)
-    // AMOLED is true black: no artwork glow.
+    // The one screen the artwork colours (D-015). AMOLED is true black: no artwork glow.
     val amoled = LocalUiStyle.current == StyleChoice.AMOLED
     val startColor by animateColorAsState(
         theme?.takeIf { !amoled }?.let { argbColor(it.player) }
-            ?: if (amoled) {
-                PsytifyM3Colors.PLAYER_BACKDROP
-            } else if (!artworkTintsApp()) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                Color.Black
-            },
+            ?: if (amoled) PsytifyM3Colors.PLAYER_BACKDROP else MaterialTheme.colorScheme.surfaceContainerHighest,
         animationSpec = if (still) snap() else tween(PsytifyM3Motion.COLOR_FADE_MS),
         label = "playerGradient",
     )

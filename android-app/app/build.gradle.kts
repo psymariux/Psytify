@@ -152,8 +152,6 @@ dependencies {
     // the session, so one copy of media3-common; GStreamer has no maintained Android build.
     implementation(libs.media3.exoplayer)
     implementation(libs.coroutines.android)
-    // Liquid Glass style: backdrop blur, lens and highlight (libs.versions.toml).
-    implementation(libs.backdrop)
     implementation("${libs.jna.get()}@aar")
     testImplementation(libs.junit)
 }

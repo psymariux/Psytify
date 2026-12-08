@@ -43,7 +43,7 @@ use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::page_header::{HeaderArt, PageHeader};
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, section_heading_at};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -408,14 +408,8 @@ impl AlbumPage {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match *self.rows.get(ix)? {
-            Row::Empty => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Questo album non ha ancora brani pubblicati."),
-                margin,
-            )
-            .into_any_element(),
+            Row::Empty => note_at(Note::empty("Questo album non ha ancora brani pubblicati."), margin)
+                .into_any_element(),
             Row::CreditsHeading => {
                 section_heading_at("Crediti".into(), SharedString::default(), margin).into_any_element()
             }

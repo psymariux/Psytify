@@ -1,6 +1,6 @@
-//! The interface style (Impostazioni › Aspetto › Stile): «Material» (the default), «Liquid Glass» and
-//! «AMOLED». One for the process, read at draw time by `theme` (the scheme, the panels, the radii) and by
-//! `md::glass` (the glass surfaces), so no component is forked per style.
+//! The interface style (Impostazioni › Aspetto › Stile): «Material» (the default) and «AMOLED». One for the
+//! process, read at draw time by `theme` (the scheme, the panels), so no component is forked per style. A saved
+//! «liquid-glass» (the retired Glass style, D-014) reads as Material.
 //!
 //! It is a frontend preference in `config.json` (`SettingsCmd::SaveUiPrefs`, key [`STYLE_KEY`]), applied live
 //! by [`follow_style`]: a change redraws every window once (`App::refresh_windows`), nothing per frame.
@@ -20,20 +20,17 @@ pub enum Style {
     /// Today's flat Material look.
     #[default]
     Material,
-    /// Translucent glass over the playing cover, blurred.
-    Glass,
     /// True black, no glow from the artwork.
     Amoled,
 }
 
 impl Style {
     /// In the menu order.
-    pub const ALL: [Self; 3] = [Self::Material, Self::Glass, Self::Amoled];
+    pub const ALL: [Self; 2] = [Self::Material, Self::Amoled];
 
     fn key(self) -> &'static str {
         match self {
             Self::Material => "material",
-            Self::Glass => "liquid-glass",
             Self::Amoled => "amoled",
         }
     }
@@ -41,7 +38,6 @@ impl Style {
     pub fn label(self) -> &'static str {
         match self {
             Self::Material => "Material",
-            Self::Glass => "Liquid Glass",
             Self::Amoled => "AMOLED",
         }
     }
@@ -49,9 +45,8 @@ impl Style {
     /// The row's explanation.
     pub fn detail(self) -> &'static str {
         match self {
-            Self::Material => "Superfici piene e scure, il colore della copertina solo dove serve.",
-            Self::Glass => "Pannelli di vetro sopra la copertina in ascolto, sfocata.",
-            Self::Amoled => "Nero vero e nessun bagliore dalla copertina: consuma meno sugli schermi OLED.",
+            Self::Material => "Superfici piene e scure, sobrie.",
+            Self::Amoled => "Nero vero: consuma meno sugli schermi OLED.",
         }
     }
 
@@ -73,8 +68,7 @@ impl Style {
     fn index(self) -> u8 {
         match self {
             Self::Material => 0,
-            Self::Glass => 1,
-            Self::Amoled => 2,
+            Self::Amoled => 1,
         }
     }
 }
@@ -112,15 +106,9 @@ fn style_swap(value: u8) -> u8 {
 /// The style in effect.
 pub fn current() -> Style {
     match style_load() {
-        1 => Style::Glass,
-        2 => Style::Amoled,
+        1 => Style::Amoled,
         _ => Style::Material,
     }
-}
-
-/// `true` while «Liquid Glass» is on.
-pub fn glass() -> bool {
-    current() == Style::Glass
 }
 
 /// Sets the style; `true` if it changed.
@@ -160,6 +148,14 @@ mod tests {
         for style in Style::ALL {
             assert_eq!(Style::read(&style.prefs()), style, "{style:?} round-trips");
         }
-        assert_eq!(Style::Glass.prefs().get(STYLE_KEY), Some(&Value::String("liquid-glass".into())));
+        assert_eq!(Style::Amoled.prefs().get(STYLE_KEY), Some(&Value::String("amoled".into())));
+    }
+
+    #[test]
+    fn a_saved_liquid_glass_reads_as_material() {
+        let mut ui = Map::new();
+        ui.insert(STYLE_KEY.into(), Value::String("liquid-glass".into()));
+        assert_eq!(Style::read(&ui), Style::Material, "the retired Glass style");
+        assert_eq!(Style::ALL.len(), 2, "Material and AMOLED only");
     }
 }

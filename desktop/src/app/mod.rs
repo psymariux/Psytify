@@ -56,7 +56,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, Render, StatefulInteractiveElement, StyleRefinement,
@@ -390,8 +389,6 @@ pub struct Shell {
     sidebar_rail: bool,
     /// A track is queued: the capsule player shows.
     has_track: bool,
-    /// The queued track's cover: the glass backdrop (`md::glass`).
-    cover: Option<String>,
     /// The opening animation, while it runs (`intro.rs`), and how far it holds the sidebar out of place.
     intro: Option<intro::Intro>,
     intro_nudge: gpui::Pixels,
@@ -595,7 +592,6 @@ impl Shell {
             ),
             sidebar_rail: false,
             has_track: core.read(cx).snapshot().playback.queue.current().is_some(),
-            cover: current_cover(&core.read(cx).snapshot().playback),
             intro: launch.wants_intro().then(|| intro::Intro::begin(cx)).flatten(),
             intro_nudge: gpui::px(0.0),
             _subscriptions: Vec::new(),
@@ -841,13 +837,6 @@ impl Shell {
             if has_track != self.has_track {
                 self.has_track = has_track;
                 cx.notify();
-            }
-            let cover = current_cover(&snapshot.playback);
-            if cover != self.cover {
-                self.cover = cover;
-                if crate::style::glass() {
-                    cx.notify();
-                }
             }
             if self.stage_open && snapshot.playback.queue.current().is_none() {
                 // Without a track the stage has nothing to show.
@@ -1891,7 +1880,7 @@ impl Shell {
     ) -> gpui::Div {
         let gutter = dp(PANEL_GAP);
         let radius = dp(crate::theme::md::round(psytify_design::m3::shape::PANEL));
-        let panel_bg = panel_fill(false);
+        let panel_bg = crate::theme::md::panel();
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
         let sidebar = if layout.overlay.is_some() {
             div().size_full().into_any_element()
@@ -1922,7 +1911,7 @@ impl Shell {
             .bg(panel_bg)
             .overflow_hidden()
             .child(sidebar)
-            .children(panel_corners());
+            .child(panel_corners());
         if self.intro_nudge > gpui::px(0.0) {
             slot = slot.left(-self.intro_nudge);
         }
@@ -1933,11 +1922,11 @@ impl Shell {
             .min_h_0()
             .w_full()
             .rounded(radius)
-            .bg(panel_fill(true))
+            .bg(crate::theme::md::panel())
             .overflow_hidden()
             .child(self.page_with_search())
             .children(self.page_spot().map(spot_overlay))
-            .children(panel_corners());
+            .child(panel_corners());
         // The page column: the page, then the capsule in a row of its own under it, so the page's lists end
         // above the capsule and the capsule never sits under the sidebar or over a floating side panel.
         let mut column =
@@ -1958,17 +1947,9 @@ impl Shell {
                             "capsule",
                             MOTION_ENTER,
                             -6,
-                            // In glass the capsule's pane is drawn here, around the cached bar.
                             div()
                                 .relative()
                                 .rounded_full()
-                                .when(crate::style::glass(), |capsule| {
-                                    capsule.child(crate::md::glass::pane(
-                                        crate::md::glass::Pane::Float,
-                                        psytify_design::m3::space::CAPSULE_H / 2.0,
-                                        cx,
-                                    ))
-                                })
                                 .child(self.bar.clone().cached(bar_style(capsule_w))),
                         ),
                     ),
@@ -2033,22 +2014,14 @@ impl Shell {
                         .w(dp(over))
                         .occlude()
                         .rounded(radius)
-                        .when(!crate::style::glass(), |over| {
-                            over.bg(panel_bg).shadow(vec![gpui::BoxShadow {
-                                color: gpui::black().opacity(0.5),
-                                offset: gpui::point(gpui::px(0.), gpui::px(4.)),
-                                blur_radius: gpui::px(16.),
-                                spread_radius: gpui::px(0.),
-                                inset: false,
-                            }])
-                        })
-                        .when(crate::style::glass(), |over| {
-                            over.child(crate::md::glass::pane(
-                                crate::md::glass::Pane::Float,
-                                crate::theme::md::round(psytify_design::m3::shape::PANEL),
-                                cx,
-                            ))
-                        })
+                        .bg(panel_bg)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::black().opacity(0.5),
+                            offset: gpui::point(gpui::px(0.), gpui::px(4.)),
+                            blur_radius: gpui::px(16.),
+                            spread_radius: gpui::px(0.),
+                            inset: false,
+                        }])
                         .overflow_hidden()
                         .child(self.sidebar_view.clone().cached(fill())),
                 );
@@ -2117,10 +2090,10 @@ impl Shell {
             .left_0()
             .w(dp(full - PANEL_GAP))
             .rounded(dp(crate::theme::md::round(psytify_design::m3::shape::PANEL)))
-            .bg(panel_fill(false))
+            .bg(crate::theme::md::panel())
             .overflow_hidden()
             .child(column)
-            .children(panel_corners());
+            .child(panel_corners());
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -2211,29 +2184,10 @@ fn account_chip(account: &Account) -> AccountChip {
     }
 }
 
-/// A window panel's fill: the panel colour, or in glass the frost (`page`: the content panel, barely).
-fn panel_fill(page: bool) -> gpui::Hsla {
-    if crate::style::glass() { crate::md::glass::panel_fill(page) } else { crate::theme::md::panel() }
-}
-
-/// Laid over a window panel's content: the corner masks that round it (GPUI clips to rectangles). In glass
-/// the panels paint nothing at their corners (a mask would show the window behind): their edge light instead.
-fn panel_corners() -> Option<gpui::AnyElement> {
-    if crate::style::glass() {
-        let radius = crate::theme::md::round(psytify_design::m3::shape::PANEL);
-        return crate::md::glass::panel_edge(radius).map(IntoElement::into_any_element);
-    }
-    let mask = crate::md::paint::corner_mask(
-        psytify_design::m3::shape::PANEL,
-        PANEL_GAP,
-        crate::theme::md::window(),
-    );
-    Some(mask.into_any_element())
-}
-
-/// The cover of the queued track.
-fn current_cover(playback: &psytify_core::snapshot::PlaybackView) -> Option<String> {
-    playback.queue.current().and_then(|track| track.cover_url.clone())
+/// Laid over a window panel's content: the corner masks that round it (GPUI clips to rectangles).
+fn panel_corners() -> gpui::AnyElement {
+    crate::md::paint::corner_mask(psytify_design::m3::shape::PANEL, PANEL_GAP, crate::theme::md::window())
+        .into_any_element()
 }
 
 /// One's own username, if one has been chosen.
@@ -2334,15 +2288,6 @@ impl Render for Shell {
         // In cache like the pages: they redraw only when what they show changes (`sync_chrome`), not at every
         // frame of the equaliser that `Shell` paints over the pages (BACKLOG 23).
         let bar = self.title_view.clone().cached(title_style());
-        // Liquid Glass: the playing cover, blurred, under the whole window.
-        let layers = crate::style::glass().then(|| {
-            crate::md::glass::follow(self.cover.as_deref(), &self.core, cx);
-            crate::md::glass::frame(window, cx)
-        });
-        // Under an opaque backdrop the window's own fill would be shaded for nothing.
-        let base = layers.as_ref().is_none_or(|layers| layers.current.is_none());
-        let backdrop = layers.as_ref().map(crate::md::glass::window_backdrop);
-
         let mut root = div()
             .id("shell")
             .key_context(SHELL_CONTEXT)
@@ -2350,8 +2295,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .when(base, |root| root.bg(crate::theme::md::window_base()))
-            .children(backdrop)
+            .bg(crate::theme::md::window())
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))

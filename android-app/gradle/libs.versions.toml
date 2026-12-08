@@ -11,10 +11,6 @@ coroutines = "1.11.0"
 # The UniFFI Kotlin bindings call the Rust library through JNA (the `@aar` carries libjnidispatch.so).
 jna = "5.17.0"
 junit = "4.13.2"
-# Liquid Glass (Apache-2.0, compatible with AGPL): the backdrop blur / lens / highlight the «Liquid Glass» style
-# draws on the bars, the mini player, the sheets and the dialogs. Below API 31 it draws nothing and the app
-# falls back to a translucent fill.
-backdrop = "2.0.1"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -32,7 +28,6 @@ media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = 
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 coroutines-guava = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-guava", version.ref = "coroutines" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
-backdrop = { module = "io.github.kyant0:backdrop", version.ref = "backdrop" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

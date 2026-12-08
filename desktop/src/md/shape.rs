@@ -12,7 +12,10 @@
 
 use gpui::{App, Bounds, Canvas, FocusHandle, Hsla, Pixels, Styled, Window, canvas, fill, point, px, size};
 
-use crate::theme::Ap;
+use psytify_design::identity;
+
+use crate::theme::md as scheme_md;
+use crate::theme::{Ap, hairline};
 
 /// Rettangolo in pixel fisici.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,33 +77,29 @@ fn fill_octagon(window: &mut Window, scale: f32, r: Dev, n: u32, ap: f32, color:
     }
 }
 
-/// The corner radius that stands for a notch of `n` AP. Material keeps the reference design's tight
-/// corners; Liquid Glass rounds controls and cards like Apple's, so a select is no longer a squared box.
-fn radius(n: u32) -> f32 {
-    if crate::style::glass() {
-        return match n {
-            0 => 0.0,
-            1 => 12.0,
-            _ => 16.0,
-        };
-    }
+/// The corner radius (dp) that stands for a notch of `n`: 0, `shape::S` or `shape::M` (D-013).
+pub fn radius(n: u32) -> f32 {
     match n {
-        0 => 0.0,
-        1 => 4.0,
-        _ => 8.0,
+        0 => identity::shape::NONE,
+        1 => identity::shape::S,
+        _ => identity::shape::M,
     }
 }
 
 /// Riempie la forma a tacca `n` dentro `bounds`.
 pub fn paint_notch_fill(window: &mut Window, bounds: Bounds<Pixels>, n: u32, ap: Ap, color: Hsla) {
     // Material: the notch becomes a rounded corner.
-    window.paint_quad(fill(bounds, color).corner_radii(px(radius(n))));
+    window.paint_quad(fill(bounds, color).corner_radii(crate::theme::r(radius(n))));
     let _ = ap;
 }
 
 /// 1 AP outline that follows the notch `n` (inside `bounds`), without fill.
 pub fn paint_notch_ring(window: &mut Window, bounds: Bounds<Pixels>, n: u32, ap: Ap, color: Hsla) {
-    window.paint_quad(gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(px(radius(n))));
+    window.paint_quad(
+        gpui::outline(bounds, color, gpui::BorderStyle::Solid)
+            .border_widths(hairline(window))
+            .corner_radii(crate::theme::r(radius(n))),
+    );
     let _ = ap;
 }
 
@@ -114,9 +113,10 @@ pub fn paint_notch_box(
     border: Option<Hsla>,
 ) {
     let _ = ap;
-    let mut quad = fill(bounds, fill_color.unwrap_or(gpui::transparent_black())).corner_radii(px(radius(n)));
+    let mut quad = fill(bounds, fill_color.unwrap_or(gpui::transparent_black()))
+        .corner_radii(crate::theme::r(radius(n)));
     if let Some(border) = border {
-        quad = quad.border_widths(px(1.0)).border_color(border);
+        quad = quad.border_widths(hairline(window)).border_color(border);
     }
     window.paint_quad(quad);
 }
@@ -171,19 +171,44 @@ pub fn hard_shadow(n: u32, k: u32, color: Hsla) -> Canvas<()> {
     ))
 }
 
-/// "Keyboard only" focus ring: 1 AP of `color` at 1 AP distance from the parent (2 AP out
-/// from its edges), with the same notch. It is painted only if `handle` has focus and the last input
-/// was from the keyboard; the decision is taken at draw time, so it is always up to date.
-pub fn focus_ring(n: u32, color: Hsla, handle: FocusHandle, ap: Ap) -> Canvas<()> {
-    let out = ap.n(2);
+/// A one-hairline border on all four sides (the colour is set by the caller).
+pub fn hairline_border<E: Styled>(element: E, width: Pixels) -> E {
+    element.border_t(width).border_r(width).border_b(width).border_l(width)
+}
+
+/// The focus ring colour: the scheme's accent (`primary`), the one role the accent has besides selection.
+fn ring_color() -> Hsla {
+    scheme_md::primary()
+}
+
+/// A ring of `FOCUS_W` dp inside `bounds`, with the outer corner radius `radius` dp.
+fn paint_ring(window: &mut Window, bounds: Bounds<Pixels>, radius: f32, color: Hsla) {
+    window.paint_quad(
+        gpui::outline(bounds, color, gpui::BorderStyle::Solid)
+            .border_widths(crate::theme::r(identity::shape::FOCUS_W))
+            .corner_radii(crate::theme::r(radius)),
+    );
+}
+
+/// How far the outset ring reaches beyond the control: the gap plus the ring's own width.
+fn reach() -> Pixels {
+    crate::theme::r(identity::shape::FOCUS_GAP + identity::shape::FOCUS_W)
+}
+
+/// "Keyboard only" outset focus ring (D-013): `FOCUS_W` dp of accent, `FOCUS_GAP` dp away from the parent,
+/// concentric with a parent of corner radius `radius` dp (`shape::S`, `shape::ROUND`...). Painted only if
+/// `handle` has focus and the last input was the keyboard; the decision is taken at draw time. The parent
+/// must not clip its children.
+pub fn focus_ring(radius: f32, handle: FocusHandle) -> Canvas<()> {
+    let out = reach();
+    let outer = radius + identity::shape::FOCUS_GAP + identity::shape::FOCUS_W;
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _: &mut App| {
             if !(handle.is_focused(window) && window.last_input_was_keyboard()) {
                 return;
             }
-            let ap = Ap::of(window);
-            paint_notch_ring(window, bounds, n, ap, color);
+            paint_ring(window, bounds, outer, ring_color());
         },
     )
     .absolute()
@@ -193,15 +218,13 @@ pub fn focus_ring(n: u32, color: Hsla, handle: FocusHandle, ap: Ap) -> Canvas<()
     .bottom(-out)
 }
 
-/// As [`focus_ring`] but active for a fixed value (gallery: shows the "focused" state without keyboard).
-pub fn static_ring(n: u32, color: Hsla, ap: Ap) -> Canvas<()> {
-    let out = ap.n(2);
+/// As [`focus_ring`] but always on (gallery: shows the "focused" state without the keyboard).
+pub fn static_ring(radius: f32) -> Canvas<()> {
+    let out = reach();
+    let outer = radius + identity::shape::FOCUS_GAP + identity::shape::FOCUS_W;
     canvas(
         |_, _, _| (),
-        move |bounds, (), window, _: &mut App| {
-            let ap = Ap::of(window);
-            paint_notch_ring(window, bounds, n, ap, color);
-        },
+        move |bounds, (), window, _: &mut App| paint_ring(window, bounds, outer, ring_color()),
     )
     .absolute()
     .top(-out)
@@ -210,17 +233,17 @@ pub fn static_ring(n: u32, color: Hsla, ap: Ap) -> Canvas<()> {
     .bottom(-out)
 }
 
-/// Inner focus ring (rows and list entries: never clipped by a scrolling container).
-/// With `force` it is always shown (gallery), otherwise only with keyboard focus.
-pub fn inset_ring(color: Hsla, handle: FocusHandle, force: bool) -> Canvas<()> {
+/// Inset focus ring (rows and navigation items, never clipped by a scrolling container): `FOCUS_W` dp inside
+/// the parent, whose corner radius is `radius` dp. With `force` it is always shown (gallery), otherwise only
+/// with keyboard focus.
+pub fn inset_ring(radius: f32, handle: FocusHandle, force: bool) -> Canvas<()> {
     fill_parent(canvas(
         |_, _, _| (),
         move |bounds, (), window, _: &mut App| {
             if !(force || (handle.is_focused(window) && window.last_input_was_keyboard())) {
                 return;
             }
-            let ap = Ap::of(window);
-            paint_notch_ring(window, bounds, 0, ap, color);
+            paint_ring(window, bounds, radius, ring_color());
         },
     ))
 }

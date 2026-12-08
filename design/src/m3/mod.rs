@@ -11,14 +11,12 @@
 //! - [`space`]: gutters, gaps and component sizes.
 //! - [`motion`]: durations and easings.
 //! - [`elevation`]: tonal elevation (no shadows).
-//! - [`glass`]: the desktop's «Liquid Glass» style (backdrop toning, fills, rims, radii).
 //!
 //! The legacy pixel tokens ([`crate::tokens`], [`crate::sprite`]) stay until the screens move here.
 
 pub mod accent;
 pub mod color;
 pub mod elevation;
-pub mod glass;
 pub mod motion;
 pub mod scheme;
 pub mod shape;

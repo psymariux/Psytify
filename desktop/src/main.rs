@@ -186,10 +186,9 @@ fn main() {
                     }
                 }
                 covers::Covers::install(cx, core.clone());
-                md::tint::ThemeCache::install(cx, core.clone());
-                // The interface style (Material, Liquid Glass, AMOLED), before the first draw and then live.
+                // The interface style (Material, AMOLED), before the first draw and then live.
                 style::follow_style(&core, cx);
-                // The accent colour (the cover or a fixed one), likewise.
+                // The accent colour, likewise.
                 accent::follow_accent(&core, cx);
                 // The settings' «Riduci il movimento», before the first draw, and then live when
                 // what the system asks changes.

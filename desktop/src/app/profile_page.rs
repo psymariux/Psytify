@@ -49,7 +49,7 @@ use crate::components::overlay::EmptyState;
 use crate::components::page_header::{HeaderArt, PageHeader};
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, section_heading_at};
 use crate::components::tile::Cover;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
@@ -560,10 +560,7 @@ impl ProfilePage {
                 self.frame.row(row)
             }
             Row::Recent(ix) => return self.recent(ix, wide, cx),
-            Row::NoListens => note_at(
-                div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child("Ancora nessun ascolto."),
-                margin,
-            )
+            Row::NoListens => note_at(Note::empty("Ancora nessun ascolto."), margin)
             .into_any_element(),
             Row::Private => div()
                 .px(dp(margin))

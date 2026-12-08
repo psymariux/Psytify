@@ -6,7 +6,7 @@
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
-    PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
+    SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
 use psytify_design::tokens::size::cover::COVER_XS;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3};
@@ -178,7 +178,7 @@ impl RenderOnce for QueueRow {
                     .pr(dp(SPACE_2))
                     .child(tail),
             )
-            .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
+            .child(inset_ring(crate::theme::md::shape::CARD, wired.focus.clone(), v.force_ring));
         if let Some(color) = fill {
             row = row.bg(color);
         }

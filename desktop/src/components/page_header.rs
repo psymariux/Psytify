@@ -325,27 +325,14 @@ impl RenderOnce for PageHeader {
         let page = md::c(psytify_design::m3::color::DESKTOP_PANEL_DARK);
         let mut root = div().relative().flex_none().w_full();
         if let Some((colour, t)) = tint {
-            if crate::style::glass() {
-                // Glass: a wash of the cover's colour over the glass, rounded like the panel's top (nothing
-                // masks a glass panel's corners), one gradient quad.
-                let r = dp(md::round(md::shape::PANEL));
-                root = root.child(div().absolute().top_0().left_0().size_full().rounded_t(r).bg(
-                    gpui::linear_gradient(
-                        180.0,
-                        gpui::linear_color_stop(md::c(colour).opacity(0.45 * t), 0.0),
-                        gpui::linear_color_stop(md::c(colour).opacity(0.0), 1.0),
-                    ),
-                ));
-            } else {
-                let top = md::c(colour).opacity(t);
-                root = root.child(
-                    div().absolute().top_0().left_0().size_full().child(crate::md::paint::smooth_vertical(
-                        top,
-                        page.opacity(0.0),
-                        8,
-                    )),
-                );
-            }
+            let top = md::c(colour).opacity(t);
+            root = root.child(
+                div().absolute().top_0().left_0().size_full().child(crate::md::paint::smooth_vertical(
+                    top,
+                    page.opacity(0.0),
+                    8,
+                )),
+            );
         }
         let _ = scheme;
         root.child(

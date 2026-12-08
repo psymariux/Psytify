@@ -21,10 +21,8 @@ use psytify_core::command::{CatalogCmd, PlaybackCmd, Resource};
 use psytify_core::feed::{self, ArtistCard, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::TEXT_ERROR;
 use psytify_design::tokens::size::TILE_GAP;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
-use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
@@ -38,12 +36,12 @@ use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, section_heading_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::tile::AlbumTile;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
 
 /// Skeleton rows while the Home arrives.
 const SKELETON: usize = 6;
@@ -368,21 +366,13 @@ impl NewsPage {
             )
             .into_any_element(),
             Row::Failed => note_at(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_5))
-                    .child(
-                        div()
-                            .type_role(TYPE_BODY)
-                            .text_color(col(TEXT_ERROR))
-                            .child("Le novità non sono arrivate."),
-                    )
-                    .child(Button::new("news-retry", "Riprova").secondary().on_click(cx.listener(
+                Note::error("Le novità non sono arrivate: riprova.").action(
+                    Button::new("news-retry", "Riprova").secondary().on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.core.read(cx).catalog(CatalogCmd::Retry(Resource::Home));
                         },
-                    ))),
+                    )),
+                ),
                 margin,
             )
             .into_any_element(),

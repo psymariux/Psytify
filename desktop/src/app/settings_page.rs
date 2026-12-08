@@ -1075,19 +1075,15 @@ impl SettingsPage {
                     .iter()
                     .map(|choice| Swatch {
                         label: choice.label().into(),
-                        fill: match choice {
-                            Choice::Fixed(i) => crate::accent::swatch(*i)
-                                .map_or(Fill::Glyph(icons::ALBUM), Fill::Colour),
-                            Choice::Cover => Fill::Glyph(icons::ALBUM),
-                        },
+                        fill: crate::accent::swatch(choice.index())
+                            .map_or(Fill::Glyph(icons::ALBUM), Fill::Colour),
                     })
                     .collect();
                 let current = choices.iter().position(|choice| *choice == m.accent);
                 SettingRow::new("Colore")
-                    .description(match m.accent {
-                        Choice::Cover => "Dalla copertina: il player e i pannelli prendono il colore del brano in ascolto.".to_owned(),
-                        Choice::Fixed(0) => "Psytify: l'identità dell'app, scura e sobria; la copertina non colora i pannelli.".to_owned(),
-                        fixed => format!("{}: tutta l'app, player compreso, usa questo colore.", fixed.label()),
+                    .description(match m.accent.index() {
+                        0 => "Psytify: l'identità dell'app, scura e sobria.".to_owned(),
+                        _ => format!("{}: tutta l'app usa questo colore.", m.accent.label()),
                     })
                     .control(Swatches::new("set-accent", items, current).on_select(self.select(
                         move |this, ix, cx| {

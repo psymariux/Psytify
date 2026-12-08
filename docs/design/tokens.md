@@ -34,7 +34,7 @@ Tests: text-primary and text-secondary reach 4.5:1 on background, surface and su
 | numeric | Geist Mono | 11-13 (12) | 400 | `typography::NUMERIC` |
 | japanese-fallback | Noto Sans JP | role's size | role's weight | `typography::JAPANESE_FALLBACK` |
 
-Roles Defined. **Fonts Wired** (D-012): Geist 400/500/600 and Geist Mono 400 are bundled and every screen on desktop and Android draws with them, through the older `m3::type_` scale and `theme::TypeStyle` (checked in a desktop `--gallery` screenshot on 2026-12-08; Android not built here). The identity role sizes above are not read by screens yet. Noto Sans JP is not bundled: Japanese text uses the system fallback.
+Roles Defined, with a line height each (D-013). **Fonts Wired** (D-012): Geist 400/500/600 and Geist Mono 400 are bundled and every screen on desktop and Android draws with them, through the older `m3::type_` scale and `theme::TypeStyle` (checked in a desktop `--gallery` screenshot on 2026-12-08; Android not built here). The identity roles are read, with their line heights, by the migrated components through `theme::IdText::id_type` (Button, filter tag, track and list rows, album tile, status note); every other screen still uses the older scales. Noto Sans JP is not bundled: Japanese text uses the system fallback.
 
 Colour status: the palette reaches every screen through `identity::scheme::SCHEME`, the default accent `psytify` (D-011), seen in a desktop `--gallery` screenshot on 2026-12-08. Screens still read Material role names, not the palette constants directly.
 
@@ -42,9 +42,18 @@ Colour status: the palette reaches every screen through `identity::scheme::SCHEM
 
 `identity::motion`: micro 100-140 (120), hover 140-180 (160), component 180-240 (210), panel 240-320 (280), page 280-380 (330), artwork 350-500 (420) ms. `Timing::resolve` and `default_for` return 0 under reduced motion. Defined, tested. The running app still uses `m3::motion` constants.
 
-## Spacing, sizing, radii, borders
+## Spacing, sizing, radii, borders (D-013)
 
-Not yet defined in `identity`. The current values live in `m3::space`, `m3::shape` and `tokens::*`. They are defined in phase 1 together with the Quiet and Balanced components, not guessed here.
+| Group | Tokens | Rust | Status |
+|---|---|---|---|
+| Radii | `NONE 0`, `XS 2`, `S 4`, `M 8`, `ROUND` | `identity::shape` | Defined, tested. **Wired** in Button, IconButton, filter tag (Chip), track and list rows, album tile, Cover, note on desktop (gallery screenshot, 2026-12-08). Shell panels, sidebar, page headers, menus and dialogs still use `m3::shape` |
+| Hairline | `HAIRLINE 1` device px, whole pixels, `border` | `identity::shape::HAIRLINE`, `theme::hairline` | Defined, tested. **Wired** in Separator (1 px at scale 1), button and tag borders, row rules |
+| Focus ring | `FOCUS_W 2`, `FOCUS_GAP 2`, accent, outset on controls, inset on rows | `identity::shape`, `md::shape::{focus_ring, static_ring, inset_ring}` | Defined. **Wired** in Button, IconButton, Chip, AlbumTile (outset), track, list, queue, person, source and shortcut rows (inset), Slider and Card. Seen in the gallery "focused" cells; not yet seen on a live keyboard-focus screenshot |
+| Spacing | `S1..S8` 4, 8, 12, 16, 24, 32, 48, 64 | `identity::space` | Defined, tested. Not read by screens yet (components still read `tokens::space`) |
+| Grid | 12 columns, 24 dp gutter, margins 32 / 24 | `identity::space`, `tokens::size::FRAME_MARGIN*` | Defined. Not wired (page headers, step 5) |
+| Rows and controls | `ROW 52`, `ROW_COMPACT 44`, `CONTROL 36`, `CONTROL_LARGE 44`, `ICON 18`, `ICON_SMALL 16` | `identity::space` | Defined, tested. **Wired** in Button, IconButton, TrackRow, ListRow; `md::ROW_H` is `ROW` |
+| Line heights | see the typography table | `identity::typography::Role::line` | Defined, tested. **Wired** through `theme::IdText::id_type` in the components above |
+| Motion extras | `ENTER_RISE 6`, `STAGGER_MS 40`, `FAST_OUT_SLOW_IN` | `identity::motion` | Defined. Not wired (the desktop still uses `tokens::motion`) |
 
 ## Mapping: documentation, code, application
 
@@ -55,7 +64,7 @@ Not yet defined in `identity`. The current values live in `m3::space`, `m3::shap
 | Motion | this file | `identity::motion` | not wired | No (`m3::motion`) |
 | Intensity | this file | `identity::intensity` | not wired | No (concept new to code) |
 | Android | this file | none yet | `mobile/gen/src/m3.rs` generates `PsytifyM3.kt` from `m3` | Generator must be extended to `identity` |
-| Desktop bridge | this file | none yet | `desktop/src/theme.rs` (`col`, `material`, `install_fonts`) | Must read `identity` in phase 1 |
+| Desktop bridge | this file | `identity::{shape, space, typography}` | `desktop/src/theme.rs` (`r`, `hairline`, `IdText::id_type`; `col`, `material`, `install_fonts`) | Partly: the components of D-013 read it; the rest still read `tokens` and `m3` |
 
 ## Remaining inconsistencies (verified in the code)
 

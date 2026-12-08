@@ -161,7 +161,7 @@ fn buttons() -> AnyElement {
     }
     rows.push(row(vec![
         cell("selected (toggle)", Button::new("btn-sel", "Segui già").secondary().selected(true)),
-        cell("large 40", Button::new("btn-large", "Riproduci").primary().large().icon(sprite::ICON_PLAY)),
+        cell("large 44", Button::new("btn-large", "Riproduci").primary().large().icon(sprite::ICON_PLAY)),
         cell("live", Button::new("btn-live", "Clicca me").primary()),
     ]));
     div().flex().flex_col().gap(dp(SPACE_5)).children(rows).into_any_element()
@@ -173,7 +173,10 @@ fn icon_buttons(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         cells.push(cell(state, IconButton::new(format!("ib-{state}"), sprite::ICON_QUEUE).preview(preview)));
     }
     cells.push(cell("disabled", IconButton::new("ib-dis", sprite::ICON_QUEUE).disabled(true)));
-    cells.push(cell("selected (lime)", IconButton::new("ib-sel", sprite::ICON_SHUFFLE).selected(true)));
+    cells.push(cell(
+        "selected (accent + dot)",
+        IconButton::new("ib-sel", sprite::ICON_SHUFFLE).selected(true),
+    ));
     cells.push(cell(
         "selected (cuore, bianco)",
         IconButton::new("ib-heart", sprite::ICON_HEART)
@@ -799,6 +802,23 @@ fn page_parts() -> AnyElement {
             "nota (48 dp)",
             framed(note(LoadingIndicator::new().caption("Controllo dei file…")).into_any_element()),
         ))
+        .child(cell(
+            "nota di errore: kicker mono, quadrato error, frase in text-secondary, una azione",
+            framed(
+                note(
+                    crate::components::section::Note::error("Le novità non sono arrivate: riprova.")
+                        .action(Button::new("note-retry", "Riprova").secondary()),
+                )
+                .into_any_element(),
+            ),
+        ))
+        .child(cell(
+            "nota vuota",
+            framed(
+                note(crate::components::section::Note::empty("Nessuna playlist, per ora: creane una."))
+                    .into_any_element(),
+            ),
+        ))
         .into_any_element()
 }
 
@@ -856,7 +876,7 @@ fn tiles() -> AnyElement {
     row(vec![
         cell("rest", AlbumTile::new("at-rest", "Neon Harbour", "2024 · Album").side(160.0)),
         cell(
-            "hover (Play)",
+            "hover",
             AlbumTile::new("at-hover", "Neon Harbour", "2024 · Album")
                 .side(160.0)
                 .preview(Preview::Hover)

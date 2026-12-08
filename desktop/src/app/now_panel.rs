@@ -15,9 +15,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task,
-    Window, div, img,
+    AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
 use psytify_core::api::Track;
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
@@ -38,7 +37,7 @@ use crate::format;
 use crate::md::icons;
 use crate::md::paint::smooth_vertical;
 use crate::md::tap::Tap;
-use crate::md::tint::Tinted;
+use crate::md::tint::Tint;
 use crate::theme::md::{self, MdText};
 use crate::theme::{dp, to_dp};
 #[cfg(feature = "video")]
@@ -133,7 +132,6 @@ pub struct NowPanel {
     now: Option<NowTrack>,
     next: Vec<UpNext>,
     lyrics: Entity<LyricsView>,
-    tinted: Tinted,
     /// The clip is on in the media slot.
     video: bool,
     visible: bool,
@@ -185,7 +183,6 @@ impl NowPanel {
             now: None,
             next: Vec::new(),
             lyrics,
-            tinted: Tinted::new(),
             video: false,
             visible: false,
             tick: None,
@@ -207,9 +204,6 @@ impl NowPanel {
             self.now = queue.current().map(NowTrack::of);
             self.next = up_next(&queue, UP_NEXT_PANEL);
             self.queue = queue;
-            let url = self.now.as_ref().and_then(|now| now.cover_url.clone());
-            let core = core.clone();
-            self.tinted.follow(url.as_deref(), &core, |panel: &mut Self| &mut panel.tinted, cx);
         }
         self.sync_tick(cx);
         cx.notify();
@@ -280,29 +274,18 @@ impl Render for NowPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "video")]
         self.spot.clear();
-        let tint = self.tinted.tint(window);
+        // The accent colours the panel, never the cover (D-015).
+        let tint = Tint::accent();
         let white = md::immersive_title();
         let soft = md::immersive_body();
         let top = md::c(tint.player);
         let backdrop_color = md::c(m3::color::PLAYER_BACKDROP);
 
-        // The colour backdrop: the blurred cover, under the gradient from the cover colour to black. In glass
-        // the panel is glass over the window's backdrop (the same cover); in AMOLED it is black.
+        // The colour backdrop: the gradient from the accent colour to black; in AMOLED it is black.
         let mut background = div().absolute().top_0().left_0().size_full().overflow_hidden();
         match crate::style::current() {
             crate::style::Style::Material => {
                 background = background.bg(backdrop_color);
-                if let Some(image) = self.tinted.backdrop() {
-                    background = background.child(
-                        img(image)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(0.55),
-                    );
-                }
                 background =
                     background.child(div().absolute().top_0().left_0().size_full().child(smooth_vertical(
                         top.opacity(0.78),
@@ -310,7 +293,6 @@ impl Render for NowPanel {
                         12,
                     )));
             }
-            crate::style::Style::Glass => {}
             crate::style::Style::Amoled => background = background.bg(md::panel()),
         }
 
@@ -573,8 +555,7 @@ impl Render for NowPanel {
         // The cards under the player: lyrics, then «Prossimo».
         let card_bg = match crate::style::current() {
             crate::style::Style::Material => md::c(md::lerp(tint.player, m3::color::PLAYER_BACKDROP, 0.35)),
-            // Glass: frosted like the other cards; AMOLED: no colour from the cover.
-            crate::style::Style::Glass => md::c(md::scheme().surface_container_high),
+            // AMOLED: no colour.
             crate::style::Style::Amoled => md::c(md::scheme().surface_container),
         };
         let card = |title: &'static str| {

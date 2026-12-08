@@ -1,6 +1,6 @@
-//! The «in riproduzione» bar (72 dp at the bottom): cover, title and artist, the heart; transport and seek bar
-//! in the centre; lyrics, queue, volume and the stage on the right (the art direction's order). Every command
-//! goes to the core. The cover opens the side panel on *In riproduzione*.
+//! The player strip (64 dp under the page column, D-013): cover, title and artist at the left; the transport
+//! over the seek line in the centre; the heart, lyrics, queue, volume and the stage on the right. Every command
+//! goes to the core. The cover and the title open the side panel on *In riproduzione*.
 //!
 //! With the `video` feature and a track that has a clip, «Videoclip» left of the lyrics button turns the clip
 //! on in the side panel's media slot (lit while the clip is on screen).
@@ -8,8 +8,8 @@
 //! In a jam, left of the lyrics button, the jam mark: the group and the `LIVE` badge, which opens the Jam page;
 //! while connecting the group has the loader. It changes only with the phase, the code or the head count.
 //!
-//! A track change cross-fades the cover in `MOTION_BASE` and raises the title and artist 2 AP, asking for
-//! frames only while that runs.
+//! A track change cross-fades the cover in the component timing (`identity::motion::COMPONENT`, 210 ms) and
+//! raises the title and artist 4 dp, asking for frames only while that runs; reduced motion cuts it.
 //!
 //! The position is not in the snapshot: it comes from `clock.at(now)` at every draw. A 250 ms timer
 //! (`PROGRESS_TICK_MS`) checks it and **exists only while playing** and the bar is visible: paused, stopped,
@@ -17,6 +17,7 @@
 //! device pixel of the line changes (`ProgressTick`): every frame repaints the whole window.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,23 +30,24 @@ use psytify_core::api::Track;
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::player::{PlaybackState, Repeat as QueueRepeat};
 use psytify_core::snapshot::{JamPhase, JamView, PlaybackView};
+use psytify_design::identity;
 use psytify_design::sprite;
-use psytify_design::tokens::motion::{MOTION_BASE, PROGRESS_TICK_MS, ease_out};
+use psytify_design::tokens::motion::{PROGRESS_TICK_MS, ease_out};
 use uuid::Uuid;
 
 use super::SidePanel;
 use crate::components::badge::{Badge, BadgeKind};
+use crate::components::control::{Preview, wire, with_click};
 use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
 use crate::components::tile::Cover;
+use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::md::icons;
-use crate::md::tap::Tap;
+use crate::md::shape::focus_ring;
 use crate::motion::keep_running;
-use crate::theme::dp;
-use crate::theme::md::{self, MdText};
-use psytify_design::m3;
+use crate::theme::md;
+use crate::theme::{IdText, dp, r};
 
 /// What the bar asks of the window.
 pub enum BarEvent {
@@ -97,8 +99,8 @@ pub fn jam_chip(view: &JamView) -> JamChip {
     }
 }
 
-/// What the capsule shows at a width: controls drop in the reverse of this order as it narrows (the volume
-/// slider first, then the jam and clip buttons, shuffle and repeat, lyrics, queue, the seek line).
+/// What the strip shows at a width: controls drop in the reverse of this order as it narrows (the volume
+/// line first, then the jam and clip buttons, shuffle and repeat, lyrics, queue, the seek line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub slider: bool,
@@ -109,13 +111,15 @@ pub struct Plan {
     pub seek: bool,
 }
 
-/// Space of the parts in dp: padding, dividers, transport, cover and a short title.
-const BASE_W: f32 = 32.0 + 124.0 + 50.0 + 120.0;
-const BUTTON_W: f32 = 40.0;
+/// Space of the parts in dp: padding and the zone gaps, the shortest track (cover and a short title) and the
+/// bare transport (previous, the disc, next).
+const BASE_W: f32 = 32.0 + 32.0 + 160.0 + 116.0;
+/// An icon button and its gap.
+const BUTTON_W: f32 = 36.0;
 
 /// Which controls fit in `width` dp. Pure. `extras` counts the jam and clip buttons that exist.
 pub fn plan(width: f32, extras: usize) -> Plan {
-    // Heart, stage and mute are always there.
+    // Heart, stage and the volume toggle are always there.
     let mut left = width - BASE_W - 3.0 * BUTTON_W;
     let mut take = |cost: f32| {
         if left >= cost {
@@ -126,13 +130,14 @@ pub fn plan(width: f32, extras: usize) -> Plan {
             false
         }
     };
-    let seek = take(240.0);
+    // The seek line widens the centre to `CENTRE_MIN`, which then also holds shuffle and repeat.
+    let seek = take(CENTRE_MIN - 116.0);
     let queue = take(BUTTON_W);
     let lyrics = take(BUTTON_W);
-    let shuffle_repeat = take(72.0);
+    let shuffle_repeat = take(if seek { 0.0 } else { 80.0 });
     let extras_cost = extras as f32 * BUTTON_W;
     let extras_fit = extras == 0 || take(extras_cost);
-    let slider = take(112.0);
+    let slider = take(VOLUME_LINE + 8.0);
     Plan { slider, extras: extras_fit, lyrics, queue, shuffle_repeat, seek }
 }
 
@@ -322,7 +327,8 @@ impl PlayerBar {
     /// Progress of the track-change move (0..=1), or `None` at rest.
     fn swap_progress(&mut self, now: Instant) -> Option<f32> {
         let (_, start) = self.swap.as_ref()?;
-        let t = now.saturating_duration_since(*start).as_secs_f32() * 1000.0 / MOTION_BASE.ms as f32;
+        let ms = identity::motion::COMPONENT.default_ms as f32;
+        let t = now.saturating_duration_since(*start).as_secs_f32() * 1000.0 / ms;
         if t >= 1.0 {
             self.swap = None;
             return None;
@@ -368,15 +374,15 @@ impl PlayerBar {
 }
 
 impl Render for PlayerBar {
-    /// The desktop player strip (D-013): flat `surface`, 64 dp high, the hairline above it is the shell's;
-    /// the small transport (200 dp), a divider, the track (cover 32, title and artist, the thin progress line
-    /// at its foot), a divider, then the heart, the jam, the clip, lyrics, queue, volume and the stage.
+    /// The desktop player strip (D-013, restyle step 9): flat `surface`, 64 dp, the hairline above it is the
+    /// shell's. Three zones: the track at the left (cover 40 `XS`, title and artist); the transport in the
+    /// centre (shuffle, previous, the 36 dp `text-primary` disc, next, repeat) over the 2 dp seek line between
+    /// two mono times; the heart, the jam, the clip, lyrics, queue, the mono `VOL` toggle with its line and the
+    /// stage at the right. Lit toggles are the accent with a dot; the heart stays `text-primary`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let swap = self.swap_progress(Instant::now());
         keep_running(window, swap.is_some());
         let scheme = md::scheme();
-        let on = md::c(scheme.on_surface);
-        let accent = md::primary();
         let view = Arc::clone(&self.view);
         let active = view.is_active();
         let position = if active { view.position(Instant::now()) } else { Duration::ZERO };
@@ -387,19 +393,12 @@ impl Render for PlayerBar {
 
         let queue = &view.queue;
         let playing = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
-        let (repeat_glyph, repeat_on) = match queue.repeat() {
-            QueueRepeat::Off => (icons::REPEAT, false),
-            QueueRepeat::All => (icons::REPEAT, true),
-            QueueRepeat::One => (icons::REPEAT_ONE, true),
+        let (repeat_icon, repeat_on) = match queue.repeat() {
+            QueueRepeat::Off => (sprite::ICON_REPEAT, false),
+            QueueRepeat::All => (sprite::ICON_REPEAT, true),
+            QueueRepeat::One => (sprite::ICON_REPEAT_ONE, true),
         };
         let volume = if view.muted { 0.0 } else { view.volume };
-        let volume_glyph = if volume <= 0.0 {
-            icons::VOLUME_OFF
-        } else if volume < 0.5 {
-            icons::VOLUME_DOWN
-        } else {
-            icons::VOLUME_UP
-        };
         let empty = queue.is_empty();
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
@@ -407,7 +406,7 @@ impl Render for PlayerBar {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| core.read(cx).playback(command.clone())
         };
 
-        // The capsule reads its own width at each draw and redraws once if the plan changes.
+        // The strip reads its own width at each draw and redraws once if the plan changes.
         let probe = {
             let bar = cx.entity().downgrade();
             let known = self.width;
@@ -429,62 +428,110 @@ impl Render for PlayerBar {
         let extras = usize::from(self.jam != JamChip::None) + usize::from(video.is_some());
         let plan = plan(self.width, extras);
 
+        // The transport: the disc is the one circle; previous and next are 32 dp icon buttons.
         let controls = div()
             .flex_none()
-            .h_full()
+            .h(dp(identity::space::CONTROL))
             .flex()
             .items_center()
-            .gap(dp(2.0))
+            .gap(dp(identity::space::S2))
             .when(plan.shuffle_repeat, |row| {
                 row.child(
-                    Tap::new("bar-shuffle", icons::SHUFFLE, if queue.shuffle() { accent } else { on })
-                        .sized(22.0, 36.0)
-                        .tip("Casuale")
+                    IconButton::new("bar-shuffle", sprite::ICON_SHUFFLE)
+                        .selected(queue.shuffle())
+                        .tooltip("Casuale", Some("Ctrl+S"))
                         .disabled(empty)
                         .on_click(command(PlaybackCmd::ToggleShuffle)),
                 )
             })
             .child(
-                Tap::new("bar-prev", icons::SKIP_PREVIOUS, on)
-                    .sized(28.0, 40.0)
-                    .tip("Precedente")
+                IconButton::new("bar-prev", sprite::ICON_PREVIOUS)
+                    .tooltip("Precedente", Some("Ctrl+←"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Previous)),
             )
             .child(
-                Tap::new("bar-play", if playing { icons::PAUSE } else { icons::PLAY_ARROW }, on)
-                    .sized(34.0, 48.0)
-                    .tip(if playing { "Pausa" } else { "Riproduci" })
+                IconButton::new("bar-play", if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
+                    .primary()
+                    .size(PLAY_DISC)
+                    .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Toggle)),
             )
             .child(
-                Tap::new("bar-next", icons::SKIP_NEXT, on)
-                    .sized(28.0, 40.0)
-                    .tip("Successivo")
+                IconButton::new("bar-next", sprite::ICON_NEXT)
+                    .tooltip("Successivo", Some("Ctrl+→"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Next)),
             )
             .when(plan.shuffle_repeat, |row| {
                 row.child(
-                    Tap::new("bar-repeat", repeat_glyph, if repeat_on { accent } else { on })
-                        .sized(22.0, 36.0)
-                        .tip("Ripeti")
+                    IconButton::new("bar-repeat", repeat_icon)
+                        .selected(repeat_on)
+                        .tooltip(
+                            match queue.repeat() {
+                                QueueRepeat::Off => "Ripeti",
+                                QueueRepeat::All => "Ripeti: tutta la coda",
+                                QueueRepeat::One => "Ripeti: questo brano",
+                            },
+                            Some("Ctrl+R"),
+                        )
                         .disabled(empty)
                         .on_click(command(PlaybackCmd::CycleRepeat)),
                 )
             });
-        let divider =
-            || div().flex_none().mx(dp(12.0)).w(dp(1.0)).h(dp(28.0)).bg(md::c(scheme.outline_variant));
 
-        // The track: cover, title and artist. With the seek line it has a fixed share of the width.
-        let open_now = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow));
-        let mut track = div().relative().min_w_0().h_full().flex().items_center().gap(dp(10.0));
-        track = if plan.seek {
-            track.flex_none().w(dp((self.width * 0.2).clamp(150.0, 250.0)))
-        } else {
-            track.flex_1()
+        // The seek line between its two mono times.
+        let seek_core = self.core.clone();
+        let time = |text: SharedString, right: bool| {
+            let cell = div()
+                .flex_none()
+                .w(dp(TIME_W))
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface_variant))
+                .child(text);
+            if right { cell.text_right() } else { cell }
         };
+        let seek = plan.seek.then(|| {
+            div()
+                .w_full()
+                .h(dp(SEEK_ROW))
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S2))
+                .child(time(elapsed.clone(), true))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        ProgressBar::new("seek", fraction)
+                            .line()
+                            .width_out(self.line_px.clone())
+                            .disabled(!active)
+                            .label(move |fraction| format::clock(duration.mul_f32(fraction)))
+                            .on_change(move |fraction, _, cx| {
+                                seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+                            }),
+                    ),
+                )
+                .child(time(total.clone(), false))
+        });
+        let centre_w = if plan.seek { (self.width * 0.36).clamp(CENTRE_MIN, CENTRE_MAX) } else { 0.0 };
+        let mut centre = div().flex_none().h_full().flex().flex_col().items_center().justify_center();
+        if plan.seek {
+            centre = centre.w(dp(centre_w));
+        }
+        let centre = centre.child(controls).children(seek);
+
+        // The track: cover, title and artist; a click opens *In riproduzione*.
+        let rise = swap.map_or(0.0, |t| (1.0 - t) * TEXT_RISE);
+        let fade = swap.unwrap_or(1.0);
+        let mut track = div()
+            .flex_1()
+            .flex_basis(dp(0.0))
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S3));
         match &self.now {
             Some(now) => {
                 let mut cover = div()
@@ -493,8 +540,8 @@ impl Render for PlayerBar {
                     .flex_none()
                     .size(dp(COVER))
                     .cursor_pointer()
-                    .on_click(open_now);
-                let fade = swap.unwrap_or(1.0);
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow)));
+                cover = with_tooltip(cover, "In riproduzione", None);
                 if let (Some(t), Some((old, _))) = (swap, self.swap.as_ref()) {
                     cover = cover.child(
                         div()
@@ -513,12 +560,22 @@ impl Render for PlayerBar {
                         .opacity(fade)
                         .child(Cover::new(COVER).url(now.cover_url.clone())),
                 );
-                let status: gpui::AnyElement = match &view.state {
+                let second: gpui::AnyElement = match &view.state {
+                    // A failure is a shape and a sentence, never a red paragraph.
                     PlaybackState::Error(message) => div()
-                        .md(m3::type_::BODY_SMALL)
-                        .text_color(md::c(scheme.error))
-                        .truncate()
-                        .child(SharedString::from(message.clone()))
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(dp(6.0))
+                        .child(div().flex_none().size(dp(6.0)).bg(md::c(scheme.error)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id_type(identity::typography::SECONDARY_BODY)
+                                .text_color(md::c(scheme.on_surface_variant))
+                                .truncate()
+                                .child(SharedString::from(message.clone())),
+                        )
                         .into_any_element(),
                     _ => {
                         let artist = now.track.artist.id;
@@ -528,11 +585,12 @@ impl Render for PlayerBar {
                             .child(
                                 div()
                                     .id("bar-artist")
-                                    .md(m3::type_::BODY_SMALL)
-                                    .text_color(md::alpha(scheme.on_surface, 0.7))
+                                    .min_w_0()
+                                    .id_type(identity::typography::SECONDARY_BODY)
+                                    .text_color(md::c(scheme.on_surface_variant))
                                     .truncate()
                                     .cursor_pointer()
-                                    .hover(|style| style.underline())
+                                    .hover(|style| style.underline().text_color(md::c(scheme.on_surface)))
                                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                         cx.emit(BarEvent::OpenArtist(artist));
                                     }))
@@ -544,65 +602,38 @@ impl Render for PlayerBar {
                 track = track.child(cover).child(
                     div()
                         .id("bar-texts")
+                        .relative()
+                        .top(dp(rise))
+                        .opacity(fade)
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow)))
                         .child(
                             div()
+                                .id("bar-title")
                                 .min_w_0()
-                                .md_sized(m3::type_::LABEL_SMALL, 13.0)
-                                .text_color(on)
+                                .id_type(identity::typography::TRACK_TITLE)
+                                .text_color(md::c(scheme.on_surface))
                                 .truncate()
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow)),
+                                )
                                 .child(now.title.clone()),
                         )
-                        .child(status),
+                        .child(second),
                 );
             }
             None => {
                 track = track.child(Cover::new(COVER)).child(
                     div()
-                        .md(m3::type_::BODY_SMALL)
+                        .id_type(identity::typography::SECONDARY_BODY)
                         .text_color(md::c(scheme.on_surface_variant))
                         .child("Nessun brano"),
                 );
             }
         }
-
-        // The seek line between its two times, in one row.
-        let seek_core = self.core.clone();
-        let time = |text: SharedString, right: bool| {
-            let cell = div()
-                .flex_none()
-                .w(dp(42.0))
-                .md_sized(m3::type_::BODY_SMALL, 11.0)
-                .text_color(md::alpha(scheme.on_surface, 0.7))
-                .child(text);
-            if right { cell.text_right() } else { cell }
-        };
-        let seek = plan.seek.then(|| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(dp(8.0))
-                .child(time(elapsed.clone(), true))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        ProgressBar::new("seek", fraction)
-                            .width_out(self.line_px.clone())
-                            .disabled(!active)
-                            .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                            .on_change(move |fraction, _, cx| {
-                                seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                            }),
-                    ),
-                )
-                .child(time(total.clone(), false))
-        });
 
         let jam = match &self.jam {
             JamChip::None => None,
@@ -626,66 +657,61 @@ impl Render for PlayerBar {
                     .into_any_element(),
             ),
         };
+        // The heart: `text-primary` outline or fill, never the old pink.
         let heart = self.now.as_ref().map(|now| {
             let liked = self.liked.contains(&now.track.id);
             let track = now.track.clone();
             let core = self.core.clone();
-            Tap::new(
-                "bar-like",
-                if liked { icons::FAVORITE } else { icons::FAVORITE_BORDER },
-                if liked { md::c(m3::color::FAVORITE) } else { on },
-            )
-            .sized(24.0, 40.0)
-            .tip(if liked { "Togli dai preferiti" } else { "Mi piace" })
-            .on_click(move |_, _, cx| core.read(cx).library(LibraryCmd::ToggleLike(track.clone())))
+            IconButton::new("bar-like", sprite::ICON_HEART)
+                .icon_on(sprite::ICON_HEART_FILL)
+                .selected(liked)
+                .on_style(OnStyle::Active)
+                .tooltip(if liked { "Togli dai preferiti" } else { "Mi piace" }, None)
+                .on_click(move |_, _, cx| core.read(cx).library(LibraryCmd::ToggleLike(track.clone())))
         });
         let volume_core = self.core.clone();
         let commit_core = self.core.clone();
         let mute_core = self.core.clone();
+        let vol = MonoToggle {
+            id: "mute",
+            text: if volume <= 0.0 { "MUTO" } else { "VOL" },
+            tip: if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" },
+            shortcut: None,
+            on_click: Rc::new(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
+        };
         let actions = div()
-            .flex_none()
+            .flex_1()
+            .flex_basis(dp(0.0))
             .h_full()
             .flex()
             .items_center()
-            .gap(dp(2.0))
+            .justify_end()
+            .gap(dp(identity::space::S1))
             .children(heart)
             .when(plan.extras, |row| row.children(jam).children(video))
             .when(plan.lyrics, |row| {
                 row.child(
-                    Tap::new(
-                        "lyrics-toggle",
-                        icons::LYRICS,
-                        if self.panel == Some(SidePanel::Lyrics) { accent } else { on },
-                    )
-                    .sized(22.0, 40.0)
-                    .tip("Testo")
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
+                    IconButton::new("lyrics-toggle", sprite::ICON_LYRICS)
+                        .selected(self.panel == Some(SidePanel::Lyrics))
+                        .tooltip("Testo", Some("T"))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
                 )
             })
             .when(plan.queue, |row| {
                 row.child(
-                    Tap::new(
-                        "queue-toggle",
-                        icons::QUEUE_MUSIC,
-                        if self.panel == Some(SidePanel::Queue) { accent } else { on },
-                    )
-                    .sized(22.0, 40.0)
-                    .tip("Coda")
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
+                    IconButton::new("queue-toggle", sprite::ICON_QUEUE)
+                        .selected(self.panel == Some(SidePanel::Queue))
+                        .tooltip("Coda", Some("Q"))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
                 )
             })
-            .child(
-                Tap::new("mute", volume_glyph, on)
-                    .sized(22.0, 40.0)
-                    .tip(if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" })
-                    .on_click(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
-            )
+            .child(div().flex_none().ml(dp(identity::space::S2)).child(vol))
             .when(plan.slider, |row| {
                 row.child(
-                    div().flex_none().mr(dp(6.0)).child(
+                    div().flex_none().mr(dp(identity::space::S2)).child(
                         ProgressBar::slider("volume", volume)
-                            .width(96.0)
-                            .thumb()
+                            .neutral()
+                            .width(VOLUME_LINE)
                             .label(|fraction| format!("{}%", (fraction * 100.0).round()))
                             .on_change(move |level, _, cx| {
                                 volume_core.read(cx).playback(PlaybackCmd::Volume(level))
@@ -695,9 +721,8 @@ impl Render for PlayerBar {
                 )
             })
             .child(
-                Tap::new("focus-toggle", icons::OPEN_IN_FULL, on)
-                    .sized(20.0, 40.0)
-                    .tip("Palco")
+                IconButton::new("focus-toggle", sprite::ICON_FOCUS)
+                    .tooltip("Palco", Some("F"))
                     .disabled(self.now.is_none())
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleFocus))),
             );
@@ -708,24 +733,76 @@ impl Render for PlayerBar {
             .bg(md::panel())
             .flex()
             .items_center()
-            .px(dp(16.0))
+            .gap(dp(identity::space::S4))
+            .px(dp(identity::space::S4))
             .overflow_hidden()
             .child(probe)
-            .child(controls)
-            .child(divider())
             .child(track)
-            .children(
-                seek.map(|seek| {
-                    div().flex_1().min_w_0().h_full().flex().items_center().px(dp(8.0)).child(seek)
-                }),
-            )
-            .child(divider())
+            .child(centre)
             .child(actions)
     }
 }
 
-/// The capsule's cover side in dp.
+/// A mono text button of the player (`VOL` / `MUTO` in the strip, `APRI` and `CODA` in the Now panel): the
+/// identity's metadata role in `text-secondary`, rising to `text-primary` on hover over a
+/// `surface-container-high` fill, `S` corners, the outset focus ring and a tooltip. A toggle changes its word
+/// with the state, so the state is not colour alone.
+#[derive(IntoElement)]
+pub(super) struct MonoToggle {
+    pub id: &'static str,
+    pub text: &'static str,
+    pub tip: &'static str,
+    pub shortcut: Option<&'static str>,
+    pub on_click: crate::components::control::OnClick,
+}
+
+impl gpui::RenderOnce for MonoToggle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
+        let id = gpui::ElementId::Name(self.id.into());
+        let wired = wire(&id, false, Preview::Live, window, cx);
+        let v = wired.visual;
+        let mut element = wired
+            .element
+            .relative()
+            .flex_none()
+            .h(dp(28.0))
+            .px(dp(identity::space::S2))
+            .rounded(r(identity::shape::S))
+            .flex()
+            .items_center()
+            .id_type(identity::typography::METADATA)
+            .text_color(md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, v.hover_t)))
+            .child(self.text)
+            .child(focus_ring(identity::shape::S, wired.focus.clone()));
+        if v.pressed {
+            element = element.bg(md::c(scheme.surface_container_highest));
+        } else if v.hover_t > 0.0 {
+            element = element.bg(md::alpha(scheme.surface_container_high, v.hover_t));
+        }
+        with_tooltip(
+            with_click(element, Some(self.on_click)),
+            self.tip,
+            self.shortcut.map(SharedString::new_static),
+        )
+    }
+}
+
+/// The strip's cover side in dp.
 const COVER: f32 = 40.0;
+/// The transport disc of the strip.
+const PLAY_DISC: f32 = 36.0;
+/// A mono time cell either side of the seek line.
+const TIME_W: f32 = 36.0;
+/// The seek row under the transport.
+const SEEK_ROW: f32 = 16.0;
+/// The centre column's width with the seek line.
+const CENTRE_MIN: f32 = 300.0;
+const CENTRE_MAX: f32 = 520.0;
+/// The volume line.
+const VOLUME_LINE: f32 = 80.0;
+/// How far the title and artist rise in on a track change.
+const TEXT_RISE: f32 = 4.0;
 
 #[cfg(test)]
 mod tests {

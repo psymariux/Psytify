@@ -2019,7 +2019,11 @@ impl Shell {
                 .child(self.queue.clone().cached(fill()))
                 .child(spot_overlay(self.spots.queue.clone())),
             SidePanel::Lyrics => div().size_full().child(self.lyrics.clone().cached(fill())),
-            SidePanel::Now => div().size_full().child(self.now_panel.clone().cached(fill())),
+            SidePanel::Now => div()
+                .relative()
+                .size_full()
+                .child(self.now_panel.clone().cached(fill()))
+                .child(spot_overlay(self.now_panel.read(cx).eq_spot())),
         };
         let mut column = div().size_full().flex().flex_col();
         if tab != SidePanel::Now {

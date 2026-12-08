@@ -92,6 +92,10 @@ pub struct ProgressBar {
     on_commit: Option<OnValue>,
     width_out: Option<LineWidth>,
     thumb: bool,
+    /// The identity line (D-013): see [`ProgressBar::line`].
+    line: bool,
+    /// The line's fill in `text-secondary` instead of the accent ([`ProgressBar::neutral`]).
+    neutral: bool,
 }
 
 impl ProgressBar {
@@ -111,6 +115,8 @@ impl ProgressBar {
             on_commit: None,
             width_out: None,
             thumb: false,
+            line: false,
+            neutral: false,
         }
     }
 
@@ -123,6 +129,21 @@ impl ProgressBar {
     /// The round thumb always shown, not only under the mouse.
     pub fn thumb(mut self) -> Self {
         self.thumb = true;
+        self
+    }
+
+    /// The identity line (D-013, player strip and Now panel): a 2 dp line, `border` track and `accent` fill,
+    /// that does not grow; a 10 dp round `text-primary` thumb under the mouse, while dragging or with
+    /// [`ProgressBar::thumb`]; the keyboard focus draws the outset 2 dp ring around the hit area.
+    pub fn line(mut self) -> Self {
+        self.line = true;
+        self
+    }
+
+    /// The identity line with a `text-secondary` fill (the volume): the accent stays for the playback position.
+    pub fn neutral(mut self) -> Self {
+        self.line = true;
+        self.neutral = true;
         self
     }
 
@@ -220,6 +241,40 @@ fn paint_track(
     }
 }
 
+/// Paints the identity line ([`ProgressBar::line`]).
+fn paint_line(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    value: f32,
+    show_thumb: bool,
+    disabled: bool,
+    neutral: bool,
+) {
+    let scheme = md::scheme();
+    let track_h = dp(2.0);
+    let w = bounds.size.width;
+    let y = bounds.origin.y + (bounds.size.height - track_h) / 2.0;
+    let x0 = bounds.origin.x;
+    let value = value.clamp(0.0, 1.0);
+    window.paint_quad(fill(Bounds::new(point(x0, y), size(w, track_h)), md::c(scheme.outline_variant)));
+    let played = if disabled {
+        md::alpha(scheme.on_surface, 0.38)
+    } else if neutral {
+        md::c(scheme.on_surface_variant)
+    } else {
+        md::c(scheme.primary)
+    };
+    if value > 0.0 {
+        window.paint_quad(fill(Bounds::new(point(x0, y), size(w * value, track_h)), played));
+    }
+    if show_thumb && !disabled {
+        let side = dp(10.0);
+        let center = point(x0 + w * value, y + track_h / 2.0);
+        let b = Bounds::centered_at(center, size(side, side));
+        window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
+    }
+}
+
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let _ap = Ap::of(window);
@@ -248,6 +303,8 @@ impl RenderOnce for ProgressBar {
         let head = if hovered || dragging { PURE_WHITE } else { WARM_WHITE };
         let disabled = self.disabled;
         let always_thumb = self.thumb;
+        let line = self.line;
+        let neutral = self.neutral;
         let buffered = self.buffered;
         let paint_state = state.clone();
         let width_out = self.width_out.clone();
@@ -257,6 +314,10 @@ impl RenderOnce for ProgressBar {
                 paint_state.update(cx, |s, _| s.bounds = bounds);
                 if let Some(width) = &width_out {
                     width.set(f32::from(bounds.size.width) * window.scale_factor());
+                }
+                if line {
+                    paint_line(window, bounds, shown, always_thumb || hovered || dragging, disabled, neutral);
+                    return;
                 }
                 let ap = Ap::of(window);
                 paint_track(
@@ -338,6 +399,10 @@ impl RenderOnce for ProgressBar {
         let key_commit = on_commit.clone();
         let wheel_commit = on_commit.clone();
         let value = self.value;
+        if line {
+            root =
+                root.child(crate::md::shape::focus_ring(psytify_design::identity::shape::S, focus.clone()));
+        }
         let mut root = root
             .track_focus(&focus)
             .tab_stop(true)

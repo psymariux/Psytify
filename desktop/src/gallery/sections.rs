@@ -95,7 +95,7 @@ const STATES: [(&str, Preview); 4] = [
 
 pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let sections: Vec<AnyElement> = vec![
-        section("Marchio · la lampada di lava", brand()),
+        section("Marchio · Kiku", brand()),
         section("Button · primary, secondary, ghost, destructive", buttons()),
         section("IconButton", icon_buttons(g, cx)),
         section("Badge, Separator, Tooltip", badges()),

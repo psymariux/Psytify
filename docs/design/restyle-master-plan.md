@@ -51,8 +51,9 @@ The three intensity levels (Quiet, Balanced, Expressive) stay as defined in the 
 | Superpowers ([obra/superpowers](https://github.com/obra/superpowers)) | Engineering phases only, when needed | Enforces brainstorm, plan and TDD. Heavy. |
 | Arena / debate | Build our own protocol with sub-agents | The public Arena skill pairs Claude with Codex, which is not available. Use for contested visual decisions: proposals, rebuttals, a judge, one logged decision. |
 | Blender MCP | Spike in phase 5 | Prefer headless `bpy` scripts if Blender can run in the container. Otherwise ask for the user's machine. |
-| Component references | Read-only reference, never dependencies | React Bits, Cult UI, Animata, Magic UI, 21st.dev, Kibo UI, plus the extra sites the user listed. Three names in the user's list are unclear and need links. |
+| Component references | Read-only reference, never dependencies | React Bits, Cult UI, Animata, Magic UI, 21st.dev, Kibo UI, Smooth UI, Eldora UI, Skiper UI, Motion Primitives. For native GPUI patterns, check the gpui-component library (to verify, licence and maturity). For editorial and Japanese layout, Awwwards and Siteinspire. Everything is reinterpreted in GPUI, nothing is imported. |
 | Figma | Blocked | The environment proxy denies the host. Needs an allowlist change. |
+| Loop engineering | Use for the design loop | Anthropic's guide: [getting started with loops](https://claude.com/resources/articles/getting-started-with-loops). See section 6b. |
 
 Rule: no more than 6-8 skills active at once, because each description costs context every turn and conflicting rules degrade results.
 
@@ -97,14 +98,55 @@ The three intensity levels are modulated live from context and real audio energy
 
 Supporting ideas: kinetic and vertical (tategaki) lyrics driven by real timing; a visualizer rendered as print misregistration controlled by transients.
 
-## 7. Open decisions
+## 6b. Design loop (loop engineering)
 
-1. Accent: lime, warm `#B5A08A`, or lime only as state.
-2. Companion production: Comfy, an illustrator, or Blender and code.
-3. Companion "answers": reactive to music and touch, or conversational. Conversational needs a backend decision, because the app talks to a single backend address.
-4. UI language: Italian text, Japanese only as targeted graphic touches.
-5. Which three component sites in the user's list are meant, and where "Interface Skill", "Hellmark" and "Front-End Slice" live.
-6. What "loop engineering" refers to: no such tool was created in this session. Proposal: a design loop of screenshot, critique, fix, with a fixed iteration budget, using `/loop` and hooks.
+Based on Anthropic's [loop engineering guide](https://claude.com/resources/articles/getting-started-with-loops) and its [harness design post](https://www.anthropic.com/research/harness-design-long-running-apps), where a generator and a separate evaluator iterate on frontend design for 5 to 15 rounds, and after each evaluation the generator either refines or pivots to a different aesthetic.
+
+For Psytify:
+
+- **Generator:** implements one screen or component per round against the contract below.
+- **Evaluator:** a separate agent that grades from screenshots or rendered output, with explicit criteria: the 3-second test, the no-logo test, hierarchy, intensity level, accessibility, performance. Out of the box a model is a lenient QA agent, so the evaluator is given anti-patterns and a bias towards failing.
+- **Contract:** before each round, generator and evaluator agree what "done" means for that screen.
+- **State:** a checkpoint file per loop, so the next round resumes from it.
+- **Budget:** at most 8 rounds per screen unless approved. The Anthropic post reports the full harness cost about 20 times more than a solo run, so loops are used on signature screens only (Home, expanded player, Companion), not on every component.
+- **Contested choices:** a debate between sub-agents (proposals, rebuttals, a judge) logged in `design-decisions.md`.
+- **Dependency:** the evaluator needs real screenshots. If the app cannot be run in the environment, the loop falls back to static mockups and code review, and says so.
+
+## 6c. Conversational Companion (optional feature)
+
+Decision: the Companion can converse, but only as an optional feature that is off by default.
+
+- **Not in the Rust client.** The client stays a thin consumer. An API key must never ship in a desktop or Android app.
+- **Where it lives.** The backend is not part of this repository and the client talks to one origin only, so the feature is a small set of optional endpoints under `/v1/companion/` added to `docs/BACKEND.md`, plus a standalone reference service.
+- **Language: TypeScript** (Node or Bun) with the official Anthropic SDK: first-class streaming, tool use, and easy deployment as a small container or edge function. Python would also work; TypeScript wins on streaming ergonomics and on sharing types with a future web or tooling layer. Kotlin on Android only consumes the stream.
+- **Transport:** server-sent events for streamed replies, reusing the existing error and `429 Retry-After` conventions.
+- **Capability discovery:** the client shows the conversational Companion only if the backend advertises it. Without it the Companion stays reactive (music, touch, state animations), which needs no network.
+- **Privacy:** nothing about the listener is sent unless they opt in. Context shared with the model (current track, mood) is explicit and revocable. No chat history is stored by default.
+- **Persona:** short system prompt in the Companion's voice; Italian first.
+- **Voice (later):** speech in and out is out of scope for the first version.
+
+## 7. Decisions taken (2026-12-08)
+
+| Decision | Choice |
+|---|---|
+| Companion production | Blender (toon shading, headless `bpy` where possible) plus code (baked clips, state machine in GPUI) |
+| Companion conversation | Optional feature, TypeScript service, see 6c |
+| Component references | Chosen by Claude, see section 3 |
+| Loop engineering | Anthropic's guide, applied as section 6b |
+| Accent | See below |
+
+**Accent (proposal, to be validated in phase 1 with contrast tests and a side-by-side preview).**
+The identity is quiet, warm, editorial, with anime moments. A bright lime reads as generic tech and sits close to existing music apps, so it is retired as a UI colour.
+
+- **Identity accent:** warm sand `#B5A08A`, for selection, focus and quiet emphasis.
+- **Signal colour:** one vermilion, close to the red of a Japanese hanko seal (starting point `#E8452C`), reserved for playing, live and the primary action. It is the single loud colour in the interface, which is what makes the Expressive level feel intentional.
+- Both stay user-configurable through tokens. The logo is reviewed in phase 0 because the current brand mark uses lime.
+
+## 7b. Still open
+
+1. Whether to keep the lime in the logo or recolour the mark.
+2. Companion character concept (silhouette, personality, outfit). Delivered as three concepts in phase 5 for choice.
+3. Links to "Interface Skill", "Hellmark" and "Front-End Slice", which could not be found by name.
 
 ## 8. Risks
 

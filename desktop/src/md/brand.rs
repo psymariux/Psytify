@@ -1,21 +1,25 @@
-//! The Psytify logo (the lava-lamp P, `design/assets/brand/`) where the reference design shows its own: the mark and
-//! the wordmark in their colours. GPUI rasterises an SVG image at its intrinsic size, so the files are given
-//! a large `width`/`height` once (a crisp source for any size the UI draws them at); the result is cached for
-//! the process, never rebuilt per frame.
+//! The Psytify logo (the lava-lamp P, `design/assets/brand/`) where the reference design shows its own. In the app the
+//! mark is the mono drawing (`psytify-mark-mono*.svg`, one colour, allowed on themed surfaces by `LOGO.md`) painted as a
+//! mask like an icon, in the scheme's text colour: the interface keeps one colour family and the gradient mark stays on
+//! the launcher icon and the store assets. The wordmark below is still the coloured one; nothing draws it yet.
 
 use std::sync::{Arc, OnceLock};
 
 use gpui::{Image, ImageFormat};
 
-const MARK: &str = include_str!("../../../design/assets/brand/psytify-mark.svg");
-const MARK_SMALL: &str = include_str!("../../../design/assets/brand/psytify-mark-small.svg");
+use super::icons::{Glyph, Icon};
+use crate::theme::md;
+
+const MARK: Glyph = Glyph::from_static(
+    "brand/psytify-mark-mono",
+    include_bytes!("../../../design/assets/brand/psytify-mark-mono.svg"),
+);
+const MARK_SMALL: Glyph = Glyph::from_static(
+    "brand/psytify-mark-mono-small",
+    include_bytes!("../../../design/assets/brand/psytify-mark-mono-small.svg"),
+);
 const WORDMARK: &str = include_str!("../../../design/assets/brand/psytify-wordmark-on-dark.svg");
 
-/// Raster side of the mark, in pixels (enough for the 160 dp splash at scale 2).
-const MARK_PX: u32 = 384;
-/// Raster side of the small-size mark (title bar, 24 dp up to scale 4): a source near the drawn size
-/// keeps the edges clean, the sampler does not mip-map a 384 px image down to 36.
-const MARK_SMALL_PX: u32 = 96;
 /// Raster height of the wordmark (its width follows the 531.98 x 167.08 view box).
 const WORDMARK_H: u32 = 160;
 
@@ -24,20 +28,14 @@ fn sized(svg: &str, width: u32, height: u32) -> Vec<u8> {
     svg.replacen("<svg ", &format!("<svg width=\"{width}\" height=\"{height}\" "), 1).into_bytes()
 }
 
-/// The coloured mark (square).
-pub fn mark() -> Arc<Image> {
-    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-    IMAGE.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Svg, sized(MARK, MARK_PX, MARK_PX)))).clone()
+/// The mono mark, `side` dp square, in the scheme's text colour (`on_surface`).
+pub fn mark(side: f32) -> Icon {
+    Icon::new(MARK, md::c(md::scheme().on_surface)).size(side)
 }
 
-/// The mark's small-size drawing (simplified for 16 to 32 dp), rasterised near that size.
-pub fn mark_small() -> Arc<Image> {
-    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
-            Arc::new(Image::from_bytes(ImageFormat::Svg, sized(MARK_SMALL, MARK_SMALL_PX, MARK_SMALL_PX)))
-        })
-        .clone()
+/// The mark's small-size drawing (simplified for 16 to 32 dp), `side` dp square, in the text colour.
+pub fn mark_small(side: f32) -> Icon {
+    Icon::new(MARK_SMALL, md::c(md::scheme().on_surface)).size(side)
 }
 
 /// The coloured wordmark for dark backgrounds; width over height.
@@ -56,9 +54,20 @@ pub fn wordmark() -> Arc<Image> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_logo_gets_a_raster_size_once() {
-        let svg = String::from_utf8(super::sized(super::MARK, 10, 20)).unwrap_or_default();
+    fn the_wordmark_gets_a_raster_size_once() {
+        let svg = String::from_utf8(super::sized(super::WORDMARK, 10, 20)).unwrap_or_default();
         assert!(svg.starts_with("<svg width=\"10\" height=\"20\" xmlns"), "{}", &svg[..60.min(svg.len())]);
         assert_eq!(svg.matches("<svg ").count(), 1);
+    }
+
+    #[test]
+    fn the_mono_marks_are_one_colour_svgs() {
+        for svg in [
+            include_str!("../../../design/assets/brand/psytify-mark-mono.svg"),
+            include_str!("../../../design/assets/brand/psytify-mark-mono-small.svg"),
+        ] {
+            assert!(svg.starts_with("<svg"));
+            assert!(svg.contains("currentColor") && !svg.contains("Gradient"));
+        }
     }
 }

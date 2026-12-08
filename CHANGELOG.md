@@ -6,6 +6,11 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Icons are now Lucide on desktop and Android: one thin, even stroke, with filled shapes only for active states (favourite, star, playback controls). Generated from one table by `design/tools/icons.py`, so both apps use the same drawing for each name.
+- The Psytify mark inside the app is drawn in one colour (the text colour) in the title bar, intro, sign-in and About; the coloured mark stays on the app icon.
+
 ## [0.5.0] - 2026-12-08
 
 ### Changed

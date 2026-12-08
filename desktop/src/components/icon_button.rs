@@ -1,4 +1,4 @@
-//! IconButton: Material 3 (the reference design), a 40 dp round target with a 24 dp Material Symbols glyph and a tooltip
+//! IconButton: Material 3 (the reference design), a 40 dp round target with a 24 dp Lucide glyph and a tooltip
 //! (name and shortcut). The "primary" look is the filled disc of the play buttons.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
@@ -111,7 +111,7 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    /// Material 3 icon button (the reference design's `IconButton`): a round state layer, the Material glyph in
+    /// Material 3 icon button (the reference design's `IconButton`): a round state layer, the Lucide glyph in
     /// `onSurfaceVariant` at rest and `onSurface` on hover; lit = `primary` (shuffle, repeat) or `onSurface`
     /// (the heart); the primary look is a filled `onSurface` disc with a dark glyph (play buttons).
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {

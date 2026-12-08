@@ -774,7 +774,7 @@ impl Render for SignInPage {
                     .flex_col()
                     .items_center()
                     .gap(dp(8.0))
-                    .child(gpui::img(crate::md::brand::mark()).size(dp(88.0)))
+                    .child(crate::md::brand::mark(88.0))
                     .child(
                         div()
                             .md(md::type_::TITLE_LARGE)

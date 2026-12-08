@@ -39,14 +39,21 @@ pub fn section_heading_at(number: u32, title: SharedString, meta: SharedString, 
         .items_end()
         .gap(dp(identity::space::S3))
         .px(dp(margin))
-        .pb(dp(identity::space::S3))
+        // The label sits in a box as tall as a control, so a Ghost action or the arrows at the right share
+        // its centre line; the text stays 12 dp over the row's foot.
+        .pb(dp(identity::space::S3 - (identity::space::CONTROL - identity::typography::METADATA.line) / 2.0))
         .id_type(identity::typography::METADATA)
         .text_color(md::c(scheme.on_surface_variant))
-        .child(div().min_w_0().whitespace_nowrap().truncate().child(numbered(number, &title)));
+        .child(label_box(div().min_w_0().whitespace_nowrap().truncate().child(numbered(number, &title))));
     if !meta.is_empty() {
-        heading = heading.child(div().flex_none().child(SharedString::from(meta.to_uppercase())));
+        heading = heading.child(label_box(div().flex_none().child(SharedString::from(meta.to_uppercase()))));
     }
     heading
+}
+
+/// A heading label in a control-tall box, centred on it.
+fn label_box(label: gpui::Div) -> gpui::Div {
+    label.h(dp(identity::space::CONTROL)).flex().items_center()
 }
 
 /// A status row (loading, error, a phrase that explains), as tall as the others.

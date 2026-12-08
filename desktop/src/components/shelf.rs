@@ -134,6 +134,8 @@ pub struct Shelf {
     page: ShelfPage,
     tiles: Vec<AnyElement>,
     gap: f32,
+    /// The room each tile keeps around its cover: the row starts that much before the margin.
+    bleed: f32,
     margin: f32,
     actions: Vec<AnyElement>,
     more: Option<(SharedString, OnClick)>,
@@ -157,6 +159,7 @@ impl Shelf {
             page,
             tiles: Vec::new(),
             gap: GRID_GAP,
+            bleed: 0.0,
             margin: SPACE_6,
             actions: Vec::new(),
             more: None,
@@ -169,6 +172,13 @@ impl Shelf {
     pub fn frame(mut self, margin: f32, gap: f32) -> Self {
         self.margin = margin;
         self.gap = gap;
+        self
+    }
+
+    /// Tiles that keep room around their cover (`tile::TILE_PAD`): the covers, not the tiles, sit on the
+    /// margin and keep the gap between them.
+    pub fn bleed(mut self, bleed: f32) -> Self {
+        self.bleed = bleed;
         self
     }
 
@@ -257,7 +267,12 @@ impl RenderOnce for Shelf {
                 );
             }
         }
-        let mut row = div().flex().gap(dp(self.gap)).px(dp(self.margin)).pb(dp(SPACE_6)).children(self.tiles);
+        let mut row = div()
+            .flex()
+            .gap(dp(self.gap - 2.0 * self.bleed))
+            .px(dp(self.margin - self.bleed))
+            .pb(dp(SPACE_6))
+            .children(self.tiles);
         if let Some(on_wheel) = self.on_wheel.filter(|_| page.overflows()) {
             row = row.on_scroll(move |event, window, cx| {
                 if let Some(dx) = horizontal(event) {

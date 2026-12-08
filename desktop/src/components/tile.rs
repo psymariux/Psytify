@@ -273,6 +273,10 @@ impl AlbumTile {
     }
 }
 
+/// The room an [`AlbumTile`] keeps around its cover (for the outset focus ring): a row that wants the
+/// covers on the margin starts this much before it and closes the gap by twice this.
+pub const TILE_PAD: f32 = 10.0;
+
 impl RenderOnce for AlbumTile {
     /// The identity tile (D-013): the cover (`XS` corners, or a circle for an artist) with no card fill; the
     /// title in the track-title role on one line over the artist in secondary body, and in a discography a
@@ -366,8 +370,8 @@ impl RenderOnce for AlbumTile {
             .flex()
             .flex_col()
             .flex_none()
-            .pt(dp(10.0))
-            .px(dp(10.0))
+            .pt(dp(TILE_PAD))
+            .px(dp(TILE_PAD))
             .pb(dp(6.0))
             .child(cover)
             .child(text);

@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use psytify_core::Command;
-use psytify_core::api::Sort;
 use psytify_core::api::models::{
     Album, AlbumRef, AlbumSummary, ArtistAlbum, ArtistPage, ArtistRef, ArtistSummary, Licence, MetaArtist,
     SearchResults, TopHit, TopKind, Track,
 };
+use psytify_core::api::{DownloadQuality, Sort};
 use psytify_core::catalog::{Load, clean_query};
 use psytify_core::command::{CatalogCmd, LibraryCmd, PlaybackCmd, Resource};
 use psytify_core::config::{FollowedArtist, PlayStat, Playlist, SavedAlbum};
@@ -28,7 +28,8 @@ use psytify_core::player::queue::Advance;
 use psytify_core::player::{Clock, PlaybackState, Queue};
 use psytify_core::shared::Shared;
 use psytify_core::snapshot::{
-    ArtistExtras, CatalogView, ExternalView, LibraryView, LyricsState, LyricsView, PlaybackView, SearchView,
+    ArtistExtras, CatalogView, DownloadsView, ExternalView, Item, ItemState, LibraryView, LyricsState,
+    LyricsView, PlaybackView, SavedTrack, SearchView,
 };
 use uuid::Uuid;
 
@@ -380,6 +381,45 @@ impl Stage {
             catalog: Arc::clone(&self.catalog),
             external: Arc::clone(&self.external),
         }
+    }
+
+    /// The downloads page's test content, over the core's own view (its folder and quality stay): two
+    /// tracks on their way (one arriving, one failed) and six on the device, so the page is photographed
+    /// full. Only while the core has nothing of its own; its commands still go to the core.
+    pub fn downloads(&self, core: &DownloadsView) -> Option<DownloadsView> {
+        if !core.items.is_empty() || !core.saved.is_empty() {
+            return None;
+        }
+        let item = |n: usize, state: ItemState| {
+            let track = self.data.tracks.get(n)?.clone();
+            Some(Item { track: Arc::new(track), quality: DownloadQuality::Lossless, state, batched: false })
+        };
+        let items: Shared<Item> = [
+            item(11, ItemState::Downloading { received: 6_200_000, total: Some(14_800_000) }),
+            item(14, ItemState::Failed(AppError::Network)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let saved: Shared<SavedTrack> = [0, 3, 5, 7, 9, 12]
+            .iter()
+            .filter_map(|&n| self.data.tracks.get(n))
+            .map(|track| SavedTrack {
+                track: track.clone(),
+                path: core.folder.join(format!("{}.flac", track.id)),
+                format: "flac".to_owned(),
+                quality: Some(DownloadQuality::Lossless),
+                size: 24_000_000,
+                sha256: String::new(),
+            })
+            .collect();
+        Some(DownloadsView {
+            saved_ids: Arc::new(saved.iter().map(|saved| saved.track.id).collect()),
+            used_bytes: saved.iter().map(|saved| saved.size).sum(),
+            items,
+            saved,
+            ..core.clone()
+        })
     }
 
     /// Answers one command of the screens; the commands that are not about the catalogue, the library or

@@ -77,6 +77,22 @@ pub fn title_at(title: SharedString, margin: f32) -> gpui::Div {
         ))
 }
 
+/// [`title_at`] with a quiet count or note after the title (`meta`, a mono label; empty if not needed), for
+/// the sections of a list whose rows are not uniform (profile, news).
+pub fn title_meta_at(title: SharedString, meta: SharedString, margin: f32) -> gpui::Div {
+    let heading = title_at(title, margin);
+    if meta.is_empty() {
+        return heading;
+    }
+    heading.child(label_box(
+        div()
+            .flex_none()
+            .id_type(identity::typography::METADATA)
+            .text_color(md::c(md::scheme().on_surface_variant))
+            .child(SharedString::from(meta.to_uppercase())),
+    ))
+}
+
 /// A plain section title for a uniform list (D-017): [`title_at`]'s look, as tall as a row (`ROW_H`) so it
 /// sits in a `uniform_list` with the rows; `meta` (a count, empty if not needed) follows in a quiet mono
 /// label. A shelf or a page adds its actions at the right on the same centre line.

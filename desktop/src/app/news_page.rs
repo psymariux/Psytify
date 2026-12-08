@@ -36,9 +36,9 @@ use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
-use crate::components::section::{Note, PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, title_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
-use crate::components::tile::AlbumTile;
+use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::theme::dp;
@@ -333,6 +333,7 @@ impl NewsPage {
         let element = match ix.checked_sub(1) {
             None => Some(
                 PageTitle::screen("Novità")
+                    .plain()
                     .meta(self.subline.clone())
                     .margin(self.frame.margin())
                     .into_any_element(),
@@ -400,15 +401,13 @@ impl NewsPage {
                     ))),
                 )
                 .into_any_element(),
-            Row::Artists => self.artists_shelf(self.number(ix), cx),
-            Row::Heading(group) => section_heading_at(
-                self.number(ix),
+            Row::Artists => self.artists_shelf(cx),
+            Row::Heading(group) => title_at(
                 match group {
                     Group::Fresh => "Da ascoltare",
                     Group::Earlier => "Uscite precedenti",
                 }
                 .into(),
-                SharedString::default(),
                 margin,
             )
             .into_any_element(),
@@ -424,13 +423,7 @@ impl NewsPage {
         })
     }
 
-    /// The section number of row `ix`: the title is 01, the shelf and each group continue from 02.
-    fn number(&self, ix: usize) -> u32 {
-        let before = self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_) | Row::Artists));
-        2 + u32::try_from(before.count()).unwrap_or(0)
-    }
-
-    fn artists_shelf(&self, number: u32, cx: &mut Context<Self>) -> AnyElement {
+    fn artists_shelf(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = self.page();
         let tiles =
             page.range().filter_map(|position| {
@@ -449,8 +442,10 @@ impl NewsPage {
             });
         let title = if self.library.followed.is_empty() { "Da cui iniziare" } else { "Artisti che segui" };
         let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Shelf::new("news-artists", number, title, page)
+        Shelf::new("news-artists", 0, title, page)
+            .plain()
             .frame(self.frame.margin(), TILE_GAP)
+            .bleed(TILE_PAD)
             .tiles(tiles.collect::<Vec<_>>())
             .on_page(move |start, _, cx| {
                 paged.update(cx, |this, cx| this.move_to(start, cx)).ok();
@@ -482,6 +477,7 @@ impl NewsPage {
             item.title.clone(),
         )
         .inset(SPACE_3)
+        .soft()
         .detail(item.detail.clone())
         .hover_action(
             IconButton::new(

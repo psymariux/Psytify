@@ -37,7 +37,7 @@ use crate::components::indicators::PlayState;
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{Note, PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, plain_heading_at};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::theme::dp;
@@ -297,7 +297,7 @@ impl DownloadsPage {
         };
         let section = 1 + self.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(_))).count();
         let element =
-            div().h(dp(crate::md::ROW_H)).w_full().flex().items_center().child(element).into_any_element();
+            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -309,11 +309,7 @@ impl DownloadsPage {
                     Section::InProgress => self.items.len(),
                     Section::OnDevice => self.saved.len(),
                 };
-                let number = 2 + u32::try_from(
-                    self.rows.iter().take(ix).filter(|r| matches!(r, Row::Heading(_))).count(),
-                )
-                .unwrap_or(0);
-                section_heading_at(number, section.title().into(), format::tracks(count).into(), margin)
+                plain_heading_at(section.title().into(), format::tracks(count).into(), margin)
                     .into_any_element()
             }
             Row::NothingSaved => note_at(
@@ -330,6 +326,7 @@ impl DownloadsPage {
                     text.title.clone(),
                 )
                 .inset(SPACE_3)
+                .soft()
                 .detail(text.status.clone())
                 .detail_error(text.failed);
                 if let Some(progress) = text.steps {
@@ -368,6 +365,7 @@ impl DownloadsPage {
                     text.title.clone(),
                 )
                 .index(u32::try_from(position + 1).unwrap_or(u32::MAX))
+                .soft()
                 .detail(text.detail.clone())
                 .detail_error(text.lost)
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -423,6 +421,7 @@ impl DownloadsPage {
     fn title(&self, cx: &mut Context<Self>) -> PageTitle {
         let has_saved = !self.tracks.is_empty();
         let mut title = PageTitle::screen("Scaricati")
+            .plain()
             .margin(self.frame.margin())
             .meta(self.summary.clone())
             .detail(self.folder.clone());
@@ -439,6 +438,7 @@ impl DownloadsPage {
                 ))
                 .action(
                     IconButton::new("dl-shuffle", sprite::ICON_SHUFFLE)
+                        .soft()
                         .tooltip("Riproduci in ordine casuale", None)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.core.read(cx).playback(PlaybackCmd::ShufflePlay(Arc::clone(&shuffled)))

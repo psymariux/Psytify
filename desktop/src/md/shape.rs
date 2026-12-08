@@ -183,10 +183,13 @@ fn ring_color() -> Hsla {
 
 /// A ring of `FOCUS_W` dp inside `bounds`, with the outer corner radius `radius` dp.
 fn paint_ring(window: &mut Window, bounds: Bounds<Pixels>, radius: f32, color: Hsla) {
+    // A pill or circle asks for `ROUND` (1000): the quad's corners are clamped to half its shorter side, or
+    // the outline is not drawn at all.
+    let half = bounds.size.width.min(bounds.size.height) / 2.0;
     window.paint_quad(
         gpui::outline(bounds, color, gpui::BorderStyle::Solid)
             .border_widths(crate::theme::r(identity::shape::FOCUS_W))
-            .corner_radii(crate::theme::r(radius)),
+            .corner_radii(crate::theme::r(radius).min(half)),
     );
 }
 

@@ -388,7 +388,9 @@ impl RenderOnce for ProgressBar {
                 bounds: Bounds::default(),
                 drag: None,
                 hover: None,
-                focus: cx.focus_handle(),
+                // GPUI's Tab reads the stop on the handle: `.tab_stop` on the element alone is ignored with
+                // `track_focus`, and Tab would never reach the control.
+                focus: cx.focus_handle().tab_stop(true),
             });
         let (drag, hover, focus) = {
             let s = state.read(cx);

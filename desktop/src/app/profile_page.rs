@@ -1,8 +1,8 @@
-//! A person's profile (`Page::Profile`), your own too (`PSYTIFY_ART_DIRECTION.md` «Profile»): the head with the avatar in the pixel circle, the name in
-//! `TYPE_DISPLAY`, «@name · N amici» and the relation button (Modifica profilo, Amici, Accetta la richiesta,
-//! Richiesta inviata, Aggiungi agli amici); the «Sta ascoltando» card (a `Card` with the cover and
-//! «Ascolta»); the most played artists as a ranking (numbered rows); the recent listens as track rows
-//! (`TrackRow`); the public playlists, which open their page; the mutual friends. A stranger's activity is
+//! A person's profile (`Page::Profile`), your own too: the Moonlit hero head (D-017) with the round avatar, the
+//! name as the display title, «@name · N amici» and the relation button (Modifica profilo, Amici, Accetta la
+//! richiesta, Richiesta inviata, Aggiungi agli amici); the «Sta ascoltando» soft card with the cover and
+//! «Ascolta»; then plain section titles over soft rows: the most played artists as a ranking, the recent
+//! listens as track rows (`TrackRow`), the public playlists, which open their page, and the mutual friends. A stranger's activity is
 //! private and the page says so. Everything sits at the frame margins and enters with the page-enter move.
 //!
 //! The social view keeps one open (`SocialView::open`): `Shell` asks for `OpenProfile` when the page opens,
@@ -21,6 +21,7 @@ use psytify_core::api::social::{NowPlaying, Relation, UserPage};
 use psytify_core::catalog::Load;
 use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
 use psytify_core::snapshot::{DownloadsView, OpenProfile, SocialView};
+use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
@@ -39,7 +40,7 @@ use super::track_list::{
     RowText, download_command, download_state, now_playing, plays as row_plays, with_links,
 };
 use super::track_menu::TrackMenu;
-use crate::components::badge::{Badge, BadgeKind};
+use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
 use crate::components::frame::{Frame, measure};
@@ -49,7 +50,7 @@ use crate::components::overlay::EmptyState;
 use crate::components::page_header::{HeaderArt, PageHeader};
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{Note, note_at, section_heading_at};
+use crate::components::section::{Note, note_at, title_meta_at};
 use crate::components::tile::Cover;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
@@ -386,6 +387,7 @@ impl ProfilePage {
         let mut header =
             PageHeader::new(HeaderArt::Avatar(self.texts.avatar.clone()), "Profilo", self.texts.name.clone())
                 .margin(self.frame.margin())
+                .hero()
                 .meta(self.texts.meta.clone());
         let relation = open.page.relation;
         match relation_action(relation) {
@@ -430,18 +432,15 @@ impl ProfilePage {
 
     fn presence(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (now, text) = self.texts.presence.clone()?;
-        let badge = if now.paused {
-            div().type_role(TYPE_ARTIST).text_color(col(TEXT_SECONDARY)).child("In pausa").into_any_element()
-        } else {
-            Badge::new("Sta ascoltando", BadgeKind::Live).into_any_element()
-        };
+        // The state as a quiet mono kicker: a round dot while it plays (a shape and a word), none in pause.
+        let kicker = live_kicker(if now.paused { "In pausa" } else { "Sta ascoltando" }, !now.paused);
         let track = now.track.clone();
-        let card = Card::new().child(
+        let card = Card::new().soft().child(
             div()
                 .flex()
                 .items_center()
                 .gap(dp(SPACE_5))
-                .child(Cover::new(ART_SHORTCUT).url(text.cover_url.clone()))
+                .child(Cover::new(ART_SHORTCUT).url(text.cover_url.clone()).radius(identity::shape::SOFT))
                 .child(
                     div()
                         .flex_1()
@@ -449,8 +448,7 @@ impl ProfilePage {
                         .flex()
                         .flex_col()
                         .gap(dp(SPACE_2))
-                        // The badge keeps its width, on the left: in a column it would stretch.
-                        .child(div().flex().child(badge))
+                        .child(kicker)
                         .child(
                             div()
                                 .type_role(TYPE_TRACK_TITLE)
@@ -478,7 +476,8 @@ impl ProfilePage {
         Some(
             div()
                 .px(dp(self.frame.margin()))
-                .py(dp(SPACE_3))
+                .pt(dp(SPACE_3))
+                .pb(dp(SPACE_5))
                 .child(div().max_w(dp(PRESENCE_MAX_W)).child(card))
                 .into_any_element(),
         )
@@ -501,6 +500,7 @@ impl ProfilePage {
         };
         let (liked, download, menu) = (track.clone(), track.clone(), track.clone());
         let mut row = TrackRow::new(("profile-recent", ix), data)
+            .soft()
             .show_album(wide)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if row_plays(event) {
@@ -540,17 +540,17 @@ impl ProfilePage {
         }
     }
 
-    fn row(&self, row: Row, wide: bool, number: u32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn row(&self, row: Row, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match row {
             Row::Presence => return self.presence(cx),
             Row::Heading(section) => {
-                section_heading_at(number, section.title().into(), section.meta().into(), margin)
-                    .into_any_element()
+                title_meta_at(section.title().into(), section.meta().into(), margin).into_any_element()
             }
             Row::Artist(ix) => {
                 let (id, name, detail) = self.texts.artists.get(ix)?.clone();
                 let row = ListRow::new(("profile-artist", ix), RowArt::None, name)
+                    .soft()
                     .index(u32::try_from(ix + 1).unwrap_or(u32::MAX))
                     .detail(detail)
                     .on_click(
@@ -585,6 +585,7 @@ impl ProfilePage {
                 self.frame.row(
                     ListRow::new(("profile-playlist", ix), RowArt::Sprite(sprite::ICON_LIST), name)
                         .inset(SPACE_3)
+                        .soft()
                         .detail(detail)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.emit(PageEvent::OpenFriendPlaylist { handle: handle.clone(), id })
@@ -609,11 +610,7 @@ impl ProfilePage {
             None => self.open().cloned().map(|open| self.header(&open, cx)),
             Some(row) => {
                 let wide = self.frame.frame.inner >= ALBUM_COLUMN_MIN;
-                let number = 2 + u32::try_from(
-                    self.rows.iter().take(row).filter(|r| matches!(r, Row::Heading(_))).count(),
-                )
-                .unwrap_or(0);
-                self.rows.get(row).copied().and_then(|r| self.row(r, wide, number, cx))
+                self.rows.get(row).copied().and_then(|r| self.row(r, wide, cx))
             }
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
@@ -637,7 +634,7 @@ impl Render for ProfilePage {
             .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
-            Shown::Loading => page.child(PageHeader::loading_person(self.frame.margin())),
+            Shown::Loading => page.child(PageHeader::loading_hero(true, self.frame.margin())),
             Shown::Missing => page.child(
                 div().flex_1().flex().justify_center().pt(dp(SPACE_9)).child(
                     EmptyState::crate_(

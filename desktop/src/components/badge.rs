@@ -77,3 +77,27 @@ impl RenderOnce for Badge {
         row.child(self.text)
     }
 }
+
+/// The Moonlit live kicker (D-017): a mono label in `text-secondary` («STA ASCOLTANDO», «LIVE»), led by a round
+/// 6 dp lime dot while something is live (a shape and a word, never the colour alone); no plate.
+pub fn live_kicker(label: impl Into<SharedString>, live: bool) -> gpui::Div {
+    use crate::theme::IdText;
+    use psytify_design::identity;
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(dp(identity::space::S2))
+        .id_type(identity::typography::METADATA)
+        .text_color(md::c(md::scheme().on_surface_variant))
+        .whitespace_nowrap()
+        .children(live.then(|| {
+            div()
+                .flex_none()
+                .size(dp(6.0))
+                .rounded(crate::theme::r(identity::shape::ROUND))
+                .bg(crate::theme::col(psytify_design::tokens::color::LIME))
+        }))
+        .child(SharedString::from(label.to_uppercase()))
+}

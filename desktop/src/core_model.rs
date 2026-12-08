@@ -213,7 +213,8 @@ impl CoreModel {
         }
     }
 
-    /// With the test catalogue the core's publication keeps its settings and downloads, but the catalogue,
+    /// With the test catalogue the core's publication keeps its settings and downloads (filled with the stage's
+    /// test downloads while it has none), but the catalogue,
     /// library and playback are the stage's: they are put back into `next` and their changes are not reported.
     #[cfg(feature = "fixtures")]
     fn keep_stage(&self, next: Arc<Snapshot>, changed: Changed) -> (Arc<Snapshot>, Changed) {
@@ -225,6 +226,9 @@ impl CoreModel {
         snapshot.playback = views.playback;
         snapshot.catalog = views.catalog;
         snapshot.external = views.external;
+        if let Some(downloads) = link.stage.downloads(&snapshot.downloads) {
+            snapshot.downloads = Arc::new(downloads);
+        }
         (next, Changed { library: false, playback: false, catalog: false, external: false, ..changed })
     }
 
@@ -255,6 +259,9 @@ impl CoreModel {
         next.playback = views.playback;
         next.catalog = views.catalog;
         next.external = views.external;
+        if let Some(downloads) = link.stage.downloads(&next.downloads) {
+            next.downloads = Arc::new(downloads);
+        }
         self.liked = Arc::new(next.library.liked.iter().map(|track| track.id).collect());
         self.snapshot = Arc::new(next);
     }

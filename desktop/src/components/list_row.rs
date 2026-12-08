@@ -302,9 +302,15 @@ impl RenderOnce for ListRow {
                         .items_center()
                         .gap(dp(6.0))
                         .min_w_0()
-                        // A problem is a 6 dp `error` square before the text, which stays `text-secondary`.
+                        // A problem is a 6 dp `error` mark before the text, which stays `text-secondary`: a square,
+                        // round in the soft row.
                         .children(self.detail_error.then(|| {
-                            div().flex_none().size(dp(6.0)).bg(md::c(scheme.error)).into_any_element()
+                            div()
+                                .flex_none()
+                                .size(dp(6.0))
+                                .when(self.soft, |mark| mark.rounded(crate::theme::r(identity::shape::ROUND)))
+                                .bg(md::c(scheme.error))
+                                .into_any_element()
                         }))
                         .child(
                             div()
@@ -317,7 +323,11 @@ impl RenderOnce for ListRow {
                 ),
         );
         if let Some(progress) = self.steps {
-            row = row.child(div().flex_none().child(DownloadSteps::new(progress)));
+            row = row.child(if self.soft {
+                soft_progress(progress).into_any_element()
+            } else {
+                div().flex_none().child(DownloadSteps::new(progress)).into_any_element()
+            });
         }
         let t = v.hover_t;
         let hover_actions = self.hover_actions.into_iter().map(|button| {
@@ -341,6 +351,23 @@ impl RenderOnce for ListRow {
         with_click(row, self.on_click)
     }
 }
+
+/// The soft row's progress (D-017): a thin rounded line, as the Home's «Riprendi», in place of the steps.
+fn soft_progress(progress: f32) -> gpui::Div {
+    let scheme = md::scheme();
+    let progress = progress.clamp(0.0, 1.0);
+    let line = |width: f32| div().h_full().w(dp(width)).rounded(crate::theme::r(identity::shape::PILL));
+    div()
+        .flex_none()
+        .w(dp(SOFT_PROGRESS_W))
+        .h(dp(3.0))
+        .rounded(crate::theme::r(identity::shape::PILL))
+        .bg(md::alpha(scheme.on_surface, 0.14))
+        .child(line(SOFT_PROGRESS_W * progress).bg(md::c(scheme.on_surface)))
+}
+
+/// The width of the soft row's progress line (dp).
+const SOFT_PROGRESS_W: f32 = 80.0;
 
 /// The art of a list row: 32 dp.
 pub const ART: f32 = 32.0;

@@ -33,7 +33,7 @@ use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_META};
 use super::PageEvent;
 use super::page_frame::PageFrame;
 use super::people::{line_chars, status};
-use crate::components::badge::{Badge, BadgeKind};
+use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
 use crate::components::frame::Frame;
@@ -41,7 +41,7 @@ use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::search_field::SearchField;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{PageTitle, note_at, title_meta_at};
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
@@ -612,29 +612,18 @@ impl JamPage {
         self.frame.wrap(element, section, window)
     }
 
-    /// The section number of row `ix`: the title is 01, each heading continues from 02.
-    fn number(&self, ix: usize) -> u32 {
-        let headings =
-            self.rows.iter().take(ix).filter(|row| {
-                matches!(row, Row::InvitesHeading(_) | Row::MembersHeading | Row::InviteHeading)
-            });
-        2 + u32::try_from(headings.count()).unwrap_or(0)
-    }
-
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix).copied() else { return div().into_any_element() };
         let margin = self.frame.margin();
         match row {
             Row::InvitesHeading(count) => {
-                section_heading_at(self.number(ix), "Inviti".into(), count.to_string().into(), margin)
-                    .into_any_element()
+                title_meta_at("Inviti".into(), count.to_string().into(), margin).into_any_element()
             }
             Row::Invite(ix) => self.invite_row(ix, cx),
             Row::Start => self.start_card(cx),
             Row::Room => self.room_card(window, cx),
             Row::MembersHeading => {
-                section_heading_at(self.number(ix), "Persone".into(), self.model.count.clone(), margin)
-                    .into_any_element()
+                title_meta_at("Persone".into(), self.model.count.clone(), margin).into_any_element()
             }
             Row::Member(ix) => match self.model.members.get(ix) {
                 Some(member) => {
@@ -647,13 +636,10 @@ impl JamPage {
                 }
                 None => div().into_any_element(),
             },
-            Row::InviteHeading => section_heading_at(
-                self.number(ix),
-                "Invita amici".into(),
-                chosen_label(self.chosen.len()),
-                margin,
-            )
-            .into_any_element(),
+            Row::InviteHeading => {
+                title_meta_at("Invita amici".into(), chosen_label(self.chosen.len()), margin)
+                    .into_any_element()
+            }
             Row::Friend(ix) => self.friend_row(ix, cx),
             Row::Note(line) => {
                 note_at(div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(line.text()), margin)
@@ -721,8 +707,9 @@ impl JamPage {
                  dispositivo: la jam condivide solo il brano e la posizione."
                 )))
                 .child(self.name.clone())
+                // The pill keeps its own width: a full-width bar would shout in a Quiet form.
                 .child(
-                    div().child(Button::new("jam-create", "Crea una jam").primary().on_click(
+                    div().flex().child(Button::new("jam-create", "Crea una jam").primary().large().on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Create, cx)),
                     )),
                 )
@@ -761,7 +748,7 @@ impl JamPage {
             }
             body = body.child(line);
         }
-        padded(Card::new().child(body), self.frame.margin()).into_any_element()
+        padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
     }
 
     /// The room card: «Codice» with the `LIVE` badge, the code in the pixel face and «Copia», the line, the
@@ -769,7 +756,7 @@ impl JamPage {
     fn room_card(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.model.stage == Stage::Connecting {
             return padded(
-                Card::new().child(
+                Card::new().soft().child(
                     div().flex().items_center().gap(dp(SPACE_4)).child(LoadingIndicator::new()).child(
                         div()
                             .type_role(TYPE_BODY)
@@ -795,14 +782,7 @@ impl JamPage {
             .flex()
             .flex_col()
             .gap(dp(SPACE_4))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(div().type_role(TYPE_META).text_color(col(TEXT_SECONDARY)).child("Codice"))
-                    .child(Badge::new("LIVE", BadgeKind::Live)),
-            )
+            .child(div().flex().items_center().gap(dp(SPACE_3)).child(live_kicker("Codice · live", true)))
             .child(
                 div()
                     .flex()
@@ -831,13 +811,13 @@ impl JamPage {
                         .child(self.model.count.clone()),
                 ),
             );
-        padded(Card::new().child(body), self.frame.margin()).into_any_element()
+        padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
     }
 }
 
 /// A card of the page at the frame margin (the page's own column limits its width).
 fn padded(card: Card, margin: f32) -> gpui::Div {
-    div().w_full().px(dp(margin)).py(dp(SPACE_3)).child(card)
+    div().w_full().px(dp(margin)).pt(dp(SPACE_5)).pb(dp(SPACE_5)).child(card)
 }
 
 impl Render for JamPage {
@@ -848,7 +828,7 @@ impl Render for JamPage {
             Stage::Connecting => "Connessione in corso…",
             Stage::Open => "Collegato alla stanza",
         };
-        let mut title = PageTitle::screen("Jam").margin(self.frame.margin()).meta(meta);
+        let mut title = PageTitle::screen("Jam").plain().margin(self.frame.margin()).meta(meta);
         if self.model.stage != Stage::Idle {
             title =
                 title.action(Button::new("jam-leave", "Esci dalla jam").secondary().on_click(

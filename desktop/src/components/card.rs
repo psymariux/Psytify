@@ -1,5 +1,7 @@
 //! Card (`SURFACE_RAISED`, notch 2, padding `SPACE_5`) and Panel (chrome regions).
 //! The Card has no border or shadow at rest; if clickable it has hover, pressed, focus and selected states.
+//! [`Card::soft`] is the Moonlit card (D-017): `TILE` corners and a faint `text-primary` wash instead of the
+//! notched plate, no border in any state.
 
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 use psytify_design::identity;
@@ -14,6 +16,7 @@ use psytify_design::tokens::type_::TYPE_LABEL;
 use super::control::{OnClick, Preview, wire, with_click};
 use super::separator::Separator;
 use crate::md::shape::{focus_ring, notch_box, static_ring};
+use crate::theme::md;
 use crate::theme::{TypeStyle, cased, col, dp, fade};
 
 #[derive(IntoElement)]
@@ -24,6 +27,8 @@ pub struct Card {
     preview: Preview,
     on_click: Option<OnClick>,
     children: Vec<AnyElement>,
+    /// The Moonlit card (D-017), see [`Card::soft`].
+    soft: bool,
 }
 
 impl Card {
@@ -35,7 +40,15 @@ impl Card {
             preview: Preview::Live,
             on_click: None,
             children: Vec::new(),
+            soft: false,
         }
+    }
+
+    /// The Moonlit card (D-017): `TILE` corners, a faint `text-primary` wash (stronger on hover, pressed
+    /// and selected), the focus ring at the same corners; no notch and no border.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     /// Makes the card clickable (hover, pressed, focus).
@@ -79,6 +92,9 @@ impl ParentElement for Card {
 
 impl RenderOnce for Card {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.soft {
+            return self.render_soft(window, cx);
+        }
         let body = div().relative().p(dp(SPACE_5)).text_color(col(TEXT_PRIMARY));
         let Some(id) = self.id else {
             return body
@@ -113,6 +129,45 @@ impl RenderOnce for Card {
         with_click(element, if self.disabled { None } else { self.on_click }).into_any_element()
     }
 }
+
+impl Card {
+    /// The Moonlit card (see [`Card::soft`]).
+    fn render_soft(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let scheme = md::scheme();
+        let radius = identity::shape::TILE;
+        let Some(id) = self.id else {
+            return div()
+                .relative()
+                .p(dp(SPACE_5))
+                .rounded(crate::theme::r(radius))
+                .bg(md::alpha(scheme.on_surface, WASH))
+                .text_color(md::c(scheme.on_surface))
+                .children(self.children)
+                .into_any_element();
+        };
+        let wired = wire(&id, self.disabled, self.preview, window, cx);
+        let v = wired.visual;
+        let wash = if v.pressed || self.selected { WASH * 2.5 } else { WASH * (1.0 + v.hover_t) };
+        let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
+        let element = wired
+            .element
+            .relative()
+            .p(dp(SPACE_5))
+            .rounded(crate::theme::r(radius))
+            .bg(md::alpha(scheme.on_surface, wash))
+            .text_color(if self.disabled {
+                md::alpha(scheme.on_surface, 0.38)
+            } else {
+                md::c(scheme.on_surface)
+            })
+            .children(self.children)
+            .child(ring);
+        with_click(element, if self.disabled { None } else { self.on_click }).into_any_element()
+    }
+}
+
+/// The soft card's resting wash: `text-primary` at this opacity over the page.
+const WASH: f32 = 0.045;
 
 /// Chrome region: `SURFACE_CHROME` fill, 40 dp header with a `TYPE_LABEL` title and
 /// actions on the right, 1 AP separator. No radius, no shadow.

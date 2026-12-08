@@ -13,7 +13,8 @@
 //! People and tracks are invented; avatars and covers have no address (the placeholder).
 //!
 //! The `catalog` name is different: it fills the catalogue screens (Home, Library, albums, artists, playlists,
-//! search, the player with its queue and lyrics) with an invented catalogue and covers drawn in code, see
+//! search, the player with its queue and lyrics, and the downloads page while the real one is empty) with an
+//! invented catalogue and covers drawn in code, see
 //! [`catalog`] and [`art`]. It combines with `--page`, `--search`, `--now`, `--queue` and `--lyrics`.
 
 mod art;

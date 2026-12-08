@@ -1,10 +1,10 @@
-//! Slider verticale e banco di slider (le bande dell'equalizzatore nelle impostazioni): la stessa
-//! the anatomy of the volume slider (`progress.rs`) set up. A track 2 AP wide and high
-//! [`BAND_TRACK_AP`] AP inside a hit area of `ICON_BUTTON`; from the bottom the value in `WARM_WHITE`
-//! (`PURE_WHITE` on mouse hover and while dragging), above the `CHARCOAL`/`GRAPHITE` dither; the
-//! 6 x 2 AP knob on the head only on mouse hover and while dragging. Under each slider the value
-//! (`TYPE_NUMERIC`) and the name (`TYPE_META`); a 1 AP `LINE_STRONG` line crosses the whole bank
-//! at the height of `tick` (0 dB).
+//! Vertical slider bank (the equaliser bands in the settings), in the Moonlit language (D-017): each band is
+//! a soft pill track ([`BAND_TRACK_W`] wide, [`BAND_TRACK`] tall, a faint `text-primary` wash) inside a
+//! pill-shaped hit area as wide as an icon button. With a reference (`tick`, 0 dB) the filled part runs from
+//! the reference to the value, so a cut and a boost read at a glance; without one it rises from the foot. A
+//! round thumb always marks the value (`text-primary`, a soft shadow) and grows a little on hover and while
+//! dragging; a small dot marks the reference on each track. Under each band the value (numeric) and the name
+//! (metadata). Focus: the ring around the band's pill; up and down arrows move it by `step`.
 //!
 //! The value is 0..=1 and comes from the caller; while dragging the local one is shown.
 //! `on_change` fires at every movement, `on_commit` on release (and at every wheel or arrow step, which
@@ -15,22 +15,25 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use psytify_design::identity;
-use psytify_design::tokens::color::{
-    CHARCOAL, GRAPHITE, LINE_STRONG, PURE_WHITE, TEXT_PRIMARY, TEXT_TERTIARY, WARM_WHITE,
-};
 use psytify_design::tokens::size::ICON_BUTTON;
-use psytify_design::tokens::space::{SPACE_2, SPACE_3};
-use psytify_design::tokens::type_::{TYPE_META, TYPE_NUMERIC};
 
 use super::control::Preview;
 use crate::md::shape::{focus_ring, static_ring};
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::theme::md;
+use crate::theme::{IdText, dp, r};
 
-/// Track height of a band, in AP (the guidelines: 64 AP).
-pub const BAND_TRACK_AP: u32 = 64;
+/// The height of a band's track (dp): tall enough for half-dB steps under the pointer.
+pub const BAND_TRACK: f32 = 152.0;
+/// The width of a band's soft pill track (dp).
+pub const BAND_TRACK_W: f32 = 6.0;
+/// The thumb's diameter at rest and when lit (hover, drag), in dp.
+const THUMB: f32 = 14.0;
+const THUMB_LIT: f32 = 18.0;
+/// The room above and below the track inside the band's pill, so the thumb never leaves it.
+const BAND_PAD: f32 = THUMB_LIT / 2.0 + 4.0;
 
 /// Callback with the band and the new value (0..=1).
 pub type OnBand = Rc<dyn Fn(usize, f32, &mut Window, &mut App)>;
@@ -118,47 +121,21 @@ impl SliderBank {
     }
 }
 
-/// Paints the vertical track on the grid of physical pixels.
-fn paint_track(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, value: f32, lit: bool) {
-    let scale = ap.scale;
-    let d = ap.device as f32;
-    let track_w = 2.0 * d;
-    let y0 = (f32::from(bounds.origin.y) * scale).round();
-    let h = (f32::from(bounds.size.height) * scale).round();
-    let x0 =
-        ((f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0) * scale - track_w / 2.0).round();
-    let rect = |window: &mut Window, x: f32, y: f32, rw: f32, rh: f32, color| {
-        if rw > 0.0 && rh > 0.0 {
-            let b = Bounds::new(point(px(x / scale), px(y / scale)), size(px(rw / scale), px(rh / scale)));
-            window.paint_quad(fill(b, col(color)));
-        }
-    };
-    // The value is rounded to whole APs: the track never fades.
-    let filled = ((h * value) / d).round() * d;
-    let head = if lit { PURE_WHITE } else { WARM_WHITE };
-    rect(window, x0, y0 + h - filled, track_w, filled, head);
-    let rows = ((h - filled) / d).ceil() as u32;
-    for r in 0..rows {
-        for c in 0..2u32 {
-            let color = if (c + r) % 2 == 0 { CHARCOAL } else { GRAPHITE };
-            let cy = y0 + r as f32 * d;
-            let ch = d.min(y0 + h - filled - cy);
-            rect(window, x0 + c as f32 * d, cy, d, ch, color);
-        }
-    }
-    if lit {
-        // Pomello 6 x 2 AP sulla testa.
-        let ty = (y0 + h - filled - d).clamp(y0, (y0 + h - 2.0 * d).max(y0));
-        rect(window, x0 - 2.0 * d, ty, 6.0 * d, 2.0 * d, PURE_WHITE);
-    }
+/// The filled span of a band, as fractions from the top of the track: from the reference `tick` (or the
+/// foot) to `value`. Pure.
+fn filled_span(value: f32, tick: Option<f32>) -> (f32, f32) {
+    let from = tick.unwrap_or(0.0);
+    let (low, high) = if value >= from { (from, value) } else { (value, from) };
+    (1.0 - high, 1.0 - low)
 }
 
-/// Uno slider verticale del banco.
+/// One vertical slider of the bank.
 #[allow(clippy::too_many_arguments)]
 fn band(
     id: ElementId,
     index: usize,
     value: f32,
+    tick: Option<f32>,
     step: f32,
     preview: Preview,
     on_change: Option<OnBand>,
@@ -166,13 +143,14 @@ fn band(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
-    let ap = Ap::of(window);
     let state: Entity<SliderState> =
         window.use_keyed_state(id.clone(), cx, |_, cx: &mut Context<SliderState>| SliderState {
             bounds: Bounds::default(),
             drag: None,
             hover: false,
-            focus: cx.focus_handle(),
+            // GPUI's Tab reads the stop on the handle: `.tab_stop` on the element alone is ignored with
+            // `track_focus`, and Tab would never reach the control.
+            focus: cx.focus_handle().tab_stop(true),
         });
     let (drag, hover, focus) = {
         let s = state.read(cx);
@@ -186,19 +164,71 @@ fn band(
     };
     let shown = drag.unwrap_or(value);
     let lit = hovered || dragging;
-    let track_h = ap.n(BAND_TRACK_AP);
-    let paint_state = state.clone();
-    let track = canvas(
+    let scheme = md::scheme();
+    let bounds_state = state.clone();
+    // The track's bounds, for the pointer: the pill track's full height.
+    let measure = canvas(
         |_, _, _| (),
-        move |bounds, (), window, cx| {
-            paint_state.update(cx, |s, _| s.bounds = bounds);
-            paint_track(window, bounds, Ap::of(window), shown, lit);
+        move |bounds, (), _, cx| {
+            bounds_state.update(cx, |s, _| s.bounds = bounds);
         },
     )
     .absolute()
     .top(px(0.0))
     .left(px(0.0))
     .size_full();
+    let (top, bottom) = filled_span(shown, tick);
+    let x = (ICON_BUTTON - BAND_TRACK_W) / 2.0;
+    let pill = |top: f32, height: f32| {
+        div()
+            .absolute()
+            .left(dp(x))
+            .top(dp(top))
+            .w(dp(BAND_TRACK_W))
+            .h(dp(height))
+            .rounded(r(identity::shape::PILL))
+    };
+    let thumb_side = if lit { THUMB_LIT } else { THUMB };
+    let thumb_y = (1.0 - shown) * BAND_TRACK - thumb_side / 2.0;
+    let mut track = div()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(dp(BAND_PAD))
+        .h(dp(BAND_TRACK))
+        .child(pill(0.0, BAND_TRACK).bg(md::alpha(scheme.on_surface, if lit { 0.16 } else { 0.10 })))
+        .child(
+            pill(top * BAND_TRACK, ((bottom - top) * BAND_TRACK).max(0.0))
+                .bg(md::alpha(scheme.on_surface, if lit { 0.95 } else { 0.78 })),
+        );
+    if let Some(tick) = tick {
+        let dot = 4.0;
+        track = track.child(
+            div()
+                .absolute()
+                .left(dp((ICON_BUTTON - dot) / 2.0))
+                .top(dp((1.0 - tick) * BAND_TRACK - dot / 2.0))
+                .size(dp(dot))
+                .rounded(r(identity::shape::ROUND))
+                .bg(md::c(scheme.on_surface_variant)),
+        );
+    }
+    let track = track.child(measure).child(
+        div()
+            .absolute()
+            .left(dp((ICON_BUTTON - thumb_side) / 2.0))
+            .top(dp(thumb_y))
+            .size(dp(thumb_side))
+            .rounded(r(identity::shape::ROUND))
+            .bg(md::c(scheme.on_surface))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity(0.45),
+                offset: point(px(0.0), dp(2.0)),
+                blur_radius: dp(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }]),
+    );
     // The global drag listeners exist only while dragging.
     let drag_listeners = {
         let state = state.clone();
@@ -243,15 +273,16 @@ fn band(
     let (down_change, wheel_change, key_change) = (on_change.clone(), on_change.clone(), on_change);
     let (wheel_commit, key_commit) = (on_commit.clone(), on_commit);
     let ring = if preview == Preview::Focused {
-        static_ring(identity::shape::S)
+        static_ring(identity::shape::PILL)
     } else {
-        focus_ring(identity::shape::S, focus.clone())
+        focus_ring(identity::shape::PILL, focus.clone())
     };
     div()
         .id(id)
         .relative()
         .w(dp(ICON_BUTTON))
-        .h(track_h)
+        .h(dp(BAND_TRACK + 2.0 * BAND_PAD))
+        .rounded(r(identity::shape::PILL))
         .flex_none()
         .track_focus(&focus)
         .tab_stop(true)
@@ -305,29 +336,13 @@ fn band(
         })
         .child(track)
         .child(drag_listeners)
-        .child(
-            div()
-                .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(dp(ICON_BUTTON / 2.0) - ap.one())
-                .w(ap.n(2))
-                .child(ring),
-        )
+        .child(ring)
 }
 
 impl RenderOnce for SliderBank {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
-        let track_h = f32::from(ap.n(BAND_TRACK_AP));
-        let mut columns = div().relative().flex().items_start().gap(dp(SPACE_3));
-        if let Some(tick) = self.tick {
-            // The 0 line sits behind the tracks, on the art-pixel grid.
-            let top = ((1.0 - tick) * track_h / f32::from(ap.one())).round() * f32::from(ap.one());
-            columns = columns.child(
-                div().absolute().left(px(0.0)).right(px(0.0)).top(px(top)).h(ap.one()).bg(col(LINE_STRONG)),
-            );
-        }
+        let scheme = md::scheme();
+        let mut columns = div().relative().flex().items_start().gap(dp(identity::space::S4));
         for (ix, value) in self.values.iter().copied().enumerate() {
             let preview =
                 self.previews.iter().find(|(band_ix, _)| *band_ix == ix).map_or(Preview::Live, |(_, p)| *p);
@@ -335,6 +350,7 @@ impl RenderOnce for SliderBank {
                 (self.id.clone(), SharedString::from(format!("band-{ix}"))).into(),
                 ix,
                 value,
+                self.tick,
                 self.step,
                 preview,
                 self.on_change.clone(),
@@ -349,10 +365,21 @@ impl RenderOnce for SliderBank {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(dp(SPACE_2))
+                    .gap(dp(identity::space::S1))
                     .child(slider)
-                    .child(div().type_role(TYPE_NUMERIC).text_color(col(TEXT_PRIMARY)).child(value_text))
-                    .child(div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child(name)),
+                    .child(
+                        div()
+                            .pt(dp(identity::space::S1))
+                            .id_type(identity::typography::NUMERIC)
+                            .text_color(md::c(scheme.on_surface))
+                            .child(value_text),
+                    )
+                    .child(
+                        div()
+                            .id_type(identity::typography::METADATA)
+                            .text_color(md::c(scheme.on_surface_variant))
+                            .child(name),
+                    ),
             );
         }
         columns
@@ -362,6 +389,15 @@ impl RenderOnce for SliderBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::size;
+
+    #[test]
+    fn the_fill_runs_from_the_reference_to_the_value() {
+        assert_eq!(filled_span(0.75, Some(0.5)), (0.25, 0.5), "a boost fills above the 0 dB dot");
+        assert_eq!(filled_span(0.25, Some(0.5)), (0.5, 0.75), "a cut fills below it");
+        assert_eq!(filled_span(0.5, Some(0.5)), (0.5, 0.5), "flat: nothing filled");
+        assert_eq!(filled_span(0.3, None), (0.7, 1.0), "without a reference it rises from the foot");
+    }
 
     #[test]
     fn the_top_of_the_track_is_one_and_the_bottom_is_zero() {

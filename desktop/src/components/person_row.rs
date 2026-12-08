@@ -4,23 +4,26 @@
 //! friend listens, «In pausa: …» without the dot, else `@name`. Actions on the right (Accetta secondary,
 //! Rifiuta ghost, Aggiungi…) do not start the row's gesture.
 //!
-//! States as `ListRow`: rest, hover (the `SURFACE_RAISED` tone eases in), pressed (`SURFACE_SELECTED`),
-//! focus (inner ring). The row has a `SPACE_3` inset: pages place it at the frame margin. Lime only in the
-//! live dot.
+//! States as `ListRow`'s soft (Moonlit, D-017) row: rest, hover (the row's hover fill eases in, rounded at
+//! `SOFT`), pressed (`surface-elevated`), focus (inner ring at the same corners). No hairline. The row has a
+//! `SPACE_3` inset: pages place it at the frame margin. Lime only in the live dot, which is round.
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
 };
-use psytify_design::tokens::color::{LIME, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::identity;
+use psytify_design::tokens::color::{LIME, TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
 use super::control::{OnClick, Preview, wire, with_click};
 use super::tile::Cover;
+use super::track_row::row_hover_fill;
 use crate::md::shape::inset_ring;
-use crate::theme::{Ap, TypeStyle, col, dp, fade};
+use crate::theme::md;
+use crate::theme::{TypeStyle, col, dp, r};
 
 /// The second line: the person's status.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +93,6 @@ fn isolated(action: AnyElement) -> AnyElement {
 
 impl RenderOnce for PersonRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
         let status = match self.status {
@@ -100,14 +102,13 @@ impl RenderOnce for PersonRow {
                 .truncate()
                 .child(text)
                 .into_any_element(),
-            // The live badge's anatomy (guidelines §5) in the row's type: the 2 x 2 AP lime dot, 1 AP, the
-            // text.
+            // The live badge's anatomy in the row's type: a round lime dot, a small gap, the text.
             Status::Live(text) => div()
                 .flex()
                 .items_center()
-                .gap(ap.one())
+                .gap(dp(6.0))
                 .min_w_0()
-                .child(div().flex_none().size(ap.n(2)).bg(col(LIME)))
+                .child(div().flex_none().size(dp(6.0)).rounded(r(identity::shape::ROUND)).bg(col(LIME)))
                 .child(
                     div()
                         .min_w_0()
@@ -152,11 +153,12 @@ impl RenderOnce for PersonRow {
                     .gap(dp(SPACE_3))
                     .children(self.actions.into_iter().map(isolated)),
             )
-            .child(inset_ring(0.0, wired.focus.clone(), v.force_ring));
+            .child(inset_ring(identity::shape::SOFT, wired.focus.clone(), v.force_ring))
+            .rounded(r(identity::shape::SOFT));
         if v.pressed {
-            row = row.bg(col(SURFACE_SELECTED));
+            row = row.bg(md::c(md::scheme().surface_container_highest));
         } else if v.hover_t > 0.0 {
-            row = row.bg(fade(SURFACE_RAISED, v.hover_t));
+            row = row.bg(md::alpha(row_hover_fill(false), v.hover_t));
         }
         with_click(row, self.on_click)
     }

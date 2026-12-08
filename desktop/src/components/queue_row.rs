@@ -1,14 +1,15 @@
-//! QueueRow: 48 dp row of the queue panel. Position (or the equaliser if it is the playing
-//! track) | cover | title and artist | duration; on hover the duration gives way to «Rimuovi».
+//! QueueRow: the `ROW_H` row of the queue panel. Position (or the equaliser if it is the playing
+//! track) | a 42 dp cover at `SOFT` corners, as «Dopo» in the Now panel (D-017) | title and artist |
+//! duration; on hover the duration gives way to «Rimuovi». The hover fill is rounded at `SOFT` too.
 //! States as in TrackRow: rest, hover, pressed, focus (inner ring). Fixed height, so it suits
 //! `uniform_list`: a long queue builds only the visible rows.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
     SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
-use psytify_design::tokens::size::cover::COVER_XS;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_NUMERIC, TYPE_TRACK_TITLE};
 
@@ -19,6 +20,9 @@ use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
 use crate::md::shape::inset_ring;
 use crate::theme::{TypeStyle, col, dp, fade};
+
+/// The cover's side (dp): as large as «Dopo»'s, so the queue reads as its continuation.
+pub const COVER: f32 = 42.0;
 
 /// Width of the position column.
 const INDEX_W: f32 = 24.0;
@@ -131,7 +135,7 @@ impl RenderOnce for QueueRow {
         };
         let mut row = wired
             .element
-            .rounded(dp(crate::theme::md::shape::CARD))
+            .rounded(crate::theme::r(identity::shape::SOFT))
             .relative()
             .h(dp(crate::md::ROW_H))
             .w_full()
@@ -141,7 +145,7 @@ impl RenderOnce for QueueRow {
             .gap(dp(SPACE_3))
             .px(dp(SPACE_3))
             .child(centered(div().w(dp(INDEX_W)).flex_none()).child(slot))
-            .child(Cover::new(COVER_XS).url(self.data.cover_url))
+            .child(Cover::new(COVER).url(self.data.cover_url).radius(identity::shape::SOFT))
             .child(
                 div()
                     .flex_1()
@@ -178,7 +182,7 @@ impl RenderOnce for QueueRow {
                     .pr(dp(SPACE_2))
                     .child(tail),
             )
-            .child(inset_ring(crate::theme::md::shape::CARD, wired.focus.clone(), v.force_ring));
+            .child(inset_ring(identity::shape::SOFT, wired.focus.clone(), v.force_ring));
         if let Some(color) = fill {
             row = row.bg(color);
         }

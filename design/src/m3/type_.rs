@@ -1,30 +1,30 @@
-//! The type scale of the reference design (`ui/theme/Typo.kt`). the reference design loads only `poppins_medium` as the family,
-//! so every weight is drawn from Poppins Medium (Compose synthesises the bold of 600 and 700). Psytify
-//! ships the real Poppins Bold too, which a frontend without synthetic bold (GPUI) uses for weight >= 600.
-//! Space Mono is used for monospaced labels (app log, receipts).
+//! The type scale of the reference design (`ui/theme/Typo.kt`), set in Geist (D-012 in
+//! `docs/design/design-decisions.md`). Psytify ships Geist Regular, Medium and SemiBold, so every frontend
+//! draws real weights: GPUI does not synthesise bold, and Compose matches 700 to SemiBold without
+//! synthesis. Geist Mono is used for monospaced labels (app log, receipts, times).
 
 /// Font families, by their family names inside the font files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
-    Poppins,
-    SpaceMono,
+    Geist,
+    GeistMono,
 }
 
 impl Family {
     /// The family name a text system looks up.
     pub const fn name(self) -> &'static str {
         match self {
-            Family::Poppins => "Poppins",
-            Family::SpaceMono => "Space Mono",
+            Family::Geist => "Geist",
+            Family::GeistMono => "Geist Mono",
         }
     }
 
-    /// Natural line height over size (hhea ascent - descent, units per em 1000): what Compose uses when
-    /// a style sets no line height, as the reference design's styles do.
+    /// Natural line height over size (hhea ascent - descent + line gap, units per em 1000): what Compose
+    /// uses when a style sets no line height, as the reference design's styles do.
     pub const fn line_factor(self) -> f32 {
         match self {
-            Family::Poppins => 1.4,
-            Family::SpaceMono => 1.481,
+            Family::Geist => 1.3,
+            Family::GeistMono => 1.3,
         }
     }
 }
@@ -47,14 +47,8 @@ pub struct TextRole {
     pub tone: Tone,
 }
 
-const fn poppins(size: f32, weight: u16, tone: Tone) -> TextRole {
-    TextRole {
-        family: Family::Poppins,
-        size,
-        weight,
-        line_height: size * Family::Poppins.line_factor(),
-        tone,
-    }
+const fn geist(size: f32, weight: u16, tone: Tone) -> TextRole {
+    TextRole { family: Family::Geist, size, weight, line_height: size * Family::Geist.line_factor(), tone }
 }
 
 pub const NORMAL: u16 = 400;
@@ -63,24 +57,24 @@ pub const SEMI_BOLD: u16 = 600;
 pub const BOLD: u16 = 700;
 
 // Names follow Material's `Typography`.
-pub const TITLE_SMALL: TextRole = poppins(13.0, SEMI_BOLD, Tone::Title);
-pub const TITLE_MEDIUM: TextRole = poppins(18.0, SEMI_BOLD, Tone::Title);
-pub const TITLE_LARGE: TextRole = poppins(25.0, BOLD, Tone::Title);
-pub const BODY_SMALL: TextRole = poppins(11.0, NORMAL, Tone::Body);
-pub const BODY_MEDIUM: TextRole = poppins(13.0, NORMAL, Tone::Body);
-pub const BODY_LARGE: TextRole = poppins(18.0, NORMAL, Tone::Body);
-pub const DISPLAY_LARGE: TextRole = poppins(20.0, NORMAL, Tone::Body);
-pub const HEADLINE_MEDIUM: TextRole = poppins(20.0, BOLD, Tone::Body);
-pub const HEADLINE_LARGE: TextRole = poppins(23.0, BOLD, Tone::Body);
-pub const LABEL_MEDIUM: TextRole = poppins(16.0, BOLD, Tone::Body);
-pub const LABEL_SMALL: TextRole = poppins(14.0, SEMI_BOLD, Tone::Body);
+pub const TITLE_SMALL: TextRole = geist(13.0, SEMI_BOLD, Tone::Title);
+pub const TITLE_MEDIUM: TextRole = geist(18.0, SEMI_BOLD, Tone::Title);
+pub const TITLE_LARGE: TextRole = geist(25.0, BOLD, Tone::Title);
+pub const BODY_SMALL: TextRole = geist(11.0, NORMAL, Tone::Body);
+pub const BODY_MEDIUM: TextRole = geist(13.0, NORMAL, Tone::Body);
+pub const BODY_LARGE: TextRole = geist(18.0, NORMAL, Tone::Body);
+pub const DISPLAY_LARGE: TextRole = geist(20.0, NORMAL, Tone::Body);
+pub const HEADLINE_MEDIUM: TextRole = geist(20.0, BOLD, Tone::Body);
+pub const HEADLINE_LARGE: TextRole = geist(23.0, BOLD, Tone::Body);
+pub const LABEL_MEDIUM: TextRole = geist(16.0, BOLD, Tone::Body);
+pub const LABEL_SMALL: TextRole = geist(14.0, SEMI_BOLD, Tone::Body);
 
-/// Monospaced label (app log, receipts): Space Mono Regular at body size.
+/// Monospaced label (app log, receipts): Geist Mono Regular at body size.
 pub const MONO: TextRole = TextRole {
-    family: Family::SpaceMono,
+    family: Family::GeistMono,
     size: 13.0,
     weight: NORMAL,
-    line_height: 13.0 * 1.481,
+    line_height: 13.0 * Family::GeistMono.line_factor(),
     tone: Tone::Body,
 };
 

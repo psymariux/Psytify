@@ -21,7 +21,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import dev.psytify.app.core.CoreHub
-import dev.psytify.app.design.ACCENT_COVER
+import dev.psytify.app.design.ACCENT_PSYTIFY
 import dev.psytify.app.design.LocalAccent
 import dev.psytify.app.design.PsytifyM3Theme
 import dev.psytify.app.design.accentScheme
@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
             val settings by CoreHub.settings.collectAsStateWithLifecycle()
             val style = settings?.style ?: StyleChoice.MATERIAL
             // AMOLED is the dark theme with a black page; the style reaches every screen through a local.
-            val accent = settings?.accent ?: ACCENT_COVER
+            val accent = settings?.accent ?: ACCENT_PSYTIFY
             PsytifyM3Theme(
                 mode = if (style == StyleChoice.AMOLED) ThemeMode.AMOLED else ThemeMode.DARK,
                 accent = accentScheme(accent),

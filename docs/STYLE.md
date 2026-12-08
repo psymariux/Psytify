@@ -1,5 +1,7 @@
 # Psytify visual style
 
+**The authority is now [`docs/design/PSYTIFY_DESIGN_CONSTITUTION.md`](design/PSYTIFY_DESIGN_CONSTITUTION.md)** (2026-12-08, "Contemporary Japanese Music Design"). Everything below is historical and no longer governs.
+
 **Superseded on 2026-11-29:** the UI follows the reference design's Material 3 design (`docs/design/PSYTIFY_DESIGN_TOKENS.md`). What follows describes the pixel direction of 22 November 2026, itself retired by that.
 
 **This direction is retired (22 November 2026).** Three rounded panels on black, cover-tinted,

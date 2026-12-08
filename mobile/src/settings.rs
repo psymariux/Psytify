@@ -31,7 +31,7 @@ pub(crate) const MOTION_KEY: &str = "motion";
 const LEGACY_REDUCE_MOTION_KEY: &str = "reduce_motion";
 /// The interface style among the frontend keys of `config.json` (phone only).
 pub(crate) const STYLE_KEY: &str = "phone_style";
-/// The accent colour among the frontend keys of `config.json` (phone only): `cover` (the default), `system`
+/// The accent colour among the frontend keys of `config.json` (phone only): `psytify` (the default), `cover`, `system`
 /// (Material You) or the key of a fixed colour of `psytify_design::m3::accent`.
 pub(crate) const ACCENT_KEY: &str = "phone_accent";
 /// «Video» on the full player's media slot: the clip shows whenever the track has one.
@@ -42,7 +42,7 @@ const BAND_LABELS: [&str; eq::BANDS] = ["31", "62", "125", "250", "500", "1k", "
 
 /// Credits and rights: title and text.
 const CREDITS: [(&str, &str); 4] = [
-    ("Caratteri", "Poppins, Space Mono, Inter e Departure Mono, con licenza SIL Open Font License 1.1."),
+    ("Caratteri", "Geist e Geist Mono, con licenza SIL Open Font License 1.1."),
     ("Icone e Nastro", "Disegnati per Psytify sulla griglia dei pixel d'arte."),
     (
         "Marchi di accesso",
@@ -105,12 +105,12 @@ impl MotionChoice {
     }
 }
 
-/// The saved accent key, `cover` when missing or unknown.
+/// The saved accent key, `psytify` when missing or unknown.
 pub(crate) fn read_accent(ui: &Map<String, Value>) -> String {
     ui.get(ACCENT_KEY)
         .and_then(Value::as_str)
         .filter(|key| matches!(*key, "cover" | "system") || psytify_design::m3::accent::by_key(key).is_some())
-        .unwrap_or("cover")
+        .unwrap_or("psytify")
         .to_owned()
 }
 
@@ -563,7 +563,7 @@ mod tests {
         assert!(shown.clip);
         assert_eq!(shown.style, StyleChoice::LiquidGlass);
         assert_eq!(shown.style_options, ["Material", "Liquid Glass", "AMOLED"]);
-        assert_eq!(shown.accent, "cover");
+        assert_eq!(shown.accent, "psytify");
         send(&mut core, SettingsAction::Accent { key: "violet".into() });
         send(&mut core, SettingsAction::Accent { key: "magenta".into() });
         assert_eq!(SettingsSnapshot::of(&core.snapshot(), None).accent, "violet", "unknown keys are ignored");

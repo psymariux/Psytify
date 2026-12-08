@@ -1378,7 +1378,7 @@ impl SettingsPage {
             .px(dp(SPACE_6))
             .pt(dp(SPACE_5))
             .pb(dp(SPACE_3))
-            .child(gpui::img(crate::md::brand::mark()).size(dp(64.0)))
+            .child(crate::md::brand::mark(64.0))
             .child(
                 div()
                     .flex()

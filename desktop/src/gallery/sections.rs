@@ -124,8 +124,8 @@ pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> 
 
 fn brand() -> AnyElement {
     row(vec![
-        cell("mark 128", gpui::img(crate::md::brand::mark()).size(dp(128.0))),
-        cell("mark 48", gpui::img(crate::md::brand::mark()).size(dp(48.0))),
+        cell("mark 128", crate::md::brand::mark(128.0)),
+        cell("mark 48", crate::md::brand::mark(48.0)),
         cell("spinner", crate::md::progress::Spinner::new().side(32.0)),
     ])
 }

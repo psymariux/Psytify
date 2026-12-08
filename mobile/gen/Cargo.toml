@@ -1,6 +1,6 @@
 [package]
 name = "psytify-mobile-gen"
-version = "0.4.3"
+version = "0.5.0"
 description = "Build-time generators for the Kotlin app: the UniFFI bindings and the design tokens"
 edition.workspace = true
 rust-version.workspace = true

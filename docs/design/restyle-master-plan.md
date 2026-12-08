@@ -1,6 +1,6 @@
 # Psytify restyle: master plan
 
-Status: draft for approval. Written 2026-12-08. The creative brief is in `restyle-directive.md`; this plan turns it into phases, tooling and decisions. Nothing here has been implemented yet.
+Status: draft for approval. The Constitution (`PSYTIFY_DESIGN_CONSTITUTION.md`) overrides anything here that disagrees. Written 2026-12-08. The creative brief is in `restyle-directive.md`; this plan turns it into phases, tooling and decisions. Nothing here has been implemented yet.
 
 ## 0. Non-negotiable principle
 
@@ -133,14 +133,9 @@ Decision: the Companion can converse, but only as an optional feature that is of
 | Companion conversation | Optional feature, TypeScript service, see 6c |
 | Component references | Chosen by Claude, see section 3 |
 | Loop engineering | Anthropic's guide, applied as section 6b |
-| Accent | See below |
+| Accent | `accent-warm` `#B5A08A`, per the Constitution |
 
-**Accent (proposal, to be validated in phase 1 with contrast tests and a side-by-side preview).**
-The identity is quiet, warm, editorial, with anime moments. A bright lime reads as generic tech and sits close to existing music apps, so it is retired as a UI colour.
-
-- **Identity accent:** warm sand `#B5A08A`, for selection, focus and quiet emphasis.
-- **Signal colour:** one vermilion, close to the red of a Japanese hanko seal (starting point `#E8452C`), reserved for playing, live and the primary action. It is the single loud colour in the interface, which is what makes the Expressive level feel intentional.
-- Both stay user-configurable through tokens. The logo is reviewed in phase 0 because the current brand mark uses lime.
+**Accent (revised).** The owner's style file fixes the canonical palette, including `accent-warm` `#B5A08A`, and says the accent must stay restrained and the palette must not change casually. The vermilion "signal colour" proposed earlier is withdrawn (see `design-decisions.md`, D-002). Lime is no longer a UI colour. Whether the logo keeps its lime is still open (7b). The authority is [`PSYTIFY_DESIGN_CONSTITUTION.md`](PSYTIFY_DESIGN_CONSTITUTION.md).
 
 ## 7b. Still open
 

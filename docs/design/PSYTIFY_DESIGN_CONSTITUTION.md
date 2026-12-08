@@ -2,7 +2,7 @@
 
 **Authority.** This is the single source of truth for the visual identity of Psytify. If another document, a component library or a past conversation disagrees with it, this file wins, unless the owner has taken a later explicit decision (recorded in [`design-decisions.md`](design-decisions.md), after which this file is updated).
 
-Creative brief that produced it: [`restyle-directive.md`](restyle-directive.md). Delivery plan: [`restyle-master-plan.md`](restyle-master-plan.md). Operational reminder for Claude Code: [`.claude/skills/psytify-design/SKILL.md`](../../.claude/skills/psytify-design/SKILL.md).
+Creative brief that produced it: [`restyle-directive.md`](restyle-directive.md). Delivery plan: [`restyle-master-plan.md`](restyle-master-plan.md). Operational reminder for the coding agent: [`.claude/skills/psytify-design/SKILL.md`](../../.claude/skills/psytify-design/SKILL.md).
 
 ## 1. Identity
 

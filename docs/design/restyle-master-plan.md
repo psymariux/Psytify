@@ -49,11 +49,11 @@ The three intensity levels (Quiet, Balanced, Expressive) stay as defined in the 
 | Caveman ([juliusbrussee/caveman](https://github.com/juliusbrussee/caveman)) | Skill only, for chat output | Never for code or docs. Skip its local proxy and account login. Its savings figures are self-reported. |
 | Ponytail ([dietrichgebert/ponytail](https://github.com/dietrichgebert/ponytail)) | One level below maximum, engineering code only | A JetBrains test saw about a third of the advertised code reduction, and it never self-activates, so install method matters. Not for visual exploration, where it would suppress the wow. Level names to be read from its README. |
 | Superpowers ([obra/superpowers](https://github.com/obra/superpowers)) | Engineering phases only, when needed | Enforces brainstorm, plan and TDD. Heavy. |
-| Arena / debate | Build our own protocol with sub-agents | The public Arena skill pairs Claude with Codex, which is not available. Use for contested visual decisions: proposals, rebuttals, a judge, one logged decision. |
+| Arena / debate | Build our own protocol with sub-agents | The public Arena skill pairs two specific external models, which are not available. Use for contested visual decisions: proposals, rebuttals, a judge, one logged decision. |
 | Blender MCP | Spike in phase 5 | Prefer headless `bpy` scripts if Blender can run in the container. Otherwise ask for the user's machine. |
 | Component references | Read-only reference, never dependencies | React Bits, Cult UI, Animata, Magic UI, 21st.dev, Kibo UI, Smooth UI, Eldora UI, Skiper UI, Motion Primitives. For native GPUI patterns, check the gpui-component library (to verify, licence and maturity). For editorial and Japanese layout, Awwwards and Siteinspire. Everything is reinterpreted in GPUI, nothing is imported. |
 | Figma | Blocked | The environment proxy denies the host. Needs an allowlist change. |
-| Loop engineering | Use for the design loop | Anthropic's guide: [getting started with loops](https://claude.com/resources/articles/getting-started-with-loops). See section 6b. |
+| Loop engineering | Use for the design loop | Anthropic's guide to loop engineering. See section 6b. |
 
 Rule: no more than 6-8 skills active at once, because each description costs context every turn and conflicting rules degrade results.
 
@@ -100,7 +100,7 @@ Supporting ideas: kinetic and vertical (tategaki) lyrics driven by real timing; 
 
 ## 6b. Design loop (loop engineering)
 
-Based on Anthropic's [loop engineering guide](https://claude.com/resources/articles/getting-started-with-loops) and its [harness design post](https://www.anthropic.com/research/harness-design-long-running-apps), where a generator and a separate evaluator iterate on frontend design for 5 to 15 rounds, and after each evaluation the generator either refines or pivots to a different aesthetic.
+Based on Anthropic's loop engineering guide and its [harness design post](https://www.anthropic.com/research/harness-design-long-running-apps), where a generator and a separate evaluator iterate on frontend design for 5 to 15 rounds, and after each evaluation the generator either refines or pivots to a different aesthetic.
 
 For Psytify:
 
@@ -131,7 +131,7 @@ Decision: the Companion can converse, but only as an optional feature that is of
 |---|---|
 | Companion production | Blender (toon shading, headless `bpy` where possible) plus code (baked clips, state machine in GPUI) |
 | Companion conversation | Optional feature, TypeScript service, see 6c |
-| Component references | Chosen by Claude, see section 3 |
+| Component references | Chosen during planning, see section 3 |
 | Loop engineering | Anthropic's guide, applied as section 6b |
 | Accent | `accent-warm` `#B5A08A`, per the Constitution |
 

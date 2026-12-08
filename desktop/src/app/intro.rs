@@ -133,7 +133,7 @@ pub fn sidebar_nudge_ap(frame: Frame) -> u32 {
 fn logo(ap: Ap, covered: u8, rise_ap: u32, typed: usize) -> Div {
     let mark_alpha = 1.0 - f32::from(covered) / 4.0;
     let word_alpha = typed as f32 / WORD.len() as f32;
-    let mark = gpui::img(crate::md::brand::mark()).size(dp(MARK_DP)).opacity(mark_alpha);
+    let mark = crate::md::brand::mark(MARK_DP).opacity(mark_alpha);
     let word = {
         use crate::theme::md::{self, MdText};
         div()

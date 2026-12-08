@@ -267,7 +267,7 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
                 .text_color(md::c(md::scheme().on_surface))
                 .child("Psytify"),
         )
-        .child(gpui::img(crate::md::brand::mark_small()).flex_none().size(dp(24.0)).mr(dp(8.0)))
+        .child(div().flex_none().mr(dp(8.0)).child(crate::md::brand::mark_small(24.0)))
         .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
         .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
         .child(drag)

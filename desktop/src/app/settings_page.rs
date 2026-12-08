@@ -1086,6 +1086,7 @@ impl SettingsPage {
                 SettingRow::new("Colore")
                     .description(match m.accent {
                         Choice::Cover => "Dalla copertina: il player e i pannelli prendono il colore del brano in ascolto.".to_owned(),
+                        Choice::Fixed(0) => "Psytify: l'identità dell'app, scura e sobria; la copertina non colora i pannelli.".to_owned(),
                         fixed => format!("{}: tutta l'app, player compreso, usa questo colore.", fixed.label()),
                     })
                     .control(Swatches::new("set-accent", items, current).on_select(self.select(

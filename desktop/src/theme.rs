@@ -392,8 +392,10 @@ mod tests {
         assert!((rgba.b - 224.0 / 255.0).abs() < 1e-3);
         assert!((rgba.a - 1.0).abs() < 1e-6);
         // The palette reads as the Material roles; other colours pass untouched.
-        assert_eq!(material(WARM_WHITE), psytify_design::m3::DARK.on_surface);
-        assert_eq!(material(LIME), psytify_design::m3::DARK.primary);
+        // The scheme in effect: the Psytify identity scheme unless another accent was chosen.
+        let scheme = md::scheme();
+        assert_eq!(material(WARM_WHITE), scheme.on_surface);
+        assert_eq!(material(LIME), scheme.primary);
         assert_eq!(material(Rgba::rgb(1, 2, 3)), Rgba::rgb(1, 2, 3));
         // The one translucent colour stays translucent.
         assert!(col(SCRIM).a < 1.0);

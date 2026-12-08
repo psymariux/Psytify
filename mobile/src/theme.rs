@@ -139,10 +139,17 @@ mod tests {
     fn every_accent_carries_its_own_scheme() {
         let swatches = accent_swatches();
         assert_eq!(swatches.len(), psytify_design::m3::accent::ACCENTS.len());
+        assert_eq!(swatches[0].key, "psytify");
         assert_eq!(
             swatches[0].dark,
-            M3Scheme::from(&psytify_design::m3::DARK),
-            "the first is the base scheme"
+            M3Scheme::from(&psytify_design::identity::scheme::SCHEME),
+            "the first is the identity scheme"
+        );
+        let azure = swatches.iter().find(|s| s.key == "azure");
+        assert_eq!(
+            azure.map(|s| s.dark),
+            Some(M3Scheme::from(&psytify_design::m3::DARK)),
+            "azure is the base seed scheme"
         );
         assert_ne!(swatches[1].dark.primary, swatches[0].dark.primary);
     }

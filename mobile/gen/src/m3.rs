@@ -288,7 +288,7 @@ mod tests {
         assert!(kotlin.contains("        background = Color(0xFFFAFAFA),"), "light neutral page");
         assert_eq!(kotlin.matches("onTertiaryFixedVariant = ").count(), 5, "3 schemes, record, animation");
         assert!(kotlin.contains("    surfaceContainerHighest = Color(surfaceContainerHighest.toInt()),"));
-        assert!(kotlin.contains("    val SHIMMER_BACKGROUND = Color(0x7E383737)"));
+        assert!(kotlin.contains("    val SHIMMER_BACKGROUND = Color(0x7E343438)"));
     }
 
     #[test]

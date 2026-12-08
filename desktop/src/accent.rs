@@ -1,6 +1,6 @@
-//! The accent colour (Impostazioni › Aspetto › Colore): «Dalla copertina» (the default, the cover tints the
-//! player and the panels) or one of the fixed colours of `psytify_design::m3::accent`, from which the whole
-//! app scheme is generated, the artwork tinting nothing.
+//! The accent colour (Impostazioni › Aspetto › Colore): «Psytify» (the default, the fixed identity scheme),
+//! «Dalla copertina» (the cover tints the player and the panels) or one of the other fixed colours of
+//! `psytify_design::m3::accent`, from which the whole app scheme is generated, the artwork tinting nothing.
 //!
 //! A frontend preference in `config.json` (`SettingsCmd::SaveUiPrefs`, key [`ACCENT_KEY`]) applied live by
 //! [`follow_accent`]: a change redraws every window once. The schemes of every accent and style are built
@@ -23,17 +23,24 @@ pub const ACCENT_KEY: &str = "accent";
 const COVER_KEY: &str = "cover";
 
 /// «Colore»: the cover, or the fixed colour at an index of [`ACCENTS`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
-    #[default]
     Cover,
     Fixed(u8),
 }
 
+impl Default for Choice {
+    /// «Psytify», the first fixed colour.
+    fn default() -> Self {
+        Self::Fixed(0)
+    }
+}
+
 impl Choice {
-    /// In the swatch order: the cover first, then the fixed colours.
+    /// In the swatch order: «Psytify» first, then the cover, then the other fixed colours.
     pub fn all() -> impl Iterator<Item = Self> {
-        std::iter::once(Self::Cover).chain((0..ACCENTS.len() as u8).map(Self::Fixed))
+        let fixed = (0..ACCENTS.len() as u8).map(Self::Fixed);
+        fixed.clone().take(1).chain(std::iter::once(Self::Cover)).chain(fixed.skip(1))
     }
 
     pub fn accent(self) -> Option<Accent> {
@@ -59,12 +66,15 @@ impl Choice {
         self.accent().map_or(COVER_KEY, |accent| accent.key)
     }
 
-    /// The saved choice, «Dalla copertina» when missing or unknown.
+    /// The saved choice, «Psytify» when missing or unknown.
     pub fn read(ui: &Map<String, Value>) -> Self {
-        let Some(key) = ui.get(ACCENT_KEY).and_then(Value::as_str) else { return Self::Cover };
+        let Some(key) = ui.get(ACCENT_KEY).and_then(Value::as_str) else { return Self::default() };
+        if key == COVER_KEY {
+            return Self::Cover;
+        }
         by_key(key)
             .and_then(|found| ACCENTS.iter().position(|a| a.key == found.key))
-            .map_or(Self::Cover, |i| Self::Fixed(i as u8))
+            .map_or(Self::default(), |i| Self::Fixed(i as u8))
     }
 
     /// The keys to save for this choice.
@@ -82,14 +92,17 @@ impl Choice {
     }
 }
 
+/// The `index` of the default choice, [`Choice::Fixed`]`(0)` («Psytify»).
+const DEFAULT_INDEX: u8 = 1;
+
 #[cfg(not(test))]
-static CURRENT: AtomicU8 = AtomicU8::new(0);
+static CURRENT: AtomicU8 = AtomicU8::new(DEFAULT_INDEX);
 
 // Tests run in parallel threads: each keeps its own choice, so one test changing it cannot repaint another's
 // expectations.
 #[cfg(test)]
 thread_local! {
-    static CURRENT: AtomicU8 = const { AtomicU8::new(0) };
+    static CURRENT: AtomicU8 = const { AtomicU8::new(DEFAULT_INDEX) };
 }
 
 #[cfg(not(test))]
@@ -194,11 +207,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_choice_round_trips_and_the_cover_is_the_default() {
+    fn the_choice_round_trips_and_psytify_is_the_default() {
         let mut ui = Map::new();
-        assert_eq!(Choice::read(&ui), Choice::Cover);
+        assert_eq!(Choice::read(&ui), Choice::Fixed(0));
+        assert_eq!(Choice::default(), Choice::Fixed(0));
+        assert_eq!(current(), Choice::Fixed(0), "the choice in effect before any is saved");
+        assert_eq!(ACCENTS[0].key, "psytify");
         ui.insert(ACCENT_KEY.into(), Value::String("magenta".into()));
-        assert_eq!(Choice::read(&ui), Choice::Cover, "an unknown value");
+        assert_eq!(Choice::read(&ui), Choice::Fixed(0), "an unknown value");
+        ui.insert(ACCENT_KEY.into(), Value::String("cover".into()));
+        assert_eq!(Choice::read(&ui), Choice::Cover);
         assert_eq!(Choice::all().count(), ACCENTS.len() + 1);
         for choice in Choice::all() {
             assert_eq!(Choice::read(&choice.prefs()), choice, "{choice:?}");
@@ -206,7 +224,8 @@ mod tests {
             assert_eq!(current(), choice);
         }
         assert_eq!(Choice::Cover.label(), "Dalla copertina");
-        assert_eq!(Choice::Fixed(1).prefs().get(ACCENT_KEY), Some(&Value::String("violet".into())));
+        assert_eq!(Choice::Fixed(0).label(), "Psytify");
+        assert_eq!(Choice::Fixed(2).prefs().get(ACCENT_KEY), Some(&Value::String("violet".into())));
     }
 
     #[test]
@@ -214,7 +233,7 @@ mod tests {
         for (i, schemes) in table().iter().enumerate() {
             assert_eq!(schemes.amoled.background, m3::AMOLED.background);
             assert_eq!(schemes.amoled.surface, m3::AMOLED.surface);
-            assert_eq!(i == 0, schemes.amoled.primary == m3::AMOLED.primary, "azure is the base");
+            assert_eq!(i == 1, schemes.amoled.primary == m3::AMOLED.primary, "azure is the seed base");
         }
         set(Choice::Cover);
     }

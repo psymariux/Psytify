@@ -9,13 +9,16 @@
 //! - [`intensity`]: the three permanent visual intensity levels and which surface uses which.
 //! - [`typography`]: the semantic type roles (Geist Sans, Geist Mono, Noto Sans JP fallback).
 //! - [`motion`]: the timing tokens.
+//! - [`scheme`]: the fixed dark Psytify scheme, every Material role, the default accent's scheme.
 //!
-//! Status: defined and tested here. The desktop and Android frontends still read [`crate::m3`] until the
-//! screens move over (restyle phase 1); nothing in the running app uses this module yet.
+//! Status: the palette reaches the frontends through [`scheme::SCHEME`] (the default accent «Psytify» in
+//! [`crate::m3::accent`]) and the semantic colours of [`crate::m3::color`]; the other modules are still
+//! being adopted screen by screen (restyle phase 1).
 
 pub mod intensity;
 pub mod motion;
 pub mod palette;
+pub mod scheme;
 pub mod typography;
 
 pub use intensity::{Intensity, Surface};

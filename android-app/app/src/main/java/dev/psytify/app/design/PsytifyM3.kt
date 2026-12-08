@@ -283,20 +283,20 @@ fun animateColorScheme(target: ColorScheme, spec: AnimationSpec<Color>): ColorSc
 
 /** Colours outside the scheme, and the factors the reference design shapes artwork colours with. */
 object PsytifyM3Colors {
-    val FAVORITE = Color(0xFFFF4081)
-    val LYRIC_ACTIVE = Color(0xFFFFFF00)
-    val SHIMMER_BACKGROUND = Color(0x7E383737)
-    val SHIMMER_LINE = Color(0xFF4D4848)
+    val FAVORITE = Color(0xFFD96B86)
+    val LYRIC_ACTIVE = Color(0xFFEAE9E6)
+    val SHIMMER_BACKGROUND = Color(0x7E343438)
+    val SHIMMER_LINE = Color(0xFF47474B)
     val SHIMMER_BACKGROUND_LIGHT = Color(0x7EDCD8D8)
     val SHIMMER_LINE_LIGHT = Color(0xFFCFC8C8)
-    val OVERLAY = Color(0x32242424)
-    val OVERLAY_HEAVY = Color(0x8F242424)
-    val DESKTOP_WINDOW_DARK = Color(0xFF000000)
+    val OVERLAY = Color(0x320B0B0C)
+    val OVERLAY_HEAVY = Color(0x8F0B0B0C)
+    val DESKTOP_WINDOW_DARK = Color(0xFF0B0B0C)
     val DESKTOP_WINDOW_LIGHT = Color(0xFFFFFFFF)
-    val DESKTOP_PANEL_DARK = Color(0xFF121212)
-    val PLAYER_BACKDROP = Color(0xFF121212)
-    val IMMERSIVE_TITLE = Color(0xFFFFFFFF)
-    val IMMERSIVE_BODY = Color(0xFFA8A8A8)
+    val DESKTOP_PANEL_DARK = Color(0xFF151517)
+    val PLAYER_BACKDROP = Color(0xFF0B0B0C)
+    val IMMERSIVE_TITLE = Color(0xFFEAE9E6)
+    val IMMERSIVE_BODY = Color(0xFFACACAE)
     const val RIPPLE_PRESSED = 0.04f
     const val RIPPLE_HOVERED = 0.03f
     const val RIPPLE_FOCUSED = 0.04f

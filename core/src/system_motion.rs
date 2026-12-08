@@ -548,13 +548,14 @@ mod tests {
             .unwrap();
         assert_eq!(next().await, SystemMotion { reduced_motion: Some(true), power_saver: Some(true) });
 
-        // And back to full motion.
+        // And back to full motion, one service at a time: two signals from two objects may reach the
+        // watcher in either order, so each reading is awaited before the next change is sent.
         profiles.get_mut().await.active = "balanced".into();
         profiles.get().await.active_profile_changed(profiles.signal_emitter()).await.unwrap();
+        assert_eq!(next().await, SystemMotion { reduced_motion: Some(true), power_saver: Some(false) });
         FakeSettings::setting_changed(ctxt, linux::APPEARANCE.0, linux::APPEARANCE.1, Variant::U32(0))
             .await
             .unwrap();
-        assert_eq!(next().await, SystemMotion { reduced_motion: Some(true), power_saver: Some(false) });
         assert_eq!(next().await, full);
         assert!(
             tokio::time::timeout(Duration::from_millis(200), readings.next()).await.is_err(),

@@ -186,8 +186,9 @@ fn an_unreachable_backend_turns_the_home_into_an_error_and_retry_loads_again() {
     let dir = data_dir();
     let (core, rx) = start(&dir);
     core.home(HomeAction::Ensure);
+    // As with the retry below, a refused connection answers at once, so the loading state and its
+    // failure may arrive as one snapshot: only the failure itself is certain here.
     let failed = home_until(&rx, |home| matches!(home.status, HomeStatus::Failed { .. }));
-    assert!(failed.version > 1, "the first Home was not a failure yet");
     core.home(HomeAction::Retry);
     // A refused connection answers at once: the core may publish the reload and its failure as one
     // snapshot, so only a newer failure is certain.

@@ -6,6 +6,17 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- New visual identity, "Contemporary Japanese Music Design": a quiet near-black palette with one restrained warm accent (`#B5A08A`), on desktop and Android. The new "Psytify" colour is the first choice in Settings › Aspetto › Colore and the default; colour from the artwork is still available there. If you never picked a colour, the app now uses Psytify instead of the cover colour.
+- The interface is set in Geist, with Geist Mono for times, metadata and codes (Poppins and Space Mono retired from the UI).
+- Favourite, error, overlay, shimmer and lyric colours retuned to the new palette.
+- README banner and preview redrawn.
+
+### Added
+
+- Design documentation: the Design Constitution, token reference, decision log and restyle plan (`docs/design/`).
+
 ## [0.4.3] - 2026-12-02
 
 ### Fixed

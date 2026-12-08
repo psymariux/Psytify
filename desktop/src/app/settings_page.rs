@@ -171,7 +171,7 @@ const SHORTCUTS: [(&str, &[&str]); 14] = [
 
 /// Credits and rights: title and text.
 const CREDITS: [(&str, &str); 3] = [
-    ("Caratteri", "Poppins, Space Mono, Inter e Departure Mono, con licenza SIL Open Font License 1.1."),
+    ("Caratteri", "Geist e Geist Mono, con licenza SIL Open Font License 1.1."),
     ("Icone e Nastro", "Disegnati per Psytify sulla griglia dei pixel d'arte."),
     (
         "Diritti",
@@ -1086,6 +1086,7 @@ impl SettingsPage {
                 SettingRow::new("Colore")
                     .description(match m.accent {
                         Choice::Cover => "Dalla copertina: il player e i pannelli prendono il colore del brano in ascolto.".to_owned(),
+                        Choice::Fixed(0) => "Psytify: l'identità dell'app, scura e sobria; la copertina non colora i pannelli.".to_owned(),
                         fixed => format!("{}: tutta l'app, player compreso, usa questo colore.", fixed.label()),
                     })
                     .control(Swatches::new("set-accent", items, current).on_select(self.select(

@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import dev.psytify.app.design.ACCENT_COVER
+import dev.psytify.app.design.ACCENT_PSYTIFY
 import dev.psytify.app.design.ACCENT_SYSTEM
 import dev.psytify.app.design.AccentSwatches
 import dev.psytify.app.design.argbColor
@@ -278,9 +279,12 @@ private fun AccentItem(chosen: String, onChoose: (String) -> Unit) {
     }
     SettingItem("Colore", detail, otherView = {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AccentSwatches.firstOrNull { it.key == ACCENT_PSYTIFY }?.let { accent ->
+                Swatch(accent.label, argbColor(accent.dark.primary), chosen == accent.key, null) { onChoose(accent.key) }
+            }
             Swatch("Dalla copertina", scheme.surfaceContainerHighest, chosen == ACCENT_COVER, SimpIcons.Album) { onChoose(ACCENT_COVER) }
             system?.let { Swatch("Dal sistema", it, chosen == ACCENT_SYSTEM, null) { onChoose(ACCENT_SYSTEM) } }
-            for (accent in AccentSwatches) {
+            for (accent in AccentSwatches.filter { it.key != ACCENT_PSYTIFY }) {
                 Swatch(accent.label, argbColor(accent.dark.primary), chosen == accent.key, null) { onChoose(accent.key) }
             }
         }

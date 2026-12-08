@@ -1,9 +1,11 @@
 //! The fixed accent colours of «Impostazioni › Aspetto › Colore»: a seed each, from which the whole app
 //! scheme is generated (`Scheme::from_seed`, TonalSpot) instead of the cover's. Both frontends read the
-//! table from here; «Dalla copertina» (the default) and Android's «Dal sistema» are not seeds and live in
-//! the frontends' preference values.
+//! table from here. «Psytify» (the default) is the exception: its scheme is the fixed identity scheme
+//! ([`crate::identity::scheme::SCHEME`]), not a generated one. «Dalla copertina» and Android's «Dal
+//! sistema» are not seeds and live in the frontends' preference values.
 
 use super::scheme::{Brightness, SEED, Scheme, Variant};
+use crate::identity::{palette, scheme::SCHEME as PSYTIFY};
 use crate::tokens::color::Rgba;
 
 /// One fixed colour.
@@ -19,12 +21,19 @@ pub struct Accent {
 impl Accent {
     /// The dark scheme of this accent (the apps are dark first).
     pub fn dark(self) -> Scheme {
+        if self.key == PSYTIFY_KEY {
+            return PSYTIFY;
+        }
         Scheme::from_seed(self.seed, Brightness::Dark, Variant::TonalSpot)
     }
 }
 
-/// In the order of the swatch row; the first is the app's own seed.
-pub const ACCENTS: [Accent; 8] = [
+/// The key of the identity accent, the default.
+pub const PSYTIFY_KEY: &str = "psytify";
+
+/// In the order of the swatch row; the first is the Psytify identity, the second the original app seed.
+pub const ACCENTS: [Accent; 9] = [
+    Accent { key: PSYTIFY_KEY, label: "Psytify", seed: palette::ACCENT_WARM },
     Accent { key: "azure", label: "Azzurro", seed: SEED },
     Accent { key: "violet", label: "Viola", seed: Rgba::rgb(0x9A, 0x7B, 0xEA) },
     Accent { key: "pink", label: "Rosa", seed: Rgba::rgb(0xE9, 0x6B, 0xA8) },
@@ -46,13 +55,17 @@ mod tests {
     use crate::m3::DARK;
 
     #[test]
-    fn keys_are_unique_and_azure_is_the_app_scheme() {
+    fn keys_are_unique_psytify_is_first_and_azure_is_the_seed_scheme() {
         for (i, a) in ACCENTS.iter().enumerate() {
             assert!(ACCENTS[i + 1..].iter().all(|b| b.key != a.key), "{}", a.key);
             assert_eq!(by_key(a.key), Some(*a));
         }
         assert_eq!(by_key("cover"), None);
-        assert!(ACCENTS[0].dark() == DARK);
+        assert_eq!(ACCENTS[0].key, "psytify");
+        assert!(ACCENTS[0].dark() == crate::identity::scheme::SCHEME);
+        let azure = by_key("azure").expect("azure exists");
+        assert!(azure.dark() == DARK);
+        assert_eq!(azure.seed, SEED);
     }
 
     #[test]

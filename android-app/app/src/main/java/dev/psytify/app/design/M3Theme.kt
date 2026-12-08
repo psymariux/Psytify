@@ -48,11 +48,13 @@ val LocalForceDarkText = staticCompositionLocalOf { false }
 val LocalForcedDarkColorScheme = staticCompositionLocalOf<ColorScheme?> { null }
 
 /**
- * The accent colour chosen in Settings («Colore»): `cover` (the artwork tints the player and the panels),
- * `system` (Material You) or a fixed colour's key. Provided at the root so a change applies live.
+ * The accent colour chosen in Settings («Colore»): `psytify` (the default, the fixed identity scheme),
+ * `cover` (the artwork tints the player and the panels), `system` (Material You) or a fixed colour's key.
+ * Provided at the root so a change applies live.
  */
-val LocalAccent = staticCompositionLocalOf { ACCENT_COVER }
+val LocalAccent = staticCompositionLocalOf { ACCENT_PSYTIFY }
 
+const val ACCENT_PSYTIFY = "psytify"
 const val ACCENT_COVER = "cover"
 const val ACCENT_SYSTEM = "system"
 

@@ -1,10 +1,10 @@
 //! The right panel's *In riproduzione*, the desktop's player stage (D-016, restyled by D-017 «Moonlit»):
 //! opened by the shell with the first track, frameless on the page's background (the shell lights the space
 //! behind it with the cover's colours). A top bar (the equaliser and the mono «IN RIPRODUZIONE», the jam mark,
-//! the stage, more, close); the cover with round corners and a soft halo of its own colour (or the clip in the
-//! same slot) under a thin arch with a crescent; the title at page-title size, the artist, a mono meta line
-//! (album and place in the queue) and the heart; the wave seek line with mono times; the round transport
-//! (shuffle, previous, the 56 dp disc, next, repeat); «Dopo», the next track as one row with the queue
+//! the stage, more, close); the cover with round corners (or the clip in the same slot) under a thin arch with
+//! a crescent, flat (D-019); the title at page-title size, the artist, a mono meta line (album and place in the
+//! queue) and the heart; the wave seek line with mono times; the transport (D-020: shuffle, light previous,
+//! the dark play pill, light next, repeat); «Dopo», the next track as one row with the queue
 //! button; the volume line; the live excerpt of the lyrics.
 //!
 //! The 250 ms beat for the slider runs only while the track plays and the panel shows; the excerpt has its
@@ -44,6 +44,7 @@ use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::icons;
 use crate::md::moonlit;
 use crate::md::shape::inset_ring;
 use crate::md::tint::Tinted;
@@ -491,6 +492,7 @@ impl Render for NowPanel {
             .icon_on(sprite::ICON_HEART_FILL)
             .selected(liked)
             .on_style(OnStyle::Active)
+            .bright()
             .soft()
             .size(identity::space::CONTROL_LARGE)
             .glyph_size(20.0)
@@ -593,7 +595,9 @@ impl Render for NowPanel {
                     .child(time(now.total.clone())),
             );
 
-        // The transport: round buttons, the 56 dp disc in the middle, flat.
+        // The transport (D-020): shuffle and repeat as quiet circles, previous and next as light outline
+        // glyphs in `text-secondary` with no fill at rest, and the play pill in the middle, the one filled
+        // control: `surface-elevated` on the stage's black, its glyph `text-primary`. Flat: no halo, no shadow.
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
             let core = core.clone();
@@ -614,35 +618,37 @@ impl Render for NowPanel {
             .child(
                 IconButton::new("now-shuffle", sprite::ICON_SHUFFLE)
                     .size(identity::space::CONTROL_LARGE)
+                    .glyph_size(TRANSPORT_GLYPH)
                     .selected(self.queue.shuffle())
                     .tooltip("Casuale", Some("Ctrl+S"))
                     .on_click(command(PlaybackCmd::ToggleShuffle)),
             )
             .child(
-                IconButton::new("now-prev", sprite::ICON_PREVIOUS)
+                IconButton::new("now-prev", icons::ICON_PREVIOUS_LINE)
                     .size(identity::space::CONTROL_LARGE)
-                    .glyph_size(22.0)
+                    .glyph_size(TRANSPORT_GLYPH)
                     .tooltip("Precedente", Some("Ctrl+←"))
                     .on_click(command(PlaybackCmd::Previous)),
             )
             .child(
                 IconButton::new("now-play", if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
-                    .primary()
-                    .size(PLAY_DISC)
-                    .glyph_size(22.0)
+                    .pill(PLAY_PILL_W, md::c(scheme.surface_container_highest))
+                    .size(PLAY_PILL_H)
+                    .glyph_size(TRANSPORT_GLYPH + 2.0)
                     .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
                     .on_click(command(PlaybackCmd::Toggle)),
             )
             .child(
-                IconButton::new("now-next", sprite::ICON_NEXT)
+                IconButton::new("now-next", icons::ICON_NEXT_LINE)
                     .size(identity::space::CONTROL_LARGE)
-                    .glyph_size(22.0)
+                    .glyph_size(TRANSPORT_GLYPH)
                     .tooltip("Successivo", Some("Ctrl+→"))
                     .on_click(command(PlaybackCmd::Next)),
             )
             .child(
                 IconButton::new("now-repeat", repeat_icon)
                     .size(identity::space::CONTROL_LARGE)
+                    .glyph_size(TRANSPORT_GLYPH)
                     .selected(repeat_on)
                     .tooltip(repeat_tip, Some("Ctrl+R"))
                     .on_click(command(PlaybackCmd::CycleRepeat)),
@@ -781,8 +787,12 @@ pub fn place(position: Option<usize>, len: usize) -> Option<SharedString> {
     (len > 0).then(|| SharedString::from(format!("{:02}/{:02}", position + 1, len)))
 }
 
-/// The transport disc of the panel.
-const PLAY_DISC: f32 = 56.0;
+/// The play pill of the stage (D-020): wider than tall, the one filled control of the transport.
+const PLAY_PILL_W: f32 = 76.0;
+const PLAY_PILL_H: f32 = 52.0;
+/// Every glyph of the transport has one size, so the row reads as one weight (the play glyph is 2 dp more,
+/// to hold its own inside the pill).
+const TRANSPORT_GLYPH: f32 = 22.0;
 
 /// «Dopo» (D-017): the next track as one quiet row, a 40 dp rounded cover, the mono label over the title and
 /// artist. Hover a faint pill of light, pressed `surface-elevated`, the inset focus ring; a click (or Enter)

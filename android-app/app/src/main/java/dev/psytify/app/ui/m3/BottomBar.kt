@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -50,7 +51,7 @@ import dev.psytify.app.ui.icon.SimpIcons
 private val BarOpen = 60.dp
 private val BarFolded = 48.dp
 
-/** The mini player's pill: its height and how far it stays from the screen's edges. */
+/** The mini player's card: its height and how far it stays from the screen's edges. */
 internal val MiniPlayerHeight = 64.dp
 private val MiniPlayerInset = PsytifyLayout.S3
 
@@ -66,7 +67,7 @@ private val BarOrder = listOf(BarTab.HOME, BarTab.SEARCH, BarTab.LIBRARY, BarTab
 
 /**
  * The phone's bottom bar (D-017): a light row of icon and label on the page's own black, fading up into the
- * content, no capsule and no slab. Above it the mini player floats as an inset pill. Folded ([expanded] false:
+ * content, no capsule and no slab. Above it the mini player floats as an inset card (D-020). Folded ([expanded] false:
  * the page scrolls down, or Search is open) the labels go and the row shrinks to its 48 dp targets; a tap on a
  * tab opens it again ([onExpand]).
  */
@@ -143,9 +144,13 @@ private fun BarRow(height: Dp, unfold: Float, selected: BarTab, expanded: Boolea
     }
 }
 
+/** The crescent under the chosen place (D-020). */
+private val CrescentSide = 9.dp
+
 /**
- * One place of the bar: the icon over a soft moon-pale pill when chosen, the label under it (faded by [labels]
- * while the bar folds). The chosen tab is told by the pill and the label's weight as well as its colour.
+ * One place of the bar (D-020): the icon, the label under it (faded by [labels] while the bar folds) and, under
+ * the chosen place only, a small crescent in the accent (selection is what the accent is for). No pill and no
+ * fill: the chosen tab is told by the crescent, the label's weight and its colour together.
  */
 @Composable
 private fun NavTab(tab: BarTab, on: Boolean, labels: Float, onClick: () -> Unit, modifier: Modifier) {
@@ -159,15 +164,7 @@ private fun NavTab(tab: BarTab, on: Boolean, labels: Float, onClick: () -> Unit,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier
-                .size(width = 52.dp, height = 28.dp)
-                .clip(MoonShapes.Pill)
-                .background(if (on) colors.onSurface.copy(alpha = 0.10f) else colors.onSurface.copy(alpha = 0f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(PsytifyLayout.ICON + 4.dp))
-        }
+        Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(PsytifyLayout.S5))
         if (labels > 0.02f) {
             Spacer(Modifier.height(2.dp * labels))
             Text(
@@ -180,6 +177,10 @@ private fun NavTab(tab: BarTab, on: Boolean, labels: Float, onClick: () -> Unit,
                 maxLines = 1,
                 modifier = Modifier.alpha(labels),
             )
+        }
+        Spacer(Modifier.height(2.dp))
+        Box(Modifier.size(CrescentSide)) {
+            if (on) CrescentMark(colors.primary, Modifier.fillMaxSize())
         }
     }
 }

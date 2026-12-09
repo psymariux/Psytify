@@ -1887,9 +1887,8 @@ impl Shell {
 
     /// The desktop body (D-013, D-016, D-017 «Moonlit»): open planes on the background, no hairlines between
     /// them. The sidebar and the page on the background, the open side panel beside the page if there is room,
-    /// otherwise over it. The player is the Now deck, a frameless stage, lit from behind by the playing cover's
-    /// colours (and faintly behind the Home only); when the deck is not on screen, the capsule floats under the
-    /// page column with a faint light of its own.
+    /// otherwise over it. The player is the Now deck, a frameless stage, flat (D-019); when the deck is not on
+    /// screen, the capsule (a calm card, D-020) floats under the page column.
     #[allow(clippy::too_many_arguments)]
     fn body(
         &mut self,
@@ -1958,7 +1957,7 @@ impl Shell {
                             .w_full()
                             .max_w(dp(player_bar::CAPSULE_MAX_W))
                             .h(dp(player_bar::CAPSULE_H))
-                            .rounded(dp(player_bar::CAPSULE_H / 2.0))
+                            .rounded(dp(player_bar::CAPSULE_RADIUS))
                             .child(
                                 Appear::new(
                                     "capsule",
@@ -2254,8 +2253,8 @@ fn panel_docks(window_w: f32, sidebar_w: f32, panel_full: f32) -> bool {
 }
 /// No gutter between the window's planes (D-013): they are flat and meet at a hairline.
 const PANEL_GAP: f32 = 0.0;
-/// The capsule's inset from the page column's sides and foot, and the room above it (the seek hairline's hit
-/// area straddles its top edge).
+/// The capsule's inset from the page column's sides and foot (the seek line's hit band reaches a little below
+/// its bottom edge), and the room above it.
 const PLAYER_INSET: f32 = 16.0;
 const PLAYER_INSET_TOP: f32 = 12.0;
 /// The width the capsule assumes before it has measured itself.

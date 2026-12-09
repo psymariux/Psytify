@@ -1,6 +1,7 @@
 // The Moonlit pieces of the phone (D-017, after the desktop's `components` and `md/moonlit.rs`): soft shapes,
-// pill and round buttons, plain section titles, filter pills, the cover light, the thin arch with its crescent
-// and the wave seek line. Colours are the theme's roles (the identity scheme) or the artwork's, never literals;
+// pill and round buttons, plain section titles, filter pills, the transport's play pill and light skip glyphs
+// (D-020), the nav crescent, the thin arch with its crescent and the wave seek line. Flat: no light, no shadow
+// (D-019). Colours are the theme's roles (the identity scheme) or the artwork's, never literals;
 // radii, sizes and type come from the generated identity tokens (`PsytifyIdentity.kt`).
 package dev.psytify.app.ui.m3
 
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -61,12 +62,17 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyShape
 import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.ui.icon.Pause
+import dev.psytify.app.ui.icon.PlayArrow
+import dev.psytify.app.ui.icon.SimpIcons
+import dev.psytify.app.ui.icon.SkipNextOutline
+import dev.psytify.app.ui.icon.SkipPreviousOutline
 import kotlin.math.PI
-import kotlin.math.max
 import kotlin.math.sin
 
 /** The Moonlit shapes (D-017), from the identity radii. */
@@ -237,42 +243,92 @@ fun ThinProgress(
     }
 }
 
-/**
- * Soft light behind the element (D-017): a pool of [color] centred on it, [spread] times its larger side,
- * fading to nothing; no edge, no fill under the content. Drawn outside the bounds, so a parent must not clip.
- */
-fun Modifier.coverLight(color: Color, alpha: Float = 0.35f, spread: Float = 0.95f, offsetY: Float = 0.06f): Modifier =
-    drawBehind {
-        if (color.alpha == 0f || alpha <= 0f) return@drawBehind
-        val radius = max(size.width, size.height) * spread
-        val center = Offset(size.width / 2, size.height / 2 + size.height * offsetY)
-        drawCircle(
-            Brush.radialGradient(
-                0f to color.copy(alpha = alpha),
-                0.45f to color.copy(alpha = alpha * 0.45f),
-                1f to color.copy(alpha = 0f),
-                center = center,
-                radius = radius,
-            ),
-            radius = radius,
-            center = center,
-        )
-    }
+/** The play pill's size in the mini player (D-020): wider than tall, 48 dp to touch. */
+val PlayPillSmall = DpSize(56.dp, 40.dp)
 
-/** A deep, soft shadow under a big cover (a dark pool below it, no hard edge). */
-fun Modifier.coverShadow(color: Color): Modifier = drawBehind {
-    val radius = size.width * 0.62f
-    val center = Offset(size.width / 2, size.height * 0.62f)
-    drawCircle(
-        Brush.radialGradient(
-            0f to color.copy(alpha = 0.55f),
-            1f to color.copy(alpha = 0f),
-            center = center,
-            radius = radius,
-        ),
-        radius = radius,
-        center = center,
+/** The play pill's size on the stage (D-020). */
+val PlayPillLarge = DpSize(76.dp, 52.dp)
+
+/**
+ * The transport's play pill (D-020, the owner's hybrid bar): the one filled control of the transport, a pill of
+ * [container] (a surface one step above its ground, never the primary text colour, so it is not the brightest
+ * thing on screen) with the play or pause glyph in the primary text colour. No shadow, no halo, no light: it
+ * reads by its colour step alone. At least 48 dp to touch; the label follows the state.
+ */
+@Composable
+fun PlayPill(
+    playing: Boolean,
+    loading: Boolean,
+    container: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: DpSize = PlayPillSmall,
+    iconSize: Dp = PsytifyLayout.S5,
+) {
+    val content = MaterialTheme.colorScheme.onSurface
+    val label = if (playing) "Pausa" else "Riproduci"
+    Box(
+        modifier
+            .minimumInteractiveComponentSize()
+            .size(size)
+            .clip(MoonShapes.Pill)
+            .background(container)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics {
+                contentDescription = label
+                if (loading) stateDescription = "carico"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(iconSize - 4.dp), color = content, strokeWidth = 2.dp)
+        } else {
+            Icon(if (playing) SimpIcons.Pause else SimpIcons.PlayArrow, contentDescription = null, tint = content, modifier = Modifier.size(iconSize))
+        }
+    }
+}
+
+/**
+ * Previous or next as the light glyph of the transport (D-020): the outline drawing in the secondary text colour,
+ * no fill at rest; [size] to touch (48 dp at least).
+ */
+@Composable
+fun LightSkipButton(
+    next: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = PsytifyLayout.S7,
+    iconSize: Dp = PsytifyLayout.S5,
+    enabled: Boolean = true,
+) {
+    RoundIconButton(
+        if (next) SimpIcons.SkipNextOutline else SimpIcons.SkipPreviousOutline,
+        if (next) "Successivo" else "Precedente",
+        onClick,
+        modifier = modifier,
+        size = size,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        container = Color.Transparent,
+        iconSize = iconSize,
+        enabled = enabled,
     )
+}
+
+/**
+ * The small crescent under the chosen place of the bottom bar (D-020), the stage's moon at the size of a mark:
+ * a disc minus a disc shifted up and right, in [color]. Fill a square with it.
+ */
+@Composable
+fun CrescentMark(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val r = size.minDimension / 2f
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val outer = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, r)) }
+        val inner = Path().apply {
+            addOval(androidx.compose.ui.geometry.Rect(Offset(c.x + r * 0.45f, c.y - r * 0.35f), r * 0.85f))
+        }
+        drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, outer, inner), color)
+    }
 }
 
 // The arch around the stage cover, as the desktop draws it (`md/moonlit.rs`): a 360 x 520 drawing in which the

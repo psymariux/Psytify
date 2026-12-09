@@ -96,6 +96,8 @@ pub struct ProgressBar {
     line: bool,
     /// The line's fill in `text-secondary` instead of the accent ([`ProgressBar::neutral`]).
     neutral: bool,
+    /// The line's fill in `text-primary` ([`ProgressBar::bright`]).
+    bright: bool,
     /// The Moonlit seek line ([`ProgressBar::wave`]).
     wave: Option<Wave>,
 }
@@ -145,6 +147,7 @@ impl ProgressBar {
             thumb: false,
             line: false,
             neutral: false,
+            bright: false,
             wave: None,
         }
     }
@@ -166,6 +169,13 @@ impl ProgressBar {
     /// [`ProgressBar::thumb`]; the keyboard focus draws the outset 2 dp ring around the hit area.
     pub fn line(mut self) -> Self {
         self.line = true;
+        self
+    }
+
+    /// The identity line with a `text-primary` fill (D-020: the capsule's position line on its bottom edge).
+    pub fn bright(mut self) -> Self {
+        self.line = true;
+        self.bright = true;
         self
     }
 
@@ -281,13 +291,21 @@ fn paint_track(
 }
 
 /// Paints the identity line ([`ProgressBar::line`]).
+/// The played part's colour of the identity line.
+#[derive(Clone, Copy)]
+enum LineFill {
+    Accent,
+    Neutral,
+    Bright,
+}
+
 fn paint_line(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     value: f32,
     show_thumb: bool,
     disabled: bool,
-    neutral: bool,
+    fill_with: LineFill,
 ) {
     let scheme = md::scheme();
     let track_h = dp(2.0);
@@ -298,10 +316,12 @@ fn paint_line(
     window.paint_quad(fill(Bounds::new(point(x0, y), size(w, track_h)), md::c(scheme.outline_variant)));
     let played = if disabled {
         md::alpha(scheme.on_surface, 0.38)
-    } else if neutral {
-        md::c(scheme.on_surface_variant)
     } else {
-        md::c(scheme.primary)
+        match fill_with {
+            LineFill::Neutral => md::c(scheme.on_surface_variant),
+            LineFill::Bright => md::c(scheme.on_surface),
+            LineFill::Accent => md::c(scheme.primary),
+        }
     };
     if value > 0.0 {
         window.paint_quad(fill(Bounds::new(point(x0, y), size(w * value, track_h)), played));
@@ -415,6 +435,7 @@ impl RenderOnce for ProgressBar {
         let always_thumb = self.thumb;
         let line = self.line;
         let neutral = self.neutral;
+        let bright = self.bright;
         let wave = self.wave;
         let buffered = self.buffered;
         let paint_state = state.clone();
@@ -431,7 +452,14 @@ impl RenderOnce for ProgressBar {
                     return;
                 }
                 if line {
-                    paint_line(window, bounds, shown, always_thumb || hovered || dragging, disabled, neutral);
+                    let fill = if neutral {
+                        LineFill::Neutral
+                    } else if bright {
+                        LineFill::Bright
+                    } else {
+                        LineFill::Accent
+                    };
+                    paint_line(window, bounds, shown, always_thumb || hovered || dragging, disabled, fill);
                     return;
                 }
                 let ap = Ap::of(window);

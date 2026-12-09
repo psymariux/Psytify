@@ -4,7 +4,7 @@
 // ui/screen/player/content/NowPlayingContentSpotify.kt (the lyrics card and the synced lines).
 // Changes: data from Psytify's core (`PlaybackSnapshot`, the queue pages, `LyricsSnapshot` with the
 // core's lyrics cursor, the artwork palette); drawn as Psytify's Moonlit stage (D-017): the cover under a thin
-// arch with a crescent, its own soft light, the wave seek line, the round transport around the play disc and
+// arch with a crescent, flat (D-019), the wave seek line, the hybrid transport around the play pill (D-020) and
 // «Dopo»; no canvas, Apple Music artwork, cast, comments, sleep timer sheet, share-lyrics, translated lyrics
 // or artist card; the video is Psytify's media slot; the sheet's menu is the core's track menu.
 package dev.psytify.app.ui.m3
@@ -41,15 +41,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,13 +65,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -86,7 +81,6 @@ import dev.psytify.app.core.CoreHub
 import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ForceDarkContent
 import dev.psytify.app.design.LocalReduceMotion
-import dev.psytify.app.design.LocalUiStyle
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyText
@@ -102,7 +96,6 @@ import dev.psytify.app.rust.PlaybackAction
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.RepeatMode
-import dev.psytify.app.rust.StyleChoice
 import dev.psytify.app.rust.TrackItem
 import dev.psytify.app.rust.formatClock
 import dev.psytify.app.ui.MediaSlot
@@ -114,15 +107,11 @@ import dev.psytify.app.ui.icon.KeyboardArrowDown
 import dev.psytify.app.ui.icon.MoreVert
 import dev.psytify.app.ui.icon.Movie
 import dev.psytify.app.ui.icon.MovieOff
-import dev.psytify.app.ui.icon.Pause
-import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.icon.QueueMusic
 import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
-import dev.psytify.app.ui.icon.SkipNext
-import dev.psytify.app.ui.icon.SkipPrevious
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -139,9 +128,9 @@ private const val WAKE_MARGIN_MS = 20L
 private val StageCoverMax = 300.dp
 private val StageSideRoom = 56.dp
 
-/** The play disc of the transport and the round buttons beside it. */
-private val PlayDisc = 72.dp
+/** The touch side of previous and next beside the play pill, and the one glyph size of the transport (D-020). */
 private val SkipButton = 52.dp
+private val TransportGlyph = 26.dp
 
 /**
  * Now Playing as a full-height sheet on the page's black, without a handle; pulling it down closes it. Its
@@ -175,8 +164,8 @@ fun NowPlayingSheet(
 
 /**
  * The stage (D-017): under a thin pointed arch with a crescent at its point, the cover (a pager over the queue)
- * with a soft light of its own colour; the title in display type, the artist and a mono line, the heart; the wave
- * seek line with its times; the round transport around the big play disc; «Dopo», the next track, as one row
+ * flat, with no light around it (D-019); the title in display type, the artist and a mono line, the heart; the
+ * wave seek line with its times; the transport around the dark play pill (D-020); «Dopo», the next track, as one row
  * that opens the queue; then the lyrics. Everything under the arch keeps the cover's edges.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -202,15 +191,9 @@ internal fun NowPlayingStage(
         onStopOrDispose { core.showLyrics(false) }
     }
     val theme = rememberArtworkTheme(track.coverUrl)
-    // The cover's own light (D-017): its light vibrant colour, else its vibrant one; its deep colour tints the
-    // lyrics. AMOLED is true black: no light.
-    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
+    // The cover's deep colour tints the lyrics tile (an artwork region); the stage itself is flat (D-019): no
+    // light around the cover or the play pill.
     val palette = theme?.palette
-    val light by animateColorAsState(
-        palette?.lightVibrant?.let(::argbColor) ?: palette?.vibrant?.let(::argbColor) ?: colors.primary,
-        animationSpec = if (still) snap() else tween(PsytifyTiming.ARTWORK_MS),
-        label = "stageLight",
-    )
     val deep by animateColorAsState(
         palette?.darkVibrant?.let(::argbColor) ?: palette?.darkMuted?.let(::argbColor) ?: colors.surfaceContainerHigh,
         animationSpec = if (still) snap() else tween(PsytifyTiming.ARTWORK_MS),
@@ -255,7 +238,7 @@ internal fun NowPlayingStage(
                 onMenu = { menu() },
             )
             Box(Modifier.fillMaxWidth()) {
-                // The arch reaches past the cover and fades out by the title; the light sits behind the cover.
+                // The arch reaches past the cover and fades out by the title.
                 MoonArch(
                     line = colors.primary.copy(alpha = 0.42f),
                     crescent = colors.primary,
@@ -264,12 +247,6 @@ internal fun NowPlayingStage(
                 Column {
                     Spacer(Modifier.height(arch.top))
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(
-                            Modifier
-                                .size(cover)
-                                .coverLight(light, alpha = if (amoled) 0f else 0.42f, spread = 1.0f)
-                                .coverShadow(colors.scrim),
-                        )
                         ArtworkPager(
                             playback = playback,
                             core = core,
@@ -302,7 +279,6 @@ internal fun NowPlayingStage(
                             shuffle = snapshot.shuffle,
                             repeat = snapshot.repeat,
                             hasNext = snapshot.hasNext,
-                            glow = if (amoled) Color.Transparent else light,
                         ) { action -> core.playback(action) }
                         val synced = (lyrics?.status as? LyricsStatus.Synced)?.lines
                         if (synced != null) {
@@ -549,8 +525,9 @@ internal fun PlaybackControls(playback: Playback, core: PsytifyCore) {
 }
 
 /**
- * The round transport: shuffle and repeat as quiet circles (filled while on), previous and next as soft
- * circles, the big play disc in the middle with a faint [glow] of the cover's light.
+ * The transport (D-020, the owner's hybrid bar): shuffle and repeat as quiet circles (filled while on), previous
+ * and next as light outline glyphs in the secondary text colour with no fill, the play pill in the middle (the one
+ * filled control, `surface-elevated` on the stage's black, its glyph in the primary text colour). Flat: no halo.
  */
 @Composable
 private fun Transport(
@@ -559,7 +536,6 @@ private fun Transport(
     shuffle: Boolean,
     repeat: RepeatMode,
     hasNext: Boolean,
-    glow: Color,
     send: (PlaybackAction) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -575,48 +551,26 @@ private fun Transport(
             { send(PlaybackAction.ToggleShuffle) },
             container = toggle(shuffle),
             tint = if (shuffle) colors.onSurface else colors.onSurfaceVariant,
+            iconSize = TransportGlyph,
             state = if (shuffle) "attiva" else "disattivata",
         )
-        RoundIconButton(SimpIcons.SkipPrevious, "Precedente", { send(PlaybackAction.Previous) }, size = SkipButton, iconSize = PsytifyLayout.ICON + 8.dp)
-        Box(
-            Modifier
-                .size(PlayDisc)
-                .coverLight(glow, alpha = 0.32f, spread = 0.95f, offsetY = 0f)
-                .clip(CircleShape)
-                .background(colors.onSurface)
-                .minimumInteractiveComponentSize()
-                .clickable(role = Role.Button, onClickLabel = if (playing) "Pausa" else "Riproduci") { send(PlaybackAction.Toggle) }
-                .semantics {
-                    contentDescription = if (playing) "Pausa" else "Riproduci"
-                    if (loading) stateDescription = "carico"
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (loading) {
-                CircularProgressIndicator(Modifier.size(PsytifyLayout.S5), color = colors.background, strokeWidth = 2.dp)
-            } else {
-                Icon(
-                    if (playing) SimpIcons.Pause else SimpIcons.PlayArrow,
-                    contentDescription = null,
-                    tint = colors.background,
-                    modifier = Modifier.size(PsytifyLayout.S6),
-                )
-            }
-        }
-        RoundIconButton(
-            SimpIcons.SkipNext,
-            "Successivo",
-            { send(PlaybackAction.Next) },
-            size = SkipButton,
-            iconSize = PsytifyLayout.ICON + 8.dp,
-            enabled = hasNext,
+        LightSkipButton(next = false, onClick = { send(PlaybackAction.Previous) }, size = SkipButton, iconSize = TransportGlyph)
+        PlayPill(
+            playing = playing,
+            loading = loading,
+            container = colors.surfaceContainerHighest,
+            onClick = { send(PlaybackAction.Toggle) },
+            size = PlayPillLarge,
+            iconSize = TransportGlyph + 2.dp,
         )
+        LightSkipButton(next = true, onClick = { send(PlaybackAction.Next) }, size = SkipButton, iconSize = TransportGlyph, enabled = hasNext)
         RoundIconButton(
             if (repeat == RepeatMode.ONE) SimpIcons.RepeatOne else SimpIcons.Repeat,
             "Ripeti",
             { send(PlaybackAction.CycleRepeat) },
             container = toggle(repeat != RepeatMode.OFF),
             tint = if (repeat != RepeatMode.OFF) colors.onSurface else colors.onSurfaceVariant,
+            iconSize = TransportGlyph,
             state = when (repeat) {
                 RepeatMode.OFF -> "disattivato"
                 RepeatMode.ALL -> "tutta la coda"

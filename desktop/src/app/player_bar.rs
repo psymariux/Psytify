@@ -1,10 +1,11 @@
-//! The capsule (D-016, restyled by D-017 «Moonlit»): the desktop player whenever the Now deck is not on
-//! screen (a narrow window, the queue or lyrics tab, the panel closed). A soft pill on `surface`, at most
-//! 760 dp wide and 64 dp tall, centred under the page; the shell gives it a faint light of the cover. The seek
-//! line runs along the flat part of its top edge. Left: the 50 dp rounded cover, the title over the artist;
-//! then the mono times, the round transport around the 40 dp disc and the small round actions (heart,
-//! lyrics, queue, volume, stage). The controls give way as the capsule narrows (`plan`). Every command goes
-//! to the core. The cover and the title open the side panel on *In riproduzione*.
+//! The capsule (D-016, restyled by D-017 «Moonlit» and D-020 «hybrid transport»): the desktop player whenever
+//! the Now deck is not on screen (a narrow window, the queue or lyrics tab, the panel closed). A calm card on
+//! `surface-container-high` with `TILE` corners, at most 760 dp wide and 64 dp tall, centred under the page;
+//! flat, no light, no shadow (D-019). The seek line is a thin line along its bottom edge, inset by the corner
+//! radius. Left: the 44 dp rounded cover, the title over the artist; then the mono times, the transport (light
+//! outline previous and next around the dark play pill, the one filled control) and the round actions (heart,
+//! lyrics, queue, volume, stage), every glyph one size. The controls give way as the capsule narrows (`plan`).
+//! Every command goes to the core. The cover and the title open the side panel on *In riproduzione*.
 //!
 //! With the `video` feature and a track that has a clip, «Videoclip» left of the lyrics button turns the clip
 //! on in the side panel's media slot (lit while the clip is on screen).
@@ -37,6 +38,7 @@ use psytify_core::snapshot::{JamPhase, JamView, PlaybackView};
 use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::motion::{PROGRESS_TICK_MS, ease_out};
+use psytify_design::tokens::size::SEEK_HIT_H;
 use uuid::Uuid;
 
 use super::SidePanel;
@@ -48,6 +50,7 @@ use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::icons;
 use crate::md::shape::focus_ring;
 use crate::motion::keep_running;
 use crate::theme::md;
@@ -116,15 +119,16 @@ pub struct Plan {
 }
 
 /// Space of the parts in dp: the frame's insets, the zone gaps and the rule, the cover, the shortest title and
-/// the bare transport (previous, the disc, next).
-const BASE_W: f32 = 2.0 * INSET + 4.0 * 12.0 + 13.0 + COVER + 130.0 + 104.0;
+/// the bare transport (previous, the pill, next, with their gaps).
+const BASE_W: f32 =
+    2.0 * INSET + 4.0 * 12.0 + 13.0 + COVER + 130.0 + 2.0 * TRANSPORT_BUTTON + PLAY_PILL_W + 16.0;
 /// A small button and its gap.
-const BUTTON_W: f32 = 30.0;
+const BUTTON_W: f32 = SMALL_BUTTON + 4.0;
 
 /// Which controls fit in `width` dp. Pure. `extras` counts the jam and clip buttons that exist.
 pub fn plan(width: f32, extras: usize) -> Plan {
     // Heart, stage and the volume toggle are always there.
-    let mut left = width - BASE_W - 3.0 * BUTTON_W - 10.0;
+    let mut left = width - BASE_W - (TRANSPORT_BUTTON + 2.0) - 2.0 * BUTTON_W - 10.0;
     let mut take = |cost: f32| {
         if left >= cost {
             left -= cost;
@@ -378,11 +382,12 @@ impl PlayerBar {
 }
 
 impl Render for PlayerBar {
-    /// The capsule (D-017): a soft `surface` pill, at most `CAPSULE_MAX_W` wide and floating above the foot of
-    /// the page column. The playback position is the line along the flat part of its top edge (accent,
-    /// seekable). At the left the rounded cover and the strong white title over the artist; then the mono
-    /// times, the round transport around the 40 dp `text-primary` disc (the one big control) and the small
-    /// round secondary buttons. Lit toggles are the accent with a dot; the heart stays white.
+    /// The capsule (D-020): a calm `surface-container-high` card with `TILE` corners, at most `CAPSULE_MAX_W`
+    /// wide and floating above the foot of the page column. The playback position is a thin `text-primary`
+    /// line along its bottom edge (seekable). At the left the rounded cover and the strong white title over the
+    /// artist; then the mono times, the transport (previous and next as light outline glyphs, the play pill in
+    /// `surface-bright`, the one filled control) and the round secondary buttons, every glyph 20 dp. Lit
+    /// toggles are the accent with a dot; the heart stays `text-primary`, filled when liked.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let swap = self.swap_progress(Instant::now());
         keep_running(window, swap.is_some());
@@ -433,7 +438,8 @@ impl Render for PlayerBar {
         let plan = plan(self.width, extras);
         let small = SMALL_BUTTON;
 
-        // The transport: the disc is the one big control; everything else is small.
+        // The transport (D-020): the pill is the one filled control; previous and next are light outline
+        // glyphs in `text-secondary` with no fill at rest; every target is at least 44 dp.
         let transport = div()
             .flex_none()
             .flex()
@@ -443,6 +449,7 @@ impl Render for PlayerBar {
                 row.child(
                     IconButton::new("bar-shuffle", sprite::ICON_SHUFFLE)
                         .size(small)
+                        .glyph_size(GLYPH)
                         .selected(queue.shuffle())
                         .tooltip("Casuale", Some("Ctrl+S"))
                         .disabled(empty)
@@ -450,8 +457,9 @@ impl Render for PlayerBar {
                 )
             })
             .child(
-                IconButton::new("bar-prev", sprite::ICON_PREVIOUS)
-                    .size(small)
+                IconButton::new("bar-prev", icons::ICON_PREVIOUS_LINE)
+                    .size(TRANSPORT_BUTTON)
+                    .glyph_size(GLYPH)
                     .tooltip("Precedente", Some("Ctrl+←"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Previous)),
@@ -459,16 +467,18 @@ impl Render for PlayerBar {
             .child(
                 div().mx(dp(identity::space::S1)).child(
                     IconButton::new("bar-play", if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
-                        .primary()
-                        .size(PLAY_DISC)
+                        .pill(PLAY_PILL_W, md::c(scheme.surface_bright))
+                        .size(PLAY_PILL_H)
+                        .glyph_size(GLYPH)
                         .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
                         .disabled(empty)
                         .on_click(command(PlaybackCmd::Toggle)),
                 ),
             )
             .child(
-                IconButton::new("bar-next", sprite::ICON_NEXT)
-                    .size(small)
+                IconButton::new("bar-next", icons::ICON_NEXT_LINE)
+                    .size(TRANSPORT_BUTTON)
+                    .glyph_size(GLYPH)
                     .tooltip("Successivo", Some("Ctrl+→"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Next)),
@@ -477,6 +487,7 @@ impl Render for PlayerBar {
                 row.child(
                     IconButton::new("bar-repeat", repeat_icon)
                         .size(small)
+                        .glyph_size(GLYPH)
                         .selected(repeat_on)
                         .tooltip(
                             match queue.repeat() {
@@ -491,13 +502,14 @@ impl Render for PlayerBar {
                 )
             });
 
-        // The playback position: the hairline on the top edge, seekable (its hit area straddles the edge).
+        // The playback position (D-020): a thin line along the card's bottom edge, inset by the corner radius,
+        // seekable; its hit band straddles the edge so the line sits just inside the card.
         let seek_core = self.core.clone();
-        // On the flat part of the pill's top edge, clear of the round ends.
         let seek =
-            div().absolute().top(dp(-11.0)).left(dp(CAPSULE_H / 2.0)).right(dp(CAPSULE_H / 2.0)).child(
+            div().absolute().bottom(dp(SEEK_BELOW)).left(dp(CAPSULE_RADIUS)).right(dp(CAPSULE_RADIUS)).child(
                 ProgressBar::new("seek", fraction)
                     .line()
+                    .bright()
                     .width_out(self.line_px.clone())
                     .disabled(!active)
                     .label(move |fraction| format::clock(duration.mul_f32(fraction)))
@@ -631,6 +643,7 @@ impl Render for PlayerBar {
             JamChip::Connecting => Some(
                 IconButton::new("jam-chip", sprite::ICON_PEOPLE)
                     .size(small)
+                    .glyph_size(GLYPH)
                     .loading(true)
                     .tooltip("Jam: connessione in corso…", None)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::OpenJam)))
@@ -643,6 +656,7 @@ impl Render for PlayerBar {
                     .child(
                         IconButton::new("jam-chip", sprite::ICON_PEOPLE)
                             .size(small)
+                            .glyph_size(GLYPH)
                             .tooltip(tip.clone(), None)
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::OpenJam))),
                     )
@@ -656,10 +670,12 @@ impl Render for PlayerBar {
             let track = now.track.clone();
             let core = self.core.clone();
             IconButton::new("bar-like", sprite::ICON_HEART)
-                .size(small)
+                .size(TRANSPORT_BUTTON)
+                .glyph_size(GLYPH)
                 .icon_on(sprite::ICON_HEART_FILL)
                 .selected(liked)
                 .on_style(OnStyle::Active)
+                .bright()
                 .tooltip(if liked { "Togli dai preferiti" } else { "Mi piace" }, None)
                 .on_click(move |_, _, cx| core.read(cx).library(LibraryCmd::ToggleLike(track.clone())))
         });
@@ -685,6 +701,7 @@ impl Render for PlayerBar {
                 row.child(
                     IconButton::new("lyrics-toggle", sprite::ICON_LYRICS)
                         .size(small)
+                        .glyph_size(GLYPH)
                         .selected(self.panel == Some(SidePanel::Lyrics))
                         .tooltip("Testo", Some("T"))
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
@@ -694,6 +711,7 @@ impl Render for PlayerBar {
                 row.child(
                     IconButton::new("queue-toggle", sprite::ICON_QUEUE)
                         .size(small)
+                        .glyph_size(GLYPH)
                         .selected(self.panel == Some(SidePanel::Queue))
                         .tooltip("Coda", Some("Q"))
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
@@ -717,17 +735,18 @@ impl Render for PlayerBar {
             .child(
                 IconButton::new("focus-toggle", sprite::ICON_FOCUS)
                     .size(small)
+                    .glyph_size(GLYPH)
                     .tooltip("Palco", Some("F"))
                     .disabled(self.now.is_none())
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleFocus))),
             );
-        // A soft pill (D-017): `surface` with no rule; the shell gives it its light.
+        // A calm card (D-020): `surface-container-high`, `TILE` corners, no rule, no light, no shadow.
         div()
             .id("capsule")
             .relative()
             .size_full()
-            .bg(md::c(scheme.surface))
-            .rounded(dp(CAPSULE_H / 2.0))
+            .bg(md::c(scheme.surface_container_high))
+            .rounded(dp(CAPSULE_RADIUS))
             .child(probe)
             .child(
                 div()
@@ -798,14 +817,24 @@ impl gpui::RenderOnce for MonoToggle {
 pub const CAPSULE_H: f32 = 64.0;
 /// The capsule's widest (the shell centres it in the page column).
 pub const CAPSULE_MAX_W: f32 = 760.0;
-/// The content's inset from the pill's edge.
-const INSET: f32 = 7.0;
-/// The cover side: the capsule's height inside the frame.
+/// The card's corners (D-020): the tile radius, not a pill.
+pub const CAPSULE_RADIUS: f32 = identity::shape::TILE;
+/// The content's inset from the card's edge: enough that the cover keeps clear of the seek line on the
+/// bottom edge.
+const INSET: f32 = 10.0;
+/// The cover side (44 dp): the capsule's height inside the frame.
 const COVER: f32 = CAPSULE_H - 2.0 * INSET;
-/// The transport disc, the one big control.
-const PLAY_DISC: f32 = 40.0;
+/// The play pill (D-020), the one filled control: wider than tall.
+const PLAY_PILL_W: f32 = 56.0;
+const PLAY_PILL_H: f32 = 40.0;
+/// Previous, next and the heart: light glyphs on a 44 dp target.
+const TRANSPORT_BUTTON: f32 = identity::space::CONTROL_LARGE;
 /// The small secondary buttons.
-const SMALL_BUTTON: f32 = 28.0;
+const SMALL_BUTTON: f32 = 32.0;
+/// Every glyph of the capsule has one size (D-020).
+const GLYPH: f32 = 20.0;
+/// How far the seek line's hit band reaches below the card: its 2 dp line then sits 2 dp inside the edge.
+const SEEK_BELOW: f32 = -(SEEK_HIT_H / 2.0 - 3.0);
 /// The volume line.
 const VOLUME_LINE: f32 = 56.0;
 /// How far the title and artist rise in on a track change.

@@ -6,9 +6,9 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 `npm pack lucide-static@1.89.0 && tar -xzf lucide-static-1.89.0.tgz` gives `package/`.
 
 Writes
-  design/assets/icons/lucide/<key>.svg                                the 80 desktop icons, painted as an alpha mask
+  design/assets/icons/lucide/<key>.svg                                the 82 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
-  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 117 Android `SimpIcons.<Name>` icons;
+  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 119 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
 
 Every public name stays; only the drawing changes. All icons use one stroke (1.75, round caps and joins, 24 grid).
@@ -44,6 +44,9 @@ MAP = {
     "pause": ("pause", F),
     "skip_next": ("skip-forward", F),
     "skip_previous": ("skip-back", F),
+    # the outline drawings of the same shapes: the lighter previous and next of the transport (D-020)
+    "skip_next_outline": ("skip-forward", S),
+    "skip_previous_outline": ("skip-back", S),
     "play_circle": ("circle-play", S),
     "pause_circle": ("circle-pause", S),
     "shuffle": ("shuffle", S),
@@ -184,7 +187,7 @@ ANDROID_ONLY = {
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 80, 117
+EXPECT_DESKTOP, EXPECT_ANDROID = 82, 119
 
 
 def pascal(key):

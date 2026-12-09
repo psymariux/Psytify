@@ -1,8 +1,8 @@
-//! IconButton (D-013, D-017): a 32 dp round target with an 18 dp Lucide glyph and a tooltip (name and
-//! shortcut). The "primary" look is the filled disc of the play buttons; `soft()` gives the circle a faint
-//! fill at rest (the Home hero and the stage heart).
+//! IconButton (D-013, D-017, D-020): a 32 dp round target with an 18 dp Lucide glyph and a tooltip (name and
+//! shortcut). The "primary" look is the filled disc of the Home and page heroes; `pill()` is the transport's
+//! dark pill (D-020); `soft()` gives the circle a faint fill at rest (the Home hero and the stage heart).
 
-use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 use psytify_design::identity;
 
@@ -37,8 +37,12 @@ pub struct IconButton {
     size: f32,
     /// A faint `text-primary` fill at rest (D-017).
     soft: bool,
+    /// The glyph in `text-primary` at rest, not only when lit (the heart, D-020).
+    bright: bool,
     /// The glyph's side, `identity::space::ICON` unless set.
     glyph: Option<f32>,
+    /// The transport's dark pill (D-020): its width in dp and its fill.
+    pill: Option<(f32, Hsla)>,
     tooltip: Option<(SharedString, Option<SharedString>)>,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -57,7 +61,9 @@ impl IconButton {
             primary: false,
             size: ICON_BUTTON,
             soft: false,
+            bright: false,
             glyph: None,
+            pill: None,
             tooltip: None,
             preview: Preview::Live,
             on_click: None,
@@ -104,9 +110,23 @@ impl IconButton {
         self
     }
 
+    /// The transport's play pill (D-020): `width` dp wide and [`IconButton::size`] tall, filled with `fill` (a
+    /// surface one step above its ground, never `text-primary`), the glyph in `text-primary`. No shadow, no
+    /// halo: it is the one filled control of the transport and reads by its colour step alone.
+    pub fn pill(mut self, width: f32, fill: Hsla) -> Self {
+        self.pill = Some((width, fill));
+        self
+    }
+
     /// A faint fill at rest, so the circle reads as a button on an open page (D-017).
     pub fn soft(mut self) -> Self {
         self.soft = true;
+        self
+    }
+
+    /// The glyph in `text-primary` at rest (D-020: the heart, outline or filled, is never grey or pink).
+    pub fn bright(mut self) -> Self {
+        self.bright = true;
         self
     }
 
@@ -148,10 +168,23 @@ impl RenderOnce for IconButton {
             (true, Some(on)) => on,
             _ => self.icon,
         };
-        // Every icon button is a circle (D-017).
-        let radius = identity::shape::ROUND;
-        let lit_accent = self.selected && self.on_style == OnStyle::Lime && !self.primary;
-        let (fill, tint) = if self.primary {
+        // Every icon button is a circle (D-017); the transport's play is a pill (D-020).
+        let radius = if self.pill.is_some() { identity::shape::PILL } else { identity::shape::ROUND };
+        let lit_accent =
+            self.selected && self.on_style == OnStyle::Lime && !self.primary && self.pill.is_none();
+        let (fill, tint) = if let Some((_, ground)) = self.pill {
+            // Hover and press lift the pill a little towards `text-primary`; it never turns white.
+            let fill = if inert {
+                ground.opacity(0.6)
+            } else if v.pressed {
+                layer_over(ground, md::alpha(scheme.on_surface, 0.10))
+            } else if t > 0.0 {
+                layer_over(ground, md::alpha(scheme.on_surface, 0.06 * t))
+            } else {
+                ground
+            };
+            (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) })
+        } else if self.primary {
             let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(scheme.on_surface) };
             let layer = if inert {
                 None
@@ -181,7 +214,7 @@ impl RenderOnce for IconButton {
                 md::alpha(scheme.on_surface_variant, 0.38)
             } else if lit_accent {
                 md::c(scheme.primary)
-            } else if self.selected {
+            } else if self.selected || self.bright {
                 md::c(scheme.on_surface)
             } else {
                 md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, if v.pressed { 1.0 } else { t }))
@@ -189,8 +222,16 @@ impl RenderOnce for IconButton {
             (fill, tint)
         };
         let side = dp(self.size);
-        let mut content =
-            div().relative().flex_none().size(side).rounded(r(radius)).flex().items_center().justify_center();
+        let width = dp(self.pill.map_or(self.size, |(width, _)| width));
+        let mut content = div()
+            .relative()
+            .flex_none()
+            .w(width)
+            .h(side)
+            .rounded(r(radius))
+            .flex()
+            .items_center()
+            .justify_center();
         if let Some(fill) = fill {
             content = content.bg(fill);
         }
@@ -213,7 +254,7 @@ impl RenderOnce for IconButton {
         }
         let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
-        let element = wired.element.relative().flex_none().size(side).rounded(r(radius));
+        let element = wired.element.relative().flex_none().w(width).h(side).rounded(r(radius));
         let element = element.child(content).child(ring);
         let element = with_click(element, on_click);
         match self.tooltip {

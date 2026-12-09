@@ -1,13 +1,12 @@
 // Started from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/MiniPlayer.kt (the flat Android card).
-// Changes: data from Psytify's `PlaybackSnapshot` instead of the SharedViewModel; drawn as Psytify's Moonlit
-// pill (D-017): round cover, title and artist, the heart, the play disc, a thin progress line; the jam's LIVE
-// mark is Psytify's own.
+// Changes: data from Psytify's `PlaybackSnapshot` instead of the SharedViewModel; drawn as Psytify's hybrid
+// card (D-020): rounded cover, title and artist, the heart, the dark play pill, the light next glyph, a thin
+// progress line on the card's bottom edge; flat (D-019); the jam's LIVE mark is Psytify's own.
 package dev.psytify.app.ui.m3
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
@@ -32,7 +31,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,8 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +55,10 @@ import dev.psytify.app.core.Playback
 import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyShape
+import dev.psytify.app.ui.icon.Favorite
+import dev.psytify.app.ui.icon.FavoriteBorder
+import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.rust.PlaybackAction
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.rust.SocialMarks
@@ -68,9 +70,12 @@ import kotlinx.coroutines.launch
 private const val PROGRESS_TICK_MS = 250L
 
 /**
- * The floating pill above the bar (D-017): the round cover, title and artist, the heart and the play disc,
- * the progress as a thin line along its floor. A tap opens Now Playing; dragging the text right or left goes to the
- * previous or next track; pulling the card down stops playback.
+ * The floating card above the bar (D-020, the owner's hybrid of the V2 card): a calm `surface-container-high`
+ * card with tile corners, no shadow; the rounded cover, title and artist, then the heart (primary text colour,
+ * filled when liked), the play pill (the one filled control, one surface step above the card) and next as a
+ * light outline glyph, every glyph 24 dp. The progress is a thin line on the card's bottom edge, inset by its
+ * radius. A tap opens Now Playing; dragging the text right or left goes to the previous or next track (also the
+ * accessibility actions); pulling the card down stops playback.
  */
 @Composable
 fun MiniPlayer(
@@ -104,8 +109,7 @@ fun MiniPlayer(
     Box(
         modifier
             .offset { IntOffset(0, offsetY.value.roundToInt()) }
-            .shadow(PsytifyLayout.S4, MoonShapes.Pill, ambientColor = colors.scrim, spotColor = colors.scrim)
-            .clip(MoonShapes.Pill)
+            .clip(MoonShapes.Tile)
             .background(colors.surfaceContainerHigh)
             .clickable(onClickLabel = "Apri In riproduzione", onClick = onOpen)
             .semantics {
@@ -133,7 +137,7 @@ fun MiniPlayer(
                 )
             },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize().padding(start = PsytifyLayout.S2, end = PsytifyLayout.S2)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize().padding(start = PsytifyLayout.S2)) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 Row(
                     Modifier
@@ -161,7 +165,8 @@ fun MiniPlayer(
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Artwork(track.coverUrl, Modifier.size(PsytifyLayout.S7), shape = CircleShape)
+                    // 44 dp, so the progress line on the card's edge keeps clear of the cover.
+                    Artwork(track.coverUrl, Modifier.size(PsytifyLayout.CONTROL_LARGE), shape = MoonShapes.Soft)
                     Spacer(Modifier.width(PsytifyLayout.S3))
                     val still = LocalReduceMotion.current
                     AnimatedContent(
@@ -203,37 +208,33 @@ fun MiniPlayer(
                     }
                 }
             }
-            Box(Modifier.size(PsytifyLayout.S7), contentAlignment = Alignment.Center) {
-                HeartCheckBox(checked = snapshot.liked, size = 24, tint = colors.onSurface, onStateChange = onLike)
-            }
-            Spacer(Modifier.width(PsytifyLayout.S1))
-            Box(
-                Modifier.size(PsytifyLayout.CONTROL_LARGE).clip(CircleShape).background(colors.onSurface),
-                contentAlignment = Alignment.Center,
-            ) {
-                val playColor = colors.background
-                Crossfade(targetState = loading, label = "miniLoading") { busy ->
-                    if (busy) {
-                        Box(Modifier.size(PsytifyLayout.CONTROL_LARGE), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(18.dp), color = playColor, strokeWidth = 2.dp)
-                        }
-                    } else {
-                        PlayPauseButton(isPlaying = isPlaying, modifier = Modifier.size(PsytifyLayout.CONTROL_LARGE), tint = playColor) {
-                            send(PlaybackAction.Toggle)
-                        }
-                    }
-                }
-            }
+            RoundIconButton(
+                if (snapshot.liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+                if (snapshot.liked) "Togli da Brani che ti piacciono" else "Aggiungi a Brani che ti piacciono",
+                onLike,
+                size = PsytifyLayout.S7,
+                tint = colors.onSurface,
+                container = Color.Transparent,
+                iconSize = PsytifyLayout.S5,
+                state = if (snapshot.liked) "Ti piace" else "Non ti piace",
+            )
+            PlayPill(
+                playing = isPlaying,
+                loading = loading,
+                container = colors.surfaceBright,
+                onClick = { send(PlaybackAction.Toggle) },
+            )
+            LightSkipButton(next = true, onClick = { send(PlaybackAction.Next) }, enabled = snapshot.hasNext)
         }
-        // The progress: a thin line along the pill's floor, kept inside its round ends.
+        // The progress: a thin line on the card's bottom edge, inset by its corner radius.
         ThinProgress(
             progress,
             Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = PsytifyLayout.S6)
-                .padding(bottom = 3.dp),
-            color = colors.onSurface.copy(alpha = 0.75f),
-            track = colors.onSurface.copy(alpha = 0.10f),
+                .padding(horizontal = PsytifyShape.TILE)
+                .padding(bottom = 2.dp),
+            color = colors.onSurface,
+            track = colors.outlineVariant,
         )
     }
 }

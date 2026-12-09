@@ -2,7 +2,8 @@
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/login/LoginScreen.kt (the centred column
 // under the logo) and ui/component/ChipGroup.kt (the pills that pick the mode).
 // Changes: Psytify's own sign-in through the core (password, email code, GitHub/Google/Discord in the
-// browser) instead of a WebView; Material 3 filled fields, segmented tabs, a brand glow and the confirmation.
+// browser) instead of a WebView; Material 3 filled fields, segmented tabs, the brand on the flat page and the
+// confirmation (no glow, D-019).
 package dev.psytify.app.ui
 
 import androidx.compose.animation.core.Animatable
@@ -164,7 +165,7 @@ fun rememberSignInDone(account: AccountSnapshot?): SignInDoneState {
 }
 
 /**
- * «Accedi a Psytify»: the logo and the wordmark over a soft brand glow, a line that follows the step; one
+ * «Accedi a Psytify»: the logo and the wordmark on the flat page (no glow), a line that follows the step; one
  * card with the segmented tabs Accedi / Crea un account, filled rounded fields with icons, the large
  * primary button, and GitHub, Google and Discord as tonal buttons; the error inline under the button. The
  * email code and the wait for the browser take the place of the fields.

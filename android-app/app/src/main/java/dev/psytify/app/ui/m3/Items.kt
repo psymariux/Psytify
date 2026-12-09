@@ -81,7 +81,6 @@ import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyPalette
 import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.PsytifySchemes
 import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.DownloadMark
 import dev.psytify.app.rust.RepeatMode
@@ -95,16 +94,14 @@ import dev.psytify.app.ui.icon.History
 import dev.psytify.app.ui.icon.PushPin
 import dev.psytify.app.ui.icon.MoreVert
 import dev.psytify.app.ui.icon.Pause
-import dev.psytify.app.ui.icon.PauseCircle
 import dev.psytify.app.ui.icon.PlayArrow
-import dev.psytify.app.ui.icon.PlayCircle
 import dev.psytify.app.ui.icon.QueueMusic
 import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
-import dev.psytify.app.ui.icon.SkipNext
-import dev.psytify.app.ui.icon.SkipPrevious
+import dev.psytify.app.ui.icon.SkipNextOutline
+import dev.psytify.app.ui.icon.SkipPreviousOutline
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import dev.psytify.app.rust.Row as PageRow
@@ -571,22 +568,21 @@ data class ControlState(
 enum class ControlEvent { Shuffle, Previous, PlayPause, Next, Repeat }
 
 /**
- * Shuffle, previous, the big play/pause disc, next, repeat; the active shuffle and repeat in the seed
- * blue, as the reference design draws them.
+ * Shuffle, previous, the play pill, next, repeat (D-020): previous and next as light outline glyphs, the pill
+ * the one filled control, every glyph one size; the active shuffle and repeat in [activeColor].
  */
 @Composable
 fun PlayerControlLayout(
     controllerState: ControlState,
     isSmallSize: Boolean = false,
     horizontalPadding: Dp = 20.dp,
-    activeColor: Color = PsytifySchemes.SEED,
-    contentColor: Color = Color.White,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onUIEvent: (ControlEvent) -> Unit,
 ) {
     val height = if (isSmallSize) 48.dp else 96.dp
-    val smallIcon = if (isSmallSize) 20.dp to 28.dp else 32.dp to 42.dp
-    val mediumIcon = if (isSmallSize) 28.dp to 38.dp else 42.dp to 52.dp
-    val bigIcon = if (isSmallSize) 38.dp to 48.dp else 72.dp to 96.dp
+    val smallIcon = if (isSmallSize) 22.dp to 48.dp else 26.dp to 48.dp
+    val mediumIcon = if (isSmallSize) 22.dp to 48.dp else 26.dp to 52.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -597,32 +593,34 @@ fun PlayerControlLayout(
                 Icon(SimpIcons.Shuffle, tint = if (on) activeColor else contentColor, contentDescription = null, modifier = Modifier.size(smallIcon.first))
             }
         }
+        // Previous and next are the light outline glyphs, the play pill the one filled control (D-020).
+        val light = MaterialTheme.colorScheme.onSurfaceVariant
         ControlCell(mediumIcon, "Precedente", null, {
             if (controllerState.isPreviousAvailable) onUIEvent(ControlEvent.Previous)
         }) {
             Icon(
-                SimpIcons.SkipPrevious,
-                tint = if (controllerState.isPreviousAvailable) contentColor else contentColor.copy(alpha = 0.4f),
+                SimpIcons.SkipPreviousOutline,
+                tint = if (controllerState.isPreviousAvailable) light else light.copy(alpha = 0.4f),
                 contentDescription = null,
                 modifier = Modifier.size(mediumIcon.first),
             )
         }
-        ControlCell(bigIcon, if (controllerState.isPlaying) "Pausa" else "Riproduci", null, { onUIEvent(ControlEvent.PlayPause) }) {
-            Crossfade(targetState = controllerState.isPlaying, label = "play") { playing ->
-                Icon(
-                    if (playing) SimpIcons.PauseCircle else SimpIcons.PlayCircle,
-                    tint = contentColor,
-                    contentDescription = null,
-                    modifier = Modifier.size(bigIcon.first),
-                )
-            }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            PlayPill(
+                playing = controllerState.isPlaying,
+                loading = false,
+                container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                onClick = { onUIEvent(ControlEvent.PlayPause) },
+                size = if (isSmallSize) PlayPillSmall else PlayPillLarge,
+                iconSize = if (isSmallSize) 22.dp else 28.dp,
+            )
         }
         ControlCell(mediumIcon, "Successivo", null, {
             if (controllerState.isNextAvailable) onUIEvent(ControlEvent.Next)
         }) {
             Icon(
-                SimpIcons.SkipNext,
-                tint = if (controllerState.isNextAvailable) contentColor else contentColor.copy(alpha = 0.4f),
+                SimpIcons.SkipNextOutline,
+                tint = if (controllerState.isNextAvailable) light else light.copy(alpha = 0.4f),
                 contentDescription = null,
                 modifier = Modifier.size(mediumIcon.first),
             )

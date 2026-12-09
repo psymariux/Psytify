@@ -7,7 +7,6 @@
 // (D-017): a left-aligned cover with its own soft light, display title, mono lines, pill and round actions.
 package dev.psytify.app.ui
 
-import dev.psytify.app.design.LocalUiStyle
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
@@ -17,8 +16,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.m3.Artwork
 import dev.psytify.app.ui.m3.MonoMeta
@@ -26,9 +23,6 @@ import dev.psytify.app.ui.m3.MoonShapes
 import dev.psytify.app.ui.m3.PhoneGutter
 import dev.psytify.app.ui.m3.PillButton
 import dev.psytify.app.ui.m3.RoundIconButton
-import dev.psytify.app.ui.m3.coverLight
-import dev.psytify.app.ui.m3.coverShadow
-import dev.psytify.app.rust.StyleChoice
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -205,21 +199,13 @@ private fun BackButton(onBack: () -> Unit) {
 }
 
 /**
- * The hero header of an object page (D-017): the cover at `HERO` (round for an artist) with a soft light of its
- * own colour, the mono kicker, the title in display type, the subtitle (the artist link), the mono facts, then
+ * The hero header of an object page (D-017): the cover at `HERO` (round for an artist), flat (D-019), the mono
+ * kicker, the title in display type, the subtitle (the artist link), the mono facts, then
  * the pill «Riproduci» and the round actions, and the note. Left-aligned on the page's gutter, as the Home hero.
  */
 @Composable
 private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
-    val url = when (val art = header.art) {
-        is Art.Cover -> art.url
-        is Art.Round -> art.url
-        else -> null
-    }
-    val theme = rememberArtworkTheme(url)
-    val light = theme?.palette?.lightVibrant?.let(::argbColor) ?: theme?.palette?.vibrant?.let(::argbColor) ?: colors.primary
     val round = header.art is Art.Round
     Column(
         Modifier
@@ -229,12 +215,8 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
             .padding(horizontal = PhoneGutter),
     ) {
         val side = if (round) 220.dp else 264.dp
-        Box(
-            Modifier
-                .size(side)
-                .coverLight(light, alpha = if (amoled || url == null) 0f else 0.28f, spread = 0.9f)
-                .coverShadow(colors.scrim),
-        ) {
+        // Flat (D-019): no light or shadow around the art.
+        Box(Modifier.size(side)) {
             when (val art = header.art) {
                 is Art.Cover -> Artwork(art.url, Modifier.fillMaxSize(), shape = MoonShapes.Hero, large = true)
                 is Art.Round -> Artwork(art.url, Modifier.fillMaxSize(), shape = CircleShape, large = true)

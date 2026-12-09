@@ -67,8 +67,6 @@ import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyShape
 import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.design.PsytifyTiming
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.HomeSnapshot
 import dev.psytify.app.rust.HomeStatus
@@ -210,21 +208,18 @@ private val HomeTopBarHeight = 64.dp
 private fun shelfItem(others: List<Int>, index: Int, resume: Boolean): Int = 2 + (if (resume) 1 else 0) + others.indexOf(index)
 
 /**
- * The hero: the cover at `HERO` with a soft light of its own colour and a deep shadow, the mono kicker,
+ * The hero: the cover at `HERO`, flat (no light or shadow around it, D-019), the mono kicker,
  * the display title, the artist and the kind, the pill and a round button.
  */
 @Composable
 private fun HomeHero(kicker: String, tile: Tile, onOpen: () -> Unit, onMore: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
-    val theme = rememberArtworkTheme(tile.coverUrl)
-    val light = theme?.palette?.lightVibrant?.let(::argbColor) ?: theme?.palette?.vibrant?.let(::argbColor) ?: colors.primary
-    val shown by animateColorAsState(light, tween(PsytifyTiming.ARTWORK_MS), label = "heroLight")
     // «Album · Marea Kuroi»: the kind and the artist.
     val parts = tile.subtitle.split(" · ", limit = 2)
     val kind = if (parts.size == 2) parts[0] else null
     val artist = parts.last()
     Column(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter).padding(top = PsytifyLayout.S2, bottom = PsytifyLayout.S6)) {
-        Box(Modifier.size(HeroCover).coverLight(shown, alpha = 0.30f, spread = 0.9f).coverShadow(colors.scrim)) {
+        Box(Modifier.size(HeroCover)) {
             Artwork(
                 tile.coverUrl,
                 Modifier.fillMaxSize().clip(MoonShapes.Hero).clickable(onClickLabel = "Apri", onClick = onOpen),

@@ -138,6 +138,7 @@ object PsytifyType {
     val TYPE_LYRIC_PANEL = TypeRole(TypeFamily.UI, 18.0f, 26.0f, 600, -0.18f, false, false, TypeCase.AS_WRITTEN)
     val TYPE_WORDMARK = TypeRole(TypeFamily.PIXEL, 22.0f, 28.0f, 400, 0.0f, false, false, TypeCase.AS_WRITTEN)
     val TYPE_NUMERIC_PIXEL = TypeRole(TypeFamily.PIXEL, 22.0f, 28.0f, 400, 0.0f, true, true, TypeCase.AS_WRITTEN)
+    val TYPE_LYRIC_FULL = TypeRole(TypeFamily.UI, 26.0f, 34.0f, 600, -0.26f, false, false, TypeCase.AS_WRITTEN)
 }
 
 /**

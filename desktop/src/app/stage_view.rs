@@ -1,19 +1,24 @@
-//! The stage (F, desktop v2 §5): the record, the words and the clip in one place, instead of the old focus
-//! view and full-screen video. It takes everything under the title bar.
+//! The stage (F, and the lyrics card's «Ingrandisci»): the full-screen player, laid out after the owner's
+//! reference (D-023). It takes everything under the title bar.
 //!
-//! - Left (45 %): the media slot at the largest square that fits (up to `ART_STAGE_MAX`), or the clip at 16:9
-//!   in the same slot; under it the title in Display, the artist, the seek bar with the times in pixel
-//!   numerals, and the transport row: the heart, the transport with the 56 dp play button, the Cover / Video
-//!   switch (V).
-//! - Right: the lyrics at 32 / 40 with the current line at the upper third (`LyricsView`, `Look::Stage`); no
-//!   lyrics: Nastro listening and the line.
-//! - Bottom: a 72 dp «Prossimo» strip with the next three tracks as 40 dp rows.
+//! - Backdrop: the playing cover fills the window, darkened so the text reads. On the left it stays sharp
+//!   enough to recognise; towards the right half, where the lyrics are, it melts into the core's pre-blurred
+//!   copy of the same cover (GPUI has no per-element blur: the sharp and the blurred image are crossfaded in
+//!   vertical strips). Both are drawn grey with a faint wash of the blurred colour on top, then the `window`
+//!   scrims: lighter on the left, heavier behind the lyrics and along the foot. No glow, no shadow (D-019).
+//! - Right half: the synced lyrics (`LyricsView`, `Look::Stage`) at 26 / 34, the current line `text-primary`
+//!   at the upper middle, the past ones dimmed, the coming ones fainter and softer the further they are. With
+//!   the lyrics off (or the clip on) the same place shows the cover (or the clip) large.
+//! - Foot, left: title, artist, a thin straight seek line with the mono times at both ends, then one row:
+//!   heart, the hybrid transport (D-020) around a 44 dp play pill, the volume glyph and its line.
+//! - Top left: a small floating bar of round buttons: *Coda* (Q), the clip full screen (V, when the track has
+//!   one), the window's full screen (F11), *Impostazioni* (Ctrl+,), close (Esc).
+//! - Foot, right: lyrics on and off, and the lyric size.
 //!
 //! Entering and leaving: `Shell` eases a reveal from 0 to 1 (or back) in `MOTION_PANEL` and shares it
-//! ([`Reveal`]); while it moves, the cover grows in whole-AP steps from the player bar cover to the media slot
-//! and the rest fades in over the page. Reduced motion: a cut.
+//! ([`Reveal`]); the stage fades in over the page while it moves. Reduced motion: a cut.
 //!
-//! A 250 ms tick redraws the seek bar and the times only while the stage is open and the track plays; the
+//! A 250 ms tick redraws the seek line and the times only while the stage is open and the track plays; the
 //! lyrics are a separate cached view with their own timer.
 
 use std::cell::Cell;
@@ -23,59 +28,71 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
-    canvas, div,
+    AppContext, ClickEvent, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage,
+    Subscription, Task, Window, canvas, div,
 };
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::player::{PlaybackState, Queue, Repeat as QueueRepeat};
 use psytify_core::snapshot::PlaybackView;
+use psytify_design::identity::{self, typography};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{SURFACE_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::motion::{MOTION_FAST, PROGRESS_TICK_MS};
-use psytify_design::tokens::size::cover::{ART_SHORTCUT, ART_STAGE_MAX};
-use psytify_design::tokens::size::{PLAYER_BAR_H, frame_margin};
-use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TITLE, TYPE_DISPLAY, TYPE_LABEL};
+use psytify_design::tokens::size::cover::ART_STAGE_MAX;
 use uuid::Uuid;
 
 use super::lyrics_view::{Look, LyricsView};
 use super::media::{Slot, media_slot, slot_height};
-use super::now_panel::{NowTrack, up_next};
+use super::now_panel::NowTrack;
+use crate::actions::{OpenSettings, ToggleFullscreen, ToggleQueue};
 use crate::components::icon_button::IconButton;
 use crate::components::like_button::LikeButton;
-use crate::components::now_playing::{MediaSwitch, UpNext, UpNextRow};
 use crate::components::player_control::{PlayerControl, Repeat, Transport};
 use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
-use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
+use crate::covers::Covers;
 use crate::format;
-use crate::motion::ap_round;
-use crate::theme::{Ap, TypeStyle, cased, col, dp, to_dp};
+use crate::md::icons::{ICON_ZOOM_IN, ICON_ZOOM_OUT};
+use crate::theme::{IdText, dp, md, to_dp};
 #[cfg(feature = "video")]
 use crate::video::stage::{StageEvent as VideoEvent, Surface, VideoStage};
 
-/// The «Prossimo» strip.
-pub const STRIP_H: f32 = 72.0;
-/// Tracks on the strip.
-const STRIP_TRACKS: usize = 3;
-/// The side margin as a share of the stage's width.
-const MARGIN_SHARE: f32 = 0.08;
-/// The gap between the two columns, as a share of the margin.
-const GAP_SHARE: f32 = 0.75;
-/// The left column's share of what is left between the margins and the gap.
-const LEFT_SHARE: f32 = 0.46;
-/// Room under the media slot: title (32 + 28), seek bar and times, transport, and their gaps.
-const UNDER_MEDIA: f32 = 60.0 + 36.0 + PLAY_SIDE + 2.0 * SPACE_4 + SPACE_5;
-/// The smallest media slot and the narrowest info column (the transport row must fit).
-const MEDIA_MIN: f32 = 160.0;
+/// The play pill's height on the stage (D-020: 1.4 times as wide), sized for the compact row of the foot.
+const PLAY_SIDE: f32 = 44.0;
+/// The foot block: a share of the width, between these.
+const INFO_SHARE: f32 = 0.30;
 const INFO_MIN: f32 = 360.0;
-/// The narrowest lyrics column.
-const LYRICS_MIN: f32 = 240.0;
+const INFO_MAX: f32 = 440.0;
+/// The lyrics start at this share of the width (or after the foot block, if that is further right).
+const LYRICS_SHARE: f32 = 0.46;
+/// The lyric column is never wider than this.
+const LYRICS_MAX: f32 = 760.0;
+/// Room kept under the lyrics for the round buttons at the foot.
+const FOOT_BUTTONS: f32 = identity::space::CONTROL + identity::space::S4;
+/// The foot row without the volume line: heart, transport (four 32 dp glyph buttons, the pill, their gaps),
+/// the volume glyph and the row's gaps.
+const ROW_FIXED: f32 = 32.0 + (4.0 * 32.0 + PLAY_SIDE * 1.4 + 4.0 * 12.0) + 32.0 + 4.0 + 2.0 * 12.0;
+/// The volume line, at most; under `VOLUME_LEAST` it is left out (the glyph still mutes).
+const VOLUME_MAX: f32 = 96.0;
+const VOLUME_LEAST: f32 = 48.0;
 /// How long the full-screen clip's controls stay after the last mouse move.
 const OVERLAY_HIDE: Duration = Duration::from_secs(3);
-/// The play button on the stage.
-const PLAY_SIDE: f32 = 56.0;
+
+/// The backdrop's darkening (`window` at these opacities). Left: the cover still reads. Right: behind the
+/// lyrics, so the current line keeps AA even on a white cover. Foot: behind the title, artist, times and
+/// transport (`text-secondary` keeps AA on a white cover).
+const SCRIM_LEFT: f32 = 0.45;
+const SCRIM_RIGHT: f32 = 0.78;
+const SCRIM_FOOT: f32 = 0.85;
+/// The horizontal scrim and the blur ramp go from left to right between these shares of the width.
+const RAMP_FROM: f32 = 0.30;
+const RAMP_TO: f32 = 0.60;
+/// Strips of the sharp-to-blurred crossfade.
+const BLUR_STRIPS: usize = 24;
+/// The blurred cover's colour over the grey layers.
+const COLOUR_WASH: f32 = 0.35;
+/// The foot scrim rises this far above the foot block.
+const FOOT_RAMP: f32 = 160.0;
 
 /// The reveal shared with `Shell`: 0 is the player bar, 1 the stage.
 pub type Reveal = Rc<Cell<f32>>;
@@ -83,77 +100,72 @@ pub type Reveal = Rc<Cell<f32>>;
 /// Where everything sits on a stage `width` x `height` dp. Pure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
-    /// The side margin (about 8 % of the width) and the gap between the columns.
-    pub margin: f32,
-    pub gap: f32,
-    /// The left column's width.
-    pub left_w: f32,
-    /// The media slot (a square for the cover, 16:9 for the clip) and its top-left corner in the stage.
+    /// The margin to the window's edges.
+    pub edge: f32,
+    /// The foot block's width (title, seek, transport).
+    pub info_w: f32,
+    /// The volume line's width (0: left out).
+    pub volume_w: f32,
+    /// The lyric column (or the large cover) in the stage.
+    pub lyrics_x: f32,
+    pub lyrics_y: f32,
+    pub lyrics_w: f32,
+    pub lyrics_h: f32,
+    /// The large cover (a square) or the clip (16:9) in the lyric column's place, centred in it.
     pub media_w: f32,
     pub media_h: f32,
     pub media_x: f32,
     pub media_y: f32,
-    /// The info column under the slot.
-    pub info_w: f32,
-    /// The lyrics column.
-    pub lyrics_x: f32,
-    pub lyrics_w: f32,
-    /// The height above the strip.
-    pub content_h: f32,
-    /// The strip's height (0 when there is nothing to announce).
-    pub strip_h: f32,
 }
 
 impl Layout {
-    pub fn of(width: f32, height: f32, video: bool, strip: bool) -> Self {
-        let strip_h = if strip { STRIP_H } else { 0.0 };
-        let margin = (width * MARGIN_SHARE).round();
-        let gap = (margin * GAP_SHARE).round();
-        let content_h = (height - strip_h - 1.0).max(MEDIA_MIN + UNDER_MEDIA);
-        let inner = (width - 2.0 * margin - gap).max(INFO_MIN + LYRICS_MIN);
-        let left_w = (inner * LEFT_SHARE).round().max(INFO_MIN);
-        let lyrics_w = (inner - left_w).max(LYRICS_MIN);
-        let pad_v = (margin / 2.0).max(24.0);
-        let room_h = (content_h - 2.0 * pad_v - UNDER_MEDIA).max(MEDIA_MIN * 9.0 / 16.0);
+    pub fn of(width: f32, height: f32, video: bool) -> Self {
+        let edge = if width >= 1200.0 { identity::space::S6 } else { identity::space::S5 };
+        let info_w = (width * INFO_SHARE).clamp(INFO_MIN, INFO_MAX).min((width - 2.0 * edge).max(0.0));
+        let spare = info_w - ROW_FIXED;
+        let volume_w = if spare >= VOLUME_LEAST { spare.min(VOLUME_MAX) } else { 0.0 };
+        let lyrics_x = (width * LYRICS_SHARE).max(edge + info_w + identity::space::S6).round();
+        let lyrics_w = (width - lyrics_x - edge).clamp(0.0, LYRICS_MAX);
+        let lyrics_y = edge;
+        let lyrics_h = (height - lyrics_y - edge - FOOT_BUTTONS).max(0.0);
         let (media_w, media_h) = if video {
-            let w = left_w.min(room_h * 16.0 / 9.0).max(MEDIA_MIN);
+            let w = lyrics_w.min(lyrics_h * 16.0 / 9.0);
             (w, slot_height(w, true))
         } else {
-            let side = left_w.min(room_h).clamp(MEDIA_MIN, ART_STAGE_MAX);
+            let side = lyrics_w.min(lyrics_h).min(ART_STAGE_MAX);
             (side, side)
         };
-        let info_w = media_w.max(INFO_MIN).min(left_w);
-        let block_h = media_h + UNDER_MEDIA;
-        let media_y = ((content_h - block_h) / 2.0).max(0.0);
-        let media_x = margin + (left_w - media_w) / 2.0;
-        let lyrics_x = margin + left_w + gap;
+        let media_x = lyrics_x + ((lyrics_w - media_w) / 2.0).max(0.0);
+        let media_y = lyrics_y + ((lyrics_h - media_h) / 2.0).max(0.0);
         Self {
-            margin,
-            gap,
-            left_w,
+            edge,
+            info_w,
+            volume_w,
+            lyrics_x,
+            lyrics_y,
+            lyrics_w,
+            lyrics_h,
             media_w,
             media_h,
             media_x,
             media_y,
-            info_w,
-            lyrics_x,
-            lyrics_w,
-            content_h,
-            strip_h,
         }
     }
 }
 
-/// `a` to `b` at `t`, on whole APs (`ap_dp` is one AP in dp).
-fn step(a: f32, b: f32, t: f32, ap_dp: f32) -> f32 {
-    let value = a + (b - a) * t;
-    if ap_dp > 0.0 { ap_round(value / ap_dp) as f32 * ap_dp } else { value }
+/// The opacity of the blurred cover in strip `index` of the ramp's `BLUR_STRIPS` (index `BLUR_STRIPS`, past
+/// `RAMP_TO`, is whole).
+/// Pure.
+fn strip_alpha(index: usize) -> f32 {
+    // Smoothstep, so the crossfade has no visible start or end.
+    let t = ((index as f32 + 0.5) / BLUR_STRIPS as f32).min(1.0);
+    if index >= BLUR_STRIPS { 1.0 } else { t * t * (3.0 - 2.0 * t) }
 }
 
 /// The 16:9 clip's size in a `width` x `height` dp box, centred on black. Pure.
 #[cfg(feature = "video")]
 fn letterbox(width: f32, height: f32) -> (f32, f32) {
-    let w = width.min(height * 16.0 / 9.0).max(MEDIA_MIN);
+    let w = width.min(height * 16.0 / 9.0).max(160.0);
     (w, slot_height(w, true))
 }
 
@@ -175,9 +187,12 @@ pub struct StageView {
     liked: Arc<HashSet<Uuid>>,
     now: Option<NowTrack>,
     duration: Duration,
-    next: Vec<UpNext>,
     lyrics: Entity<LyricsView>,
     open: bool,
+    /// The lyrics in the right half (the foot's lyrics button); off, the cover takes their place.
+    lyrics_on: bool,
+    /// The larger lyric size (the foot's zoom button).
+    large: bool,
     /// The clip is on in the media slot.
     video: bool,
     /// The clip fills the stage (letterboxed on black, controls on top).
@@ -188,14 +203,14 @@ pub struct StageView {
     /// The single timer that hides the controls, alive only while they show.
     hide: Option<Task<()>>,
     reveal: Reveal,
-    /// The stage's top-left corner in the window, measured in prepaint (for the cover's flight).
+    /// The stage's top-left corner in the window, measured in prepaint (for the clip's controls).
     origin: Rc<Cell<(f32, f32)>>,
     tick: Option<Task<()>>,
     /// The progress line's width in device pixels, for the timer's gate.
     line_px: LineWidth,
-    /// The cover's colour and blurred backdrop (the reference design's full-screen player).
+    /// The cover's colour and blurred backdrop.
     tinted: crate::md::tint::Tinted,
-    /// Elapsed and remaining, redone only when the second changes.
+    /// Elapsed and total, redone only when the second changes.
     times: (u64, SharedString, SharedString),
     #[cfg(feature = "video")]
     stage: Entity<VideoStage>,
@@ -240,9 +255,10 @@ impl StageView {
             liked: core.read(cx).liked(),
             now: None,
             duration: Duration::ZERO,
-            next: Vec::new(),
             lyrics,
             open: false,
+            lyrics_on: true,
+            large: false,
             video: false,
             full: false,
             overlay: false,
@@ -272,12 +288,22 @@ impl StageView {
             let current = self.queue.current();
             self.now = current.map(NowTrack::of);
             self.duration = current.map_or(Duration::ZERO, |track| track.duration());
-            self.next = up_next(&self.queue, STRIP_TRACKS);
             let url = self.now.as_ref().and_then(|now| now.cover_url.clone());
             let core = core.clone();
             self.tinted.follow(url.as_deref(), &core, |stage: &mut Self| &mut stage.tinted, cx);
         }
         self.view = view;
+    }
+
+    /// The lyrics show in the right half: on, and not given up to the clip.
+    fn lyrics_shown(&self) -> bool {
+        self.lyrics_on && !(self.video && self.now.as_ref().is_some_and(|now| now.has_video))
+    }
+
+    /// Only lyrics on screen keep their timer.
+    fn sync_lyrics(&mut self, cx: &mut Context<Self>) {
+        let visible = self.open && self.lyrics_shown();
+        self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(visible, cx));
     }
 
     /// The window opens or closes the stage: only open it has the tick, and the lyrics their timer.
@@ -286,7 +312,7 @@ impl StageView {
             return;
         }
         self.open = open;
-        self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(open, cx));
+        self.sync_lyrics(cx);
         self.sync_tick(cx);
         cx.notify();
     }
@@ -295,8 +321,28 @@ impl StageView {
     pub fn set_video(&mut self, video: bool, cx: &mut Context<Self>) {
         if self.video != video {
             self.video = video;
+            self.sync_lyrics(cx);
             cx.notify();
         }
+    }
+
+    /// The foot's lyrics button: the lyrics in the right half, or the cover. With the clip showing, the
+    /// lyrics come back and the clip goes off.
+    fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.lyrics_on && !self.lyrics_shown() {
+            cx.emit(StageViewEvent::Video(false));
+        } else {
+            self.lyrics_on = !self.lyrics_on;
+        }
+        self.sync_lyrics(cx);
+        cx.notify();
+    }
+
+    fn toggle_large(&mut self, cx: &mut Context<Self>) {
+        self.large = !self.large;
+        let large = self.large;
+        self.lyrics.update(cx, |lyrics, cx| lyrics.set_large(large, cx));
+        cx.notify();
     }
 
     /// The clip fills the stage or not; entering it shows the controls first.
@@ -373,48 +419,20 @@ impl StageView {
     fn times(&mut self, position: Duration) -> (SharedString, SharedString) {
         let secs = position.as_secs();
         if self.times.0 != secs {
-            let left = self.duration.saturating_sub(position);
-            self.times = (secs, format::clock(position).into(), format!("-{}", format::clock(left)).into());
+            self.times = (secs, format::clock(position).into(), format::clock(self.duration).into());
         }
         (self.times.1.clone(), self.times.2.clone())
     }
 
-    /// Title, artist, seek bar and transport under the slot.
-    fn info(&mut self, now: &NowTrack, width: f32, cx: &mut Context<Self>) -> gpui::Div {
-        let entity = cx.entity().downgrade();
-        let full = now.has_video.then(|| {
-            IconButton::new("stage-full", sprite::ICON_FULLSCREEN)
-                .tooltip("Video a schermo intero", Some("V"))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(true))).ok();
-                })
-        });
-        let (title, seek, controls) = self.parts(
-            now,
-            div().flex().items_center().gap(dp(SPACE_2)).children(full).children(self.switch(now, cx)),
-        );
-        div().w(dp(width)).flex().flex_col().gap(dp(SPACE_4)).child(title).child(seek).child(controls)
-    }
-
-    /// The Cover / Video switch, for a track with a clip.
-    fn switch(&self, now: &NowTrack, cx: &mut Context<Self>) -> Option<MediaSwitch> {
-        now.has_video.then(|| {
-            let entity = cx.entity().downgrade();
-            MediaSwitch::new("stage-switch", self.video && now.has_video).on_toggle(move |video, _, cx| {
-                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(video))).ok();
-            })
-        })
-    }
-
-    /// The title block, the seek bar with its times and the transport row (`extra` on its right), shared by
-    /// the stage and the full-screen clip's controls.
-    fn parts(&mut self, now: &NowTrack, extra: impl IntoElement) -> (gpui::Div, gpui::Div, gpui::Div) {
+    /// The foot block: title, artist, the thin seek line over the mono times, and the one row of controls
+    /// (heart, transport, volume). Shared by the stage and the full-screen clip's controls.
+    fn block(&mut self, now: &NowTrack, layout: &Layout) -> gpui::Div {
         let view = Arc::clone(&self.view);
         let active = view.is_active();
         let duration = self.duration;
         let position = if active { view.position(Instant::now()) } else { Duration::ZERO };
         let fraction = if duration.is_zero() { 0.0 } else { position.as_secs_f32() / duration.as_secs_f32() };
-        let (elapsed, remaining) = self.times(position);
+        let (elapsed, total) = self.times(position);
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
             let core = core.clone();
@@ -435,34 +453,29 @@ impl StageView {
         let like_core = self.core.clone();
         let track = self.queue.current().cloned();
         let seek_core = self.core.clone();
+        let primary = md::on_surface();
+        let secondary = md::on_surface_variant();
         let titles = div()
-            .flex_1()
-            .min_w_0()
             .flex()
             .flex_col()
             .child(
                 div()
-                    .type_role(TYPE_DISPLAY)
-                    .text_color(col(TEXT_PRIMARY))
+                    .id_type(typography::SECTION_TITLE)
+                    .text_color(primary)
                     .truncate()
                     .child(now.title.clone()),
             )
             .child(
-                div()
-                    .type_role(TITLE.weight(500))
-                    .text_color(col(TEXT_SECONDARY))
-                    .truncate()
-                    .child(now.artist.clone()),
+                div().id_type(typography::BODY).text_color(secondary).truncate().child(now.artist.clone()),
             );
-        // The Cover / Video switch (and the full-screen button) sit on the title's right, so the transport row
-        // keeps its room and stays centred.
-        let title = div().flex().items_center().justify_between().gap(dp(SPACE_4)).child(titles).child(extra);
+        // A thin straight line, as in the owner's reference: the wave of the deck would fight the lyrics' calm.
         let seek = div()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_2))
+            .gap(dp(identity::space::S1))
             .child(
                 ProgressBar::new("stage-seek", fraction)
+                    .bright()
                     .width_out(self.line_px.clone())
                     .disabled(!active)
                     .label(move |fraction| format::clock(duration.mul_f32(fraction)))
@@ -474,15 +487,42 @@ impl StageView {
                 div()
                     .flex()
                     .justify_between()
-                    .pixel_type(true)
-                    .text_color(col(TEXT_TERTIARY))
+                    .id_type(typography::NUMERIC)
+                    .text_color(secondary)
                     .child(elapsed)
-                    .child(remaining),
+                    .child(total),
             );
+        let volume = if view.muted { 0.0 } else { view.volume };
+        let (volume_core, commit_core, mute_core) = (self.core.clone(), self.core.clone(), self.core.clone());
+        let volume_icon = if volume <= 0.0 {
+            sprite::ICON_MUTE
+        } else if volume < 0.5 {
+            sprite::ICON_VOLUME_LOW
+        } else {
+            sprite::ICON_VOLUME
+        };
+        let volume_box = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S1))
+            .child(
+                IconButton::new("stage-mute", volume_icon)
+                    .tooltip(if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" }, None)
+                    .on_click(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
+            )
+            .children((layout.volume_w > 0.0).then(|| {
+                ProgressBar::slider("stage-volume", volume)
+                    .neutral()
+                    .width(layout.volume_w)
+                    .label(|fraction| format!("{}%", (fraction * 100.0).round()))
+                    .on_change(move |level, _, cx| volume_core.read(cx).playback(PlaybackCmd::Volume(level)))
+                    .on_commit(move |_, _, cx| commit_core.read(cx).playback(PlaybackCmd::Save))
+            }));
         let controls = div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap(dp(identity::space::S3))
             .child(LikeButton::new("stage-like", liked).on_click(move |_, _, cx| {
                 if let Some(track) = track.clone() {
                     like_core.read(cx).library(LibraryCmd::ToggleLike(track));
@@ -501,8 +541,192 @@ impl StageView {
                     .on_shuffle(command(PlaybackCmd::ToggleShuffle))
                     .on_repeat(command(PlaybackCmd::CycleRepeat)),
             )
-            .child(div().w(dp(PLAY_SIDE - 16.0)));
-        (title, seek, controls)
+            .child(volume_box);
+        div()
+            .w(dp(layout.info_w))
+            .flex()
+            .flex_col()
+            .child(titles)
+            .child(div().pt(dp(identity::space::S4)).child(seek))
+            .child(div().pt(dp(identity::space::S2)).child(controls))
+    }
+
+    /// A small floating group of round buttons on a translucent dark surface (the top bar, the foot's pair).
+    fn float(children: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S1))
+            .p(dp(identity::space::S1))
+            .rounded(dp(identity::shape::PILL))
+            .bg(md::alpha(md::scheme().surface_container, 0.82))
+            .children(children)
+    }
+
+    /// The top bar: *Coda*, the clip full screen (with a clip), the window's full screen, *Impostazioni*,
+    /// close. Each is a real command of the window (an action, with its shortcut) or of the stage.
+    fn toolbar(&self, now: &NowTrack, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let fullscreen = window.is_fullscreen();
+        let entity = cx.entity().downgrade();
+        let mut buttons = vec![
+            IconButton::new("stage-queue", sprite::ICON_QUEUE)
+                .tooltip("Coda", Some("Q"))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleQueue), cx))
+                .into_any_element(),
+        ];
+        if now.has_video {
+            buttons.push(
+                IconButton::new("stage-full", sprite::ICON_VIDEO)
+                    .tooltip("Video a schermo intero", Some("V"))
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(true))).ok();
+                    })
+                    .into_any_element(),
+            );
+        }
+        buttons.push(
+            IconButton::new(
+                "stage-window-full",
+                if fullscreen { sprite::ICON_FULLSCREEN_EXIT } else { sprite::ICON_FULLSCREEN },
+            )
+            .tooltip(if fullscreen { "Esci dallo schermo intero" } else { "Schermo intero" }, Some("F11"))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFullscreen), cx))
+            .into_any_element(),
+        );
+        buttons.push(
+            IconButton::new("stage-settings", sprite::ICON_SETTINGS)
+                .tooltip("Impostazioni", Some("Ctrl ,"))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+                .into_any_element(),
+        );
+        buttons.push(
+            IconButton::new("stage-close", sprite::ICON_CLOSE)
+                .tooltip("Chiudi", Some("Esc"))
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(StageViewEvent::Close)))
+                .into_any_element(),
+        );
+        Self::float(buttons)
+    }
+
+    /// The foot's pair: lyrics on and off, and the lyric size (only with the lyrics showing).
+    fn foot_buttons(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let shown = self.lyrics_shown();
+        let mut buttons = vec![
+            IconButton::new("stage-lyrics", sprite::ICON_LYRICS)
+                .selected(shown)
+                .tooltip(if shown { "Nascondi il testo" } else { "Mostra il testo" }, None)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lyrics(cx)))
+                .into_any_element(),
+        ];
+        if shown {
+            buttons.push(
+                IconButton::new("stage-lyric-size", if self.large { ICON_ZOOM_OUT } else { ICON_ZOOM_IN })
+                    .tooltip(if self.large { "Testo più piccolo" } else { "Testo più grande" }, None)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_large(cx)))
+                    .into_any_element(),
+            );
+        }
+        Self::float(buttons)
+    }
+
+    /// The cover filling the stage, darkened (see the module docs). The sharp cover is a square anchored on
+    /// the left, as tall as the stage (or as wide as the ramp's end, if that is more), so the whole artwork
+    /// reads in the left half; the blurred one fills the stage. Edges are on whole dp, so no strip overlaps
+    /// another (an overlap shows as a darker seam).
+    fn backdrop(
+        &mut self,
+        now: &NowTrack,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let floor = md::window();
+        let _ = self.tinted.tint(window);
+        let (from, to) = ((width * RAMP_FROM).round(), (width * RAMP_TO).round());
+        let side = height.max(to).ceil();
+        let device = side * window.scale_factor();
+        let sharp = now.cover_url.as_deref().and_then(|url| {
+            Covers::tier(url, device, cx)
+                .or_else(|| Covers::art(url, cx).map(|art| art.for_device_px(device)))
+        });
+        let blurred = self.tinted.backdrop();
+        let mut layers = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(floor);
+        if let Some(sharp) = sharp {
+            layers = layers.child(
+                gpui::img(sharp)
+                    .absolute()
+                    .left_0()
+                    .top(dp(((height - side) / 2.0).round()))
+                    .size(dp(side))
+                    .grayscale(true),
+            );
+        }
+        if let Some(blurred) = blurred.clone() {
+            // The sharp cover melts into the blurred one between `RAMP_FROM` and `RAMP_TO`, then stays blurred:
+            // each strip shows its slice of one full-stage image.
+            let edges: Vec<f32> = (0..=BLUR_STRIPS)
+                .map(|index| (from + (to - from) * index as f32 / BLUR_STRIPS as f32).round())
+                .chain([width.ceil()])
+                .collect();
+            for (index, pair) in edges.windows(2).enumerate() {
+                let (x, w) = (pair[0], pair[1] - pair[0]);
+                if w <= 0.0 {
+                    continue;
+                }
+                layers = layers.child(
+                    div().absolute().top_0().left(dp(x)).w(dp(w)).h_full().overflow_hidden().child(
+                        gpui::img(blurred.clone())
+                            .absolute()
+                            .top_0()
+                            .left(dp(-x))
+                            .w(dp(width))
+                            .h(dp(height))
+                            .object_fit(gpui::ObjectFit::Cover)
+                            .grayscale(true)
+                            .opacity(strip_alpha(index)),
+                    ),
+                );
+            }
+            layers = layers.child(
+                gpui::img(blurred)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .opacity(COLOUR_WASH),
+            );
+        }
+        let scrim = |alpha: f32| -> Hsla { floor.opacity(alpha) };
+        let band = |x: f32, w: f32| div().absolute().top_0().left(dp(x)).w(dp(w)).h_full();
+        layers
+            .child(band(0.0, from).bg(scrim(SCRIM_LEFT)))
+            .child(band(from, to - from).child(crate::md::paint::smooth_horizontal(
+                scrim(SCRIM_LEFT),
+                scrim(SCRIM_RIGHT),
+                10,
+            )))
+            .child(band(to, width.ceil() - to).bg(scrim(SCRIM_RIGHT)))
+    }
+
+    /// The foot scrim: solid behind the foot block, easing out `FOOT_RAMP` above it.
+    fn foot_scrim(block_h: f32) -> gpui::Div {
+        let floor = md::window();
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(dp(block_h + FOOT_RAMP))
+            .flex()
+            .flex_col()
+            .child(div().h(dp(FOOT_RAMP)).w_full().child(crate::md::paint::smooth_vertical(
+                floor.opacity(0.0),
+                floor.opacity(SCRIM_FOOT),
+                8,
+            )))
+            .child(div().flex_1().w_full().bg(floor.opacity(SCRIM_FOOT)))
     }
 
     /// The clip fills the stage at 16:9 on black. Its controls are `full_overlay`, drawn by `Shell` after the
@@ -524,7 +748,7 @@ impl StageView {
             .id("stage-full")
             .relative()
             .size_full()
-            .bg(col(SURFACE_CANVAS))
+            .bg(md::window())
             .on_mouse_move(cx.listener(|this, _, _, cx| this.show_overlay(cx)))
             // A double click on the clip leaves the full screen, as the exit button, Esc, F and V do.
             .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
@@ -535,13 +759,20 @@ impl StageView {
             .child(measure)
             .child(div().size_full().flex().items_center().justify_center().child(well))
             .children(status.map(|line| {
-                div().absolute().bottom(dp(SPACE_6)).left_0().right_0().flex().justify_center().child(line)
+                div()
+                    .absolute()
+                    .bottom(dp(identity::space::S6))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(line)
             }));
         root.into_any_element()
     }
 
-    /// The full-screen clip's controls (title, seek bar, transport, exit): they show while the mouse moves and
-    /// for `OVERLAY_HIDE` after. `Shell` draws them after `VideoStage`, which paints the frame over the cached
+    /// The full-screen clip's controls (the foot block and the exit): they show while the mouse moves and for
+    /// `OVERLAY_HIDE` after. `Shell` draws them after `VideoStage`, which paints the frame over the cached
     /// stage, so they stay on top of it.
     #[cfg(feature = "video")]
     pub fn full_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -557,16 +788,16 @@ impl StageView {
         let now = self.now.clone().filter(|now| now.has_video)?;
         let (ox, oy) = self.origin.get();
         let viewport = window.viewport_size();
-        let width = to_dp(viewport.width) - ox;
-        let margin = frame_margin(width);
+        let (width, height) = (to_dp(viewport.width) - ox, to_dp(viewport.height) - oy);
+        let layout = Layout::of(width, height, true);
         let entity = cx.entity().downgrade();
-        let (title, seek, controls) = self.parts(&now, div());
+        let block = self.block(&now, &layout);
         let exit = IconButton::new("stage-full-exit", sprite::ICON_FULLSCREEN_EXIT)
             .tooltip("Esci dallo schermo intero", Some("Esc"))
             .on_click(move |_, _, cx| {
                 entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(false))).ok();
             });
-        let scrim = || col(SURFACE_CANVAS).opacity(0.72);
+        let scrim = || md::window().opacity(0.72);
         Some(
             div()
                 .absolute()
@@ -582,7 +813,7 @@ impl StageView {
                         .top_0()
                         .left_0()
                         .right_0()
-                        .p(dp(SPACE_3))
+                        .p(dp(identity::space::S3))
                         .flex()
                         .justify_end()
                         .bg(scrim())
@@ -594,46 +825,13 @@ impl StageView {
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .px(dp(margin))
-                        .py(dp(SPACE_4))
-                        .flex()
-                        .flex_col()
-                        .gap(dp(SPACE_4))
+                        .px(dp(layout.edge))
+                        .py(dp(identity::space::S4))
                         .bg(scrim())
-                        .child(title)
-                        .child(seek)
-                        .child(controls),
+                        .child(block),
                 )
                 .into_any_element(),
         )
-    }
-
-    /// The 72 dp «Prossimo» strip.
-    fn strip(&self, margin: f32) -> gpui::Div {
-        let core = self.core.clone();
-        let rows = self.next.iter().enumerate().map(|(ix, item)| {
-            let position = item.position;
-            let core = core.clone();
-            div().flex_1().min_w_0().child(
-                UpNextRow::new(("stage-next", ix), item.clone())
-                    .height(40.0)
-                    .on_click(move |_, _, cx| core.read(cx).playback(PlaybackCmd::PlayAt(position))),
-            )
-        });
-        div()
-            .flex_none()
-            .h(dp(STRIP_H))
-            .px(dp(margin))
-            .flex()
-            .items_center()
-            .gap(dp(SPACE_6))
-            .child(
-                div().flex_none().type_role(TYPE_LABEL).text_color(col(TEXT_TERTIARY)).child(cased(
-                    if self.next.is_empty() { "Fine della coda" } else { "Prossimo" },
-                    TYPE_LABEL,
-                )),
-            )
-            .children(rows)
     }
 }
 
@@ -651,10 +849,10 @@ impl Render for StageView {
         let (ox, oy) = self.origin.get();
         let (width, height) = (vw - ox, vh - oy);
         let Some(now) = self.now.clone() else {
-            return div().size_full().bg(col(SURFACE_CANVAS)).into_any_element();
+            return div().size_full().bg(md::window()).into_any_element();
         };
         let video = self.video && now.has_video;
-        let layout = Layout::of(width, height, video, !self.next.is_empty());
+        let layout = Layout::of(width, height, video);
         let reveal = self.reveal.get().clamp(0.0, 1.0);
         let moving = reveal < 1.0;
 
@@ -677,156 +875,123 @@ impl Render for StageView {
         if self.full && video && !moving {
             return self.full_view((width, height), measure, window, cx);
         }
-        let entity = cx.entity().downgrade();
-        let media = if moving {
-            // The flying cover stands in for the slot while the stage moves.
-            div().w(dp(layout.media_w)).h(dp(layout.media_h)).into_any_element()
+
+        let right: gpui::AnyElement = if self.lyrics_shown() {
+            div()
+                .absolute()
+                .left(dp(layout.lyrics_x))
+                .top(dp(layout.lyrics_y))
+                .w(dp(layout.lyrics_w))
+                .h(dp(layout.lyrics_h))
+                .child(self.lyrics.clone().cached(fill()))
+                .into_any_element()
         } else {
-            media_slot(
+            let entity = cx.entity().downgrade();
+            let media = media_slot(
                 Slot {
                     id: "stage-media",
                     width: layout.media_w,
                     cover_url: now.cover_url.clone(),
                     large: true,
-                    has_video: false,
+                    has_video: now.has_video,
                     video,
                     on_toggle: Rc::new(move |video, _, cx| {
                         entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(video))).ok();
                     }),
-                    radius: psytify_design::identity::shape::XS,
+                    radius: identity::shape::HERO,
                 },
                 #[cfg(feature = "video")]
                 Some((&self.stage, Surface::Stage)),
                 window,
                 cx,
-            )
-        };
-        #[cfg(feature = "video")]
-        let status = (video && !moving)
-            .then(|| super::media::video_status(&self.stage, "stage-video-retry", cx))
-            .flatten();
-        #[cfg(not(feature = "video"))]
-        let status: Option<gpui::AnyElement> = None;
-        let info = self.info(&now, layout.info_w, cx);
-        let left = div()
-            .flex_none()
-            .w(dp(layout.left_w))
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(dp(SPACE_5))
-            .child(div().relative().child(media).children(status.map(|line| {
-                div().absolute().left_0().right_0().bottom(dp(-SPACE_6)).flex().justify_center().child(line)
-            })))
-            .child(info);
-        let right =
-            div().flex_none().w(dp(layout.lyrics_w)).h_full().child(self.lyrics.clone().cached(fill()));
-        let close = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(StageViewEvent::Close));
-        // The backdrop: the blurred cover under its colour fading to `PLAYER_BACKDROP` (frames only while the
-        // colour fades).
-        let tint = self.tinted.tint(window);
-        let floor = crate::theme::md::c(psytify_design::m3::color::PLAYER_BACKDROP);
-        let mut backdrop = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(floor);
-        if let Some(image) = self.tinted.backdrop() {
-            use gpui::StyledImage;
-            backdrop = backdrop.child(
-                gpui::img(image)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .opacity(0.5),
             );
-        }
-        let backdrop = backdrop.child(div().absolute().top_0().left_0().size_full().child(
-            crate::md::paint::smooth_vertical(crate::theme::md::c(tint.player).opacity(0.8), floor, 12),
-        ));
+            #[cfg(feature = "video")]
+            let status =
+                video.then(|| super::media::video_status(&self.stage, "stage-video-retry", cx)).flatten();
+            #[cfg(not(feature = "video"))]
+            let status: Option<gpui::AnyElement> = None;
+            div()
+                .absolute()
+                .left(dp(layout.media_x))
+                .top(dp(layout.media_y))
+                .child(media)
+                .children(status.map(|line| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(dp(-identity::space::S6))
+                        .flex()
+                        .justify_center()
+                        .child(line)
+                }))
+                .into_any_element()
+        };
+
+        let backdrop = self.backdrop(&now, width, height, window, cx);
+        let block = self.block(&now, &layout);
+        // The foot block's height: title and artist (24 + 20), the seek line and its times (S4, 16, S1, 16),
+        // the row (S2, the play pill).
+        let block_h =
+            44.0 + identity::space::S4 + 32.0 + identity::space::S1 + identity::space::S2 + PLAY_SIDE;
         let content = div()
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
-            .child(backdrop)
             .opacity(if moving { reveal } else { 1.0 })
+            .child(backdrop)
+            .child(Self::foot_scrim(block_h + layout.edge))
+            .child(right)
+            // In reading order, for Tab: the top bar, the foot block, the foot's pair.
             .child(
-                div()
-                    .flex_none()
-                    .h(dp(layout.content_h))
-                    .pl(dp(layout.margin))
-                    .flex()
-                    .gap(dp(layout.gap))
-                    .child(left)
-                    .child(right),
-            )
-            .children((layout.strip_h > 0.0).then(|| self.strip(layout.margin)))
-            .child(
-                div().absolute().top(dp(SPACE_3)).right(dp(SPACE_3)).child(
-                    IconButton::new("stage-close", sprite::ICON_CLOSE)
-                        .tooltip("Chiudi il palco", Some("Esc"))
-                        .on_click(close),
-                ),
-            );
-
-        let mut root = div().id("stage").relative().size_full().child(measure).child(content);
-        if moving {
-            // The cover grows in whole APs from the player bar cover to the slot.
-            let ap_dp = to_dp(Ap::of(window).one());
-            let from =
-                (SPACE_5 - ox, vh - PLAYER_BAR_H + (PLAYER_BAR_H - ART_SHORTCUT) / 2.0 - oy, ART_SHORTCUT);
-            let side = layout.media_w.min(layout.media_h);
-            let to = (layout.media_x + (layout.media_w - side) / 2.0, layout.media_y, side);
-            let x = step(from.0, to.0, reveal, ap_dp);
-            let y = step(from.1, to.1, reveal, ap_dp);
-            let s = step(from.2, to.2, reveal, ap_dp).max(ART_SHORTCUT);
-            root = root.child(
                 div()
                     .absolute()
-                    .left(dp(x))
-                    .top(dp(y))
-                    .child(Cover::new(s).url(now.cover_url.clone()).large()),
+                    .left(dp(layout.edge))
+                    .top(dp(layout.edge))
+                    .child(self.toolbar(&now, window, cx)),
+            )
+            .child(div().absolute().left(dp(layout.edge)).bottom(dp(layout.edge)).child(block))
+            .child(
+                div().absolute().right(dp(layout.edge)).bottom(dp(layout.edge)).child(self.foot_buttons(cx)),
             );
-        }
-        root.into_any_element()
+
+        div().id("stage").relative().size_full().child(measure).child(content).into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use psytify_design::contrast::contrast_ratio;
+    use psytify_design::identity::palette::{BACKGROUND, TEXT_PRIMARY, TEXT_SECONDARY};
+    use psytify_design::tokens::color::Rgba;
+
     use super::*;
 
     #[test]
-    fn the_stage_is_two_centred_columns_between_even_margins() {
-        for (w, h, strip) in [(2560.0, 1399.0, true), (1280.0, 759.0, true), (1000.0, 560.0, false)] {
-            let l = Layout::of(w, h, false, strip);
+    fn the_lyrics_take_the_right_half_and_the_foot_block_the_left() {
+        for (w, h) in [(2560.0, 1399.0), (1440.0, 860.0), (1280.0, 759.0), (960.0, 560.0)] {
+            let l = Layout::of(w, h, false);
+            // The lyric column starts past the foot block and stays inside the window.
+            assert!(l.lyrics_x >= l.edge + l.info_w + identity::space::S6 - 0.5, "{w}: {l:?}");
+            assert!(l.lyrics_x + l.lyrics_w <= w - l.edge + 0.01, "{w}: {l:?}");
+            assert!(l.lyrics_w > 240.0 && l.lyrics_w <= LYRICS_MAX, "{w}: {l:?}");
+            assert!(l.lyrics_y + l.lyrics_h + FOOT_BUTTONS + l.edge <= h + 0.01, "{w}: {l:?}");
+            // The foot row fits its block, with the volume line or without it.
+            assert!(ROW_FIXED + l.volume_w <= l.info_w + 0.01, "{w}: {l:?}");
+            // The large cover sits inside the lyric column.
             assert_eq!(l.media_w, l.media_h);
+            assert!(l.media_x >= l.lyrics_x && l.media_x + l.media_w <= l.lyrics_x + l.lyrics_w + 0.01);
             assert!(l.media_w <= ART_STAGE_MAX);
-            // Both columns sit inside the margins and nothing leaves the window.
-            assert!(l.lyrics_x + l.lyrics_w <= w - l.margin + 0.5 || w < 1100.0, "{w}: {l:?}");
-            assert!(l.lyrics_x + l.lyrics_w <= w + 0.01, "{w}: {l:?}");
-            assert!(l.media_x >= l.margin - 0.01, "{w}: {l:?}");
-            assert!(l.media_x + l.media_w <= l.margin + l.left_w + 0.01);
-            // The cover and what is under it are centred vertically in the content.
-            let used = l.media_h + UNDER_MEDIA;
-            assert!((l.media_y * 2.0 + used - l.content_h).abs() < 0.01 || l.media_y == 0.0, "{w}: {l:?}");
-            assert!(l.media_y + used <= l.content_h + 0.01, "{w}: {l:?}");
-            assert_eq!(l.strip_h > 0.0, strip);
         }
-        let wide = Layout::of(2560.0, 1399.0, false, true);
-        assert_eq!(wide.media_w, ART_STAGE_MAX.min(wide.left_w), "the cover stops at 720 dp");
-        assert!((wide.margin / 2560.0 - MARGIN_SHARE).abs() < 0.001);
-        let small = Layout::of(1280.0, 759.0, false, true);
-        assert!(small.media_w >= MEDIA_MIN && small.info_w >= INFO_MIN);
+        assert!(Layout::of(1440.0, 860.0, false).volume_w >= VOLUME_LEAST, "the volume line at 1440");
+        assert_eq!(Layout::of(1440.0, 860.0, false).lyrics_x, (1440.0 * LYRICS_SHARE).round());
     }
 
     #[test]
-    fn the_clip_takes_the_slot_at_sixteen_by_nine() {
+    fn the_clip_takes_the_lyrics_place_at_sixteen_by_nine() {
         for (w, h) in [(1280.0, 759.0), (2560.0, 1399.0), (1000.0, 560.0)] {
-            let layout = Layout::of(w, h, true, true);
+            let layout = Layout::of(w, h, true);
             assert!((layout.media_w / layout.media_h - 16.0 / 9.0).abs() < 0.02, "{w} x {h}");
-            assert!(layout.media_w <= layout.left_w + 0.01);
+            assert!(layout.media_w <= layout.lyrics_w + 0.01);
         }
     }
 
@@ -840,10 +1005,38 @@ mod tests {
     }
 
     #[test]
-    fn the_flight_lands_on_whole_aps() {
-        assert_eq!(step(0.0, 100.0, 0.0, 2.0), 0.0);
-        assert_eq!(step(0.0, 100.0, 1.0, 2.0), 100.0);
-        let mid = step(0.0, 100.0, 0.37, 2.0);
-        assert_eq!(mid % 2.0, 0.0);
+    fn the_blur_ramps_up_and_ends_whole() {
+        assert!(strip_alpha(0) > 0.0);
+        for index in 1..=BLUR_STRIPS {
+            assert!(strip_alpha(index) >= strip_alpha(index - 1));
+        }
+        assert_eq!(strip_alpha(BLUR_STRIPS), 1.0);
+    }
+
+    /// `window` at `alpha` over `under`.
+    fn over(under: Rgba, alpha: f32) -> Rgba {
+        let (u, b) = (under.bytes(), BACKGROUND.bytes());
+        let mix = |i: usize| (f32::from(b[i]) * alpha + f32::from(u[i]) * (1.0 - alpha)).round() as u8;
+        Rgba::rgb(mix(0), mix(1), mix(2))
+    }
+
+    #[test]
+    fn the_text_keeps_aa_even_on_a_white_cover() {
+        // The worst backdrop is a white cover: the scrims alone must carry the contrast.
+        let white = Rgba::rgb(255, 255, 255);
+        let lyrics = over(white, SCRIM_RIGHT);
+        assert!(
+            contrast_ratio(TEXT_PRIMARY, lyrics) >= 4.5,
+            "current line: {}",
+            contrast_ratio(TEXT_PRIMARY, lyrics)
+        );
+        // The foot block sits on the left scrim and the foot scrim together.
+        let foot = over(over(white, SCRIM_LEFT), SCRIM_FOOT);
+        assert!(
+            contrast_ratio(TEXT_SECONDARY, foot) >= 4.5,
+            "artist: {}",
+            contrast_ratio(TEXT_SECONDARY, foot)
+        );
+        assert!(contrast_ratio(TEXT_PRIMARY, foot) >= 7.0);
     }
 }

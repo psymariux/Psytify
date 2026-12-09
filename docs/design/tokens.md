@@ -36,6 +36,8 @@ Tests: text-primary and text-secondary reach 4.5:1 on background, surface and su
 
 Roles Defined, with a line height each (D-013). **Fonts Wired** (D-012): Geist 400/500/600 and Geist Mono 400 are bundled and every screen on desktop and Android draws with them, through the older `m3::type_` scale and `theme::TypeStyle` (checked in a desktop `--gallery` screenshot on 2026-12-08; Android not built here). The identity roles are read, with their line heights, by the migrated components through `theme::IdText::id_type` (Button, filter tag, track and list rows, album tile, status note); every other screen still uses the older scales. Noto Sans JP is not bundled: Japanese text uses the system fallback.
 
+Lyric sizes (older `tokens::type_` scale, drawn in Geist): `LYRIC_PANEL` 20 / 28 (the *Testo* tab), `LYRIC_FULL` 26 / 34 (the desktop full-screen stage, D-023) and `LYRIC_STAGE` 32 / 40 (the stage's «Testo più grande», D-023). Read by `LyricsView` on desktop; seen in Xvfb screenshots of the stage at 1440x900 and 1000x700 (2026-12-09). Android keeps its phone sizes (`TYPE_LYRIC` 22 / 30 for the full-screen lyrics, the page title 26 / 32 when enlarged).
+
 Colour status: the palette reaches every screen through `identity::scheme::SCHEME`, the default accent `psytify` (D-011), seen in a desktop `--gallery` screenshot on 2026-12-08. Screens still read Material role names, not the palette constants directly.
 
 ## Motion

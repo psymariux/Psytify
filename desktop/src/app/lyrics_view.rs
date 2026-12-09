@@ -1,6 +1,8 @@
 //! The playing track's lyrics: one engine for three places. `Look::Panel` is the side panel's *Testo* tab (a
 //! 64 dp header with the 56 dp cover, title and artist, the lyrics at `LYRIC_PANEL`), `Look::Stage` the right
-//! column of the stage (`LYRIC_STAGE`), `Look::Card` the lyrics card of *In riproduzione* (D-022: the synced
+//! half of the full-screen stage (D-023: `LYRIC_FULL`, or `LYRIC_STAGE` with «Testo più grande»; the current
+//! line `text-primary`, the past ones dimmed, the coming ones fainter and softer the further they are, see
+//! [`depth`]), `Look::Card` the lyrics card of *In riproduzione* (D-022: the synced
 //! lines at the Body size in the card's height, the current one `text-primary`, the others `text-secondary`;
 //! the card owns the click, which enlarges the lyrics, so its verses do not seek).
 //!
@@ -38,7 +40,8 @@ use psytify_design::tokens::motion::{EASE_OUT_BEZIER, MOTION_LYRICS};
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
 use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{
-    TYPE_ARTIST, TYPE_BODY, TYPE_LYRIC_FOCUS, TYPE_LYRIC_PANEL, TYPE_META, TYPE_TRACK_TITLE, TypeRole,
+    TYPE_ARTIST, TYPE_BODY, TYPE_LYRIC_FOCUS, TYPE_LYRIC_FULL, TYPE_LYRIC_PANEL, TYPE_META, TYPE_TRACK_TITLE,
+    TypeRole,
 };
 
 use crate::components::button::Button;
@@ -60,12 +63,14 @@ pub enum Look {
 }
 
 impl Look {
-    /// The lyric pair: 20 / 28 in the panel, 32 / 40 on the stage; the card reads at the Body size.
-    fn role(self) -> TypeRole {
+    /// The lyric size: 20 / 28 in the panel, 26 / 34 on the stage (32 / 40 when `large`); the card reads at
+    /// the Body size.
+    fn role(self, large: bool) -> TypeRole {
         match self {
             Look::Panel => TYPE_LYRIC_PANEL,
             Look::Card => TYPE_TRACK_TITLE,
-            Look::Stage => TYPE_LYRIC_FOCUS,
+            Look::Stage if large => TYPE_LYRIC_FOCUS,
+            Look::Stage => TYPE_LYRIC_FULL,
         }
     }
 
@@ -79,7 +84,7 @@ impl Look {
     }
 
     /// Where the current line sits, from the top, as a fraction of the height: the upper third in the
-    /// panel, 40 % on the stage.
+    /// panel, 40 % on the stage (the upper middle, D-023).
     fn anchor(self) -> f32 {
         match self {
             Look::Stage => 0.4,
@@ -99,6 +104,19 @@ impl Look {
     /// A click on a verse seeks there, except in the card, whose click enlarges the lyrics.
     fn seeks(self) -> bool {
         self != Look::Card
+    }
+}
+
+/// How a verse `distance` lines from the current one reads on the full-screen stage (D-023), as a depth of
+/// field: its opacity, and how far its soft copies spread (dp, 0 = sharp). The current line is whole and sharp;
+/// the past ones dim evenly and fade towards the top; the coming ones are a little brighter than the past
+/// next to the current line and then fade and soften with every line further away. GPUI has no per-element
+/// blur, so the softness is the verse drawn again, faintly, a fraction of a dp to each side. Pure.
+pub fn depth(distance: i32) -> (f32, f32) {
+    match distance {
+        0 => (1.0, 0.0),
+        d if d < 0 => ((0.45 - 0.06 * (-d - 1) as f32).max(0.2), 0.0),
+        d => ((0.55 - 0.09 * (d - 1) as f32).max(0.14), ((d - 1) as f32 * 0.8).min(3.0)),
     }
 }
 
@@ -256,6 +274,8 @@ impl Shown {
 struct Layout {
     text: Arc<Text>,
     width: f32,
+    /// Measured at the stage's larger size.
+    large: bool,
     heights: Vec<f32>,
     tops: Vec<f32>,
 }
@@ -263,6 +283,8 @@ struct Layout {
 pub struct LyricsView {
     core: Entity<CoreModel>,
     look: Look,
+    /// The stage's «Testo più grande» (D-023): 32 / 40 instead of 26 / 34.
+    large: bool,
     /// The view is on screen.
     visible: bool,
     view: Arc<PlaybackView>,
@@ -298,6 +320,7 @@ impl LyricsView {
         let mut this = Self {
             core,
             look,
+            large: false,
             visible: false,
             view: Arc::default(),
             shown: Shown::NoTrack,
@@ -314,6 +337,19 @@ impl LyricsView {
         };
         this.playback_changed(view, cx);
         this
+    }
+
+    /// The stage's lyric size (D-023): the verses are measured again at the new size.
+    pub fn set_large(&mut self, large: bool, cx: &mut Context<Self>) {
+        if self.large != large {
+            self.large = large;
+            self.layout = None;
+            cx.notify();
+        }
+    }
+
+    fn role(&self) -> TypeRole {
+        self.look.role(self.large)
     }
 
     /// The window says whether the view is on screen: only then it has a timer.
@@ -466,10 +502,11 @@ impl LyricsView {
         if let Some(layout) = &self.layout
             && Arc::ptr_eq(&layout.text, text)
             && (layout.width - width).abs() < 0.5
+            && layout.large == self.large
         {
             return;
         }
-        let role = self.look.role();
+        let role = self.role();
         // The face `type_role` draws with, so a verse measures the rows it will wrap into.
         let family = psytify_design::m3::type_::Family::Geist.name();
         let font = gpui::Font {
@@ -500,7 +537,8 @@ impl LyricsView {
                 rows as f32 * role.line_height + self.look.gap()
             })
             .collect();
-        self.layout = Some(Layout { text: Arc::clone(text), width, tops: tops(&heights), heights });
+        let large = self.large;
+        self.layout = Some(Layout { text: Arc::clone(text), width, large, tops: tops(&heights), heights });
     }
 
     /// Synced lyrics in the measured frame.
@@ -515,7 +553,7 @@ impl LyricsView {
         let Some(layout) = &self.layout else { return div().into_any_element() };
         let ap = Ap::of(window);
         let scale = ap.effective();
-        let role = self.look.role();
+        let role = self.role();
         let now = Instant::now();
         // Before the first verse the text starts at the anchor too.
         let offset = anchor_offset(
@@ -532,12 +570,27 @@ impl LyricsView {
         for ix in range {
             let (Some(line), Some(verse)) = (text.lines.get(ix), self.verses.get(ix)) else { continue };
             let is_current = self.line == Some(ix);
-            // The reference design's synced lyrics: the current line in full white, the others dimmed.
-            let color = if is_current { crate::theme::md::on_surface() } else { self.look.dim() };
+            // The current line in full white, the others dimmed; on the stage by their distance (D-023).
+            let (alpha, soft) = if self.look == Look::Stage {
+                let current = self.line.map_or(-1, |line| line as i64);
+                depth(i32::try_from(ix as i64 - current).unwrap_or(i32::MAX))
+            } else {
+                (1.0, 0.0)
+            };
+            let color = if is_current {
+                crate::theme::md::on_surface()
+            } else if self.look == Look::Stage {
+                crate::theme::md::on_surface().opacity(alpha)
+            } else {
+                self.look.dim()
+            };
             let top = layout.tops[ix] - offset;
             let cursor = is_current.then(|| cursor(role, ap, playing));
+            let group = SharedString::from(format!("lyric-{ix}"));
             let words = if is_pause(line) {
                 dots(role, ap, if is_current { self.dots } else { 0 })
+            } else if soft > 0.0 {
+                soft_words(verse.clone(), role, color, text_width, soft, group.clone())
             } else {
                 words(verse.clone(), role, color, text_width, self.look.seeks())
             };
@@ -549,7 +602,8 @@ impl LyricsView {
                 .top(dp(top))
                 .w(dp(width))
                 .h(dp(layout.heights[ix]))
-                .pl(dp(GUTTER));
+                .pl(dp(GUTTER))
+                .group(group);
             let verse = if self.look.seeks() {
                 verse
                     .cursor_pointer()
@@ -565,7 +619,7 @@ impl LyricsView {
     /// Grey verses the size of real ones while the text loads.
     fn loading(&self) -> AnyElement {
         let (width, _) = self.viewport.get();
-        let role = self.look.role();
+        let role = self.role();
         div()
             .pl(dp(GUTTER))
             .flex()
@@ -628,7 +682,7 @@ impl LyricsView {
                     div()
                         .pl(dp(GUTTER))
                         .pb(dp(SPACE_6))
-                        .type_role(self.look.role())
+                        .type_role(self.role())
                         .text_color(col(TEXT_SECONDARY))
                         .child(plain),
                 )
@@ -719,6 +773,53 @@ fn dots(role: TypeRole, ap: Ap, lit: u32) -> AnyElement {
         .into_any_element()
 }
 
+/// A verse out of focus on the stage (D-023): the words fainter, with eight faint copies `spread` dp around
+/// them (four along the axes, four on the diagonals), so the verse reads soft rather than sharp. Same colour, no glow: the copies stay inside the
+/// verse's own shape. Under the pointer (the verse `group`) the copies go and the words light up, as a verse
+/// that seeks does.
+fn soft_words(
+    verse: SharedString,
+    role: TypeRole,
+    color: gpui::Hsla,
+    width: f32,
+    spread: f32,
+    group: SharedString,
+) -> AnyElement {
+    let copy = |dx: f32, dy: f32| {
+        div()
+            .absolute()
+            .left(dp(dx))
+            .top(dp(dy))
+            .w(dp(width))
+            .type_role(role)
+            .text_color(color.opacity(0.12))
+            .group_hover(group.clone(), |style| style.text_color(gpui::transparent_black()))
+            .child(verse.clone())
+    };
+    let diagonal = spread * std::f32::consts::FRAC_1_SQRT_2;
+    div()
+        .relative()
+        .w(dp(width))
+        .child(copy(-spread, 0.0))
+        .child(copy(spread, 0.0))
+        .child(copy(0.0, -spread))
+        .child(copy(0.0, spread))
+        .child(copy(-diagonal, -diagonal))
+        .child(copy(diagonal, -diagonal))
+        .child(copy(-diagonal, diagonal))
+        .child(copy(diagonal, diagonal))
+        .child(
+            div()
+                .relative()
+                .w(dp(width))
+                .type_role(role)
+                .text_color(color.opacity(0.45))
+                .group_hover(group.clone(), |style| style.text_color(crate::theme::md::on_surface()))
+                .child(verse.clone()),
+        )
+        .into_any_element()
+}
+
 /// A verse's words at `width` dp; one that seeks lights up under the pointer.
 fn words(verse: SharedString, role: TypeRole, color: gpui::Hsla, width: f32, seeks: bool) -> AnyElement {
     let words = div().w(dp(width)).type_role(role).text_color(color);
@@ -763,8 +864,26 @@ mod tests {
     fn the_card_leaves_its_click_to_the_card_and_reads_smaller_than_the_tab() {
         assert!(!Look::Card.seeks(), "a click in the card enlarges the lyrics");
         assert!(Look::Panel.seeks() && Look::Stage.seeks());
-        assert!(Look::Card.role().size < Look::Panel.role().size);
-        assert!(Look::Panel.role().size < Look::Stage.role().size);
+        assert!(Look::Card.role(false).size < Look::Panel.role(false).size);
+        assert!(Look::Panel.role(false).size < Look::Stage.role(false).size);
+        assert!(Look::Stage.role(false).size < Look::Stage.role(true).size, "«Testo più grande» is larger");
+        assert_eq!(Look::Panel.role(true), Look::Panel.role(false), "only the stage has the larger size");
+    }
+
+    #[test]
+    fn the_stage_fades_and_softens_with_the_distance_from_the_current_line() {
+        assert_eq!(depth(0), (1.0, 0.0), "the current line is whole and sharp");
+        let (past, past_soft) = depth(-1);
+        let (next, next_soft) = depth(1);
+        assert!(next > past && past < 1.0, "the next line a little brighter than the last one");
+        assert_eq!((past_soft, next_soft), (0.0, 0.0), "the neighbours stay sharp");
+        for d in 1..12 {
+            let (near, near_soft) = depth(d);
+            let (far, far_soft) = depth(d + 1);
+            assert!(far <= near && far_soft >= near_soft, "{d}");
+            assert!(far >= 0.14 && far_soft <= 3.0, "{d}: never gone, never smeared");
+            assert!(depth(-d - 1).0 <= depth(-d).0 && depth(-d).0 >= 0.2, "{d}");
+        }
     }
 
     #[test]

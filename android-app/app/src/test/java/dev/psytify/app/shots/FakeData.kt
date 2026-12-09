@@ -239,6 +239,11 @@ object FakeData {
                 LyricLine(24_000u, "come un treno che non parte", false),
                 LyricLine(32_000u, "mizu, mizu, resta qui", false),
                 LyricLine(40_000u, "finché la notte non finisce", false),
+                LyricLine(48_000u, "le lanterne sull'argine", false),
+                LyricLine(56_000u, "contano i passi a due a due", false),
+                LyricLine(64_000u, "e il fiume impara il tuo nome", false),
+                LyricLine(72_000u, "lo ripete piano fino al mattino", false),
+                LyricLine(80_000u, "domani saremo un'eco sull'acqua", false),
             ),
         ),
     )

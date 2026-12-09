@@ -75,6 +75,40 @@ import dev.psytify.app.ui.ClipNote
 import dev.psytify.app.ui.ClipPlayer
 import dev.psytify.app.ui.icon.FullscreenExit
 import dev.psytify.app.ui.icon.SimpIcons
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import dev.psytify.app.core.Covers
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyType
+import dev.psytify.app.rust.RepeatMode
+import dev.psytify.app.ui.icon.Favorite
+import dev.psytify.app.ui.icon.FavoriteBorder
+import dev.psytify.app.ui.icon.KeyboardArrowDown
+import dev.psytify.app.ui.icon.Lyrics
+import dev.psytify.app.ui.icon.QueueMusic
+import dev.psytify.app.ui.icon.Repeat
+import dev.psytify.app.ui.icon.RepeatOne
+import dev.psytify.app.ui.icon.Shuffle
+import dev.psytify.app.ui.icon.ZoomIn
+import dev.psytify.app.ui.icon.ZoomOut
 import kotlinx.coroutines.delay
 
 /** The video controls hide this long after the last touch. */
@@ -119,9 +153,13 @@ private val FullProperties = DialogProperties(
 )
 
 /**
- * The lyrics on the whole screen: landscape puts the cover on the left and the lines on the right;
- * portrait a small cover and the title on top and the lines under them. The progress and the transport
- * stay at the bottom. The cursor is the sheet's, so nothing here runs a clock of its own beyond the times.
+ * The lyrics on the whole screen (D-023, after the owner's reference): the cover fills the screen, darkened and
+ * softened, and the lines are large over it with the current one bright, the past ones dimmed and the coming
+ * ones fainter and softer the further they are. Portrait: a top row (close and the queue on the left, lyrics
+ * on or off and the lyric size on the right), the lines, and a compact foot (title, artist, a thin seek line
+ * with its times, the transport with the heart). Landscape: the reference's two columns, the top row and the
+ * foot on the left, the lines on the right with their two buttons under them. The cursor is the sheet's, so
+ * nothing here runs a clock of its own beyond the times.
  */
 @Composable
 fun FullscreenLyrics(
@@ -129,13 +167,31 @@ fun FullscreenLyrics(
     core: PsytifyCore,
     lyrics: LyricsSnapshot?,
     cursor: LyricsCursor,
-    color: Color,
+    onQueue: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = FullProperties) {
         Immersive(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR)
-        ForceDarkContent { FullscreenLyricsContent(playback, core, lyrics, cursor, color, onDismiss) }
+        ForceDarkContent { FullscreenLyricsContent(playback, core, lyrics, cursor, onQueue, onDismiss) }
     }
+}
+
+/** The backdrop's darkening (the background colour at these opacities), so the text keeps AA on a white cover. */
+private const val SCRIM_LIGHT = 0.45f
+private const val SCRIM_LYRICS = 0.72f
+private const val SCRIM_FOOT = 0.9f
+
+/** How grey the backdrop is drawn (1 = the cover's own colour). */
+private const val BACKDROP_SATURATION = 0.35f
+
+/**
+ * How a line `distance` lines from the current one reads (D-023, the same rule as the desktop stage): its
+ * opacity and its blur in dp (0 = sharp). Past lines dim evenly; coming lines fade and soften with every line.
+ */
+internal fun lyricDepth(distance: Int): Pair<Float, Float> = when {
+    distance == 0 -> 1f to 0f
+    distance < 0 -> (0.45f - 0.06f * (-distance - 1)).coerceAtLeast(0.2f) to 0f
+    else -> (0.55f - 0.09f * (distance - 1)).coerceAtLeast(0.14f) to ((distance - 1) * 1.2f).coerceAtMost(4.5f)
 }
 
 /** The screen of [FullscreenLyrics] without its dialog window, so a test can draw it. */
@@ -145,73 +201,271 @@ internal fun FullscreenLyricsContent(
     core: PsytifyCore,
     lyrics: LyricsSnapshot?,
     cursor: LyricsCursor,
-    color: Color,
+    onQueue: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    val snapshot = playback.snapshot
-    val track = snapshot.track
+    val track = playback.snapshot.track
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val endColor = PsytifyM3Colors.PLAYER_BACKDROP
-    Column(
+    var showLines by rememberSaveable { mutableStateOf(true) }
+    var large by rememberSaveable { mutableStateOf(false) }
+    Box(
         Modifier
             .fillMaxSize()
             .semantics { paneTitle = "Testo a schermo intero" }
-            .background(endColor)
-            .drawBehind {
-                drawRect(Brush.linearGradient(listOf(color, endColor), start = GradientCw135.start, end = GradientCw135.end))
-            }
-            .displayCutoutPadding()
-            .padding(top = 12.dp, bottom = 8.dp),
+            .background(MaterialTheme.colorScheme.background),
     ) {
-        if (landscape) {
-            Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
-                Column(
-                    Modifier.weight(0.4f).fillMaxSize().padding(end = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Artwork(track?.coverUrl, Modifier.size(minOf(maxWidth, maxHeight)), large = true)
+        Backdrop(track?.coverUrl, landscape)
+        val lines: @Composable (Modifier) -> Unit = { modifier ->
+            Box(modifier) {
+                if (showLines) {
+                    FullLines(lyrics, cursor, core, large)
+                } else {
+                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Artwork(track?.coverUrl, Modifier.size(minOf(maxWidth, maxHeight)), shape = MoonShapes.Hero, large = true)
                     }
-                    Text(
-                        track?.title.orEmpty(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        modifier = Modifier.padding(top = 8.dp).titleMarquee(),
-                    )
-                    Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                 }
-                Box(Modifier.weight(0.6f).fillMaxSize()) {
-                    FullLines(lyrics, cursor, core)
-                }
-                CollapseButton(onDismiss)
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = PhoneGutter),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Artwork(track?.coverUrl, Modifier.size(56.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        track?.title.orEmpty(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth().titleMarquee(),
-                    )
-                    Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                }
-                CollapseButton(onDismiss)
-            }
-            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
-                FullLines(lyrics, cursor, core)
             }
         }
-        Box(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter)) { PlaybackControls(playback, core) }
-        Transport(playback, core, small = landscape)
+        val linesButtons: @Composable () -> Unit = {
+            FloatPill {
+                FloatButton(
+                    SimpIcons.Lyrics,
+                    if (showLines) "Nascondi il testo" else "Mostra il testo",
+                    { showLines = !showLines },
+                    on = showLines,
+                )
+                if (showLines) {
+                    FloatButton(
+                        if (large) SimpIcons.ZoomOut else SimpIcons.ZoomIn,
+                        if (large) "Testo più piccolo" else "Testo più grande",
+                        { large = !large },
+                    )
+                }
+            }
+        }
+        if (landscape) {
+            Row(Modifier.fillMaxSize().displayCutoutPadding().padding(PsytifyLayout.S4)) {
+                Column(Modifier.weight(0.42f).fillMaxHeight()) {
+                    FloatPill { CloseAndQueue(onDismiss, onQueue) }
+                    Spacer(Modifier.weight(1f))
+                    Foot(playback, core)
+                }
+                Spacer(Modifier.width(PsytifyLayout.S6))
+                Column(Modifier.weight(0.58f).fillMaxHeight()) {
+                    lines(Modifier.weight(1f).fillMaxWidth())
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { linesButtons() }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().displayCutoutPadding().padding(vertical = PsytifyLayout.S3)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = PsytifyLayout.S4),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FloatPill { CloseAndQueue(onDismiss, onQueue) }
+                    Spacer(Modifier.weight(1f))
+                    linesButtons()
+                }
+                lines(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter))
+                Box(Modifier.padding(horizontal = PhoneGutter)) { Foot(playback, core) }
+            }
+        }
+    }
+}
+
+/**
+ * The cover on the whole screen, grey and darkened. Portrait: one blurred layer under the lines. Landscape: the
+ * sharp cover as a square on the left, melting into the blurred one towards the lines (a horizontal mask), as in
+ * the reference. The blur is real on Android 12 and later (`Modifier.blur`); before, it is the small copy of the
+ * cover drawn large, which is soft, and the scrims do the rest. No glow, no shadow (D-019).
+ */
+@Composable
+private fun Backdrop(url: String?, landscape: Boolean) {
+    var small by remember(url) { mutableStateOf(url?.let { Covers.cached(it) }) }
+    var sharp by remember(url) { mutableStateOf(url?.let { Covers.cachedLarge(it) }) }
+    LaunchedEffect(url) {
+        if (url == null) return@LaunchedEffect
+        if (small == null) small = Covers.get(url)
+        if (sharp == null) sharp = Covers.getLarge(url)
+    }
+    val floor = MaterialTheme.colorScheme.background
+    val grey = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(BACKDROP_SATURATION) }) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val blurred = small ?: sharp
+        val left = if (landscape) sharp else null
+        if (left != null) {
+            val side = maxOf(maxHeight, maxWidth * 0.6f)
+            Image(
+                left,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                colorFilter = grey,
+                modifier = Modifier.size(side).align(Alignment.CenterStart),
+            )
+        }
+        if (blurred != null) {
+            Image(
+                blurred,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                colorFilter = grey,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(BackdropBlur, BlurredEdgeTreatment.Rectangle)
+                    .then(
+                        if (left != null) {
+                            Modifier
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        Brush.horizontalGradient(0.3f to Color.Transparent, 0.6f to Color.Black),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                val scrim = { alpha: Float -> floor.copy(alpha = alpha) }
+                if (landscape) {
+                    drawRect(Brush.horizontalGradient(0.3f to scrim(SCRIM_LIGHT), 0.6f to scrim(SCRIM_LYRICS)))
+                } else {
+                    // The lines over the middle, the foot at the bottom on the heaviest scrim.
+                    drawRect(Brush.verticalGradient(0f to scrim(SCRIM_LYRICS), 0.62f to scrim(SCRIM_LYRICS), 0.74f to scrim(SCRIM_FOOT)))
+                }
+            },
+        )
+        if (landscape) {
+            // The foot of the left column, on the heaviest scrim behind the title, artist, seek line and
+            // transport; it fades out sideways under the lines, so it leaves no edge.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawBehind {
+                        drawRect(Brush.verticalGradient(0.35f to Color.Transparent, 0.6f to floor.copy(alpha = SCRIM_FOOT)))
+                        drawRect(Brush.horizontalGradient(0.36f to Color.Black, 0.5f to Color.Transparent), blendMode = BlendMode.DstIn)
+                    },
+            )
+        }
+    }
+}
+
+/** The backdrop's blur (Android 12 and later). */
+private val BackdropBlur = 28.dp
+
+/** A small floating group of round buttons on a translucent dark surface. */
+@Composable
+private fun FloatPill(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier
+            .clip(MoonShapes.Pill)
+            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.82f))
+            .padding(PsytifyLayout.S1),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** A round button of a [FloatPill]; [on] lights it (the lyrics shown) with a soft fill, so it is not colour alone. */
+@Composable
+private fun FloatButton(icon: ImageVector, label: String, onClick: () -> Unit, on: Boolean? = null) {
+    val colors = MaterialTheme.colorScheme
+    RoundIconButton(
+        icon,
+        label,
+        onClick,
+        container = if (on == true) colors.surfaceContainerHighest else Color.Transparent,
+        tint = colors.onSurface,
+        state = on?.let { if (it) "attivo" else "disattivato" },
+    )
+}
+
+@Composable
+private fun CloseAndQueue(onDismiss: () -> Unit, onQueue: (() -> Unit)?) {
+    FloatButton(SimpIcons.KeyboardArrowDown, "Esci dallo schermo intero", onDismiss)
+    if (onQueue != null) FloatButton(SimpIcons.QueueMusic, "Coda", onQueue)
+}
+
+/** The foot: title, artist, the thin seek line with its times, and the transport row with the heart. */
+@Composable
+private fun Foot(playback: Playback, core: PsytifyCore) {
+    val snapshot = playback.snapshot
+    val track = snapshot.track
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            track?.title.orEmpty(),
+            style = PsytifyText.SECTION_TITLE,
+            color = colors.onSurface,
+            maxLines = 1,
+            modifier = Modifier.fillMaxWidth().titleMarquee(),
+        )
+        Text(track?.artist.orEmpty(), style = PsytifyText.BODY, color = colors.onSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.height(PsytifyLayout.S1))
+        PlaybackControls(playback, core, straight = true)
+        FootTransport(snapshot.state is PlayerState.Playing, snapshot.state is PlayerState.Loading, snapshot.shuffle, snapshot.repeat, snapshot.hasNext, snapshot.liked, core)
+    }
+}
+
+/**
+ * The compact transport (D-020, sized for the foot): the heart, shuffle and repeat as quiet circles (filled while
+ * on), previous and next as light outline glyphs, the play pill in the middle (the one filled control).
+ */
+@Composable
+private fun FootTransport(
+    playing: Boolean,
+    loading: Boolean,
+    shuffle: Boolean,
+    repeat: RepeatMode,
+    hasNext: Boolean,
+    liked: Boolean,
+    core: PsytifyCore,
+) {
+    val colors = MaterialTheme.colorScheme
+    val toggle = { on: Boolean -> if (on) colors.surfaceContainerHighest else Color.Transparent }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        RoundIconButton(
+            if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+            if (liked) "Togli dai preferiti" else "Aggiungi ai preferiti",
+            { core.toggleLike() },
+            container = Color.Transparent,
+            tint = colors.onSurface,
+            state = if (liked) "nei preferiti" else null,
+        )
+        RoundIconButton(
+            SimpIcons.Shuffle,
+            "Riproduzione casuale",
+            { core.playback(PlaybackAction.ToggleShuffle) },
+            container = toggle(shuffle),
+            tint = if (shuffle) colors.onSurface else colors.onSurfaceVariant,
+            state = if (shuffle) "attiva" else "disattivata",
+        )
+        LightSkipButton(next = false, onClick = { core.playback(PlaybackAction.Previous) })
+        PlayPill(
+            playing = playing,
+            loading = loading,
+            container = colors.surfaceContainerHighest,
+            onClick = { core.playback(PlaybackAction.Toggle) },
+        )
+        LightSkipButton(next = true, onClick = { core.playback(PlaybackAction.Next) }, enabled = hasNext)
+        RoundIconButton(
+            if (repeat == RepeatMode.ONE) SimpIcons.RepeatOne else SimpIcons.Repeat,
+            "Ripeti",
+            { core.playback(PlaybackAction.CycleRepeat) },
+            container = toggle(repeat != RepeatMode.OFF),
+            tint = if (repeat != RepeatMode.OFF) colors.onSurface else colors.onSurfaceVariant,
+            state = when (repeat) {
+                RepeatMode.OFF -> "disattivato"
+                RepeatMode.ALL -> "tutta la coda"
+                RepeatMode.ONE -> "questo brano"
+            },
+        )
     }
 }
 
@@ -247,9 +501,13 @@ private fun Transport(playback: Playback, core: PsytifyCore, small: Boolean) {
     }
 }
 
-/** The lines: the current one lit and held at the upper third; a tap seeks to a line. */
+/**
+ * The lines: the current one bright and held at the upper middle, the others by [lyricDepth] (real blur on
+ * Android 12 and later, opacity alone before); a tap seeks to a line. Reduced motion: the list jumps.
+ */
 @Composable
-private fun FullLines(lyrics: LyricsSnapshot?, cursor: LyricsCursor, core: PsytifyCore) {
+private fun FullLines(lyrics: LyricsSnapshot?, cursor: LyricsCursor, core: PsytifyCore, large: Boolean) {
+    val style = if (large) PsytifyText.PAGE_TITLE else LyricStyle
     when (val status = lyrics?.status) {
         null, LyricsStatus.Loading -> LyricsNote("Carico il testo…")
         LyricsStatus.NoTrack -> LyricsNote("Scegli un brano per leggere il testo.")
@@ -257,7 +515,7 @@ private fun FullLines(lyrics: LyricsSnapshot?, cursor: LyricsCursor, core: Psyti
         is LyricsStatus.Failed -> LyricsNote(status.message)
         is LyricsStatus.Plain -> Text(
             status.text,
-            style = PsytifyText.SECTION_TITLE,
+            style = style,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         )
@@ -270,26 +528,45 @@ private fun FullLines(lyrics: LyricsSnapshot?, cursor: LyricsCursor, core: Psyti
                 if (still) list.scrollToItem(target) else list.animateScrollToItem(target)
             }
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier
+                    .fillMaxSize()
+                    // The lines fade in and out at the edges of their frame instead of being cut.
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            Brush.verticalGradient(0f to Color.Transparent, 0.1f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
                 state = list,
-                // Room above and below, so the first and last lines can sit at the upper third too.
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(top = maxHeight / 3, bottom = maxHeight * 2 / 3),
+                // Room above and below, so the first and last lines can sit at the upper middle too.
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(top = maxHeight * 0.38f, bottom = maxHeight * 0.62f),
             ) {
                 itemsIndexed(status.lines, key = { index, _ -> index }) { index, line ->
+                    val (alpha, soft) = lyricDepth(index - (current ?: -1))
                     Text(
                         if (line.pause) "…" else line.text,
-                        style = PsytifyText.PAGE_TITLE,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (index == current) 1f else 0.42f),
+                        style = style,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClickLabel = "Vai a questo verso") { core.lyricsSeek(lyrics.version, index.toUInt()) }
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = PsytifyLayout.S2)
+                            .then(if (soft > 0f) Modifier.blur(soft.dp, BlurredEdgeTreatment.Unbounded) else Modifier),
                     )
                 }
             }
         }
     }
 }
+
+/** The lines at the phone's lyric size (`TYPE_LYRIC`, 22 / 30); «Testo più grande» takes the page title (26 / 32). */
+private val LyricStyle = PsytifyText.PAGE_TITLE.copy(
+    fontSize = PsytifyType.TYPE_LYRIC.size.sp,
+    lineHeight = PsytifyType.TYPE_LYRIC.lineHeight.sp,
+    fontWeight = FontWeight(PsytifyType.TYPE_LYRIC.weight),
+)
 
 /**
  * The clip on the whole screen, landscape, 16:9 on black. A tap shows the title, the progress and the

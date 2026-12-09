@@ -10,9 +10,6 @@
 package dev.psytify.app.ui.m3
 
 import android.os.SystemClock
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,9 +81,6 @@ import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyText
-import dev.psytify.app.design.PsytifyTiming
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.LyricLine
 import dev.psytify.app.rust.LyricsCursor
 import dev.psytify.app.rust.LyricsSnapshot
@@ -187,8 +181,6 @@ internal fun NowPlayingStage(
 ) {
     val snapshot = playback.snapshot
     val track = snapshot.track ?: return
-    val still = LocalReduceMotion.current
-    val colors = MaterialTheme.colorScheme
     val video by CoreHub.video.collectAsStateWithLifecycle()
     val lyrics by CoreHub.lyrics.collectAsStateWithLifecycle()
     // Lyrics are asked of the core only while the sheet is in front.
@@ -196,15 +188,6 @@ internal fun NowPlayingStage(
         core.showLyrics(true)
         onStopOrDispose { core.showLyrics(false) }
     }
-    val theme = rememberArtworkTheme(track.coverUrl)
-    // The cover's deep colour lights the full-screen lyrics' backdrop (an artwork region); the stage itself is flat
-    // (D-019): no light around the cover or the play pill, and the lyrics card is a plain surface (D-022).
-    val palette = theme?.palette
-    val deep by animateColorAsState(
-        palette?.darkVibrant?.let(::argbColor) ?: palette?.darkMuted?.let(::argbColor) ?: colors.surfaceContainerHigh,
-        animationSpec = if (still) snap() else tween(PsytifyTiming.ARTWORK_MS),
-        label = "stageDeep",
-    )
     var showQueue by remember { mutableStateOf(false) }
     var fullLyrics by remember { mutableStateOf(false) }
     var fullVideo by remember { mutableStateOf(false) }
@@ -287,7 +270,18 @@ internal fun NowPlayingStage(
             Spacer(Modifier.navigationBarsPadding().height(PsytifyLayout.S6))
         }
     }
-    if (fullLyrics) FullscreenLyrics(playback, core, lyrics, cursor, deep) { fullLyrics = false }
+    if (fullLyrics) {
+        FullscreenLyrics(
+            playback,
+            core,
+            lyrics,
+            cursor,
+            onQueue = {
+                fullLyrics = false
+                showQueue = true
+            },
+        ) { fullLyrics = false }
+    }
     if (fullVideo) {
         // The slot under the sheet gives the clip up: the core's video request is one switch.
         val before = remember { clipOn }
@@ -465,9 +459,12 @@ private fun StageTitle(track: TrackItem, meta: String, liked: Boolean, onLike: (
     }
 }
 
-/** The wave seek line (D-017) and its two times; the wave stands still when paused or with reduced motion. */
+/**
+ * The wave seek line (D-017) and its two times; the wave stands still when paused or with reduced motion.
+ * [straight] draws a thin straight line instead (the full-screen lyrics, D-023).
+ */
 @Composable
-internal fun PlaybackControls(playback: Playback, core: PsytifyCore) {
+internal fun PlaybackControls(playback: Playback, core: PsytifyCore, straight: Boolean = false) {
     val snapshot = playback.snapshot
     val duration = snapshot.track?.durationMs?.toLong() ?: 0L
     val still = LocalReduceMotion.current
@@ -490,7 +487,8 @@ internal fun PlaybackControls(playback: Playback, core: PsytifyCore) {
     } else {
         WaveSeek(
             fraction = fraction,
-            moving = snapshot.running && !still,
+            moving = snapshot.running && !still && !straight,
+            straight = straight,
             color = colors.onSurface,
             label = "Posizione, ${formatClock(position.toULong())} di ${formatClock(duration.toULong())}",
             onScrub = { scrub = it },

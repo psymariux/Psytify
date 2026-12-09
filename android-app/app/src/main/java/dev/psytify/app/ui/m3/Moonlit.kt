@@ -334,7 +334,7 @@ private val WaveHeight = 3.dp
 
 /**
  * The seek line of the stage (D-017): the played part a gentle sine wave in [color], the rest a flat faint
- * line, a round thumb at the position. The wave drifts while [moving] and stands still otherwise (paused, or
+ * line, a round thumb at the position; [straight] keeps the played part flat too, with a smaller thumb. The wave drifts while [moving] and stands still otherwise (paused, or
  * reduced motion). A tap or a drag seeks: [onSeek] gets the fraction when the finger lifts; [onScrub] follows it.
  */
 @Composable
@@ -348,6 +348,7 @@ fun WaveSeek(
     modifier: Modifier = Modifier,
     rest: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
     thumb: Color = MaterialTheme.colorScheme.onSurface,
+    straight: Boolean = false,
 ) {
     val phase = if (moving) {
         val transition = rememberInfiniteTransition(label = "wave")
@@ -395,19 +396,20 @@ fun WaveSeek(
                 }
             },
     ) {
-        drawWave(shown, phase, color, rest, thumb)
+        drawWave(shown, phase, color, rest, thumb, straight)
     }
 }
 
-private fun DrawScope.drawWave(fraction: Float, phase: Float, color: Color, rest: Color, thumb: Color) {
+private fun DrawScope.drawWave(fraction: Float, phase: Float, color: Color, rest: Color, thumb: Color, straight: Boolean) {
     val y = size.height / 2
     val stroke = 2.dp.toPx()
-    val radius = 6.dp.toPx()
+    val radius = (if (straight) 4.dp else 6.dp).toPx()
     val x = radius + (size.width - 2 * radius) * fraction
     drawLine(rest, Offset(x, y), Offset(size.width - stroke / 2, y), stroke, StrokeCap.Round)
     if (x > radius) {
         val length = WaveLength.toPx()
-        val height = WaveHeight.toPx()
+        // Straight: the same path with no height (the full-screen lyrics' thin line, D-023).
+        val height = if (straight) 0f else WaveHeight.toPx()
         val wave = Path()
         var px = stroke / 2
         wave.moveTo(px, y + height * sin(2 * PI * (px / length - phase)).toFloat())

@@ -95,6 +95,9 @@ MAP = {
     "fullscreen": ("maximize", S),
     "fullscreen_exit": ("minimize", S),
     "open_in_full": ("maximize-2", S),
+    # the full-screen stage's lyric size (D-023)
+    "zoom_in": ("zoom-in", S),
+    "zoom_out": ("zoom-out", S),
     "open_in_new": ("external-link", S),
     "picture_in_picture_alt": ("picture-in-picture-2", S),
     "unfold_less": ("arrows-to-axis-dashed-horizontal", S),
@@ -187,7 +190,7 @@ ANDROID_ONLY = {
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 82, 119
+EXPECT_DESKTOP, EXPECT_ANDROID = 84, 121
 
 
 def pascal(key):

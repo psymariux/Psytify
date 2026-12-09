@@ -22,7 +22,6 @@ import dev.psytify.app.core.CoreHub
 import dev.psytify.app.core.Covers
 import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ForceDarkContent
-import dev.psytify.app.design.argbColor
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.LyricsCursor
@@ -246,8 +245,14 @@ class ScreenshotTest {
     /** The full-screen lyrics without their dialog window (a dialog is a second root the test cannot capture). */
     @Test
     fun fullscreenLyrics() = shot("lyrics_full") {
-        val deep = FakeArt.palette(FakeArt.MIZU)?.darkVibrant?.let(::argbColor) ?: MaterialTheme.colorScheme.surfaceContainerHigh
-        FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(2u, 0u, null), deep, onDismiss = {})
+        FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(3u, 0u, null), onQueue = {}, onDismiss = {})
+    }
+
+    /** The same on a phone held sideways: the reference's two columns. */
+    @Test
+    @Config(qualifiers = "w915dp-h412dp-land-420dpi")
+    fun fullscreenLyricsLandscape() = shot("lyrics_full_land") {
+        FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(3u, 0u, null), onQueue = {}, onDismiss = {})
     }
 
     @Test

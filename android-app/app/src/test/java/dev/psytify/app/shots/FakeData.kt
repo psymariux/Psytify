@@ -133,6 +133,65 @@ object FakeData {
         ),
     )
 
+    val playlist = PageView(
+        version = 1u,
+        title = "Sera ai Navigli",
+        header = Header(
+            kicker = "Playlist",
+            title = "Sera ai Navigli",
+            subtitle = "Marea",
+            subtitleOpens = false,
+            meta = "4 brani · 14 min",
+            art = Art.Cover(FakeArt.SEIGAIHA),
+            buttons = listOf(
+                HeaderButton(PageAction.PLAY, "Riproduci", true, false, true),
+                HeaderButton(PageAction.SHUFFLE, "Casuale", false, false, true),
+                HeaderButton(PageAction.SAVE, "Salva", false, true, true),
+                HeaderButton(PageAction.DOWNLOAD_ALL, "Scarica", false, false, true),
+            ),
+            note = "Luci basse, acqua ferma e un treno in lontananza.",
+        ),
+        status = PageStatus.Ready,
+        total = 4u,
+        rows = listOf(
+            PageRow.Track("p1", 1u, Art.Cover(FakeArt.SEIGAIHA), "Luci sull'acqua", "Marea Kuroi", "2:48", RowState.PLAYING, true, DownloadMark.SAVED),
+            PageRow.Track("p2", 2u, Art.Cover(FakeArt.MIZU), "Mizu", "Yuki Brandolini", "3:21", RowState.IDLE, true, DownloadMark.NONE),
+            PageRow.Track("p3", 3u, Art.Cover(FakeArt.TRAIN), "Treno delle sei", "Sora Ferri", "3:34", RowState.IDLE, true, DownloadMark.NONE),
+            PageRow.Track("p4", 4u, Art.Cover(FakeArt.CANAL), "Canale uno", "Hana Colombo", "2:56", RowState.IDLE, true, DownloadMark.NONE),
+        ),
+    )
+
+    val artist = PageView(
+        version = 1u,
+        title = "Marea Kuroi",
+        header = Header(
+            kicker = "Artista",
+            title = "Marea Kuroi",
+            subtitle = null,
+            subtitleOpens = false,
+            meta = "12 400 ascoltatori al mese",
+            art = Art.Round(FakeArt.PORTRAIT),
+            buttons = listOf(
+                HeaderButton(PageAction.PLAY, "Riproduci", true, false, true),
+                HeaderButton(PageAction.SHUFFLE, "Casuale", false, false, true),
+                HeaderButton(PageAction.RADIO, "Radio", false, false, true),
+                HeaderButton(PageAction.FOLLOW, "Segui", false, false, true),
+            ),
+            note = null,
+        ),
+        status = PageStatus.Ready,
+        total = 7u,
+        rows = listOf(
+            PageRow.Heading("h-top", "Brani popolari", ""),
+            PageRow.Track("x1", 1u, Art.Cover(FakeArt.SEIGAIHA), "Luci sull'acqua", "Marea Kuroi", "2:48", RowState.IDLE, true, DownloadMark.SAVED),
+            PageRow.Track("x2", 2u, Art.Cover(FakeArt.SEIGAIHA), "Tram di mezzanotte", "Marea Kuroi", "3:41", RowState.IDLE, true, DownloadMark.NONE),
+            PageRow.Track("x3", 3u, Art.Cover(FakeArt.SEIGAIHA), "Ocha e caffè", "Marea Kuroi", "4:34", RowState.IDLE, true, DownloadMark.NONE),
+            PageRow.Heading("h-albums", "Album", ""),
+            PageRow.Item("x4", Art.Cover(FakeArt.SEIGAIHA), "Yoru no Naviglio", "Album · 2026", RowState.IDLE),
+            PageRow.Item("x5", Art.Cover(FakeArt.FOG), "Nebbia sul Lago", "EP · 2025", RowState.IDLE),
+        ),
+    )
+
     val search = PageView(
         version = 1u,
         title = "Cerca",

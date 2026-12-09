@@ -246,7 +246,7 @@ fun SearchScreen(
                     },
                     expanded = false,
                     onExpandedChange = {},
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).padding(horizontal = PsytifyLayout.S4),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).padding(horizontal = PhoneGutter),
                     shape = MoonShapes.Pill,
                     colors = SearchBarDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                     windowInsets = WindowInsets(0),

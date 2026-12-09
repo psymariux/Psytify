@@ -46,7 +46,6 @@ fn scheme_literal(out: &mut String, name: &str, doc: &str, scheme: &Scheme) {
 }
 
 const SEMANTIC: &[(&str, Rgba)] = &[
-    ("FAVORITE", color::FAVORITE),
     ("LYRIC_ACTIVE", color::LYRIC_ACTIVE),
     ("SHIMMER_BACKGROUND", color::SHIMMER_BACKGROUND),
     ("SHIMMER_LINE", color::SHIMMER_LINE),

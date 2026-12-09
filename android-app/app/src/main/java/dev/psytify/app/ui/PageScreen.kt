@@ -334,7 +334,7 @@ private fun HeaderAction(button: HeaderButton, onAction: (PageAction) -> Unit) {
         icon,
         button.label,
         onClick = { onAction(button.action) },
-        tint = if (button.action == PageAction.SAVE && button.on) PsytifyM3Colors.FAVORITE else colors.onSurface,
+        tint = colors.onSurface,
         container = if (button.on && button.action != PageAction.SAVE) colors.surfaceContainerHighest else colors.surfaceContainerHigh,
         state = if (button.on) "attivo" else null,
         enabled = button.enabled,

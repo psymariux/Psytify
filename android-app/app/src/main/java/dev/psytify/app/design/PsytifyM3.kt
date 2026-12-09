@@ -283,7 +283,6 @@ fun animateColorScheme(target: ColorScheme, spec: AnimationSpec<Color>): ColorSc
 
 /** Colours outside the scheme, and the factors the reference design shapes artwork colours with. */
 object PsytifyM3Colors {
-    val FAVORITE = Color(0xFFD96B86)
     val LYRIC_ACTIVE = Color(0xFFEAE9E6)
     val SHIMMER_BACKGROUND = Color(0x7E343438)
     val SHIMMER_LINE = Color(0xFF47474B)

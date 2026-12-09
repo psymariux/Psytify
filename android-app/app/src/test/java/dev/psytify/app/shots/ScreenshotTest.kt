@@ -22,6 +22,13 @@ import dev.psytify.app.core.CoreHub
 import dev.psytify.app.core.Covers
 import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ForceDarkContent
+import dev.psytify.app.design.argbColor
+import dev.psytify.app.rust.AccountSnapshot
+import dev.psytify.app.rust.AccountState
+import dev.psytify.app.rust.LyricsCursor
+import dev.psytify.app.rust.SignInStep
+import dev.psytify.app.ui.SignInScreen
+import dev.psytify.app.ui.m3.FullscreenLyricsContent
 import dev.psytify.app.design.PsytifyIdentity
 import dev.psytify.app.design.PsytifyM3Theme
 import dev.psytify.app.design.ThemeMode
@@ -74,6 +81,8 @@ class ScreenshotTest {
         when (route) {
             is Route.Search -> FakeData.search
             is Route.Library -> FakeData.library
+            is Route.Playlist -> FakeData.playlist
+            is Route.Artist -> FakeData.artist
             else -> FakeData.album
         }
     })
@@ -197,6 +206,43 @@ class ScreenshotTest {
     fun settings() = shot("settings") {
         SettingsScreen(core, onBack = {})
         Bar(BarTab.PROFILE, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun playlist() = shot("playlist") {
+        PageScreen(OpenPage(core, Route.Playlist("sera")), onTap = {}, onBack = {})
+        Bar(BarTab.LIBRARY, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun artist() = shot("artist") {
+        PageScreen(OpenPage(core, Route.Artist("marea")), onTap = {}, onBack = {})
+        Bar(BarTab.SEARCH, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    /** The full-screen lyrics without their dialog window (a dialog is a second root the test cannot capture). */
+    @Test
+    fun fullscreenLyrics() = shot("lyrics_full") {
+        val deep = FakeArt.palette(FakeArt.MIZU)?.darkVibrant?.let(::argbColor) ?: MaterialTheme.colorScheme.surfaceContainerHigh
+        FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(2u, 0u, null), deep, onDismiss = {})
+    }
+
+    @Test
+    fun signIn() = shot("sign_in") {
+        SignInScreen(
+            core,
+            AccountSnapshot(
+                state = AccountState.SIGNED_OUT,
+                step = SignInStep.Form,
+                busy = false,
+                error = null,
+                handle = null,
+                name = null,
+                avatarUrl = null,
+                needsProfile = false,
+                saving = false,
+            ),
+        )
     }
 
     /** The queue as the player's sheet shows it: the sheet chrome is Material's, the list is ours. */

@@ -134,73 +134,84 @@ fun FullscreenLyrics(
 ) {
     Dialog(onDismissRequest = onDismiss, properties = FullProperties) {
         Immersive(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR)
-        ForceDarkContent {
-            val snapshot = playback.snapshot
-            val track = snapshot.track
-            val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-            val endColor = PsytifyM3Colors.PLAYER_BACKDROP
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .semantics { paneTitle = "Testo a schermo intero" }
-                    .background(endColor)
-                    .drawBehind {
-                        drawRect(Brush.linearGradient(listOf(color, endColor), start = GradientCw135.start, end = GradientCw135.end))
+        ForceDarkContent { FullscreenLyricsContent(playback, core, lyrics, cursor, color, onDismiss) }
+    }
+}
+
+/** The screen of [FullscreenLyrics] without its dialog window, so a test can draw it. */
+@Composable
+internal fun FullscreenLyricsContent(
+    playback: Playback,
+    core: PsytifyCore,
+    lyrics: LyricsSnapshot?,
+    cursor: LyricsCursor,
+    color: Color,
+    onDismiss: () -> Unit,
+) {
+    val snapshot = playback.snapshot
+    val track = snapshot.track
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val endColor = PsytifyM3Colors.PLAYER_BACKDROP
+    Column(
+        Modifier
+            .fillMaxSize()
+            .semantics { paneTitle = "Testo a schermo intero" }
+            .background(endColor)
+            .drawBehind {
+                drawRect(Brush.linearGradient(listOf(color, endColor), start = GradientCw135.start, end = GradientCw135.end))
+            }
+            .displayCutoutPadding()
+            .padding(top = 12.dp, bottom = 8.dp),
+    ) {
+        if (landscape) {
+            Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
+                Column(
+                    Modifier.weight(0.4f).fillMaxSize().padding(end = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Artwork(track?.coverUrl, Modifier.size(minOf(maxWidth, maxHeight)), large = true)
                     }
-                    .displayCutoutPadding()
-                    .padding(top = 12.dp, bottom = 8.dp),
-            ) {
-                if (landscape) {
-                    Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
-                        Column(
-                            Modifier.weight(0.4f).fillMaxSize().padding(end = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Artwork(track?.coverUrl, Modifier.size(minOf(maxWidth, maxHeight)), large = true)
-                            }
-                            Text(
-                                track?.title.orEmpty(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                modifier = Modifier.padding(top = 8.dp).titleMarquee(),
-                            )
-                            Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                        }
-                        Box(Modifier.weight(0.6f).fillMaxSize()) {
-                            FullLines(lyrics, cursor, core)
-                        }
-                        CollapseButton(onDismiss)
-                    }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = PhoneGutter),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Artwork(track?.coverUrl, Modifier.size(56.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                track?.title.orEmpty(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                modifier = Modifier.fillMaxWidth().titleMarquee(),
-                            )
-                            Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                        }
-                        CollapseButton(onDismiss)
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
-                        FullLines(lyrics, cursor, core)
-                    }
+                    Text(
+                        track?.title.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.padding(top = 8.dp).titleMarquee(),
+                    )
+                    Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                 }
-                PlaybackControls(playback, core)
-                Transport(playback, core, small = landscape)
+                Box(Modifier.weight(0.6f).fillMaxSize()) {
+                    FullLines(lyrics, cursor, core)
+                }
+                CollapseButton(onDismiss)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = PhoneGutter),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Artwork(track?.coverUrl, Modifier.size(56.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        track?.title.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth().titleMarquee(),
+                    )
+                    Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                }
+                CollapseButton(onDismiss)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
+                FullLines(lyrics, cursor, core)
             }
         }
+        Box(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter)) { PlaybackControls(playback, core) }
+        Transport(playback, core, small = landscape)
     }
 }
 

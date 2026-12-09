@@ -500,7 +500,7 @@ private fun StageTitle(track: TrackItem, meta: String, liked: Boolean, onLike: (
             if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
             if (liked) "Togli dai preferiti" else "Aggiungi ai preferiti",
             onLike,
-            tint = if (liked) PsytifyM3Colors.FAVORITE else colors.onSurface,
+            tint = colors.onSurface,
             state = if (liked) "nei preferiti" else null,
         )
     }

@@ -408,7 +408,7 @@ fun ArtThumb(art: Art, modifier: Modifier) {
     when (art) {
         is Art.Cover -> Artwork(art.url, modifier)
         is Art.Round -> Artwork(art.url, modifier, shape = CircleShape)
-        is Art.Liked -> PinnedTile(SimpIcons.Favorite, PsytifyM3Colors.FAVORITE, modifier)
+        is Art.Liked -> PinnedTile(SimpIcons.Favorite, MaterialTheme.colorScheme.onSurface, modifier)
         is Art.Downloads -> PinnedTile(SimpIcons.DownloadForOffline, MaterialTheme.colorScheme.primary, modifier)
         is Art.Search -> PinnedTile(SimpIcons.History, MaterialTheme.colorScheme.onSurfaceVariant, modifier)
     }
@@ -527,7 +527,7 @@ fun PlayPauseButton(isPlaying: Boolean, modifier: Modifier = Modifier, tint: Col
     )
 }
 
-/** The heart: the outline in [tint], or the filled heart in the favourite pink. */
+/** The heart: the outline in [tint], or the filled heart in the same colour (never a pink). */
 @Composable
 fun HeartCheckBox(size: Int = 24, checked: Boolean, tint: Color = Color.White, onStateChange: (() -> Unit)? = null) {
     Box(
@@ -544,7 +544,7 @@ fun HeartCheckBox(size: Int = 24, checked: Boolean, tint: Color = Color.White, o
                 Image(
                     imageVector = SimpIcons.Favorite,
                     contentDescription = null,
-                    colorFilter = ColorFilter.tint(PsytifyM3Colors.FAVORITE),
+                    colorFilter = ColorFilter.tint(tint),
                     modifier = Modifier.fillMaxSize().padding(4.dp),
                 )
             } else {

@@ -11,7 +11,7 @@ use psytify_design::tokens::color::Rgba;
 pub const M3_KT: &str = "android-app/app/src/main/java/dev/psytify/app/design/PsytifyM3.kt";
 
 /// `primary_container` -> `primaryContainer`.
-fn camel(snake: &str) -> String {
+pub(crate) fn camel(snake: &str) -> String {
     let mut out = String::with_capacity(snake.len());
     let mut upper = false;
     for c in snake.chars() {
@@ -28,12 +28,12 @@ fn camel(snake: &str) -> String {
 }
 
 /// A Compose `Color(0xAARRGGBB)` literal.
-fn color_literal(c: Rgba) -> String {
+pub(crate) fn color_literal(c: Rgba) -> String {
     let [r, g, b, a] = c.bytes();
     format!("Color(0x{a:02X}{r:02X}{g:02X}{b:02X})")
 }
 
-fn float(value: f32) -> String {
+pub(crate) fn float(value: f32) -> String {
     format!("{value:?}f")
 }
 

@@ -1,0 +1,223 @@
+package dev.psytify.app.shots
+
+import android.app.Application
+import android.content.ComponentName
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.test.core.app.ApplicationProvider
+import org.junit.rules.RuleChain
+import org.junit.runners.model.Statement
+import org.robolectric.Shadows
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
+import dev.psytify.app.core.CoreHub
+import dev.psytify.app.core.Covers
+import dev.psytify.app.core.Playback
+import dev.psytify.app.design.ForceDarkContent
+import dev.psytify.app.design.PsytifyIdentity
+import dev.psytify.app.design.PsytifyM3Theme
+import dev.psytify.app.design.ThemeMode
+import dev.psytify.app.rust.Route
+import dev.psytify.app.rust.SocialMarks
+import dev.psytify.app.ui.OpenPage
+import dev.psytify.app.ui.PageScreen
+import dev.psytify.app.ui.SettingsScreen
+import dev.psytify.app.ui.m3.BarTab
+import dev.psytify.app.ui.m3.FoldingBottomBar
+import dev.psytify.app.ui.m3.HomeScreen
+import dev.psytify.app.ui.m3.LibraryScreen
+import dev.psytify.app.ui.m3.MiniPlayer
+import dev.psytify.app.ui.m3.NowPlayingStage
+import dev.psytify.app.ui.m3.SearchScreen
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyShape
+import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.ui.QueueList
+import dev.psytify.app.ui.m3.PhoneGutter
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The main screens drawn with made-up state on a phone (412 x 915 dp at 2.625, dark), for a look at the
+ * Moonlit restyle without a device: `./gradlew :app:recordRoborazziDebug` writes them to
+ * `app/build/outputs/roborazzi/`. The core is [FakeCore]; the few pure functions of the bridge (clock text)
+ * come from the host build of the library (`cargo build -p psytify-mobile`).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-420dpi")
+class ScreenshotTest {
+    private val core = FakeCore(pages = { route ->
+        when (route) {
+            is Route.Search -> FakeData.search
+            is Route.Library -> FakeData.library
+            else -> FakeData.album
+        }
+    })
+
+    @Before
+    fun setUp() {
+        System.setProperty("jna.library.path", File("../../target/debug").absolutePath)
+        core.install()
+        CoreHub.lyricsChanged(FakeData.lyrics)
+        CoreHub.settingsChanged(FakeData.settings)
+        // The covers are in the cache before the first frame, as after a first visit.
+        runBlocking {
+            listOf(FakeArt.SEIGAIHA, FakeArt.TRAIN, FakeArt.CANAL, FakeArt.SPRING, FakeArt.MIZU, FakeArt.LANTERNS, FakeArt.FOG, FakeArt.PORTRAIT)
+                .forEach { url ->
+                    Covers.get(url)
+                    Covers.getLarge(url)
+                }
+        }
+    }
+
+    /** The test clock: driven by hand, so endless animations (marquees, the playing bars) cannot keep it busy. */
+    private val compose = createComposeRule()
+
+    /** The compose rule's host activity, known to Robolectric's package manager before the rule starts it. */
+    @get:Rule
+    val rules: RuleChain = RuleChain.outerRule { base, _ ->
+        object : Statement() {
+            override fun evaluate() {
+                val app = ApplicationProvider.getApplicationContext<Application>()
+                Shadows.shadowOf(app.packageManager)
+                    .addActivityIfNotPresent(ComponentName(app.packageName, ComponentActivity::class.java.name))
+                base.evaluate()
+            }
+        }
+    }.around(compose)
+
+    private fun shot(name: String, content: @Composable BoxScope.() -> Unit) {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            PsytifyM3Theme(mode = ThemeMode.DARK, accent = PsytifyIdentity.SCHEME) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() }
+            }
+        }
+        // Long enough for the covers, the palettes and the colour fades to settle.
+        repeat(20) { compose.mainClock.advanceTimeBy(100) }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
+    }
+
+    private val playback get() = Playback(FakeData.playback, receivedAt = 0L)
+
+    @Composable
+    private fun Bar(tab: BarTab, mini: Boolean, modifier: Modifier) {
+        FoldingBottomBar(
+            selected = tab,
+            expanded = true,
+            onExpand = {},
+            onSelect = {},
+            modifier = modifier,
+            miniPlayer = if (mini) {
+                { slot ->
+                    MiniPlayer(playback, SocialMarks(false, false, 0u, 0u, 0u), send = {}, onLike = {}, onOpen = {}, onJam = {}, modifier = slot)
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    @Composable
+    private fun Home() {
+        HomeScreen(FakeData.home, playingTitle = null, onTile = { _, _, _ -> }, onRetry = {}, onProfile = {}, onSettings = {}, onScrolling = {})
+    }
+
+    @Test
+    fun home() = shot("home") {
+        Home()
+        Bar(BarTab.HOME, mini = false, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun homeWithMiniPlayer() = shot("home_mini") {
+        Home()
+        Bar(BarTab.HOME, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun player() = shot("player") {
+        ForceDarkContent {
+            NowPlayingStage(playback, core, clipOn = false, onClipOn = {}, onDismiss = {}, onMenu = {})
+        }
+    }
+
+    @Test
+    fun album() = shot("album") {
+        PageScreen(OpenPage(core, Route.Album("yoru")), onTap = {}, onBack = {})
+        Bar(BarTab.HOME, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun search() = shot("search") {
+        SearchScreen(
+            OpenPage(core, Route.Search),
+            query = "naviglio",
+            onQuery = {},
+            onTap = {},
+            onMenu = {},
+            onImport = {},
+            onPlayVideo = {},
+            onClose = {},
+        )
+        Bar(BarTab.SEARCH, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun library() = shot("library") {
+        LibraryScreen(OpenPage(core, Route.Library), onTap = {}, onMenu = {}, onImport = {}, onScrolling = {})
+        Bar(BarTab.LIBRARY, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
+    fun settings() = shot("settings") {
+        SettingsScreen(core, onBack = {})
+        Bar(BarTab.PROFILE, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    /** The queue as the player's sheet shows it: the sheet chrome is Material's, the list is ours. */
+    @Test
+    fun queue() = shot("queue") {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(top = 96.dp)
+                .clip(RoundedCornerShape(topStart = PsytifyShape.HERO, topEnd = PsytifyShape.HERO))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(top = PsytifyLayout.S5),
+        ) {
+            Text(
+                "Coda",
+                style = PsytifyText.SECTION_TITLE,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
+            )
+            QueueList(core, queueVersion = 1u, playing = true, onMenu = {}, modifier = Modifier.fillMaxWidth().height(560.dp))
+        }
+    }
+}
+

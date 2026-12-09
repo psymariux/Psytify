@@ -78,6 +78,9 @@ import androidx.compose.ui.unit.dp
 import dev.psytify.app.design.ArtworkShape
 import dev.psytify.app.design.LocalForceDarkText
 import dev.psytify.app.design.PsytifyM3Colors
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyPalette
+import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.design.PsytifySchemes
 import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.DownloadMark
@@ -270,8 +273,8 @@ fun SongFullWidthItems(
     modifier: Modifier = Modifier,
 ) {
     val forceDark = LocalForceDarkText.current
-    val contentColor = if (forceDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (forceDark) Color(0xC4FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
     val maxOffset = 360f
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -283,7 +286,7 @@ fun SongFullWidthItems(
         Crossfade(offsetX.value >= maxOffset / 2, label = "queue") { reveal ->
             if (reveal) {
                 Box(
-                    Modifier.height(heightDp).aspectRatio(1f).padding(start = 15.dp).align(Alignment.CenterStart),
+                    Modifier.height(heightDp).aspectRatio(1f).padding(start = PhoneGutter).align(Alignment.CenterStart),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(SimpIcons.QueueMusic, contentDescription = null, tint = contentColor)
@@ -293,6 +296,8 @@ fun SongFullWidthItems(
         Box(
             Modifier
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .padding(horizontal = PsytifyLayout.S3)
+                .clip(MoonShapes.Tile)
                 .background(if (current) contentColor.copy(alpha = 0.06f) else Color.Transparent)
                 .combinedClickable(
                     enabled = !busy,
@@ -325,30 +330,29 @@ fun SongFullWidthItems(
                 .onGloballyPositioned { heightDp = with(density) { it.size.height.toDp() } },
         ) {
             Row(
-                Modifier.padding(vertical = 6.dp, horizontal = 15.dp).fillMaxWidth().alpha(if (busy) 0.6f else 1f),
+                Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth().alpha(if (busy) 0.6f else 1f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(if (row.art == null && row.number != null) PsytifyLayout.S6 else 52.dp), contentAlignment = Alignment.CenterStart) {
                     Crossfade(row.state == RowState.PLAYING, label = "playing") { playing ->
                         val number = row.number
                         when {
                             playing -> AudioPlayingIndicator(Modifier.fillMaxSize())
                             row.art != null -> ArtThumb(row.art, Modifier.fillMaxSize())
-                            number != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(number.toString(), color = contentColor, style = MaterialTheme.typography.titleMedium)
+                            number != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                                Text(number.toString().padStart(2, '0'), color = subtitleColor, style = PsytifyText.NUMERIC)
                             }
                             else -> Holder(Modifier.fillMaxSize().clip(ArtworkShape))
                         }
                     }
                 }
                 Column(
-                    Modifier.weight(1f).padding(start = 12.dp, end = 10.dp).align(Alignment.CenterVertically),
+                    Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2).align(Alignment.CenterVertically),
                     verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     Text(
                         text = row.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = PsytifyText.TRACK_TITLE,
                         maxLines = 1,
                         color = contentColor,
                         modifier = Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.CenterVertically).titleMarquee(),
@@ -357,12 +361,15 @@ fun SongFullWidthItems(
                         DownloadMarkIcon(row.download, contentColor)
                         Text(
                             text = if (busy) "Apro… · ${row.subtitle}" else row.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = PsytifyText.SECONDARY_BODY,
                             maxLines = 1,
                             color = subtitleColor,
                             modifier = Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.CenterVertically).titleMarquee(),
                         )
                     }
+                }
+                if (row.duration.isNotEmpty() && !busy) {
+                    Text(row.duration, style = PsytifyText.NUMERIC, color = subtitleColor, maxLines = 1)
                 }
                 if (busy) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = contentColor, strokeWidth = 2.dp)
@@ -430,19 +437,18 @@ fun PlaylistFullWidthItems(
     rightView: (@Composable () -> Unit)? = null,
 ) {
     val forceDark = LocalForceDarkText.current
-    val contentColor = if (forceDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (forceDark) Color(0xC4FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(modifier.clickable(onClick = onClick)) {
+    val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(modifier.padding(horizontal = PsytifyLayout.S3).clip(MoonShapes.Tile).clickable(onClick = onClick)) {
         Row(
-            Modifier.padding(vertical = 10.dp, horizontal = 15.dp).fillMaxWidth(),
+            Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.width(8.dp))
-            ArtThumb(art, Modifier.size(48.dp))
-            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp).align(Alignment.CenterVertically)) {
+            ArtThumb(art, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2).align(Alignment.CenterVertically)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = PsytifyText.TRACK_TITLE,
                     maxLines = 1,
                     color = contentColor,
                     modifier = Modifier.fillMaxWidth().titleMarquee(),
@@ -452,13 +458,13 @@ fun PlaylistFullWidthItems(
                         Image(
                             imageVector = SimpIcons.PushPin,
                             contentDescription = null,
-                            colorFilter = ColorFilter.tint(if (forceDark) Color.Cyan else MaterialTheme.colorScheme.primary),
+                            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.size(16.dp).rotate(30f),
                         )
                     }
                     Text(
-                        text = detail.replace(" · ", " • "),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = detail,
+                        style = PsytifyText.SECONDARY_BODY,
                         maxLines = 1,
                         color = subtitleColor,
                         modifier = Modifier.fillMaxWidth().titleMarquee(),
@@ -480,18 +486,17 @@ fun ArtistFullWidthItems(
     modifier: Modifier = Modifier,
 ) {
     val forceDark = LocalForceDarkText.current
-    val contentColor = if (forceDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (forceDark) Color(0xC4FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(modifier.clickable(onClick = onClick)) {
+    val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(modifier.padding(horizontal = PsytifyLayout.S3).clip(MoonShapes.Tile).clickable(onClick = onClick)) {
         Row(
-            Modifier.padding(vertical = 10.dp, horizontal = 15.dp).fillMaxWidth(),
+            Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.width(8.dp))
-            ArtThumb(art, Modifier.size(48.dp))
-            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp).align(Alignment.CenterVertically)) {
-                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, color = contentColor, modifier = Modifier.fillMaxWidth().titleMarquee())
-                Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = subtitleColor, modifier = Modifier.fillMaxWidth())
+            ArtThumb(art, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2).align(Alignment.CenterVertically)) {
+                Text(name, style = PsytifyText.TRACK_TITLE, maxLines = 1, color = contentColor, modifier = Modifier.fillMaxWidth().titleMarquee())
+                Text(detail, style = PsytifyText.SECONDARY_BODY, maxLines = 1, color = subtitleColor, modifier = Modifier.fillMaxWidth())
             }
         }
     }

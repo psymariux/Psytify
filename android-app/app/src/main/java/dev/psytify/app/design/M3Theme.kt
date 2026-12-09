@@ -35,8 +35,11 @@ import dev.psytify.app.rust.ArtworkTheme
 /** The reference design's theme modes; AMOLED is dark with a black page. */
 enum class ThemeMode { DARK, LIGHT, SYSTEM, AMOLED }
 
-/** The one corner every cover takes (the reference design's `ArtworkShape`). */
-val ArtworkShape = RoundedCornerShape(PsytifyM3Space.RADIUS_ARTWORK)
+/**
+ * The corner a cover takes unless its place asks for more: `SOFT` (D-017) for list art; tiles take `TILE`,
+ * the hero and stage covers `HERO` (`ui/m3/Moonlit.kt`).
+ */
+val ArtworkShape = RoundedCornerShape(PsytifyShape.SOFT)
 
 /** True in the dark theme (and inside [ForceDarkContent]). */
 val LocalIsDarkTheme = staticCompositionLocalOf { true }
@@ -66,6 +69,8 @@ fun accentScheme(key: String): ColorScheme? {
     val context = LocalContext.current
     return remember(key) {
         when {
+            // The identity scheme is generated (PsytifyIdentity.kt): the default needs no call into the core.
+            key == ACCENT_PSYTIFY -> PsytifyIdentity.SCHEME
             key == ACCENT_SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> dynamicDarkColorScheme(context)
             else -> AccentSwatches.firstOrNull { it.key == key }?.dark?.toColorScheme()
         }

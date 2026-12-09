@@ -29,7 +29,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,10 +61,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import dev.psytify.app.ui.icon.ArrowOutward
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.clip
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.ui.icon.History
 import dev.psytify.app.ui.icon.SimpIcons
 import kotlinx.coroutines.Dispatchers
@@ -172,20 +174,14 @@ private fun M3Row(
     when (row) {
         null -> ShimmerSearchItem()
         is PageRow.Heading -> Row(
-            Modifier.fillMaxWidth().padding(start = 15.dp, end = 15.dp, top = 16.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = PhoneGutter, end = PhoneGutter, top = PsytifyLayout.S5, bottom = PsytifyLayout.S2),
             verticalAlignment = Alignment.Bottom,
         ) {
-            Text(
-                row.title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f).semantics { heading() },
-                maxLines = 1,
-            )
-            if (row.detail.isNotEmpty()) Text(row.detail, style = MaterialTheme.typography.bodySmall)
+            SectionTitle(row.title, Modifier.weight(1f))
+            if (row.detail.isNotEmpty()) MonoMeta(row.detail)
         }
         is PageRow.Note -> Row(
-            Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (row.tone == Tone.WAITING) {
@@ -194,7 +190,7 @@ private fun M3Row(
             }
             Text(
                 row.text,
-                style = MaterialTheme.typography.bodyMedium,
+                style = PsytifyText.SECONDARY_BODY,
                 color = if (row.tone == Tone.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 4,
             )
@@ -218,15 +214,15 @@ private fun M3Row(
         }
         is PageRow.Chips -> LazyRow(
             Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = PhoneGutter, vertical = PsytifyLayout.S1),
+            horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
         ) {
             itemsIndexed(row.chips) { i, chip ->
                 Chip(isSelected = chip.on, text = chip.label) { onChip(i) }
             }
         }
-        is PageRow.Action -> Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 4.dp)) {
-            TextButton(onClick = onTap) { Text(row.label, style = MaterialTheme.typography.labelSmall) }
+        is PageRow.Action -> Box(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2)) {
+            PillButton(row.label, onClick = onTap, filled = false)
         }
         is PageRow.Download -> DownloadRow(row, onAction)
         is PageRow.Saved -> SavedRow(row, onTap, onMenu, onAction)
@@ -242,13 +238,14 @@ private fun SearchHistoryItem(text: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = PsytifyLayout.ROW)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(SimpIcons.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(16.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 1)
+        Icon(SimpIcons.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(PsytifyLayout.ICON + 2.dp))
+        Spacer(Modifier.width(PsytifyLayout.S4))
+        Text(text, style = PsytifyText.BODY, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 1)
         Icon(SimpIcons.ArrowOutward, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
 }
@@ -262,13 +259,13 @@ fun EmptyState(message: String, button: String? = null, onButton: () -> Unit = {
     ) {
         Text(
             message,
-            style = MaterialTheme.typography.bodyMedium,
+            style = PsytifyText.BODY,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
         if (button != null) {
-            Spacer(Modifier.height(12.dp))
-            TextButton(onClick = onButton) { Text(button, style = MaterialTheme.typography.labelSmall) }
+            Spacer(Modifier.height(PsytifyLayout.S4))
+            PillButton(button, onClick = onButton, filled = false)
         }
     }
 }
@@ -277,25 +274,21 @@ fun EmptyState(message: String, button: String? = null, onButton: () -> Unit = {
 @Composable
 private fun DownloadRow(row: PageRow.Download, onAction: (RowAction) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 15.dp),
+        Modifier.fillMaxWidth().padding(vertical = PsytifyLayout.S2, horizontal = PhoneGutter),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(8.dp))
         ArtThumb(row.art, Modifier.size(48.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
-            Text(row.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
+            Text(row.title, style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
             Text(
                 row.status,
-                style = MaterialTheme.typography.bodySmall,
+                style = PsytifyText.SECONDARY_BODY,
                 color = if (row.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
             )
             row.steps?.let { lit ->
                 Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { lit.toInt() / 10f },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "${lit.toInt() * 10}%" },
-                )
+                ThinProgress(lit.toInt() / 10f, Modifier.semantics { contentDescription = "${lit.toInt() * 10}%" })
             }
         }
         if (row.failed) {
@@ -316,20 +309,21 @@ private fun SavedRow(row: PageRow.Saved, onTap: () -> Unit, onMenu: () -> Unit, 
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = PsytifyLayout.S3)
+            .clip(MoonShapes.Tile)
             .background(if (current) onSurface.copy(alpha = 0.06f) else Color.Transparent)
             .combinedClickable(enabled = row.state != RowState.BUSY, onClick = onTap, onLongClickLabel = "Altro", onLongClick = onMenu)
-            .padding(vertical = 6.dp, horizontal = 15.dp),
+            .padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(8.dp))
         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             if (row.state == RowState.PLAYING) AudioPlayingIndicator(Modifier.fillMaxSize()) else ArtThumb(row.art, Modifier.fillMaxSize())
         }
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
-            Text(row.title, style = MaterialTheme.typography.titleSmall, color = onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
+            Text(row.title, style = PsytifyText.TRACK_TITLE, color = onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
             Text(
                 row.detail,
-                style = MaterialTheme.typography.bodySmall,
+                style = PsytifyText.SECONDARY_BODY,
                 color = if (row.lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )

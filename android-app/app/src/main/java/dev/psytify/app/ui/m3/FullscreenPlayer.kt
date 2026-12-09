@@ -63,6 +63,7 @@ import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ForceDarkContent
 import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyM3Colors
+import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.rust.ClipStatus
 import dev.psytify.app.rust.LyricsCursor
 import dev.psytify.app.rust.LyricsSnapshot
@@ -150,7 +151,7 @@ fun FullscreenLyrics(
                     .padding(top = 12.dp, bottom = 8.dp),
             ) {
                 if (landscape) {
-                    Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
+                    Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
                         Column(
                             Modifier.weight(0.4f).fillMaxSize().padding(end = 20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -162,7 +163,7 @@ fun FullscreenLyrics(
                             Text(
                                 track?.title.orEmpty(),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 modifier = Modifier.padding(top = 8.dp).titleMarquee(),
                             )
@@ -175,7 +176,7 @@ fun FullscreenLyrics(
                     }
                 } else {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = PhoneGutter),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -184,7 +185,7 @@ fun FullscreenLyrics(
                             Text(
                                 track?.title.orEmpty(),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 modifier = Modifier.fillMaxWidth().titleMarquee(),
                             )
@@ -192,7 +193,7 @@ fun FullscreenLyrics(
                         }
                         CollapseButton(onDismiss)
                     }
-                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneGutter)) {
                         FullLines(lyrics, cursor, core)
                     }
                 }
@@ -206,7 +207,7 @@ fun FullscreenLyrics(
 @Composable
 private fun CollapseButton(onDismiss: () -> Unit) {
     IconButton(onClick = onDismiss) {
-        Icon(SimpIcons.FullscreenExit, contentDescription = "Esci dallo schermo intero", tint = Color.White)
+        Icon(SimpIcons.FullscreenExit, contentDescription = "Esci dallo schermo intero", tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -245,8 +246,8 @@ private fun FullLines(lyrics: LyricsSnapshot?, cursor: LyricsCursor, core: Psyti
         is LyricsStatus.Failed -> LyricsNote(status.message)
         is LyricsStatus.Plain -> Text(
             status.text,
-            style = MaterialTheme.typography.titleLarge,
-            color = Color.White,
+            style = PsytifyText.SECTION_TITLE,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         )
         is LyricsStatus.Synced -> BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -266,8 +267,8 @@ private fun FullLines(lyrics: LyricsSnapshot?, cursor: LyricsCursor, core: Psyti
                 itemsIndexed(status.lines, key = { index, _ -> index }) { index, line ->
                     Text(
                         if (line.pause) "…" else line.text,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = if (index == current) Color.White else Color.White.copy(alpha = 0.5f),
+                        style = PsytifyText.PAGE_TITLE,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (index == current) 1f else 0.42f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClickLabel = "Vai a questo verso") { core.lyricsSeek(lyrics.version, index.toUInt()) }
@@ -341,7 +342,7 @@ fun FullscreenVideo(playback: Playback, core: PsytifyCore, onDismiss: () -> Unit
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                                Text(track?.title.orEmpty(), style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1)
+                                Text(track?.title.orEmpty(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
                                 Text(track?.artist.orEmpty(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                             }
                             CollapseButton(onDismiss)

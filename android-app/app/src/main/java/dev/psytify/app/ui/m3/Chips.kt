@@ -2,7 +2,7 @@
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/component/ChipGroup.kt (Chip, ChipBody) and
 // ui/component/Shimmer.kt (HomeShimmer, QuickPicksShimmer, HomeItemShimmer, ShimmerSearchItem).
 // Changes: no loading ring around the chip; shimmer colours from the
-// Psytify tokens.
+// Psytify tokens; the chip is the Moonlit filter pill (D-017).
 package dev.psytify.app.ui.m3
 
 import androidx.compose.foundation.background
@@ -17,13 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ElevatedFilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,31 +25,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** A filter chip: no fill and an `outlineVariant` rim, or a solid `primary` fill once selected. */
+/** A filter chip: since the Moonlit restyle (D-017) the soft [FilterPill], the chosen one filled. */
 @Composable
 fun Chip(isSelected: Boolean, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        ElevatedFilterChip(
-            modifier = modifier.padding(1.dp),
-            shape = CircleShape,
-            elevation = FilterChipDefaults.elevatedFilterChipElevation(elevation = 0.dp),
-            colors = FilterChipDefaults.elevatedFilterChipColors(
-                containerColor = Color.Transparent,
-                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            onClick = onClick,
-            label = { Text(text, maxLines = 1) },
-            border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = isSelected,
-                selectedBorderColor = Color.Transparent,
-                borderColor = MaterialTheme.colorScheme.outlineVariant,
-            ),
-            selected = isSelected,
-        )
-    }
+    FilterPill(text, isSelected, onClick, modifier)
 }
 
 @Composable

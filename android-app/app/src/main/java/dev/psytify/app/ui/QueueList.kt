@@ -10,11 +10,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.psytify.app.design.ArtworkShape
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.ui.m3.MoonShapes
+import dev.psytify.app.ui.m3.PhoneGutter
+import dev.psytify.app.ui.m3.PillButton
 import dev.psytify.app.ui.icon.Close
 import dev.psytify.app.ui.icon.DragHandle
 import dev.psytify.app.ui.icon.SimpIcons
@@ -184,13 +188,14 @@ fun QueueList(
     fun target(of: Drag): Int = (of.from + (of.dy / rowPx).roundToInt()).coerceIn(firstMovable, total - 1)
 
     Column(modifier) {
-        Text(queue.summary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+        Text(queue.summary, style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = PhoneGutter))
         Spacer(Modifier.height(8.dp))
         if (total == 0) {
             Text(
                 "La coda è vuota. Scegli un brano per iniziare.",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+                style = PsytifyText.BODY,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(horizontal = PhoneGutter),
             )
             return@Column
         }
@@ -305,11 +310,12 @@ fun QueueList(
                 )
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { core.playback(PlaybackAction.ClearQueue) }) {
-                Text("Svuota", style = MaterialTheme.typography.labelSmall)
-            }
+            PillButton("Svuota", onClick = { core.playback(PlaybackAction.ClearQueue) }, filled = false)
         }
     }
 }
@@ -318,9 +324,9 @@ fun QueueList(
 private fun Label(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelSmall,
+        style = PsytifyText.SECTION_TITLE,
         color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = PhoneGutter, end = PhoneGutter, top = PsytifyLayout.S4, bottom = PsytifyLayout.S2),
     )
 }
 
@@ -360,6 +366,8 @@ private fun QueueRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = QUEUE_ROW_H)
+            .padding(horizontal = PsytifyLayout.S2)
+            .clip(MoonShapes.Tile)
             .background(fill)
             .semantics {
                 if (current) stateDescription = if (playing) "in riproduzione" else "brano corrente"
@@ -409,7 +417,8 @@ private fun QueueRow(
                 Icon(SimpIcons.DragHandle, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            Spacer(Modifier.width(16.dp))
+            // As wide as the drag handle, so every title starts on the same line.
+            Spacer(Modifier.width(48.dp))
         }
         if (track == null) {
             Holder(Modifier.size(48.dp).clip(ArtworkShape).semantics { contentDescription = "Caricamento" })
@@ -424,8 +433,8 @@ private fun QueueRow(
             }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)) {
-            Text(track.title, style = MaterialTheme.typography.titleSmall, color = onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
-            Text(track.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            Text(track.title, style = PsytifyText.TRACK_TITLE, color = onSurface, maxLines = 1, modifier = Modifier.titleMarquee())
+            Text(track.artist, style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
         RippleIconButton(SimpIcons.Close, contentDescription = "Togli dalla coda", tint = MaterialTheme.colorScheme.onSurfaceVariant, onClick = onRemove)
     }

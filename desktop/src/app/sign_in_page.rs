@@ -1,5 +1,5 @@
 //! «Accedi a Psytify» (`Page::SignIn`) in the Material 3 look of the rest of the app: the lava-lamp P and the
-//! wordmark over a soft glow in the brand colours, a short line, and one `surfaceContainer` card (400 dp)
+//! wordmark on the flat page (no glow, D-019), a short line, and one `surfaceContainer` card (400 dp)
 //! with the segmented tabs Accedi / Crea un account, the filled rounded fields with their icons, the large
 //! primary button (the loading state is its spinner), «oppure» and the GitHub, Google and Discord tonal
 //! buttons with the monochrome mark of the provider (the only vector exception); the errors sit inline under
@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div,
 };
 use psytify_core::auth::{Provider, Secret};
 use psytify_core::command::SocialCmd;
@@ -48,21 +48,6 @@ const CARD_W: f32 = 400.0;
 const INNER_W: f32 = CARD_W - 48.0;
 /// How long the confirmation stays before the page is left by itself.
 const CONFIRM_MS: u64 = 1600;
-
-/// The brand colours of the logo (`design/assets/brand/LOGO.md`: amber, hot pink, violet), the glow's.
-const GLOW_AMBER: (u8, u8, u8) = (0xFF, 0xB0, 0x2E);
-const GLOW_PINK: (u8, u8, u8) = (0xFF, 0x4F, 0x7B);
-const GLOW_VIOLET: (u8, u8, u8) = (0x9B, 0x3D, 0xFF);
-
-fn glow(color: (u8, u8, u8), alpha: f32) -> Hsla {
-    let rgba = gpui::Rgba {
-        r: f32::from(color.0) / 255.0,
-        g: f32::from(color.1) / 255.0,
-        b: f32::from(color.2) / 255.0,
-        a: alpha,
-    };
-    rgba.into()
-}
 
 /// The form's tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -680,47 +665,6 @@ impl SignInPage {
                 }),
             ))
     }
-
-    /// The soft brand glow behind everything: violet fading down from the top edge, amber and pink blobs in the top
-    /// corners. Solid layers only (bands and stacked discs of a low alpha: GPUI's two-stop gradients to transparent
-    /// do not fade out cleanly); no image, no timer, painted once per page redraw.
-    fn backdrop() -> gpui::Div {
-        const BANDS: u32 = 40;
-        const BAND_H: f32 = 12.0;
-        let violet =
-            (0..BANDS).fold(div().absolute().top_0().left_0().w_full().flex().flex_col(), |col, i| {
-                let t = (i as f32 + 0.5) / BANDS as f32;
-                let ease = 1.0 - t * t * (3.0 - 2.0 * t);
-                col.child(div().w_full().h(dp(BAND_H)).bg(glow(GLOW_VIOLET, 0.22 * ease)))
-            });
-        // A disc of `radius` dp made of `steps` nested discs, each adding `peak / steps` of alpha.
-        let blob = |color: (u8, u8, u8), radius: f32, peak: f32| {
-            const STEPS: u32 = 48;
-            let mut disc = div().relative().size(dp(radius * 2.0));
-            for i in 0..STEPS {
-                let r = radius * (1.0 - i as f32 / STEPS as f32);
-                disc = disc.child(
-                    div()
-                        .absolute()
-                        .top(dp(radius - r))
-                        .left(dp(radius - r))
-                        .size(dp(r * 2.0))
-                        .rounded_full()
-                        .bg(glow(color, peak / STEPS as f32)),
-                );
-            }
-            disc
-        };
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .overflow_hidden()
-            .child(violet)
-            .child(div().absolute().top(dp(-260.0)).left(dp(-220.0)).child(blob(GLOW_AMBER, 380.0, 0.13)))
-            .child(div().absolute().top(dp(-300.0)).right(dp(-260.0)).child(blob(GLOW_PINK, 420.0, 0.22)))
-    }
 }
 
 impl Focusable for SignInPage {
@@ -799,23 +743,16 @@ impl Render for SignInPage {
                     .text_center()
                     .child("Catalogo e ascolto restano liberi anche senza account."),
             );
-        div()
-            .id("signin-page")
-            .track_focus(&self.focus)
-            .size_full()
-            .relative()
-            .bg(md::window())
-            .child(Self::backdrop())
-            .child(
-                div()
-                    .id("signin-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(self.frame.wrap(column.into_any_element(), 0, window)),
-            )
+        div().id("signin-page").track_focus(&self.focus).size_full().relative().bg(md::window()).child(
+            div()
+                .id("signin-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(self.frame.wrap(column.into_any_element(), 0, window)),
+        )
     }
 }
 

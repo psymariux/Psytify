@@ -300,22 +300,11 @@ fn hero_split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
         .child(div().flex_1().min_w(dp(300.0)).child(text))
 }
 
-/// The deep soft shadow under a hero's art (as the Home's cover).
-fn hero_shadow() -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color: gpui::black().opacity(0.55),
-        offset: gpui::point(gpui::px(0.0), dp(24.0)),
-        blur_radius: dp(48.0),
-        spread_radius: gpui::px(0.0),
-        inset: false,
-    }]
-}
-
-/// The hero's art: `HERO` corners (a mosaic rounds its outer corners), a portrait round, all with the shadow.
+/// The hero's art: `HERO` corners (a mosaic rounds its outer corners), a portrait round, flat.
 fn hero_art(art: HeaderArt) -> AnyElement {
     use identity::shape::HERO;
     let side = HERO_COVER;
-    let holder = |radius: gpui::Pixels| div().flex_none().rounded(radius).shadow(hero_shadow());
+    let holder = |radius: gpui::Pixels| div().flex_none().rounded(radius);
     match art {
         HeaderArt::Cover(url) => {
             holder(crate::theme::r(HERO)).child(Cover::new(side).url(url).radius(HERO)).into_any_element()

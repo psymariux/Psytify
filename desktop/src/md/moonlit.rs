@@ -1,9 +1,9 @@
-//! The drawn pieces of the Moonlit direction (D-017): the soft light behind the stage, the thin arch with its
-//! crescent above the stage cover, and the gentle line between page and stage. Lines are drawn with GPUI paths
-//! as short strokes, so a line can fade out at its ends; the light is a blurred shadow with no fill, so it never
-//! has an edge. Geometry is pure and tested; painting takes the colours from the caller.
+//! The drawn pieces of the Moonlit direction (D-017): the thin arch with its crescent above the stage cover and
+//! the gentle line between page and stage. Lines are drawn with GPUI paths as short strokes, so a line can fade
+//! out at its ends. There is no light or glow (D-019). Geometry is pure and tested; painting takes the colours
+//! from the caller.
 
-use gpui::{Bounds, Div, Hsla, PathBuilder, Pixels, Point, Styled, Window, div, point, px};
+use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 
 use crate::theme::dp;
 
@@ -183,39 +183,6 @@ pub fn paint_flow(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
     stroke_faded(window, &flow_line(), dp(1.0), color, at, |p| flow_fade(p.1));
 }
 
-/// A pool of light: an ellipse `w` x `h` dp at (`x`, `y`) dp (its top left), blurred by `blur` dp, in `color`.
-/// It is a shadow with no fill, so it has no edge and takes no pointer.
-pub fn light(x: f32, y: f32, w: f32, h: f32, blur: f32, color: Hsla) -> Div {
-    div().absolute().left(dp(x)).top(dp(y)).w(dp(w)).h(dp(h)).rounded(dp(w.min(h) / 2.0)).shadow(vec![
-        gpui::BoxShadow {
-            color,
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: dp(blur),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-    ])
-}
-
-/// The brightest channel of the stage's ember light: a cover's deep colour is lifted to it (hue kept), so the
-/// warm light reads on the dark window without turning into a second accent.
-pub const EMBER_PEAK: u8 = 150;
-
-/// A cover's deep colour lifted to `EMBER_PEAK` on its brightest channel, hue and alpha kept; grey stays grey.
-/// Never darkens a colour already brighter. Pure.
-pub fn ember(color: psytify_design::tokens::color::Rgba) -> psytify_design::tokens::color::Rgba {
-    let [r, g, b, a] = color.0;
-    let peak = r.max(g).max(b);
-    if peak == 0 || peak >= EMBER_PEAK {
-        return color;
-    }
-    let scale = f32::from(EMBER_PEAK) / f32::from(peak);
-    // The scaled channels stay within 0..=EMBER_PEAK.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let lift = |c: u8| (f32::from(c) * scale).round().min(255.0) as u8;
-    psytify_design::tokens::color::Rgba([lift(r), lift(g), lift(b), a])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,14 +223,6 @@ mod tests {
         assert_eq!(flow_fade(0.0), 0.0);
         assert_eq!(flow_fade(450.0), 1.0);
         assert_eq!(flow_fade(900.0), 0.0);
-    }
-
-    #[test]
-    fn the_ember_lifts_a_deep_colour_and_keeps_its_hue() {
-        use psytify_design::tokens::color::Rgba;
-        assert_eq!(ember(Rgba([80, 40, 20, 255])).0, [150, 75, 38, 255]);
-        assert_eq!(ember(Rgba([200, 100, 50, 255])).0, [200, 100, 50, 255]);
-        assert_eq!(ember(Rgba([0, 0, 0, 255])).0, [0, 0, 0, 255]);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! a soft pill track ([`BAND_TRACK_W`] wide, [`BAND_TRACK`] tall, a faint `text-primary` wash) inside a
 //! pill-shaped hit area as wide as an icon button. With a reference (`tick`, 0 dB) the filled part runs from
 //! the reference to the value, so a cut and a boost read at a glance; without one it rises from the foot. A
-//! round thumb always marks the value (`text-primary`, a soft shadow) and grows a little on hover and while
+//! round thumb always marks the value (`text-primary`, flat) and grows a little on hover and while
 //! dragging; a small dot marks the reference on each track. Under each band the value (numeric) and the name
 //! (metadata). Focus: the ring around the band's pill; up and down arrows move it by `step`.
 //!
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use psytify_design::identity;
 use psytify_design::tokens::size::ICON_BUTTON;
@@ -220,14 +220,7 @@ fn band(
             .top(dp(thumb_y))
             .size(dp(thumb_side))
             .rounded(r(identity::shape::ROUND))
-            .bg(md::c(scheme.on_surface))
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::black().opacity(0.45),
-                offset: point(px(0.0), dp(2.0)),
-                blur_radius: dp(6.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }]),
+            .bg(md::c(scheme.on_surface)),
     );
     // The global drag listeners exist only while dragging.
     let drag_listeners = {
@@ -389,7 +382,7 @@ impl RenderOnce for SliderBank {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use gpui::{point, size};
 
     #[test]
     fn the_fill_runs_from_the_reference_to_the_value() {

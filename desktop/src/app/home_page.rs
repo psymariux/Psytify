@@ -1049,7 +1049,7 @@ impl HomePage {
         let (first, second) = feature.title.clone();
         let longest = first.chars().count().max(second.as_ref().map_or(0, |line| line.chars().count()));
         let (title_size, title_line_h) = feature_title_size(self.frame.inner, side, split, longest);
-        // The title over the cover's edge: a soft dark light behind each line keeps it readable on the art.
+        // The title over the cover's edge (flat: no shadow behind it).
         let title_line = |text: SharedString| {
             div().flex().child(
                 div()
@@ -1058,14 +1058,6 @@ impl HomePage {
                     .line_height(dp(title_line_h))
                     .text_color(md::c(scheme.on_surface))
                     .whitespace_nowrap()
-                    .rounded(dp(S5))
-                    .shadow(vec![gpui::BoxShadow {
-                        color: gpui::black().opacity(0.35),
-                        offset: gpui::point(gpui::px(0.0), dp(2.0)),
-                        blur_radius: dp(24.0),
-                        spread_radius: gpui::px(0.0),
-                        inset: false,
-                    }])
                     .child(text),
             )
         };
@@ -1109,13 +1101,6 @@ impl HomePage {
                 .id("home-feature-cover")
                 .flex_none()
                 .rounded(r(identity::shape::HERO))
-                .shadow(vec![gpui::BoxShadow {
-                    color: gpui::black().opacity(0.55),
-                    offset: gpui::point(gpui::px(0.0), dp(28.0)),
-                    blur_radius: dp(56.0),
-                    spread_radius: gpui::px(0.0),
-                    inset: false,
-                }])
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)))
                 .child(Cover::new(side).url(feature.cover.clone()).radius(identity::shape::HERO))

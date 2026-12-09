@@ -371,10 +371,13 @@ fn paint_wave(
     if !disabled {
         let side = (if hovered { 16.0 } else { 14.0 }) * unit;
         let center = point(px(thumb_x), px(cy));
-        let halo = Bounds::centered_at(center, size(px(side + 10.0 * unit), px(side + 10.0 * unit)));
-        window.paint_quad(
-            fill(halo, md::alpha(scheme.on_surface, 0.12)).corner_radii(px((side + 10.0 * unit) / 2.0)),
-        );
+        if hovered {
+            // The hover state layer (a plain translucent disc, no blur); at rest the thumb is bare.
+            let ring = Bounds::centered_at(center, size(px(side + 10.0 * unit), px(side + 10.0 * unit)));
+            window.paint_quad(
+                fill(ring, md::alpha(scheme.on_surface, 0.12)).corner_radii(px((side + 10.0 * unit) / 2.0)),
+            );
+        }
         let b = Bounds::centered_at(center, size(px(side), px(side)));
         window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(px(side / 2.0)));
     }

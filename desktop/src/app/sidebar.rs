@@ -463,7 +463,7 @@ impl LibraryItem {
 }
 
 impl RenderOnce for LibraryItem {
-    /// The library row (D-017, Moonlit): 46 dp, art 32 dp with `SOFT` corners and a soft shadow, the title
+    /// The library row (D-017, Moonlit): 46 dp, art 32 dp with `SOFT` corners, the title
     /// alone (the meta in the tooltip), no rule; hover a faint pill of light, the open page in `text-primary`
     /// with a small accent dot, inset focus ring. The rail shows the 40 dp art alone with a tooltip.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -493,17 +493,11 @@ impl RenderOnce for LibraryItem {
                 identity::shape::SOFT,
             ));
         } else {
-            let art = div()
-                .flex_none()
-                .rounded(r(identity::shape::SOFT))
-                .shadow(vec![gpui::BoxShadow {
-                    color: gpui::black().opacity(0.35),
-                    offset: gpui::point(gpui::px(0.0), dp(4.0)),
-                    blur_radius: dp(10.0),
-                    spread_radius: gpui::px(0.0),
-                    inset: false,
-                }])
-                .child(row_art_rounded(self.art, 32.0, identity::shape::SOFT));
+            let art = div().flex_none().rounded(r(identity::shape::SOFT)).child(row_art_rounded(
+                self.art,
+                32.0,
+                identity::shape::SOFT,
+            ));
             let mut title = div()
                 .flex_1()
                 .min_w_0()

@@ -48,7 +48,7 @@ The Material 3 pill is the generic signature of the previous direction (Constitu
 - **Space and sizes** (`identity::space`): 4 dp scale `S1..S8` (4 to 64), 12-column grid with 24 dp gutters, `ROW 52` (track row with cover), `ROW_COMPACT 44` (no cover, sidebar, ledgers), `CONTROL 36`, `CONTROL_LARGE 44`, `ICON 18`, `ICON_SMALL 16`.
 - **Line heights** (`identity::typography::Role::line`): display 36/42, page-title 26/32, section-title 18/24, track-title 14/20, body 14/20, secondary-body 13/18, metadata 11/14, numeric 12/16.
 - **Motion** (`identity::motion`): the timings stay; added `ENTER_RISE 6` dp, `STAGGER_MS 40` and the one easing curve `FAST_OUT_SLOW_IN`.
-- **Primary button fill** is `text-primary`, not the accent. **Playing** is signalled by accent equaliser bars in the index slot (the title stays `text-primary`), so it is a shape, not colour alone. **Errors** are quiet: a mono kicker with a 6 dp `error` square, a sentence in `text-secondary`, one action; no red paragraphs. The pink `m3::color::FAVORITE` is outside the palette and leaves list rows.
+- **Primary button fill** is `text-primary`, not the accent. **Playing** is signalled by accent equaliser bars in the index slot (the title stays `text-primary`), so it is a shape, not colour alone. **Errors** are quiet: a mono kicker with a 6 dp `error` square, a sentence in `text-secondary`, one action; no red paragraphs. The pink `m3::color::FAVORITE` is outside the palette and leaves list rows. The token is now removed from `design` and the generated Android tokens: the heart is `text-primary` on both apps, filled when liked and outlined when not.
 - **Surfaces** (applied by the shell in a later step): window, titlebar, sidebar, page `background`; player strip and side panels `surface`; menus, dialogs and tooltips `surface-elevated` plus hairline.
 
 Alternatives rejected: keeping the M3 pill (generic, Constitution section 10); a 1 AP (2 px) divider (heavier than the type it separates); radius 12 on panels (floating rounded panels are the M3 desktop look).
@@ -91,3 +91,7 @@ The lava-lamp P (amber to violet gradient, bubbles) is retired; its files are ar
 
 Alternatives: R1 Katame (eye with a winged lash and a vinyl iris) and R2 Mekakure (eye hidden, a small record in its place), both rejected by the owner; R3 keeps the mark one colour and puts the vinyl in the wordmark.
 Status: files, generators, desktop (`md/brand.rs`), Android (`PsytifyMark.kt`, launcher mipmaps, adaptive icon, status bar vector) and README art updated. Known weakness: below 24 px the closed lid is only a dash; the small drawing is used from 16 to 31 px. The Android build and the icon on a real launcher were not checked.
+
+## D-019 (2026-12-09) No glows
+No glows (owner, 2026-12-09): halos, coloured shadows and light pools are removed on desktop and Android; depth comes from shape, colour steps and spacing. Amends D-017.
+Status: desktop done (play disc, covers, capsule, stage deck, Home and page heroes, library art, sliders; the full-screen player keeps only its blurred-cover backdrop). Android follows in a separate change; it still has its halos until then.

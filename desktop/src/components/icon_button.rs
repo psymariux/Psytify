@@ -39,8 +39,6 @@ pub struct IconButton {
     soft: bool,
     /// The glyph's side, `identity::space::ICON` unless set.
     glyph: Option<f32>,
-    /// A soft coloured light around the disc (the stage's play disc).
-    halo: Option<gpui::Hsla>,
     tooltip: Option<(SharedString, Option<SharedString>)>,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -60,7 +58,6 @@ impl IconButton {
             size: ICON_BUTTON,
             soft: false,
             glyph: None,
-            halo: None,
             tooltip: None,
             preview: Preview::Live,
             on_click: None,
@@ -116,12 +113,6 @@ impl IconButton {
     /// The glyph's side in dp (18 by default).
     pub fn glyph_size(mut self, side: f32) -> Self {
         self.glyph = Some(side);
-        self
-    }
-
-    /// A soft light of `color` around the button (a blurred shadow, no offset).
-    pub fn halo(mut self, color: gpui::Hsla) -> Self {
-        self.halo = Some(color);
         self
     }
 
@@ -222,25 +213,7 @@ impl RenderOnce for IconButton {
         }
         let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
-        let mut element = wired.element.relative().flex_none().size(side).rounded(r(radius));
-        if let (Some(halo), false) = (self.halo, inert) {
-            element = element.shadow(vec![
-                gpui::BoxShadow {
-                    color: halo,
-                    offset: gpui::point(gpui::px(0.0), dp(10.0)),
-                    blur_radius: dp(36.0),
-                    spread_radius: gpui::px(0.0),
-                    inset: false,
-                },
-                gpui::BoxShadow {
-                    color: md::alpha(scheme.on_surface, 0.04),
-                    offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                    blur_radius: gpui::px(0.0),
-                    spread_radius: dp(8.0),
-                    inset: false,
-                },
-            ]);
-        }
+        let element = wired.element.relative().flex_none().size(side).rounded(r(radius));
         let element = element.child(content).child(ring);
         let element = with_click(element, on_click);
         match self.tooltip {

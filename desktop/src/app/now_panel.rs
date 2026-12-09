@@ -160,7 +160,7 @@ pub struct NowPanel {
     jam: JamChip,
     /// The equaliser by the «IN RIPRODUZIONE» label: `Shell` paints it over the cached panel.
     eq: PlayingSpot,
-    /// The playing cover's colours: its halo, the seek wave's start and the play disc's light (D-017).
+    /// The playing cover's colours: the seek wave's start (D-017).
     tinted: Tinted,
     _subscriptions: Vec<Subscription>,
 }
@@ -451,28 +451,8 @@ impl Render for NowPanel {
             window,
             cx,
         );
-        // The cover's own light (D-017): a deep shadow under it and a soft halo of the cover's bright colour.
-        let media = div()
-            .relative()
-            .rounded(r(identity::shape::HERO))
-            .shadow(vec![
-                gpui::BoxShadow {
-                    color: gpui::black().opacity(0.55),
-                    offset: gpui::point(gpui::px(0.0), dp(24.0)),
-                    blur_radius: dp(60.0),
-                    spread_radius: gpui::px(0.0),
-                    inset: false,
-                },
-                gpui::BoxShadow {
-                    // Inside the panel's scroll clip: a tight halo, the wide light is the shell's.
-                    color: light.opacity(0.30),
-                    offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                    blur_radius: dp(40.0),
-                    spread_radius: gpui::px(0.0),
-                    inset: false,
-                },
-            ])
-            .child(media);
+        // Flat (D-019): no shadow or halo; the cover keeps its `HERO` corners.
+        let media = div().relative().rounded(r(identity::shape::HERO)).child(media);
         #[cfg(feature = "video")]
         let status =
             video.then(|| super::media::video_status(&self.stage, "panel-video-retry", cx)).flatten();
@@ -613,7 +593,7 @@ impl Render for NowPanel {
                     .child(time(now.total.clone())),
             );
 
-        // The transport: round buttons, the 56 dp disc in the middle with a soft light of the cover.
+        // The transport: round buttons, the 56 dp disc in the middle, flat.
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
             let core = core.clone();
@@ -650,7 +630,6 @@ impl Render for NowPanel {
                     .primary()
                     .size(PLAY_DISC)
                     .glyph_size(22.0)
-                    .halo(light.opacity(0.35))
                     .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
                     .on_click(command(PlaybackCmd::Toggle)),
             )
@@ -793,11 +772,6 @@ pub fn stage_art(panel_w: f32) -> f32 {
 /// The largest stage cover.
 const STAGE_ART_MAX: f32 = 300.0;
 
-/// The top of the stage cover, from the deck's top: the top bar and the arch's head.
-pub fn stage_cover_top(art: f32) -> f32 {
-    TOP_BAR_H + moonlit::ARCH_COVER.1 * art / moonlit::ARCH_COVER.2
-}
-
 /// The deck's top bar.
 const TOP_BAR_H: f32 = 48.0;
 
@@ -917,7 +891,6 @@ mod tests {
         assert!((stage_art(468.0) - 300.0).abs() < f32::EPSILON);
         let art = stage_art(320.0);
         assert!(art < 300.0 && art * moonlit::ARCH_W / moonlit::ARCH_COVER.2 <= 320.0);
-        assert!(stage_cover_top(280.0) > TOP_BAR_H);
     }
 
     #[test]

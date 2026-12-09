@@ -652,7 +652,6 @@ impl Shell {
         shell._subscriptions.push(cx.subscribe(
             &shell.now_panel,
             |this, _, event: &NowEvent, cx| match event {
-                NowEvent::OpenLyrics => this.toggle_panel(SidePanel::Lyrics, cx),
                 NowEvent::OpenArtist(id) => this.show(Page::Artist(*id), cx),
                 NowEvent::Video(on) => this.set_video_on(*on, cx),
                 NowEvent::OpenQueue => this.select_tab(SidePanel::Queue, cx),
@@ -662,7 +661,12 @@ impl Shell {
                     }
                 }
                 NowEvent::Menu(menu) => this.open_track_menu(menu, cx),
-                NowEvent::Stage => this.toggle_focus(cx),
+                NowEvent::Expand => {
+                    // «Ingrandisci» on the lyrics card: the stage, where the lyrics are largest (D-022).
+                    if !this.stage_open {
+                        this.toggle_focus(cx);
+                    }
+                }
                 NowEvent::OpenJam => this.show(Page::Jam, cx),
             },
         ));

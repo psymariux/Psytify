@@ -4,13 +4,12 @@
 // ui/screen/player/content/NowPlayingContentSpotify.kt (the lyrics card and the synced lines).
 // Changes: data from Psytify's core (`PlaybackSnapshot`, the queue pages, `LyricsSnapshot` with the
 // core's lyrics cursor, the artwork palette); drawn as Psytify's Moonlit stage (D-017): the cover on its own,
-// flat (D-019, D-021), the wave seek line, the hybrid transport around the play pill (D-020) and
-// «Dopo»; no canvas, Apple Music artwork, cast, comments, sleep timer sheet, share-lyrics, translated lyrics
+// flat (D-019, D-021), the wave seek line, the hybrid transport around the play pill (D-020), the lyrics
+// first under it (D-022) and «Dopo» as the queue's slim line; no canvas, Apple Music artwork, cast, comments, sleep timer sheet, share-lyrics, translated lyrics
 // or artist card; the video is Psytify's media slot; the sheet's menu is the core's track menu.
 package dev.psytify.app.ui.m3
 
 import android.os.SystemClock
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -72,6 +71,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -103,6 +103,7 @@ import dev.psytify.app.ui.QueueList
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.Fullscreen
+import dev.psytify.app.ui.icon.OpenInFull
 import dev.psytify.app.ui.icon.KeyboardArrowDown
 import dev.psytify.app.ui.icon.MoreVert
 import dev.psytify.app.ui.icon.Movie
@@ -130,6 +131,9 @@ private val StageSideRoom = PsytifyLayout.S6
 
 /** The touch side of previous and next beside the play pill, and the one glyph size of the transport (D-020). */
 private val SkipButton = 52.dp
+
+/** The lyrics card's lines: about five verses (D-022). */
+private val LyricsCardBody = 220.dp
 private val TransportGlyph = 26.dp
 
 /**
@@ -165,8 +169,10 @@ fun NowPlayingSheet(
 /**
  * The stage (D-017): the cover (a pager over the queue) on its own, flat, with no light (D-019) and no arch or
  * moon around it (D-021); the title in display type, the artist and a mono line, the heart; the
- * wave seek line with its times; the transport around the dark play pill (D-020); «Dopo», the next track, as one row
- * that opens the queue; then the lyrics. Everything under the cover keeps the cover's edges.
+ * wave seek line with its times; the transport around the dark play pill (D-020); then the lyrics first (D-022): a
+ * flat card right under the transport whose tap, or its «Ingrandisci» button, opens the full-screen lyrics; and
+ * «Dopo», demoted to one slim line under the card that opens the queue. Everything under the cover keeps the cover's
+ * edges.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -191,8 +197,8 @@ internal fun NowPlayingStage(
         onStopOrDispose { core.showLyrics(false) }
     }
     val theme = rememberArtworkTheme(track.coverUrl)
-    // The cover's deep colour tints the lyrics tile (an artwork region); the stage itself is flat (D-019): no
-    // light around the cover or the play pill.
+    // The cover's deep colour lights the full-screen lyrics' backdrop (an artwork region); the stage itself is flat
+    // (D-019): no light around the cover or the play pill, and the lyrics card is a plain surface (D-022).
     val palette = theme?.palette
     val deep by animateColorAsState(
         palette?.darkVibrant?.let(::argbColor) ?: palette?.darkMuted?.let(::argbColor) ?: colors.surfaceContainerHigh,
@@ -272,24 +278,11 @@ internal fun NowPlayingStage(
                     repeat = snapshot.repeat,
                     hasNext = snapshot.hasNext,
                 ) { action -> core.playback(action) }
-                val synced = (lyrics?.status as? LyricsStatus.Synced)?.lines
-                if (synced != null) {
-                    val line = cursor.line?.toInt()?.let { synced.getOrNull(it)?.text }.orEmpty()
-                    Crossfade(line, animationSpec = tween(PsytifyTiming.COMPONENT_MS), label = "inlineLyricLine") { text ->
-                        Text(
-                            text,
-                            style = PsytifyText.SECONDARY_BODY,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(top = PsytifyLayout.S3).titleMarquee(),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(PsytifyLayout.S5))
-                NextRow(next, onOpen = { showQueue = true })
-                Spacer(Modifier.height(PsytifyLayout.S5))
-                LyricsCard(lyrics, cursor, deep, core, onExpand = { fullLyrics = true })
+                // The lyrics first (D-022), then «Dopo» as the queue's line.
+                Spacer(Modifier.height(PsytifyLayout.S4))
+                LyricsCard(lyrics, cursor, onExpand = { fullLyrics = true })
+                Spacer(Modifier.height(PsytifyLayout.S2))
+                NextLine(next, onOpen = { showQueue = true })
             }
             Spacer(Modifier.navigationBarsPadding().height(PsytifyLayout.S6))
         }
@@ -570,35 +563,51 @@ private fun Transport(
     }
 }
 
-/** «Dopo» as one row: the next track's cover, the mono label over its title, the queue icon; opens the queue. */
+/**
+ * «Dopo» folded into the queue's entry (D-022): one slim 48 dp line under the lyrics, the queue glyph, the mono label,
+ * the next title and its artist (or the end of the queue); a tap opens the queue.
+ */
 @Composable
-private fun NextRow(next: TrackItem?, onOpen: () -> Unit) {
+private fun NextLine(next: TrackItem?, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = PsytifyLayout.S8)
-            .clip(MoonShapes.Tile)
+            .heightIn(min = PsytifyLayout.S7)
+            .clip(MoonShapes.Pill)
             .clickable(onClickLabel = "Apri la coda", onClick = onOpen)
-            .padding(vertical = PsytifyLayout.S2),
+            .padding(horizontal = PsytifyLayout.S1),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
     ) {
+        Icon(SimpIcons.QueueMusic, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(PsytifyLayout.ICON))
+        MonoMeta("Dopo")
         if (next != null) {
-            Artwork(next.coverUrl, Modifier.size(PsytifyLayout.CONTROL_LARGE), shape = MoonShapes.Soft)
-        } else {
-            Box(Modifier.size(PsytifyLayout.CONTROL_LARGE).clip(MoonShapes.Soft).background(colors.surfaceContainerHigh))
-        }
-        Column(Modifier.weight(1f).padding(horizontal = PsytifyLayout.S3)) {
-            MonoMeta("Dopo")
             Text(
-                next?.title ?: "Fine della coda",
+                next.title,
                 style = PsytifyText.TRACK_TITLE,
-                color = if (next != null) colors.onSurface else colors.onSurfaceVariant,
+                color = colors.onSurface,
                 maxLines = 1,
-                modifier = Modifier.titleMarquee(),
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                next.artist,
+                style = PsytifyText.SECONDARY_BODY,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Text(
+                "Fine della coda",
+                style = PsytifyText.SECONDARY_BODY,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
             )
         }
-        Icon(SimpIcons.QueueMusic, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(PsytifyLayout.ICON + 4.dp))
     }
 }
 
@@ -625,25 +634,34 @@ internal fun rememberLyricsCursor(lyrics: LyricsSnapshot?, playback: Playback, c
 }
 
 /**
- * The lyrics under the stage: a soft tile of the cover's [deep] colour over the black, «Testo» and the full-screen
- * button, the lines (the current one bright).
+ * The lyrics first (D-022): a flat card on `surface-container` right under the transport, «Testo» and «Ingrandisci»
+ * (48 dp) over the synced lines, the current one `text-primary` and the others `text-secondary`. A tap anywhere on it
+ * opens the full-screen lyrics; there a tap on a verse seeks. Without lyrics it is one quiet line.
  */
 @Composable
-private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, deep: Color, core: PsytifyCore, onExpand: () -> Unit) {
+private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, onExpand: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val status = lyrics?.status
+    val tall = status is LyricsStatus.Synced || status is LyricsStatus.Plain
     Column(
         Modifier
             .fillMaxWidth()
             .clip(MoonShapes.Tile)
-            .background(deep.copy(alpha = 0.42f))
+            .background(colors.surfaceContainer)
+            .clickable(onClickLabel = "Ingrandisci il testo", onClick = onExpand)
             .padding(start = PsytifyLayout.S4, end = PsytifyLayout.S1, top = PsytifyLayout.S1, bottom = PsytifyLayout.S4),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Testo", style = PsytifyText.SECTION_TITLE, color = colors.onSurface, modifier = Modifier.weight(1f))
-            QuietIcon(SimpIcons.Fullscreen, "Testo a schermo intero", onExpand)
+            QuietIcon(SimpIcons.OpenInFull, "Ingrandisci il testo", onExpand)
         }
-        Box(Modifier.fillMaxWidth().height(280.dp).padding(end = PsytifyLayout.S3)) {
-            when (val status = lyrics?.status) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .then(if (tall) Modifier.height(LyricsCardBody) else Modifier)
+                .padding(end = PsytifyLayout.S3),
+        ) {
+            when (status) {
                 null, LyricsStatus.Loading -> LyricsNote("Carico il testo…")
                 LyricsStatus.NoTrack -> LyricsNote("Scegli un brano per leggere il testo.")
                 LyricsStatus.Missing -> LyricsNote("Nessun testo per questo brano.")
@@ -651,14 +669,11 @@ private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, deep: Colo
                 is LyricsStatus.Plain -> Text(
                     status.text,
                     style = PsytifyText.BODY,
-                    color = colors.onSurface,
+                    color = colors.onSurfaceVariant,
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                 )
-                is LyricsStatus.Synced -> SyncedLines(lyrics.version, status.lines, cursor, core)
+                is LyricsStatus.Synced -> SyncedLines(status.lines, cursor)
             }
-        }
-        if (lyrics?.status is LyricsStatus.Synced) {
-            MonoMeta("Testo sincronizzato", Modifier.padding(top = PsytifyLayout.S3))
         }
     }
 }
@@ -668,26 +683,27 @@ internal fun LyricsNote(text: String) {
     Text(text, style = PsytifyText.BODY, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/**
+ * The card's synced lines: the current one `text-primary`, the others `text-secondary`, one verse of context above
+ * it; the list follows the cursor (a jump under reduced motion). The card owns the tap, so a verse does not seek here.
+ */
 @Composable
-private fun SyncedLines(version: ULong, lines: List<LyricLine>, cursor: LyricsCursor, core: PsytifyCore) {
+private fun SyncedLines(lines: List<LyricLine>, cursor: LyricsCursor) {
     val list = rememberLazyListState()
     val current = cursor.line?.toInt()
     val still = LocalReduceMotion.current
     LaunchedEffect(current) {
-        val target = (current ?: 0).coerceAtLeast(0)
+        val target = ((current ?: 0) - 1).coerceAtLeast(0)
         if (still) list.scrollToItem(target) else list.animateScrollToItem(target)
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, userScrollEnabled = false) {
         itemsIndexed(lines, key = { index, _ -> index }) { index, line ->
             val active = index == current
             Text(
                 if (line.pause) "…" else line.text,
                 style = PsytifyText.SECTION_TITLE.copy(fontSize = PsytifyText.PAGE_TITLE.fontSize * 0.8f, lineHeight = PsytifyText.PAGE_TITLE.lineHeight),
-                color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClickLabel = "Vai a questo verso") { core.lyricsSeek(version, index.toUInt()) }
-                    .padding(vertical = 4.dp),
+                color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             )
         }
     }

@@ -26,6 +26,8 @@ import dev.psytify.app.design.argbColor
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.LyricsCursor
+import dev.psytify.app.rust.LyricsSnapshot
+import dev.psytify.app.rust.LyricsStatus
 import dev.psytify.app.rust.SignInStep
 import dev.psytify.app.ui.SignInScreen
 import dev.psytify.app.ui.m3.FullscreenLyricsContent
@@ -172,6 +174,27 @@ class ScreenshotTest {
     fun player() = shot("player") {
         ForceDarkContent {
             NowPlayingStage(playback, core, clipOn = false, onClipOn = {}, onDismiss = {}, onMenu = {})
+        }
+    }
+
+    /** The whole stage on a tall screen: the lyrics card under the transport and «Dopo» under it (D-022). */
+    @Test
+    @Config(qualifiers = "w412dp-h1240dp-420dpi")
+    fun playerTall() = shot("player_tall") {
+        ForceDarkContent {
+            NowPlayingStage(playback, core, clipOn = false, onClipOn = {}, onDismiss = {}, onMenu = {})
+        }
+    }
+
+    /** The same stage for a track without lyrics: the card is one quiet line. */
+    @Test
+    @Config(qualifiers = "w412dp-h1240dp-420dpi")
+    fun playerNoLyrics() {
+        CoreHub.lyricsChanged(LyricsSnapshot(2u, LyricsStatus.Missing))
+        shot("player_no_lyrics") {
+            ForceDarkContent {
+                NowPlayingStage(playback, core, clipOn = false, onClipOn = {}, onDismiss = {}, onMenu = {})
+            }
         }
     }
 

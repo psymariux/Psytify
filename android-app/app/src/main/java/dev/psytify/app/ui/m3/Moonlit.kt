@@ -1,7 +1,7 @@
 // The Moonlit pieces of the phone (D-017, after the desktop's `components` and `md/moonlit.rs`): soft shapes,
 // pill and round buttons, plain section titles, filter pills, the transport's play pill and light skip glyphs
-// (D-020), the nav crescent, the thin arch with its crescent and the wave seek line. Flat: no light, no shadow
-// (D-019). Colours are the theme's roles (the identity scheme) or the artwork's, never literals;
+// (D-020), the nav crescent and the wave seek line. Flat: no light, no shadow (D-019); no arch or moon around
+// the playing cover (D-021). Colours are the theme's roles (the identity scheme) or the artwork's, never literals;
 // radii, sizes and type come from the generated identity tokens (`PsytifyIdentity.kt`).
 package dev.psytify.app.ui.m3
 
@@ -40,14 +40,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -315,8 +312,8 @@ fun LightSkipButton(
 }
 
 /**
- * The small crescent under the chosen place of the bottom bar (D-020), the stage's moon at the size of a mark:
- * a disc minus a disc shifted up and right, in [color]. Fill a square with it.
+ * The small crescent under the chosen place of the bottom bar (D-020): a disc minus a disc shifted up and right,
+ * in [color]. Fill a square with it.
  */
 @Composable
 fun CrescentMark(color: Color, modifier: Modifier = Modifier) {
@@ -328,82 +325,6 @@ fun CrescentMark(color: Color, modifier: Modifier = Modifier) {
             addOval(androidx.compose.ui.geometry.Rect(Offset(c.x + r * 0.45f, c.y - r * 0.35f), r * 0.85f))
         }
         drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, outer, inner), color)
-    }
-}
-
-// The arch around the stage cover, as the desktop draws it (`md/moonlit.rs`): a 360 x 520 drawing in which the
-// cover is the square (40, 78)-(320, 358) and the crescent sits at the point (180, 22).
-private const val ARCH_W = 360f
-private const val ARCH_H = 520f
-private const val ARCH_COVER_X = 40f
-private const val ARCH_COVER_Y = 78f
-private const val ARCH_COVER = 280f
-
-/** How far the arch drawing reaches beyond a cover of side [cover]: left, top, width, height. */
-fun archFrame(cover: Dp): ArchFrame = ArchFrame(
-    left = cover * (ARCH_COVER_X / ARCH_COVER),
-    top = cover * (ARCH_COVER_Y / ARCH_COVER),
-    width = cover * (ARCH_W / ARCH_COVER),
-    height = cover * (ARCH_H / ARCH_COVER),
-)
-
-data class ArchFrame(val left: Dp, val top: Dp, val width: Dp, val height: Dp)
-
-private fun archPath(): Path = Path().apply {
-    moveTo(24f, 520f)
-    lineTo(24f, 190f)
-    cubicTo(24f, 110f, 96f, 52f, 180f, 22f)
-    cubicTo(264f, 52f, 336f, 110f, 336f, 190f)
-    lineTo(336f, 520f)
-}
-
-private fun archEchoPath(): Path = Path().apply {
-    moveTo(38f, 520f)
-    lineTo(38f, 196f)
-    cubicTo(38f, 124f, 104f, 72f, 180f, 44f)
-}
-
-/** The crescent: a disc of radius 7.5 minus a disc of radius 6.4 shifted up and right, at the arch's point. */
-private fun crescentPath(): Path {
-    val outer = Path().apply { addOval(androidx.compose.ui.geometry.Rect(Offset(180f, 22f), 7.5f)) }
-    val inner = Path().apply { addOval(androidx.compose.ui.geometry.Rect(Offset(183.4f, 19.4f), 6.4f)) }
-    return Path().apply {
-        op(outer, inner, androidx.compose.ui.graphics.PathOperation.Difference)
-        fillType = PathFillType.NonZero
-    }
-}
-
-/**
- * The thin pointed arch with its inner echo and the crescent at its point, fading out downwards (whole down to
- * 55 % of its height). Fill the [archFrame] of the cover with it.
- */
-@Composable
-fun MoonArch(line: Color, crescent: Color, modifier: Modifier = Modifier) {
-    val arch = remember { archPath() }
-    val echo = remember { archEchoPath() }
-    val moon = remember { crescentPath() }
-    Canvas(modifier) {
-        val k = size.width / ARCH_W
-        val fade = Brush.verticalGradient(
-            0f to line,
-            0.55f to line,
-            1f to line.copy(alpha = 0f),
-            startY = 0f,
-            endY = ARCH_H,
-        )
-        val echoFade = Brush.verticalGradient(
-            0f to line.copy(alpha = line.alpha * 0.45f),
-            0.55f to line.copy(alpha = line.alpha * 0.45f),
-            1f to line.copy(alpha = 0f),
-            startY = 0f,
-            endY = ARCH_H,
-        )
-        val width = 1.dp.toPx() / k
-        scale(k, k, pivot = Offset.Zero) {
-            drawPath(arch, fade, style = Stroke(width = width, cap = StrokeCap.Round))
-            drawPath(echo, echoFade, style = Stroke(width = width, cap = StrokeCap.Round))
-            drawPath(moon, crescent)
-        }
     }
 }
 

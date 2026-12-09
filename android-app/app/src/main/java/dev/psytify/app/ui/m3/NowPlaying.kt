@@ -3,8 +3,8 @@
 // the artwork pager and its two-way sync with the player) and
 // ui/screen/player/content/NowPlayingContentSpotify.kt (the lyrics card and the synced lines).
 // Changes: data from Psytify's core (`PlaybackSnapshot`, the queue pages, `LyricsSnapshot` with the
-// core's lyrics cursor, the artwork palette); drawn as Psytify's Moonlit stage (D-017): the cover under a thin
-// arch with a crescent, flat (D-019), the wave seek line, the hybrid transport around the play pill (D-020) and
+// core's lyrics cursor, the artwork palette); drawn as Psytify's Moonlit stage (D-017): the cover on its own,
+// flat (D-019, D-021), the wave seek line, the hybrid transport around the play pill (D-020) and
 // «Dopo»; no canvas, Apple Music artwork, cast, comments, sleep timer sheet, share-lyrics, translated lyrics
 // or artist card; the video is Psytify's media slot; the sheet's menu is the core's track menu.
 package dev.psytify.app.ui.m3
@@ -124,9 +124,9 @@ private const val TICK_MS = 250L
 /** A little past the cursor's next change, so the core already sees the new line. */
 private const val WAKE_MARGIN_MS = 20L
 
-/** The stage cover's largest side, and the room the arch keeps on each side of it. */
-private val StageCoverMax = 300.dp
-private val StageSideRoom = 56.dp
+/** The stage cover's largest side, and the least room beside it (D-021: no arch, so the cover keeps the gutter). */
+private val StageCoverMax = 340.dp
+private val StageSideRoom = PsytifyLayout.S6
 
 /** The touch side of previous and next beside the play pill, and the one glyph size of the transport (D-020). */
 private val SkipButton = 52.dp
@@ -163,10 +163,10 @@ fun NowPlayingSheet(
 }
 
 /**
- * The stage (D-017): under a thin pointed arch with a crescent at its point, the cover (a pager over the queue)
- * flat, with no light around it (D-019); the title in display type, the artist and a mono line, the heart; the
+ * The stage (D-017): the cover (a pager over the queue) on its own, flat, with no light (D-019) and no arch or
+ * moon around it (D-021); the title in display type, the artist and a mono line, the heart; the
  * wave seek line with its times; the transport around the dark play pill (D-020); «Dopo», the next track, as one row
- * that opens the queue; then the lyrics. Everything under the arch keeps the cover's edges.
+ * that opens the queue; then the lyrics. Everything under the cover keeps the cover's edges.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -224,7 +224,6 @@ internal fun NowPlayingStage(
             .semantics { paneTitle = "In riproduzione" },
     ) {
         val cover = min(maxWidth - StageSideRoom * 2, StageCoverMax)
-        val arch = archFrame(cover)
         val inset = (maxWidth - cover) / 2
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars))
@@ -237,69 +236,60 @@ internal fun NowPlayingStage(
                 onFullVideo = { fullVideo = true },
                 onMenu = { menu() },
             )
-            Box(Modifier.fillMaxWidth()) {
-                // The arch reaches past the cover and fades out by the title.
-                MoonArch(
-                    line = colors.primary.copy(alpha = 0.42f),
-                    crescent = colors.primary,
-                    modifier = Modifier.align(Alignment.TopCenter).size(arch.width, arch.height),
+            // The cover stands on its own, flat (D-019), with no arch or moon around it (D-021).
+            Spacer(Modifier.height(PsytifyLayout.S4))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                ArtworkPager(
+                    playback = playback,
+                    core = core,
+                    cover = cover,
+                    clip = if (clipOn && video?.hasClip == true) {
+                        { side -> MediaSlot(track, video, clipOn, onClipOn, playback, core, side) }
+                    } else {
+                        null
+                    },
                 )
-                Column {
-                    Spacer(Modifier.height(arch.top))
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        ArtworkPager(
-                            playback = playback,
-                            core = core,
-                            cover = cover,
-                            clip = if (clipOn && video?.hasClip == true) {
-                                { side -> MediaSlot(track, video, clipOn, onClipOn, playback, core, side) }
-                            } else {
-                                null
-                            },
+            }
+            Spacer(Modifier.height(PsytifyLayout.S6))
+            Column(Modifier.padding(horizontal = inset)) {
+                StageTitle(
+                    track = track,
+                    meta = listOfNotNull(
+                        track.album,
+                        snapshot.queuePosition?.let { "%02d/%02d".format(it.toInt() + 1, snapshot.queueLength.toInt()) },
+                    ).joinToString(" · "),
+                    liked = snapshot.liked,
+                    onLike = { core.toggleLike() },
+                    onArtist = { menu() },
+                )
+                Spacer(Modifier.height(PsytifyLayout.S4))
+                PlaybackControls(playback, core)
+                Spacer(Modifier.height(PsytifyLayout.S3))
+                Transport(
+                    playing = snapshot.state is PlayerState.Playing,
+                    loading = snapshot.state is PlayerState.Loading,
+                    shuffle = snapshot.shuffle,
+                    repeat = snapshot.repeat,
+                    hasNext = snapshot.hasNext,
+                ) { action -> core.playback(action) }
+                val synced = (lyrics?.status as? LyricsStatus.Synced)?.lines
+                if (synced != null) {
+                    val line = cursor.line?.toInt()?.let { synced.getOrNull(it)?.text }.orEmpty()
+                    Crossfade(line, animationSpec = tween(PsytifyTiming.COMPONENT_MS), label = "inlineLyricLine") { text ->
+                        Text(
+                            text,
+                            style = PsytifyText.SECONDARY_BODY,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = PsytifyLayout.S3).titleMarquee(),
                         )
-                    }
-                    Spacer(Modifier.height(PsytifyLayout.S6))
-                    Column(Modifier.padding(horizontal = inset)) {
-                        StageTitle(
-                            track = track,
-                            meta = listOfNotNull(
-                                track.album,
-                                snapshot.queuePosition?.let { "%02d/%02d".format(it.toInt() + 1, snapshot.queueLength.toInt()) },
-                            ).joinToString(" · "),
-                            liked = snapshot.liked,
-                            onLike = { core.toggleLike() },
-                            onArtist = { menu() },
-                        )
-                        Spacer(Modifier.height(PsytifyLayout.S4))
-                        PlaybackControls(playback, core)
-                        Spacer(Modifier.height(PsytifyLayout.S3))
-                        Transport(
-                            playing = snapshot.state is PlayerState.Playing,
-                            loading = snapshot.state is PlayerState.Loading,
-                            shuffle = snapshot.shuffle,
-                            repeat = snapshot.repeat,
-                            hasNext = snapshot.hasNext,
-                        ) { action -> core.playback(action) }
-                        val synced = (lyrics?.status as? LyricsStatus.Synced)?.lines
-                        if (synced != null) {
-                            val line = cursor.line?.toInt()?.let { synced.getOrNull(it)?.text }.orEmpty()
-                            Crossfade(line, animationSpec = tween(PsytifyTiming.COMPONENT_MS), label = "inlineLyricLine") { text ->
-                                Text(
-                                    text,
-                                    style = PsytifyText.SECONDARY_BODY,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth().padding(top = PsytifyLayout.S3).titleMarquee(),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(PsytifyLayout.S5))
-                        NextRow(next, onOpen = { showQueue = true })
-                        Spacer(Modifier.height(PsytifyLayout.S5))
-                        LyricsCard(lyrics, cursor, deep, core, onExpand = { fullLyrics = true })
                     }
                 }
+                Spacer(Modifier.height(PsytifyLayout.S5))
+                NextRow(next, onOpen = { showQueue = true })
+                Spacer(Modifier.height(PsytifyLayout.S5))
+                LyricsCard(lyrics, cursor, deep, core, onExpand = { fullLyrics = true })
             }
             Spacer(Modifier.navigationBarsPadding().height(PsytifyLayout.S6))
         }

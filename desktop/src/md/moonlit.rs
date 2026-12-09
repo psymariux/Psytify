@@ -1,7 +1,7 @@
-//! The drawn pieces of the Moonlit direction (D-017): the thin arch with its crescent above the stage cover and
-//! the gentle line between page and stage. Lines are drawn with GPUI paths as short strokes, so a line can fade
-//! out at its ends. There is no light or glow (D-019). Geometry is pure and tested; painting takes the colours
-//! from the caller.
+//! The drawn pieces of the Moonlit direction (D-017): the gentle line between page and stage, and the hero
+//! title sizes. The line is drawn with GPUI paths as short strokes, so it can fade out at its ends. There is
+//! no light or glow (D-019) and no arch or moon around the playing cover (D-021). Geometry is pure and tested;
+//! painting takes the colours from the caller.
 
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 
@@ -34,61 +34,6 @@ pub fn cubic(a: Pt, b: Pt, c: Pt, d: Pt, n: usize) -> Vec<Pt> {
             )
         })
         .collect()
-}
-
-/// The pointed arch around the stage cover, in a 360 x 520 drawing where the cover is the square
-/// (40, 78)-(320, 358): up the left side, over the point at (180, 22), down the right side. Pure.
-pub fn arch() -> Vec<Pt> {
-    let mut points = vec![(24.0, 520.0), (24.0, 190.0)];
-    points.extend(cubic((24.0, 190.0), (24.0, 110.0), (96.0, 52.0), (180.0, 22.0), 24).into_iter().skip(1));
-    points
-        .extend(cubic((180.0, 22.0), (264.0, 52.0), (336.0, 110.0), (336.0, 190.0), 24).into_iter().skip(1));
-    points.push((336.0, 520.0));
-    points
-}
-
-/// The inner echo of the arch, on the left only (fainter). Pure.
-pub fn arch_echo() -> Vec<Pt> {
-    let mut points = vec![(38.0, 520.0), (38.0, 196.0)];
-    points.extend(cubic((38.0, 196.0), (38.0, 124.0), (104.0, 72.0), (180.0, 44.0), 20).into_iter().skip(1));
-    points
-}
-
-/// The arch's apex, where the crescent sits, in the arch drawing.
-pub const ARCH_APEX: Pt = (180.0, 22.0);
-/// The arch drawing's size and the cover square inside it.
-pub const ARCH_W: f32 = 360.0;
-pub const ARCH_H: f32 = 520.0;
-pub const ARCH_COVER: (f32, f32, f32) = (40.0, 78.0, 280.0);
-
-/// The outline of a crescent: the disc of radius `outer` at the origin minus the disc of radius `inner`
-/// centred at `cut`, as a closed polygon. Pure.
-pub fn crescent(outer: f32, cut: Pt, inner: f32) -> Vec<Pt> {
-    let d = (cut.0 * cut.0 + cut.1 * cut.1).sqrt().max(1e-3);
-    let dir = cut.1.atan2(cut.0);
-    // The half angles of the two arcs, from each centre, at the circles' crossings.
-    let phi = ((outer * outer + d * d - inner * inner) / (2.0 * outer * d)).clamp(-1.0, 1.0).acos();
-    let theta = ((inner * inner + d * d - outer * outer) / (2.0 * inner * d)).clamp(-1.0, 1.0).acos();
-    let steps = 28;
-    let mut points = Vec::with_capacity(2 * steps + 2);
-    // The outer rim, the long way round, away from the cut.
-    for i in 0..=steps {
-        let a = dir + phi + (std::f32::consts::TAU - 2.0 * phi) * i as f32 / steps as f32;
-        points.push((outer * a.cos(), outer * a.sin()));
-    }
-    // The inner rim, back through the side that faces the outer centre.
-    let back = dir + std::f32::consts::PI;
-    for i in 0..=steps {
-        let a = back + theta - 2.0 * theta * i as f32 / steps as f32;
-        points.push((cut.0 + inner * a.cos(), cut.1 + inner * a.sin()));
-    }
-    points
-}
-
-/// The opacity of the arch at height `y` of its drawing: whole down to 55 %, then fading to nothing. Pure.
-pub fn arch_fade(y: f32) -> f32 {
-    let from = ARCH_H * 0.55;
-    if y <= from { 1.0 } else { (1.0 - (y - from) / (ARCH_H - from)).clamp(0.0, 1.0) }
 }
 
 /// The longest piece of a faded stroke, in drawing units: a long straight side fades along its length.
@@ -137,29 +82,6 @@ pub fn stroke_faded(
     }
 }
 
-/// Fills the closed polygon `points` (mapped by `at`) in `color`.
-pub fn fill_polygon(window: &mut Window, points: &[Pt], color: Hsla, at: impl Fn(Pt) -> Point<Pixels>) {
-    let mapped: Vec<Point<Pixels>> = points.iter().map(|p| at(*p)).collect();
-    let mut path = PathBuilder::fill();
-    path.add_polygon(&mapped, true);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
-
-/// Paints the arch with its echo and the crescent at the apex, the drawing scaled to `bounds`.
-pub fn paint_arch(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, crescent_color: Hsla) {
-    let scale = f32::from(bounds.size.width) / ARCH_W;
-    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-    let at = |p: Pt| point(px(ox + p.0 * scale), px(oy + p.1 * scale));
-    let width = dp(1.0);
-    stroke_faded(window, &arch(), width, line, at, |p| arch_fade(p.1));
-    stroke_faded(window, &arch_echo(), width, Hsla { a: line.a * 0.45, ..line }, at, |p| arch_fade(p.1));
-    let moon = crescent(7.5, (3.4, -2.6), 6.4);
-    let apex = |p: Pt| at((ARCH_APEX.0 + p.0, ARCH_APEX.1 + p.1));
-    fill_polygon(window, &moon, crescent_color, apex);
-}
-
 /// The gentle line between page and stage: a vertical S in a `width` x 900 drawing, centred. Pure.
 pub fn flow_line() -> Vec<Pt> {
     let mut points = cubic((12.0, 0.0), (0.0, 160.0), (26.0, 260.0), (4.0, 390.0), 24);
@@ -188,38 +110,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_arch_rises_to_its_point_and_ends_where_it_started() {
-        let arch = arch();
-        let top = arch.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-        assert!((top - ARCH_APEX.1).abs() < 0.5);
-        assert_eq!(arch.first(), Some(&(24.0, 520.0)));
-        assert_eq!(arch.last(), Some(&(336.0, 520.0)));
-        assert!(arch.iter().all(|p| p.0 >= 24.0 && p.0 <= 336.0));
-    }
-
-    #[test]
-    fn the_crescent_keeps_to_the_disc_and_misses_the_cut() {
-        let (cut, inner) = ((3.4, -2.6), 6.4);
-        for p in crescent(7.5, cut, inner) {
-            assert!((p.0 * p.0 + p.1 * p.1).sqrt() <= 7.5 + 1e-3);
-            let dx = (p.0 - cut.0, p.1 - cut.1);
-            assert!((dx.0 * dx.0 + dx.1 * dx.1).sqrt() >= inner - 1e-3);
-        }
-    }
-
-    #[test]
-    fn the_crescent_outline_does_not_jump() {
-        let moon = crescent(7.5, (3.4, -2.6), 6.4);
-        for pair in moon.windows(2) {
-            let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
-            assert!((dx * dx + dy * dy).sqrt() < 2.0, "{pair:?}");
-        }
-    }
-
-    #[test]
     fn lines_fade_at_their_ends() {
-        assert_eq!(arch_fade(0.0), 1.0);
-        assert_eq!(arch_fade(ARCH_H), 0.0);
         assert_eq!(flow_fade(0.0), 0.0);
         assert_eq!(flow_fade(450.0), 1.0);
         assert_eq!(flow_fade(900.0), 0.0);

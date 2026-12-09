@@ -27,7 +27,7 @@ pub struct NavigationItem {
     count: Option<u32>,
     rail: bool,
     height: f32,
-    /// The Moonlit look (D-017): no fill, a small accent dot beside the selected item.
+    /// The Moonlit look (D-017, D-021): a soft filled row for the selected item, no bar or dot.
     soft: bool,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -51,8 +51,10 @@ impl NavigationItem {
         }
     }
 
-    /// The Moonlit look (D-017): no fill at rest or selected (a faint pill under the pointer), a 5 dp accent
-    /// dot left of the selected item, a 20 dp glyph and a 15 dp label.
+    /// The Moonlit look (D-017, reworked by D-021): no fill at rest (a faint wash under the pointer), the
+    /// selected item on a soft filled row with `TILE` corners (a step of `text-primary` over its ground, so it
+    /// reads on the window and on the laid-over sidebar alike) with its label and glyph in `text-primary`; a
+    /// 20 dp glyph and a 15 dp label. Selection is the fill, the filled glyph and the colour together.
     pub fn soft(mut self) -> Self {
         self.soft = true;
         self
@@ -102,6 +104,11 @@ impl NavigationItem {
     }
 }
 
+/// The soft item's washes of `text-primary` (D-021): the selected row, the extra under the pointer, pressed.
+pub const SOFT_SELECTED: f32 = 0.075;
+pub const SOFT_HOVER: f32 = 0.05;
+pub const SOFT_PRESSED: f32 = 0.11;
+
 /// The selected bar grows in the component timing (`identity::motion::COMPONENT`); reduced motion cuts it.
 const BAR_MOTION: Motion = Motion {
     ms: identity::motion::COMPONENT.default_ms,
@@ -127,9 +134,11 @@ impl RenderOnce for NavigationItem {
         };
         let fill = if self.soft {
             if v.pressed {
-                Some(md::alpha(scheme.on_surface, 0.10))
+                Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+            } else if self.selected {
+                Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
             } else if v.hover_t > 0.0 {
-                Some(md::alpha(scheme.on_surface, 0.05 * v.hover_t))
+                Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
             } else {
                 None
             }
@@ -152,7 +161,7 @@ impl RenderOnce for NavigationItem {
             cx,
         );
         let weight = if self.selected || self.soft { 500 } else { 400 };
-        let radius = if self.soft { identity::shape::PILL } else { identity::shape::S };
+        let radius = if self.soft { identity::shape::TILE } else { identity::shape::S };
         let glyph_side = if self.soft { 20.0 } else { identity::space::ICON_SMALL };
         let mut row = wired
             .element
@@ -180,21 +189,7 @@ impl RenderOnce for NavigationItem {
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
-        if self.soft {
-            if bar_t > 0.0 {
-                // A small accent dot, left of the item, that grows in with the selection.
-                let dot = 5.0 * bar_t;
-                row = row.child(
-                    div()
-                        .absolute()
-                        .left(dp(-8.0 - dot / 2.0))
-                        .top(dp((self.height - dot) / 2.0))
-                        .size(dp(dot))
-                        .rounded(r(identity::shape::ROUND))
-                        .bg(md::c(scheme.primary)),
-                );
-            }
-        } else if bar_t > 0.0 {
+        if !self.soft && bar_t > 0.0 {
             let full = (self.height - 16.0).max(0.0);
             row = row.child(
                 div()

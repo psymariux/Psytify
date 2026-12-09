@@ -1,12 +1,16 @@
-//! The sidebar (desktop v2 §4). Three widths, one toggle (the button at the end of the top strip, and Ctrl+B), remembered in
-//! `SaveUiPrefs` (`sidebar`: `"expanded"` or `"rail"`, `sidebar_width` in dp):
+//! The sidebar (desktop v2 §4, Moonlit D-017, reworked by D-021). Two widths, one toggle (the button at the end
+//! of the library header, the one at the top of the rail's library, and Ctrl+B), remembered in `SaveUiPrefs`
+//! (`sidebar`: `"expanded"` or `"rail"`, `sidebar_width` in dp, no longer read for the width):
 //!
-//! - expanded (default `SIDEBAR_DEFAULT_W`, the right edge drags from `SIDEBAR_MIN_W` to `SIDEBAR_MAX_W`): the
-//!   top strip (account, Novità bell, Impostazioni, toggle), the nav, the *Jam* card while a jam is live, then *La tua libreria* with its tabs, a filter and 48 dp rows
-//!   (the playlists end with *Nuova playlist*), and Impostazioni at the bottom; one left edge for all of it;
-//! - rail (`SIDEBAR_RAIL_W`): nav icons and the library as 40 dp covers with tooltips;
+//! - expanded (`EXPANDED_W`): the navigation as soft rows (the open page on a soft filled row), the *Jam* card
+//!   while a jam is live, *La tua libreria* (section title, library search, collapse), the kind pills, the
+//!   library rows (40 dp covers, title over kind and count) filling the column and scrolling, *Tutta la
+//!   libreria*, and the foot anchored to the bottom (account, Novità with its count, Impostazioni); one left
+//!   edge (24 dp) for every glyph, cover and heading;
+//! - rail (`RAIL_W`): nav squares, the expand toggle, the library as 40 dp covers with tooltips, the foot
+//!   stacked;
 //! - under `BP_RAIL` of window it is a rail whatever the setting, and the toggle lays the expanded sidebar over
-//!   the canvas with a hard shadow.
+//!   the canvas.
 //!
 //! The width eases in `MOTION_PANEL`. The sidebar is drawn by `Shell` in its cached `Chrome` view; what it
 //! shows is in `ChromeKey::Sidebar` (with `rev`, bumped whenever the library rows or the jam card change).
@@ -31,7 +35,7 @@ use super::nav::{Nav, Page};
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
 use crate::components::list_row::{RowArt, row_art_rounded};
-use crate::components::navigation::NavigationItem;
+use crate::components::navigation::{NavigationItem, SOFT_HOVER, SOFT_PRESSED, SOFT_SELECTED};
 use crate::components::search_field::SearchField;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
@@ -405,9 +409,8 @@ impl Sidebar {
     }
 }
 
-/// A library row in the sidebar (the reference design's `SidebarLibraryRow`): 56 dp, an 8 dp state layer, 48 dp art,
-/// the title in `bodyMedium` over the `bodySmall` meta (a tilted pin before the pinned ones); collapsed,
-/// the art alone with a tooltip.
+/// A library row in the sidebar: the art, the title over the kind and count (a pin on hover for the pinned
+/// ones); collapsed, the art alone with a tooltip.
 #[derive(IntoElement)]
 pub struct LibraryItem {
     id: ElementId,
@@ -463,66 +466,58 @@ impl LibraryItem {
 }
 
 impl RenderOnce for LibraryItem {
-    /// The library row (D-017, Moonlit): 46 dp, art 32 dp with `SOFT` corners, the title
-    /// alone (the meta in the tooltip), no rule; hover a faint pill of light, the open page in `text-primary`
-    /// with a small accent dot, inset focus ring. The rail shows the 40 dp art alone with a tooltip.
+    /// The library row (D-017, reworked by D-021): 52 dp, the 40 dp art with `SOFT` corners (a circle for an
+    /// artist), the title in `text-primary` over its kind and count in `text-secondary`; no rule. Hover a faint
+    /// wash, the open page on the same soft filled row as the navigation (`TILE` corners) with its title in
+    /// medium weight; inset focus ring. The rail shows the 40 dp art alone in a 48 dp square, with a tooltip.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
         let fill = if v.pressed {
-            Some(md::alpha(scheme.on_surface, 0.10))
+            Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+        } else if self.selected {
+            Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
         } else if v.hover_t > 0.0 {
-            Some(md::alpha(scheme.on_surface, 0.05 * v.hover_t))
+            Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
         } else {
             None
         };
-        let mut row = wired
-            .element
-            .relative()
-            .h(dp(ROW_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(dp(12.0))
-            .rounded(r(identity::shape::TILE));
+        let mut row =
+            wired.element.relative().flex_none().flex().items_center().rounded(r(identity::shape::TILE));
         if self.rail {
-            row = row.w(dp(40.0)).h(dp(40.0)).justify_center().child(row_art_rounded(
+            row = row.size(dp(RAIL_ROW)).justify_center().child(row_art_rounded(
                 self.art,
-                40.0,
+                ART,
                 identity::shape::SOFT,
             ));
         } else {
-            let art = div().flex_none().rounded(r(identity::shape::SOFT)).child(row_art_rounded(
-                self.art,
-                32.0,
-                identity::shape::SOFT,
-            ));
+            let art = div().flex_none().child(row_art_rounded(self.art, ART, identity::shape::SOFT));
             let mut title = div()
-                .flex_1()
                 .min_w_0()
                 .id_type(identity::typography::BODY)
-                .text_color(md::c(if self.selected { scheme.on_surface } else { scheme.on_surface_variant }))
+                .text_color(md::c(scheme.on_surface))
                 .truncate()
                 .child(self.title.clone());
-            if self.selected || v.hover_t > 0.5 {
-                title = title.text_color(md::c(scheme.on_surface));
-            }
-            row = row.w_full().pl(dp(8.0)).pr(dp(8.0)).child(art).child(title);
-            // The pin shows on hover: at rest the list is covers and names only (D-017).
-            if self.pinned && v.hover_t > 0.5 {
-                row = row.child(Icon::new(icons::PUSH_PIN, md::c(scheme.on_surface_variant)).size(12.0));
-            }
             if self.selected {
-                row = row.child(
-                    div()
-                        .absolute()
-                        .left(dp(-10.0))
-                        .top(dp((ROW_H - 5.0) / 2.0))
-                        .size(dp(5.0))
-                        .rounded(r(identity::shape::ROUND))
-                        .bg(md::c(scheme.primary)),
-                );
+                title = title.font_weight(crate::theme::geist_weight(500));
+            }
+            let meta = div()
+                .min_w_0()
+                .id_type(identity::typography::SECONDARY_BODY)
+                .text_color(md::c(scheme.on_surface_variant))
+                .truncate()
+                .child(self.meta.clone());
+            row = row
+                .h(dp(ROW_H))
+                .w_full()
+                .px(dp(INNER))
+                .gap(dp(identity::space::S3))
+                .child(art)
+                .child(div().flex_1().min_w_0().flex().flex_col().child(title).child(meta));
+            // The pin shows on hover: at rest the list is covers, names and kinds only.
+            if self.pinned && v.hover_t > 0.5 {
+                row = row.child(Icon::new(icons::PUSH_PIN, md::c(scheme.on_surface_variant)).size(14.0));
             }
         }
         row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
@@ -534,10 +529,22 @@ impl RenderOnce for LibraryItem {
     }
 }
 
-/// A library row's height (D-017: a little more air than `identity::space::ROW_COMPACT`).
-const ROW_H: f32 = 46.0;
-/// The library rows the sidebar shows before it scrolls (the whole library is one link away).
-const LIBRARY_ROWS: usize = 6;
+/// A library row's height on the expanded sidebar (D-021: two lines beside a 40 dp cover).
+const ROW_H: f32 = identity::space::ROW;
+/// The library art, both widths.
+const ART: f32 = 40.0;
+/// The rail's library square and nav square.
+const RAIL_ROW: f32 = 48.0;
+/// The expanded sidebar's side margin and the inner padding of its rows: every glyph, cover and heading starts
+/// at `EDGE + INNER` (24 dp) from the window.
+const EDGE: f32 = identity::space::S3;
+const INNER: f32 = identity::space::S3;
+/// The foot (profile, Novità, Impostazioni).
+const FOOT_H: f32 = 64.0;
+/// The round targets of the sidebar's icon actions.
+const TARGET: f32 = 40.0;
+/// The account's avatar.
+const AVATAR: f32 = 32.0;
 
 /// The Jam card while a jam is live: a tonal card with the live badge, who is in and the avatars.
 pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -561,8 +568,8 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
         .flex()
         .items_center()
         .gap(dp(12.0))
-        .px(dp(12.0))
-        .rounded(r(identity::shape::S))
+        .px(dp(INNER))
+        .rounded(r(identity::shape::TILE))
         .bg(md::c(scheme.surface))
         .child(
             div()
@@ -599,7 +606,7 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(r(identity::shape::S))
+                .rounded(r(identity::shape::TILE))
                 .bg(md::hover_layer(scheme.on_surface, v.hover_t)),
         );
     }
@@ -628,135 +635,196 @@ impl Extra for gpui::Div {
     }
 }
 
-/// A 28 dp icon button of the sidebar header (the library search and its close): `S` corners, 16 dp glyph.
-fn header_button(
+/// A round icon action of the sidebar (the library search and its close, the collapse toggle, Novità,
+/// Impostazioni): a 20 dp glyph in a 40 dp circle, `text-secondary` at rest, `text-primary` on a soft wash
+/// when `on` (its page is open).
+fn side_button(
     id: &'static str,
     glyph: icons::Glyph,
     tip: &'static str,
+    on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    Tap::new(id, glyph, md::c(md::scheme().on_surface_variant))
-        .sized(identity::space::ICON_SMALL, 28.0)
+) -> gpui::Div {
+    let scheme = md::scheme();
+    let tap = Tap::new(id, glyph, md::c(if on { scheme.on_surface } else { scheme.on_surface_variant }))
+        .sized(20.0, TARGET)
         .tip(tip)
-        .on_click(on_click)
-        .into_any_element()
+        .on_click(on_click);
+    // The open page's action sits on the same soft wash as a selected row: a shape, not colour alone.
+    let mut slot = div().flex_none().rounded(r(identity::shape::ROUND));
+    if on {
+        slot = slot.bg(md::alpha(scheme.on_surface, SOFT_SELECTED));
+    }
+    slot.child(tap)
 }
 
 impl Shell {
-    /// The top strip of the sidebar, above the nav: the account, Novità (the bell, with the unread count),
-    /// Impostazioni and the collapse toggle at the far end. On the rail it stacks, the toggle still on top.
-    fn sidebar_top(&self, rail: bool, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
+    /// Novità: the bell, with the unread count on its shoulder.
+    fn sidebar_bell(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.history.current();
-        let tint = |on: bool| md::c(if on { scheme.primary } else { scheme.on_surface_variant });
-        let account: Option<AnyElement> = match &self.account {
-            AccountChip::Hidden => None,
-            AccountChip::Working => Some(
-                div()
-                    .flex_none()
-                    .size(dp(32.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::md::progress::Spinner::new())
-                    .into_any_element(),
-            ),
-            AccountChip::SignedOut => Some(
-                Tap::new("sidebar-account", icons::PERSON, tint(false))
-                    .sized(identity::space::ICON_SMALL, 32.0)
-                    .tip("Accedi")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.account_clicked(cx)))
-                    .into_any_element(),
-            ),
-            AccountChip::SignedIn { avatar, name } => Some(
-                with_tooltip(
-                    div()
-                        .id("sidebar-account")
-                        .flex_none()
-                        .size(dp(32.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(md::hover_layer(scheme.on_surface, 1.0)))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.account_clicked(cx)))
-                        .child(Cover::new(24.0).url(avatar.clone()).circle()),
-                    SharedString::from(format!("Il tuo profilo · {name}")),
-                    None,
-                )
-                .into_any_element(),
-            ),
-        };
-        let mut bell = div().relative().flex_none().child(
-            Tap::new("sidebar-news", icons::NOTIFICATIONS, tint(current == Page::News))
-                .sized(identity::space::ICON_SMALL, 32.0)
-                .tip("Novità")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::News, cx))),
-        );
+        let mut bell = div().relative().flex_none().child(side_button(
+            "sidebar-news",
+            icons::NOTIFICATIONS,
+            "Novità",
+            current == Page::News,
+            cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::News, cx)),
+        ));
         if self.unread_news > 0 {
             bell = bell.child(
                 div()
                     .absolute()
-                    .top(dp(0.0))
-                    .right(dp(-2.0))
+                    .top(dp(2.0))
+                    .right(dp(0.0))
                     .child(Badge::new(self.unread_news.min(99).to_string(), BadgeKind::Count)),
             );
         }
-        let settings =
-            Tap::new("sidebar-settings", icons::SETTINGS, tint(matches!(current, Page::Settings(_))))
-                .sized(identity::space::ICON_SMALL, 32.0)
-                .tip("Impostazioni")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Settings(None), cx)));
-        let (id, glyph, tip) = if rail {
-            ("sidebar-expand", icons::LEFT_PANEL_OPEN, "Espandi la libreria")
-        } else {
-            ("sidebar-collapse", icons::LEFT_PANEL_CLOSE, "Riduci la libreria")
-        };
-        let toggle = Tap::new(id, glyph, tint(false))
-            .sized(identity::space::ICON_SMALL, 32.0)
-            .tip(tip)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_sidebar(window, cx)));
+        bell.into_any_element()
+    }
+
+    /// The account at the foot: the avatar (or the person glyph, or the spinner) and, expanded, the name over
+    /// what a click does. A soft row with an inset focus ring; on the rail the avatar alone, with a tooltip.
+    fn sidebar_account(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let scheme = md::scheme();
+        let (art, title, line, tip): (AnyElement, SharedString, SharedString, SharedString) =
+            match &self.account {
+                AccountChip::Hidden => return None,
+                AccountChip::Working => (
+                    div()
+                        .flex_none()
+                        .size(dp(AVATAR))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::md::progress::Spinner::new())
+                        .into_any_element(),
+                    "Accesso in corso…".into(),
+                    "Un momento".into(),
+                    "Accesso in corso…".into(),
+                ),
+                AccountChip::SignedOut => (
+                    div()
+                        .flex_none()
+                        .size(dp(AVATAR))
+                        .rounded(r(identity::shape::ROUND))
+                        .bg(md::alpha(scheme.on_surface, SOFT_SELECTED))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icons::PERSON, md::c(scheme.on_surface)).size(18.0))
+                        .into_any_element(),
+                    "Accedi".into(),
+                    "Profilo e amici".into(),
+                    "Accedi".into(),
+                ),
+                AccountChip::SignedIn { avatar, name } => (
+                    Cover::new(AVATAR).url(avatar.clone()).circle().into_any_element(),
+                    name.clone(),
+                    "Il tuo profilo".into(),
+                    format!("Il tuo profilo · {name}").into(),
+                ),
+            };
+        let working = matches!(self.account, AccountChip::Working);
+        let id = ElementId::from("sidebar-account");
+        let wired = wire(&id, working, Preview::Live, window, cx);
+        let v = wired.visual;
+        let mut row =
+            wired.element.relative().flex_none().flex().items_center().rounded(r(identity::shape::TILE));
         if rail {
-            div()
+            row = row.size(dp(RAIL_ROW)).justify_center().child(art);
+        } else {
+            row = row
+                .flex_1()
+                .min_w_0()
+                .h(dp(RAIL_ROW))
+                .px(dp(INNER))
+                .gap(dp(identity::space::S3))
+                .child(art)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id_type(identity::typography::TRACK_TITLE)
+                                .text_color(md::c(scheme.on_surface))
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id_type(identity::typography::SECONDARY_BODY)
+                                .text_color(md::c(scheme.on_surface_variant))
+                                .truncate()
+                                .child(line),
+                        ),
+                );
+        }
+        if v.pressed {
+            row = row.bg(md::alpha(scheme.on_surface, SOFT_PRESSED));
+        } else if v.hover_t > 0.0 {
+            row = row.bg(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t));
+        }
+        let row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
+        let on_click: Option<OnClick> = (!working).then(|| {
+            std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.account_clicked(cx))) as OnClick
+        });
+        Some(with_tooltip(with_click(row, on_click), tip, None).into_any_element())
+    }
+
+    /// The sidebar's foot (D-021), anchored to the bottom of the column: the account, then Novità (the bell
+    /// with its count) and Impostazioni. On the rail they stack, the account last.
+    fn sidebar_foot(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.history.current();
+        let account = self.sidebar_account(rail, window, cx);
+        let bell = self.sidebar_bell(cx);
+        let settings = side_button(
+            "sidebar-settings",
+            icons::SETTINGS,
+            "Impostazioni",
+            matches!(current, Page::Settings(_)),
+            cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Settings(None), cx)),
+        );
+        if rail {
+            return div()
                 .flex_none()
+                .w_full()
+                .pt(dp(identity::space::S3))
+                .pb(dp(identity::space::S3))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(dp(2.0))
-                .pt(dp(8.0))
-                .children(account)
+                .gap(dp(identity::space::S1))
                 .child(bell)
                 .child(settings)
-                .child(toggle)
-                .into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .h(dp(44.0))
-                .px(dp(12.0))
-                .flex()
-                .items_center()
-                .gap(dp(4.0))
                 .children(account)
-                .child(bell)
-                .child(settings)
-                .child(div().flex_1().min_w_0())
-                .child(toggle)
-                .into_any_element()
+                .into_any_element();
         }
+        let account = account.unwrap_or_else(|| div().flex_1().into_any_element());
+        div()
+            .flex_none()
+            .h(dp(FOOT_H))
+            .px(dp(EDGE))
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S1))
+            .child(account)
+            .child(bell)
+            .child(settings)
+            .into_any_element()
     }
 
-    /// A nav item of the sidebar, with its count.
+    /// A nav item of the sidebar, with its count: the soft row (D-021), a square on the rail.
     fn nav_item(&self, nav: Nav, rail: bool, cx: &mut Context<Self>) -> NavigationItem {
         let ix = Nav::ALL.iter().position(|n| *n == nav).unwrap_or(0);
         let (idle, filled) = nav.icons();
         let mut item = NavigationItem::new(("nav", ix), nav.label(), idle)
             .icon_selected(filled)
-            .height(if rail { 40.0 } else { 44.0 });
-        if !rail {
-            item = item.soft();
-        }
+            .height(if rail { RAIL_ROW } else { identity::space::CONTROL_LARGE })
+            .soft();
         let count = match nav {
             Nav::Downloads => self.busy_downloads,
             Nav::News => self.unread_news,
@@ -778,10 +846,90 @@ impl Shell {
         ))
     }
 
-    /// The reference design's desktop sidebar (`DesktopSidebar.kt`) in its 12 dp panel: the nav rows (Home, Cerca,
-    /// Novità, Jam, Amici), a divider, *La tua libreria* (opens the Library; search and collapse buttons),
-    /// the kind chips, then the library rows with Favourite and Downloaded pinned. Collapsed (72 dp): icons
-    /// and art only.
+    /// The library header (D-021): «La tua libreria» in the section type (a click opens the Library), the
+    /// library search and the collapse toggle; while searching, the filter field and its close.
+    fn library_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scheme = md::scheme();
+        let side = &self.sidebar;
+        let shell = cx.entity().downgrade();
+        let collapse = side_button(
+            "sidebar-collapse",
+            icons::LEFT_PANEL_CLOSE,
+            "Riduci la libreria",
+            false,
+            cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_sidebar(window, cx)),
+        );
+        let inner = if side.searching {
+            let close = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                shell
+                    .update(cx, |this, cx| {
+                        this.sidebar.searching = false;
+                        this.sidebar.filter.update(cx, |field, cx| field.set_text("", cx));
+                        this.sidebar.rev += 1;
+                        cx.notify();
+                    })
+                    .ok();
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S1))
+                .child(div().flex_1().min_w_0().child(side.filter.clone()))
+                .child(side_button("sidebar-search-close", icons::CLOSE, "Chiudi la ricerca", false, close))
+        } else {
+            let start_search = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                shell
+                    .update(cx, |this, cx| {
+                        this.sidebar.searching = true;
+                        this.sidebar.rev += 1;
+                        let handle = this.sidebar.filter.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                        cx.notify();
+                    })
+                    .ok();
+            };
+            let title = div()
+                .id("sidebar-library-title")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl(dp(INNER))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .id_type(identity::typography::SECTION_TITLE)
+                .text_color(md::c(scheme.on_surface))
+                .hover(|style| style.underline())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)))
+                .child(div().truncate().child("La tua libreria"));
+            div().flex_1().min_w_0().h_full().flex().items_center().child(title).child(side_button(
+                "sidebar-search",
+                icons::SEARCH,
+                "Cerca nella libreria",
+                false,
+                start_search,
+            ))
+        };
+        div()
+            .flex_none()
+            .h(dp(identity::space::CONTROL_LARGE))
+            .px(dp(EDGE))
+            .flex()
+            .items_center()
+            .gap(dp(identity::space::S1))
+            .child(inner)
+            .child(collapse)
+            .into_any_element()
+    }
+
+    /// The desktop sidebar (D-017, reworked by D-021), one left edge for every glyph, cover and heading:
+    /// the navigation (Home, Cerca, Jam, Amici) as soft rows, the selected one filled; the Jam card while a
+    /// jam is live; *La tua libreria* with its search and the collapse toggle, the kind pills, then the
+    /// library rows (covers with the title over the kind), filling the column and scrolling, and *Tutta la
+    /// libreria*; the foot with the account, Novità and Impostazioni. The rail (72 dp): the nav squares, the
+    /// expand toggle, the covers, the foot stacked.
     pub(super) fn sidebar(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
         let current = self.history.current();
@@ -792,123 +940,51 @@ impl Shell {
                 if rail {
                     div().w_full().flex().justify_center().child(item).into_any_element()
                 } else {
-                    div().pl(dp(20.0)).pr(dp(12.0)).child(item).into_any_element()
+                    div().px(dp(EDGE)).child(item).into_any_element()
                 }
             })
             .collect();
         let side = &self.sidebar;
-        let mut column =
-            div().size_full().overflow_hidden().flex().flex_col().child(self.sidebar_top(rail, cx)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(dp(2.0))
-                    .pt(dp(if rail { 0.0 } else { 20.0 }))
-                    .pb(dp(if rail { 8.0 } else { 24.0 }))
-                    .children(items),
-            );
+        let mut column = div().size_full().overflow_hidden().flex().flex_col().child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(dp(identity::space::S1))
+                .pt(dp(identity::space::S2))
+                .pb(dp(identity::space::S5))
+                .children(items),
+        );
         if let Some(card) = side.jam.as_ref().filter(|_| !rail) {
             let open: OnClick =
                 std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Jam, cx)));
-            column =
-                column.child(div().px(dp(8.0)).pb(dp(8.0)).child(jam_card_element(card, open, window, cx)));
-        }
-        let shell = cx.entity().downgrade();
-        if !rail {
-            let library_selected = current == Page::Library;
-            let open_library = cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx));
-            let header_inner: AnyElement = if side.searching {
-                let close = {
-                    let shell = shell.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        shell
-                            .update(cx, |this, cx| {
-                                this.sidebar.searching = false;
-                                this.sidebar.filter.update(cx, |field, cx| field.set_text("", cx));
-                                this.sidebar.rev += 1;
-                                cx.notify();
-                            })
-                            .ok();
-                        let _ = window;
-                    }
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(dp(4.0))
-                    .child(div().flex_1().min_w_0().child(side.filter.clone()))
-                    .child(header_button("sidebar-search-close", icons::CLOSE, "Chiudi la ricerca", close))
-                    .into_any_element()
-            } else {
-                let start_search = {
-                    let shell = shell.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        shell
-                            .update(cx, |this, cx| {
-                                this.sidebar.searching = true;
-                                this.sidebar.rev += 1;
-                                let handle = this.sidebar.filter.read(cx).focus_handle(cx);
-                                window.focus(&handle, cx);
-                                cx.notify();
-                            })
-                            .ok();
-                    }
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(dp(8.0))
-                    .child(
-                        div()
-                            .id("sidebar-library-title")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(dp(8.0))
-                            .cursor_pointer()
-                            .on_click(open_library)
-                            .child(
-                                div()
-                                    .id_type(identity::typography::METADATA)
-                                    .text_color(md::c(if library_selected {
-                                        scheme.on_surface
-                                    } else {
-                                        scheme.on_surface_variant
-                                    }))
-                                    .child("LA TUA LIBRERIA"),
-                            ),
-                    )
-                    .child(header_button(
-                        "sidebar-search",
-                        icons::SEARCH,
-                        "Cerca nella libreria",
-                        start_search,
-                    ))
-                    .into_any_element()
-            };
             column = column.child(
                 div()
-                    .flex_none()
-                    .pl(dp(28.0))
-                    .pr(dp(12.0))
-                    .h(dp(36.0))
-                    .flex()
-                    .items_center()
-                    .gap(dp(8.0))
-                    .child(header_inner),
+                    .px(dp(EDGE))
+                    .pb(dp(identity::space::S4))
+                    .child(jam_card_element(card, open, window, cx)),
             );
+        }
+        let shell = cx.entity().downgrade();
+        if rail {
+            column = column.child(
+                div().flex_none().w_full().pb(dp(identity::space::S2)).flex().justify_center().child(
+                    side_button(
+                        "sidebar-expand",
+                        icons::LEFT_PANEL_OPEN,
+                        "Espandi la libreria",
+                        false,
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_sidebar(window, cx)),
+                    ),
+                ),
+            );
+        } else {
+            column = column.child(self.library_header(cx));
             let chips = Tab::ALL.iter().map(|tab| {
                 let tab = *tab;
                 let shell = shell.clone();
                 crate::md::chip::Chip::new(("sidebar-chip", tab.ix()), tab.label())
-                    .compact(true)
+                    .pill()
                     .selected(side.tab == Some(tab))
                     .on_click(move |_, _, cx| {
                         shell
@@ -921,23 +997,18 @@ impl Shell {
                             .ok();
                     })
             });
-            // The kind filter shows with the text filter (D-017: the resting sidebar stays light).
-            if side.searching || side.tab.is_some() {
-                column = column.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .pt(dp(4.0))
-                        .pb(dp(8.0))
-                        .pl(dp(28.0))
-                        .pr(dp(12.0))
-                        .gap(dp(8.0))
-                        .child(
-                            div().flex_1().min_w_0().overflow_hidden().flex().gap(dp(8.0)).children(chips),
-                        ),
-                );
-            }
+            column = column.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pt(dp(identity::space::S2))
+                    .pb(dp(identity::space::S3))
+                    .px(dp(EDGE + INNER))
+                    .gap(dp(identity::space::S2))
+                    .overflow_hidden()
+                    .children(chips),
+            );
         }
         let list = side.list_ix();
         let entries = Arc::clone(&side.entries[list]);
@@ -957,8 +1028,8 @@ impl Shell {
             div()
                 .flex_1()
                 .min_h_0()
-                .px(dp(20.0))
-                .pt(dp(8.0))
+                .px(dp(EDGE + INNER))
+                .pt(dp(identity::space::S2))
                 .id_type(identity::typography::SECONDARY_BODY)
                 .text_color(md::body_color())
                 .when_not_rail(rail, text)
@@ -1003,7 +1074,7 @@ impl Shell {
                                     .child(item)
                                     .into_any_element()
                             } else {
-                                div().pl(dp(20.0)).pr(dp(12.0)).child(item).into_any_element()
+                                div().px(dp(EDGE)).py(dp(1.0)).child(item).into_any_element()
                             })
                         })
                         .collect()
@@ -1016,30 +1087,34 @@ impl Shell {
         };
         // A tab change cross-fades the list (one fade per tab: the id carries it).
         let body = crate::motion::Appear::new(("sidebar-list", list), MOTION_BASE, 0, body).cover();
-        if rail || side.searching || filtering || side.tab.is_some() {
-            return column.child(div().relative().flex_1().min_h_0().child(body)).into_any_element();
+        column = column.child(div().relative().flex_1().min_h_0().child(body));
+        if !rail {
+            // The whole library, one link away, under the list: a quiet control with the inset focus ring.
+            let wired = wire(&ElementId::from("sidebar-all-library"), false, Preview::Live, window, cx);
+            let v = wired.visual;
+            let tone = md::c(if v.hover_t > 0.5 { scheme.on_surface } else { scheme.on_surface_variant });
+            let link = wired
+                .element
+                .relative()
+                .flex_none()
+                .mx(dp(EDGE))
+                .mt(dp(identity::space::S1))
+                .h(dp(TARGET))
+                .px(dp(INNER))
+                .flex()
+                .items_center()
+                .gap(dp(6.0))
+                .rounded(r(identity::shape::TILE))
+                .id_type(identity::typography::SECONDARY_BODY)
+                .text_color(tone)
+                .child("Tutta la libreria")
+                .child(Icon::new(icons::ARROW_OUTWARD, tone).size(14.0))
+                .child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
+            let open: OnClick =
+                std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)));
+            column = column.child(with_click(link, Some(open)));
         }
-        // At rest a short list, scrollable, then the link to the whole library.
-        let rows = side.shown.len().clamp(1, LIBRARY_ROWS);
-        #[allow(clippy::cast_precision_loss)]
-        let list_h = rows as f32 * ROW_H;
-        let more = div()
-            .id("sidebar-all-library")
-            .flex_none()
-            .ml(dp(28.0))
-            .mt(dp(8.0))
-            .h(dp(32.0))
-            .flex()
-            .items_center()
-            .gap(dp(6.0))
-            .cursor_pointer()
-            .id_type(identity::typography::SECONDARY_BODY)
-            .text_color(md::c(scheme.on_surface_variant))
-            .hover(|style| style.text_color(md::c(scheme.on_surface)))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)))
-            .child("Tutta la libreria")
-            .child(Icon::new(icons::ARROW_OUTWARD, md::c(scheme.on_surface_variant)).size(14.0));
-        column.child(div().relative().flex_none().h(dp(list_h)).child(body)).child(more).into_any_element()
+        column.child(self.sidebar_foot(rail, window, cx)).into_any_element()
     }
 }
 

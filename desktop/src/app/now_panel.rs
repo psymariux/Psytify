@@ -1,11 +1,11 @@
 //! The right panel's *In riproduzione*, the desktop's player stage (D-016, restyled by D-017 «Moonlit»):
 //! opened by the shell with the first track, frameless on the page's background (the shell lights the space
 //! behind it with the cover's colours). A top bar (the equaliser and the mono «IN RIPRODUZIONE», the jam mark,
-//! the stage, more, close); the cover with round corners (or the clip in the same slot) under a thin arch with
-//! a crescent, flat (D-019); the title at page-title size, the artist, a mono meta line (album and place in the
-//! queue) and the heart; the wave seek line with mono times; the transport (D-020: shuffle, light previous,
-//! the dark play pill, light next, repeat); «Dopo», the next track as one row with the queue
-//! button; the volume line; the live excerpt of the lyrics.
+//! the stage, more, close); the cover with round corners (or the clip in the same slot) on its own, flat, with
+//! no light (D-019) and no arch or moon around it (D-021); the title at page-title size, the artist, a mono
+//! meta line (album and place in the queue) and the heart; the wave seek line with mono times; the transport
+//! (D-020: shuffle, light previous, the dark play pill, light next, repeat); «Dopo», the next track as one row
+//! with the queue button; the volume line; the live excerpt of the lyrics.
 //!
 //! The 250 ms beat for the slider runs only while the track plays and the panel shows; the excerpt has its
 //! own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over the well.
@@ -45,7 +45,6 @@ use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons;
-use crate::md::moonlit;
 use crate::md::shape::inset_ring;
 use crate::md::tint::Tinted;
 use crate::theme::md;
@@ -309,10 +308,10 @@ impl NowPanel {
 
 impl Render for NowPanel {
     /// The Moonlit stage (D-017): frameless on the page. A 48 dp top bar (the equaliser and the mono
-    /// «IN RIPRODUZIONE», stage, more, close); the cover with `HERO` corners and its own light under a thin arch
-    /// with a crescent; the title at page-title size, the artist, a mono meta line and the heart in a round
-    /// button; the wave seek line over the mono times; the round transport around the 56 dp disc; «Dopo» as
-    /// one row; the volume line; the live excerpt of the lyrics.
+    /// «IN RIPRODUZIONE», stage, more, close); the cover with `HERO` corners on its own, flat (D-019, D-021);
+    /// the title at page-title size, the artist, a mono meta line and the heart in a round button; the wave
+    /// seek line over the mono times; the transport around the play pill (D-020); «Dopo» as one row; the
+    /// volume line; the live excerpt of the lyrics.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "video")]
         self.spot.clear();
@@ -428,7 +427,6 @@ impl Render for NowPanel {
 
         let panel_w = m3::space::now_panel_width(to_dp(window.viewport_size().width)).max(280.0);
         let art_w = stage_art(panel_w);
-        let scale = art_w / moonlit::ARCH_COVER.2;
         let tint = self.tinted.tint(window);
         let light = md::c(tint.light);
         let entity = cx.entity().downgrade();
@@ -460,26 +458,14 @@ impl Render for NowPanel {
         #[cfg(not(feature = "video"))]
         let status: Option<gpui::AnyElement> = None;
 
-        // The arch: a thin line around the cover with a small crescent at its point, fading downwards.
-        let arch_line = md::alpha(scheme.primary, 0.40);
-        let crescent = md::c(scheme.primary);
-        let arch = gpui::canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| moonlit::paint_arch(window, bounds, arch_line, crescent),
-        )
-        .absolute()
-        .left(dp(-moonlit::ARCH_COVER.0 * scale))
-        .top(dp(-moonlit::ARCH_COVER.1 * scale))
-        .w(dp(moonlit::ARCH_W * scale))
-        .h(dp(moonlit::ARCH_H * scale));
+        // The cover stands on its own (D-021): no arch, no moon, a short breath under the top bar.
         let stage = div()
             .relative()
             .w(dp(art_w))
-            .mt(dp(moonlit::ARCH_COVER.1 * scale))
+            .mt(dp(STAGE_TOP))
             .flex()
             .flex_col()
             .gap(dp(identity::space::S3))
-            .child(arch)
             .child(media)
             .children(status);
 
@@ -769,14 +755,18 @@ impl Render for NowPanel {
     }
 }
 
-/// The stage cover's side for a deck `panel_w` dp wide: room for the arch at both sides, at most 300 dp.
+/// The stage cover's side for a deck `panel_w` dp wide: the deck less `STAGE_SIDE` at each side, at most
+/// `STAGE_ART_MAX`. Pure.
 pub fn stage_art(panel_w: f32) -> f32 {
-    let room = panel_w * moonlit::ARCH_COVER.2 / (moonlit::ARCH_W + 24.0);
-    room.clamp(160.0, STAGE_ART_MAX)
+    (panel_w - 2.0 * STAGE_SIDE).clamp(160.0, STAGE_ART_MAX)
 }
 
 /// The largest stage cover.
-const STAGE_ART_MAX: f32 = 300.0;
+const STAGE_ART_MAX: f32 = 320.0;
+/// The least room beside the stage cover (the transport reaches `S2` past it on each side).
+const STAGE_SIDE: f32 = identity::space::S6;
+/// The room between the top bar and the cover.
+const STAGE_TOP: f32 = identity::space::S2;
 
 /// The deck's top bar.
 const TOP_BAR_H: f32 = 48.0;
@@ -897,10 +887,10 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_cover_leaves_room_for_the_arch() {
-        assert!((stage_art(468.0) - 300.0).abs() < f32::EPSILON);
-        let art = stage_art(320.0);
-        assert!(art < 300.0 && art * moonlit::ARCH_W / moonlit::ARCH_COVER.2 <= 320.0);
+    fn the_stage_cover_keeps_its_side_room_and_its_cap() {
+        assert!((stage_art(468.0) - STAGE_ART_MAX).abs() < f32::EPSILON);
+        assert!((stage_art(320.0) - (320.0 - 2.0 * STAGE_SIDE)).abs() < f32::EPSILON);
+        assert!((stage_art(100.0) - 160.0).abs() < f32::EPSILON);
     }
 
     #[test]

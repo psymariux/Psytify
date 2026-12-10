@@ -64,21 +64,19 @@ targets:
         # The Rust static library and the C header and module map of its bindings.
         LIBRARY_SEARCH_PATHS: $(SRCROOT)/Generated/lib
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/include
-        # What the static library needs from the system (`cargo rustc -- --print native-static-libs`, plus the
-        # audio output of cpal).
+        # What the static library needs from the system (`cargo rustc -- --print native-static-libs`: the audio
+        # output of cpal goes through CoreAudio and AVFAudio).
         OTHER_LDFLAGS:
           - -lpsytify_mobile
           - -framework
-          - CoreAudio
+          - AVFAudio
           - -framework
           - AudioToolbox
           - -framework
-          - AVFoundation
-          - -framework
-          - Security
+          - CoreAudio
           - -framework
           - CoreFoundation
           - -framework
-          - SystemConfiguration
+          - Foundation
           - -liconv
-          - -lresolv
+          - -lobjc

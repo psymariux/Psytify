@@ -32,7 +32,9 @@ cargo run -p psytify-mobile-gen --bin uniffi-bindgen --locked -- \
   generate --library "$GEN/lib/libpsytify_mobile.a" --language swift --out-dir "$GEN/bindings"
 
 cp "$GEN/bindings/psytify_mobile.swift" "$GEN/psytify_mobile.swift"
-cp "$GEN/bindings/psytify_mobileFFI.h" "$GEN/include/"
+# UniFFI 0.32 writes a Swift keyword escape (`open`) into the C header, where backticks are a syntax error: the
+# header is plain C, so they go. The Swift file keeps its own.
+perl -pe 's/`(\w+)`/$1/g' "$GEN/bindings/psytify_mobileFFI.h" > "$GEN/include/psytify_mobileFFI.h"
 # Swift finds a Clang module by the file name `module.modulemap` in an include path.
 cp "$GEN/bindings/psytify_mobileFFI.modulemap" "$GEN/include/module.modulemap"
 

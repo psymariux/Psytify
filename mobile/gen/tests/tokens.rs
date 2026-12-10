@@ -49,3 +49,29 @@ fn the_committed_brand_marks_are_up_to_date() {
         );
     }
 }
+
+#[test]
+fn the_committed_swift_tokens_are_up_to_date() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(psytify_mobile_gen::swift::IDENTITY_SWIFT);
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == psytify_mobile_gen::swift::swift_identity(),
+        "{} is stale: run `cargo run -p psytify-mobile-gen --bin swift-tokens`",
+        path.display()
+    );
+}
+
+#[test]
+fn the_committed_launch_colour_is_up_to_date() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(psytify_mobile_gen::swift::LAUNCH_BACKGROUND);
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == psytify_mobile_gen::swift::launch_background_colorset(),
+        "{} is stale: run `cargo run -p psytify-mobile-gen --bin swift-tokens`",
+        path.display()
+    );
+}

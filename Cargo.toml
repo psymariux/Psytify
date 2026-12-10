@@ -30,3 +30,10 @@ codegen-units = 1
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# The iOS app's static library (`scripts/ios-rust.sh`): release code without the whole-program LTO, which keeps
+# the build to minutes. Xcode strips what the app does not use when it links.
+[profile.ios]
+inherits = "release"
+lto = false
+codegen-units = 16

@@ -9,6 +9,7 @@ use std::fmt::Write;
 
 pub mod identity;
 pub mod m3;
+pub mod swift;
 
 use psytify_design::sprite::{SpriteKind, SpriteSheet};
 use psytify_design::tokens::color::{self, Rgba};

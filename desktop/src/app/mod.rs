@@ -1586,6 +1586,9 @@ impl Shell {
 
     /// A tab of the open panel.
     fn select_tab(&mut self, tab: SidePanel, cx: &mut Context<Self>) {
+        // A tab picked by hand is the user's choice: a narrow window no longer steps the deck away.
+        self.deck_auto = false;
+        self.deck_away = false;
         if self.panel != Some(tab) {
             self.panel = Some(tab);
             self.sync_panels(cx);

@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -160,7 +161,11 @@ private fun NavTab(tab: BarTab, on: Boolean, labels: Float, onClick: () -> Unit,
         modifier
             .clip(MoonShapes.Tile)
             .clickable(role = Role.Tab, onClickLabel = tab.label, onClick = onClick)
-            .semantics(mergeDescendants = true) { this.selected = on },
+            .semantics(mergeDescendants = true) {
+                // The name stays when the bar folds and the label is hidden (TalkBack names every tab).
+                if (labels <= 0.02f) contentDescription = tab.label
+                this.selected = on
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

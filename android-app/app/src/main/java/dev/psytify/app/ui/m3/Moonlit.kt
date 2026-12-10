@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -362,6 +363,10 @@ fun WaveSeek(
         0f
     }
     var dragging by remember { mutableStateOf<Float?>(null) }
+    // The gesture blocks below live across recompositions (keyed on Unit): read the latest callbacks, which
+    // carry the current track's duration, instead of the ones captured on the first track.
+    val seek by rememberUpdatedState(onSeek)
+    val scrub by rememberUpdatedState(onScrub)
     val shown = (dragging ?: fraction).coerceIn(0f, 1f)
     Canvas(
         modifier
@@ -376,23 +381,23 @@ fun WaveSeek(
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures { at -> onSeek((at.x / size.width).coerceIn(0f, 1f)) }
+                detectTapGestures { at -> seek((at.x / size.width).coerceIn(0f, 1f)) }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { at ->
                         dragging = (at.x / size.width).coerceIn(0f, 1f)
-                        dragging?.let(onScrub)
+                        dragging?.let(scrub)
                     },
                     onDragEnd = {
-                        dragging?.let(onSeek)
+                        dragging?.let(seek)
                         dragging = null
                     },
                     onDragCancel = { dragging = null },
                 ) { change, _ ->
                     change.consume()
                     dragging = (change.position.x / size.width).coerceIn(0f, 1f)
-                    dragging?.let(onScrub)
+                    dragging?.let(scrub)
                 }
             },
     ) {

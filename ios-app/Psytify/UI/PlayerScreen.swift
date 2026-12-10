@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The full-screen player after D-023: the cover large at `hero` corners on the black stage, the title, the
+/// The player, a system sheet with its drag indicator (swipe down to close), after D-023: the cover large at `hero` corners on the black stage, the title, the
 /// artist, a thin straight seek line with the mono times at both ends, then one row: heart, shuffle, light
 /// previous, the play pill (D-020), light next, repeat. No glow, no shadow (D-019). Lyrics, the clip, the queue
 /// and the long-press menus are not in this first version.
@@ -13,7 +13,7 @@ struct PlayerScreen: View {
             PsytifyPalette.background.ignoresSafeArea()
             if let playback = store.playback, let track = playback.snapshot.track {
                 VStack(spacing: 0) {
-                    topBar
+                    topBar(track)
                     Spacer(minLength: PsytifyLayout.s4)
                     CoverImage(url: track.coverUrl, side: 640, radius: PsytifyShape.hero)
                         .frame(maxWidth: 340)
@@ -24,7 +24,7 @@ struct PlayerScreen: View {
                 .padding(.bottom, PsytifyLayout.s4)
             } else {
                 VStack {
-                    topBar
+                    topBar(nil)
                     Spacer()
                     Text("Niente in riproduzione.").role(PsytifyText.body, PsytifyPalette.textSecondary)
                     Spacer()
@@ -36,13 +36,39 @@ struct PlayerScreen: View {
         }
     }
 
-    private var topBar: some View {
+    private func topBar(_ track: TrackItem?) -> some View {
         HStack {
-            RoundIconButton(symbol: "chevron.down", label: "Chiudi il lettore", action: onClose)
+            Color.clear.frame(width: PsytifyLayout.controlLarge, height: PsytifyLayout.controlLarge)
             Spacer()
             Text("IN RIPRODUZIONE").role(PsytifyText.metadata, PsytifyPalette.textSecondary)
             Spacer()
-            Color.clear.frame(width: PsytifyLayout.controlLarge, height: PsytifyLayout.controlLarge)
+            if let track {
+                Menu {
+                    ShareLink(item: "\(track.title) · \(track.artist)") {
+                        Label("Condividi", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        store.core?.toggleLike()
+                    } label: {
+                        Label(
+                            store.playback?.snapshot.liked == true ? "Togli dai brani che ti piacciono" : "Aggiungi ai brani che ti piacciono",
+                            systemImage: store.playback?.snapshot.liked == true ? "heart.slash" : "heart"
+                        )
+                    }
+                    Button(role: .cancel, action: onClose) {
+                        Label("Chiudi il lettore", systemImage: "chevron.down")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: PsytifyLayout.icon + 4))
+                        .foregroundStyle(PsytifyPalette.textSecondary)
+                        .frame(width: PsytifyLayout.controlLarge, height: PsytifyLayout.controlLarge)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("Altro")
+            } else {
+                Color.clear.frame(width: PsytifyLayout.controlLarge, height: PsytifyLayout.controlLarge)
+            }
         }
         .padding(.horizontal, PsytifyLayout.s3)
         .padding(.top, PsytifyLayout.s2)
@@ -142,7 +168,7 @@ struct PlayerScreen: View {
     }
 }
 
-/// A thin straight seek line with a round thumb. Dragging shows where the seek will land; letting go sends it.
+/// The system slider as the seek line. Dragging shows where the seek will land; letting go sends it.
 private struct SeekLine: View {
     let position: Double
     let duration: Double
@@ -150,45 +176,20 @@ private struct SeekLine: View {
     @State private var dragged: Double?
 
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let shown = dragged ?? position
-            let fraction = duration > 0 ? min(max(shown / duration, 0), 1) : 0
-            ZStack(alignment: .leading) {
-                Capsule().fill(PsytifyPalette.border).frame(height: 3)
-                Capsule().fill(PsytifyPalette.textPrimary).frame(width: width * fraction, height: 3)
-                Circle()
-                    .fill(PsytifyPalette.textPrimary)
-                    .frame(width: 12, height: 12)
-                    .offset(x: width * fraction - 6)
+        Slider(
+            value: Binding(get: { dragged ?? position }, set: { dragged = $0 }),
+            in: 0...max(duration, 1)
+        ) { editing in
+            if !editing, let target = dragged {
+                dragged = nil
+                if duration > 0 {
+                    onSeek(target)
+                }
             }
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        let ratio = min(max(value.location.x / max(width, 1), 0), 1)
-                        dragged = Double(ratio) * duration
-                    }
-                    .onEnded { value in
-                        let ratio = min(max(value.location.x / max(width, 1), 0), 1)
-                        dragged = nil
-                        if duration > 0 {
-                            onSeek(Double(ratio) * duration)
-                        }
-                    }
-            )
         }
-        .frame(height: 32)
-        .accessibilityElement()
+        .tint(PsytifyPalette.textPrimary)
+        .disabled(duration <= 0)
         .accessibilityLabel("Posizione")
-        .accessibilityValue("\(clock(position)) di \(clock(duration))")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: onSeek(min(position + 10_000, duration))
-            case .decrement: onSeek(max(position - 10_000, 0))
-            @unknown default: break
-            }
-        }
+        .accessibilityValue("\(clock(dragged ?? position)) di \(clock(duration))")
     }
 }

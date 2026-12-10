@@ -23,15 +23,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .profile: return "person"
         }
     }
-
-    var selectedSymbol: String {
-        switch self {
-        case .home: return "house.fill"
-        case .search: return "magnifyingglass"
-        case .library: return "books.vertical.fill"
-        case .profile: return "person.fill"
-        }
-    }
 }
 
 /// The open tab and each tab's stack of pages. A tap the core answers with a page to open ends up here.
@@ -39,6 +30,8 @@ enum AppTab: String, CaseIterable, Identifiable {
 final class Navigation: ObservableObject {
     @Published var selected: AppTab = .home
     @Published var paths: [AppTab: [Route]] = [:]
+    /// Text the core asked to share: the system share sheet shows it.
+    @Published var shareItem: ShareItem?
 
     func binding(for tab: AppTab) -> Binding<[Route]> {
         Binding(
@@ -74,7 +67,9 @@ final class Navigation: ObservableObject {
         case let .copy(text):
             UIPasteboard.general.string = text
             store.say("Copiato")
-        case .share, .dialog:
+        case let .share(text):
+            shareItem = ShareItem(text: text)
+        case .dialog:
             store.say("Presto disponibile")
         case let .leave(route):
             for tab in AppTab.allCases {
@@ -82,4 +77,10 @@ final class Navigation: ObservableObject {
             }
         }
     }
+}
+
+/// Text to hand to the system share sheet.
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let text: String
 }

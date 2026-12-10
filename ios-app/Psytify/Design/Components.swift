@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A round icon button with a 44 pt target (D-013).
 struct RoundIconButton: View {
@@ -7,9 +8,13 @@ struct RoundIconButton: View {
     var color: Color = PsytifyPalette.textPrimary
     var fill: Color?
     let action: () -> Void
+    @State private var taps = 0
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            taps += 1
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: PsytifyLayout.icon + 4, weight: .regular))
                 .foregroundStyle(color)
@@ -18,6 +23,7 @@ struct RoundIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: taps)
         .accessibilityLabel(label)
     }
 }
@@ -30,6 +36,7 @@ struct PlayPill: View {
     var height: CGFloat = 40
     var ground: Color = PsytifyScheme.surfaceBright
     let action: () -> Void
+    @State private var taps = 0
 
     private var symbol: String {
         switch state {
@@ -46,7 +53,10 @@ struct PlayPill: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            taps += 1
+            action()
+        } label: {
             ZStack {
                 Capsule().fill(ground)
                 if case .loading = state {
@@ -61,11 +71,14 @@ struct PlayPill: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .accessibilityLabel(label)
     }
 }
 
-/// A text button: a filled pill (`primary`, the surface step above the ground) or an outlined one.
+/// A text button on the system's button styles: a prominent capsule (`primary`, the surface step above the
+/// ground) or a bordered one. Both are the native `Button`, so they get the system's press state, Dynamic Type
+/// and the focus ring of an external keyboard.
 struct PillButton: View {
     let title: String
     var symbol: String?
@@ -74,6 +87,22 @@ struct PillButton: View {
     let action: () -> Void
 
     var body: some View {
+        if primary {
+            button
+                .buttonStyle(.borderedProminent)
+                .tint(PsytifyScheme.surfaceBright)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+        } else {
+            button
+                .buttonStyle(.bordered)
+                .tint(PsytifyPalette.textSecondary)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+        }
+    }
+
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: PsytifyLayout.s2) {
                 if let symbol {
@@ -82,30 +111,20 @@ struct PillButton: View {
                 Text(title).role(PsytifyText.trackTitle, PsytifyPalette.textPrimary)
             }
             .foregroundStyle(PsytifyPalette.textPrimary)
-            .padding(.horizontal, PsytifyLayout.s5)
-            .frame(minHeight: PsytifyLayout.controlLarge)
-            .background {
-                if primary {
-                    Capsule().fill(PsytifyScheme.surfaceBright)
-                } else {
-                    Capsule().strokeBorder(PsytifyPalette.border, lineWidth: PsytifyShape.hairline)
-                }
-            }
-            .contentShape(Capsule())
-            .opacity(enabled ? 1 : 0.4)
         }
-        .buttonStyle(.plain)
         .disabled(!enabled)
     }
 }
 
-/// A short crescent: what marks the open tab (D-020: it marks a place, not the playing track).
-struct Crescent: Shape {
-    func path(in rect: CGRect) -> Path {
-        let moon = Path(ellipseIn: rect)
-        let bite = Path(ellipseIn: rect.offsetBy(dx: rect.width * 0.3, dy: -rect.height * 0.25))
-        return moon.subtracting(bite)
+/// The system share sheet (`UIActivityViewController`) for a piece of text.
+struct ActivitySheet: UIViewControllerRepresentable {
+    let text: String
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
     }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// «1:05» or «1:02:03».

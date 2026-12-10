@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The phone shell: the chosen tab's screen, the mini player above the tab bar and, over all of it, the
-/// full-screen player.
+/// The phone shell: the system tab bar over one navigation stack per tab, the mini player above the bar and,
+/// over all of it, the full player as a sheet.
 struct RootView: View {
     @EnvironmentObject private var store: CoreStore
     @EnvironmentObject private var nav: Navigation
@@ -21,40 +21,29 @@ struct RootView: View {
                 nav.open(route)
             }
         }
-        .fullScreenCover(isPresented: $playerOpen) {
+        .sheet(isPresented: $playerOpen) {
             PlayerScreen(onClose: { playerOpen = false })
                 .environmentObject(store)
                 .environmentObject(nav)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(PsytifyPalette.background)
+        }
+        .sheet(item: $nav.shareItem) { item in
+            ActivitySheet(text: item.text)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 
     private var shell: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                ForEach(AppTab.allCases) { tab in
-                    TabRoot(tab: tab)
-                        .opacity(nav.selected == tab ? 1 : 0)
-                        .allowsHitTesting(nav.selected == tab)
-                        .accessibilityHidden(nav.selected != tab)
-                }
+        TabView(selection: Binding(get: { nav.selected }, set: { nav.select($0) })) {
+            ForEach(AppTab.allCases) { tab in
+                TabRoot(tab: tab, openPlayer: { playerOpen = true })
+                    .tabItem { Label(tab.title, systemImage: tab.symbol) }
+                    .tag(tab)
             }
-            .overlay(alignment: .bottom) {
-                VStack(spacing: PsytifyLayout.s2) {
-                    NoticeBanner()
-                    if let reason = store.failure {
-                        CoreProblem(reason: reason)
-                    }
-                }
-                .padding(.horizontal, PsytifyLayout.s4)
-                .padding(.bottom, PsytifyLayout.s2)
-            }
-            if store.playback?.snapshot.track != nil {
-                MiniPlayer(onOpen: { playerOpen = true })
-                    .padding(.horizontal, PsytifyLayout.s3)
-                    .padding(.bottom, PsytifyLayout.s1)
-            }
-            TabBar()
         }
+        .sensoryFeedback(.selection, trigger: nav.selected)
     }
 }
 
@@ -80,18 +69,22 @@ private struct StartView: View {
 }
 
 /// One tab: its own stack of pages. The pages the core can show (album, artist, playlist, liked, downloads…)
-/// are all `PageScreen`; the tab's first screen is its own.
+/// are all `PageScreen`; the tab's first screen is its own. The mini player and the core's messages sit in a
+/// bottom inset, so they stay above the tab bar and the lists scroll clear of them.
 private struct TabRoot: View {
     @EnvironmentObject private var nav: Navigation
     let tab: AppTab
+    let openPlayer: () -> Void
 
     var body: some View {
         NavigationStack(path: nav.binding(for: tab)) {
             first
-                .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: Route.self) { route in
                     PageScreen(route: route)
                 }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            BottomStack(openPlayer: openPlayer)
         }
     }
 
@@ -106,62 +99,36 @@ private struct TabRoot: View {
     }
 }
 
-/// A page the core built, below the system's back bar.
+/// A page the core built, below the system's back bar (a swipe from the edge goes back).
 private struct PageScreen: View {
     let route: Route
     @State private var title = ""
 
     var body: some View {
-        PageList(route: route) { EmptyView() }
+        PageList(route: route)
             .onTitle { title = $0 }
-            .background(PsytifyPalette.background)
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(PsytifyPalette.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text(title).role(PsytifyText.sectionTitle).lineLimit(1)
-                }
-            }
     }
 }
 
-/// The bottom navigation (D-020): no pill indicator; the chosen tab has a small crescent under its label in the
-/// accent, and its label in `text-primary`, so the state is not colour alone.
-private struct TabBar: View {
-    @EnvironmentObject private var nav: Navigation
+/// What sits above the tab bar: the core's messages and the mini player.
+private struct BottomStack: View {
+    @EnvironmentObject private var store: CoreStore
+    let openPlayer: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(AppTab.allCases) { tab in
-                let on = nav.selected == tab
-                Button {
-                    nav.select(tab)
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: on ? tab.selectedSymbol : tab.symbol)
-                            .font(.system(size: 20))
-                            .frame(height: 24)
-                        Text(tab.title).role(PsytifyText.secondaryBody, on ? PsytifyPalette.textPrimary : PsytifyPalette.textSecondary)
-                        Crescent()
-                            .fill(PsytifyPalette.accentWarm)
-                            .frame(width: 9, height: 9)
-                            .opacity(on ? 1 : 0)
-                    }
-                    .foregroundStyle(on ? PsytifyPalette.textPrimary : PsytifyPalette.textSecondary)
-                    .frame(maxWidth: .infinity, minHeight: PsytifyLayout.s7)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(on ? .isSelected : [])
+        VStack(spacing: PsytifyLayout.s2) {
+            NoticeBanner()
+            if let reason = store.failure {
+                CoreProblem(reason: reason)
+            }
+            if store.playback?.snapshot.track != nil {
+                MiniPlayer(onOpen: openPlayer)
             }
         }
-        .padding(.top, PsytifyLayout.s1)
-        .background(PsytifyPalette.background)
-        .overlay(alignment: .top) {
-            Rectangle().fill(PsytifyPalette.border.opacity(0.5)).frame(height: PsytifyShape.hairline)
-        }
+        .padding(.horizontal, PsytifyLayout.s3)
+        .padding(.bottom, PsytifyLayout.s1)
     }
 }
 
@@ -196,9 +163,14 @@ private struct CoreProblem: View {
                 .role(PsytifyText.secondaryBody, PsytifyScheme.onErrorContainer)
                 .lineLimit(3)
             Spacer(minLength: 0)
-            Button("Riprova") { store.retryStart() }
-                .buttonStyle(.plain)
-                .role(PsytifyText.trackTitle, PsytifyPalette.textPrimary)
+            Button {
+                store.retryStart()
+            } label: {
+                Text("Riprova").role(PsytifyText.trackTitle, PsytifyPalette.textPrimary)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(PsytifyScheme.onErrorContainer)
         }
         .padding(PsytifyLayout.s4)
         .background(PsytifyScheme.errorContainer, in: RoundedRectangle(cornerRadius: PsytifyShape.tile, style: .continuous))

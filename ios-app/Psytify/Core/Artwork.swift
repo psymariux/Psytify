@@ -29,12 +29,12 @@ final class ArtworkCache {
         return image
     }
 
-    /// The cover's square of RGBA bytes as an image. Covers are opaque: the alpha byte is skipped.
+    /// The cover's square of RGBA bytes as an image. The alpha byte is kept (premultiplied), so a cover with transparency does not turn opaque.
     private static func uiImage(_ cover: Cover) -> UIImage? {
         let side = Int(cover.side)
         guard side > 0, cover.rgba.count >= side * side * 4 else { return nil }
         guard let provider = CGDataProvider(data: cover.rgba as CFData) else { return nil }
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         guard let image = CGImage(
             width: side,
             height: side,

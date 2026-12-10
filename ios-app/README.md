@@ -7,17 +7,21 @@ Bundle id `dev.psytify.app`, display name «Psytify». The interface is in Itali
 
 ## What is in it
 
+The shell is made of system components: the system tab bar, navigation stacks with large titles and the back
+swipe, lists with swipe actions and context menus, `.searchable`, a `Form`, a sheet for the player. The look
+(tint, tokens, Geist) is Moonlit; dark is forced.
+
 | Screen | State |
 |---|---|
 | Home | Works as the core builds it: the newest release as a hero, «Riprendi», the other shelves; pull to refresh |
 | Cerca | Works: the field and the core's search page (past searches, results, filters) |
 | Libreria | Works: the core's library page (liked songs, playlists, filters), and album, artist and playlist pages |
 | Profilo | Sign in with email or username and password, the email code, sign up, choose a username, sign out |
-| Mini player and player | Cover, title, artist, seek line, heart, shuffle, previous, play pill, next, repeat |
+| Mini player and player | Mini player above the tab bar; sheet with cover, title, artist, a system slider as seek line, heart, shuffle, previous, play pill, next, repeat |
 | Lock screen and headphones | Title, artist and position are shown; the buttons go to the core |
 
 Not in this version (shown as «Presto disponibile», or left out): sign-in through Google, GitHub or Discord,
-friends and jam, downloads, settings, lyrics, the video clip, the queue, the long-press menus, importing a
+friends and jam, downloads, settings, lyrics, the video clip, the queue, importing a
 playlist.
 
 The audio is played by the core itself (rodio and cpal, as on Android, which does not use Media3 for the sound

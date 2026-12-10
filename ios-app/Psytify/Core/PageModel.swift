@@ -18,11 +18,13 @@ final class PageModel: ObservableObject {
     @Published private(set) var more: [Row] = []
 
     private var handle: PageHandle?
+    private let core: PsytifyCore
     private let bridge: PageBridge
 
     init(route: Route, core: PsytifyCore) {
         let bridge = PageBridge()
         self.bridge = bridge
+        self.core = core
         bridge.onChange = { [weak self] page in
             Task { @MainActor in self?.apply(page) }
         }
@@ -62,5 +64,23 @@ final class PageModel: ObservableObject {
     func chip(row: Int, chip: Int) {
         guard let view, let handle else { return }
         handle.chip(version: view.version, row: UInt32(row), chip: UInt32(chip))
+    }
+
+    /// Row `row` goes to the end of the queue (the swipe).
+    func enqueue(row: Int) -> Bool {
+        guard let view, let handle else { return false }
+        return handle.enqueue(version: view.version, row: UInt32(row))
+    }
+
+    /// A choice of the row's «Altro» sheet, taken only if the sheet offers it (it differs by page and track).
+    func choose(row: Int, _ choice: MenuChoice) -> Tap {
+        guard let view, let handle, let menu = handle.menu(version: view.version, row: UInt32(row)) else {
+            return .nothing
+        }
+        guard menu.items.contains(where: { $0.choice == choice && $0.enabled }) else {
+            core.closeMenu(menu: menu.id)
+            return .nothing
+        }
+        return core.choose(menu: menu.id, choice: choice)
     }
 }

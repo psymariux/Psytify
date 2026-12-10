@@ -13,30 +13,26 @@ struct HomeScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PsytifyLayout.s5) {
-                topBar
                 content
             }
+            .padding(.top, PsytifyLayout.s2)
             .padding(.bottom, PsytifyLayout.s5)
         }
         .scrollIndicators(.hidden)
         .refreshable { store.core?.home(action: .retry) }
         .background(PsytifyPalette.background)
-    }
-
-    private var topBar: some View {
-        HStack {
-            Text("Home").role(PsytifyText.pageTitle)
-            Spacer(minLength: 0)
-            RoundIconButton(
-                symbol: store.account?.state == .signedIn ? "person.crop.circle.fill" : "person.crop.circle",
-                label: "Profilo",
-                color: PsytifyPalette.textSecondary
-            ) {
-                nav.select(.profile)
+        .navigationTitle("Home")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    nav.select(.profile)
+                } label: {
+                    Image(systemName: store.account?.state == .signedIn ? "person.crop.circle.fill" : "person.crop.circle")
+                }
+                .accessibilityLabel("Profilo")
             }
         }
-        .padding(.horizontal, PsytifyLayout.s4)
-        .padding(.top, PsytifyLayout.s2)
     }
 
     @ViewBuilder

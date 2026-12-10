@@ -112,7 +112,8 @@ private struct PageScreen: View {
     @State private var title = ""
 
     var body: some View {
-        PageList(route: route, onTitle: { title = $0 }) { EmptyView() }
+        PageList(route: route) { EmptyView() }
+            .onTitle { title = $0 }
             .background(PsytifyPalette.background)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(PsytifyPalette.background, for: .navigationBar)

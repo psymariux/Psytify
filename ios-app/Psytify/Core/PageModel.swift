@@ -17,7 +17,7 @@ final class PageModel: ObservableObject {
     @Published private(set) var view: PageView?
     @Published private(set) var more: [Row] = []
 
-    private let handle: PageHandle
+    private var handle: PageHandle?
     private let bridge: PageBridge
 
     init(route: Route, core: PsytifyCore) {
@@ -44,23 +44,23 @@ final class PageModel: ObservableObject {
     /// Asks for the next rows when the list reaches its end.
     func loadMore() {
         guard let view, rows.count < Int(view.total) else { return }
-        let page = handle.rows(offset: UInt32(rows.count), limit: 60)
+        guard let page = handle?.rows(offset: UInt32(rows.count), limit: 60) else { return }
         guard page.version == view.version, !page.rows.isEmpty else { return }
         more.append(contentsOf: page.rows)
     }
 
     func tap(row: Int) -> Tap {
-        guard let view else { return .nothing }
+        guard let view, let handle else { return .nothing }
         return handle.tap(version: view.version, row: UInt32(row))
     }
 
     func act(_ action: PageAction) -> Tap {
-        guard let view else { return .nothing }
+        guard let view, let handle else { return .nothing }
         return handle.act(version: view.version, action: action)
     }
 
     func chip(row: Int, chip: Int) {
-        guard let view else { return }
+        guard let view, let handle else { return }
         handle.chip(version: view.version, row: UInt32(row), chip: UInt32(chip))
     }
 }

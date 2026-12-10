@@ -5,18 +5,24 @@ import SwiftUI
 struct PageList<Top: View>: View {
     @EnvironmentObject private var store: CoreStore
     let route: Route
-    let onTitle: (String) -> Void
     let top: Top
+    private var titleChanged: (String) -> Void = { _ in }
 
-    init(route: Route, onTitle: @escaping (String) -> Void = { _ in }, @ViewBuilder top: () -> Top) {
+    init(route: Route, @ViewBuilder top: () -> Top) {
         self.route = route
-        self.onTitle = onTitle
         self.top = top()
+    }
+
+    /// Calls `action` with the page's title (the system's back bar shows it).
+    func onTitle(_ action: @escaping (String) -> Void) -> Self {
+        var copy = self
+        copy.titleChanged = action
+        return copy
     }
 
     var body: some View {
         if let core = store.core {
-            PageContent(route: route, core: core, onTitle: onTitle, top: top)
+            PageContent(route: route, core: core, onTitle: titleChanged, top: top)
         } else {
             ProgressView().tint(PsytifyPalette.textSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }

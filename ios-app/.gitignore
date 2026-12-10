@@ -1,0 +1,4 @@
+# Generated: scripts/ios-rust.sh (Generated/), XcodeGen (the project), xcodebuild (build/).
+/Generated/
+/Psytify.xcodeproj/
+/build/

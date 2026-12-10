@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
 ### Changed
 
 - New look, "Moonlit", on desktop and Android: airy pages with soft rounded shapes instead of tables, hairlines and numbered headings, a large cover and title at the top of Home, album, artist and playlist pages, and a calm Settings. No glows, halos or coloured shadows anywhere.

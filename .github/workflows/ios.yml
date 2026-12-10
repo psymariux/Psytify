@@ -1,0 +1,77 @@
+name: iOS
+
+# Builds the SwiftUI app (ios-app/, with the Rust core from mobile/ through UniFFI) as an UNSIGNED .ipa.
+# There is no signing key: AltStore or Sideloadly sign the package again on the phone with the owner's own
+# (free) Apple ID. The default backend comes from the same `PSYTIFY_DEFAULT_API_URL` secret as the Android and
+# desktop releases (the address is already readable in those public builds). See ios-app/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Backend the app uses by default (optional; empty uses the PSYTIFY_DEFAULT_API_URL secret)"
+        required: false
+        default: ""
+  push:
+    branches: [main, feat/ios-app]
+    paths:
+      - "ios-app/**"
+      - "mobile/**"
+      - "core/**"
+      - "design/**"
+      - "Cargo.lock"
+      - "scripts/ios-*"
+      - ".github/workflows/ios.yml"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ipa:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - run: rustup target add aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Tool versions
+        run: |
+          xcodebuild -version
+          xcodegen --version
+          swift --version
+          cargo --version
+      - name: Build the Rust core and the Swift bindings
+        env:
+          # The Clerk login (issuer and OAuth client ID): public values, kept as repository variables.
+          PSYTIFY_DEFAULT_CLERK_ISSUER: ${{ vars.PSYTIFY_DEFAULT_CLERK_ISSUER }}
+          PSYTIFY_DEFAULT_DISCORD_APP_ID: ${{ vars.PSYTIFY_DEFAULT_DISCORD_APP_ID }}
+          # Typed by hand when the workflow is started, otherwise the releases' secret.
+          PSYTIFY_DEFAULT_API_URL: ${{ inputs.api_url || secrets.PSYTIFY_DEFAULT_API_URL }}
+        run: scripts/ios-rust.sh
+      - name: Archive and package the unsigned IPA
+        run: scripts/ios-ipa.sh
+      - name: Check the package
+        run: |
+          unzip -l ios-app/build/Psytify-unsigned.ipa | head -n 40
+          unzip -p ios-app/build/Psytify-unsigned.ipa Payload/Psytify.app/Info.plist > "$RUNNER_TEMP/Info.plist"
+          plutil -p "$RUNNER_TEMP/Info.plist" | grep -E "CFBundleIdentifier|CFBundleDisplayName|MinimumOSVersion|UIBackgroundModes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psytify-ios-unsigned
+          path: ios-app/build/Psytify-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

@@ -99,6 +99,11 @@ attestations (`gh attestation verify <file> --repo psymariux/Psytify`).
 Download the `.apk` from the latest release and open it on the phone (allow installs from your
 browser or file manager). Or build it yourself: see [docs/ANDROID.md](docs/ANDROID.md).
 
+### iPhone (experimental)
+
+A first, minimal SwiftUI app builds an unsigned `.ipa` in GitHub Actions (the **iOS** workflow); you sign it
+on the phone with your own free Apple ID, using AltStore or Sideloadly. See [ios-app/README.md](ios-app/README.md).
+
 ### Build from source
 
 You need the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs

@@ -18,6 +18,11 @@ path = "src/bin/uniffi-bindgen.rs"
 name = "kotlin-tokens"
 path = "src/bin/kotlin-tokens.rs"
 
+[[bin]]
+# Writes `PsytifyIdentity.swift` (the iOS app's design tokens) from the same `psytify-design` constants.
+name = "swift-tokens"
+path = "src/bin/swift-tokens.rs"
+
 [dependencies]
 # Same pinned version as `psytify-mobile`: bindings and scaffolding must come from one release.
 uniffi = { version = "=0.32.2", default-features = false, features = ["cli", "cargo-metadata"] }

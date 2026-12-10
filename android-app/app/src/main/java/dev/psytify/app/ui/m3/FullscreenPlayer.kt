@@ -179,7 +179,10 @@ fun FullscreenLyrics(
 /** The backdrop's darkening (the background colour at these opacities), so the text keeps AA on a white cover. */
 private const val SCRIM_LIGHT = 0.45f
 private const val SCRIM_LYRICS = 0.72f
-private const val SCRIM_FOOT = 0.9f
+private const val SCRIM_FOOT = 0.93f
+
+/** Where the foot scrim reaches [SCRIM_FOOT] (a fraction of the height); it holds it to the bottom. */
+private const val FOOT_FULL = 0.84f
 
 /** How grey the backdrop is drawn (1 = the cover's own colour). */
 private const val BACKDROP_SATURATION = 0.35f
@@ -334,38 +337,55 @@ private fun Backdrop(url: String?, landscape: Boolean) {
                 val scrim = { alpha: Float -> floor.copy(alpha = alpha) }
                 if (landscape) {
                     drawRect(Brush.horizontalGradient(0.3f to scrim(SCRIM_LIGHT), 0.6f to scrim(SCRIM_LYRICS)))
+                    // The foot of the left column on the heaviest scrim, across the whole width so it has no
+                    // side edge: it only deepens downwards.
+                    drawRect(footScrim(floor, from = 0.3f, top = 0f))
                 } else {
-                    // The lines over the middle, the foot at the bottom on the heaviest scrim.
-                    drawRect(Brush.verticalGradient(0f to scrim(SCRIM_LYRICS), 0.62f to scrim(SCRIM_LYRICS), 0.74f to scrim(SCRIM_FOOT)))
+                    // The lines over the middle, then an even darkening down to the foot.
+                    drawRect(footScrim(floor, from = 0.42f, top = SCRIM_LYRICS))
                 }
             },
         )
-        if (landscape) {
-            // The foot of the left column, on the heaviest scrim behind the title, artist, seek line and
-            // transport; it fades out sideways under the lines, so it leaves no edge.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawBehind {
-                        drawRect(Brush.verticalGradient(0.35f to Color.Transparent, 0.6f to floor.copy(alpha = SCRIM_FOOT)))
-                        drawRect(Brush.horizontalGradient(0.36f to Color.Black, 0.5f to Color.Transparent), blendMode = BlendMode.DstIn)
-                    },
-            )
+    }
+}
+
+/**
+ * A vertical scrim that holds [top] down to [from] (a fraction of the height) and then deepens to [SCRIM_FOOT]
+ * by [FOOT_FULL] along a smoothstep, in small steps, so the darkening shows no line, band or shape of its own
+ * behind the title, artist and transport (owner, 2026-12-10: the old two-stop ramp read as a cut).
+ */
+private fun footScrim(floor: Color, from: Float, top: Float): Brush {
+    val steps = 12
+    val stops = Array(steps + 3) { i ->
+        when (i) {
+            0 -> 0f to floor.copy(alpha = top)
+            steps + 2 -> 1f to floor.copy(alpha = SCRIM_FOOT)
+            else -> {
+                val t = (i - 1).toFloat() / steps
+                val eased = t * t * (3f - 2f * t)
+                (from + (FOOT_FULL - from) * t) to floor.copy(alpha = top + (SCRIM_FOOT - top) * eased)
+            }
         }
     }
+    return Brush.verticalGradient(*stops)
 }
 
 /** The backdrop's blur (Android 12 and later). */
 private val BackdropBlur = 28.dp
 
-/** A small floating group of round buttons on a translucent dark surface. */
+/** How opaque a [FloatPill]'s surface is: it must read on the darkest backdrop and still let the cover through. */
+private const val FLOAT_PILL_ALPHA = 0.88f
+
+/**
+ * A small floating group of round buttons on a translucent surface one step above the darkened backdrop
+ * (`surface-elevated`), the same for the close and queue pair and the lyrics pair. No glow, no shadow (D-019).
+ */
 @Composable
 private fun FloatPill(content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier
             .clip(MoonShapes.Pill)
-            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.82f))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = FLOAT_PILL_ALPHA))
             .padding(PsytifyLayout.S1),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -380,7 +400,7 @@ private fun FloatButton(icon: ImageVector, label: String, onClick: () -> Unit, o
         icon,
         label,
         onClick,
-        container = if (on == true) colors.surfaceContainerHighest else Color.Transparent,
+        container = if (on == true) colors.surfaceBright else Color.Transparent,
         tint = colors.onSurface,
         state = on?.let { if (it) "attivo" else "disattivato" },
     )

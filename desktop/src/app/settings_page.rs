@@ -1086,7 +1086,7 @@ impl SettingsPage {
                 let current = choices.iter().position(|choice| *choice == m.accent);
                 SettingRow::new("Colore")
                     .description(match m.accent.index() {
-                        0 => "Psytify: l'identità dell'app, scura e sobria.".to_owned(),
+                        0 => "Psytify: un accento caldo e discreto, solo dove serve.".to_owned(),
                         _ => format!("{}: tutta l'app usa questo colore.", m.accent.label()),
                     })
                     .control(Swatches::new("set-accent", items, current).on_select(self.select(

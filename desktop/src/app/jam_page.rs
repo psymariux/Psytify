@@ -1,6 +1,6 @@
 //! «Jam» (`Page::Jam`): listening together, and the
-//! art direction («Jam: the code in `TYPE_NUMERIC_PIXEL` with a copy button, members as avatars in a row,
-//! live badge `LIVE` while connected»). A sidebar page between Scaricati and Amici.
+//! art direction («Jam: the code large with a copy button, members as avatars in a row, live badge `LIVE` while
+//! connected»; the code is Geist Mono at the page-title size since the Moonlit polish). A sidebar page between Scaricati and Amici.
 //!
 //! Without a jam: the friends' invitations (Entra, Ignora), then the «Ascolta insieme» card with the name to
 //! show in the room, «Crea una jam» and joining with a code (six letters or digits, filtered and upper-cased
@@ -8,8 +8,8 @@
 //! the card says so in `TEXT_ERROR` under the buttons, with «Riprova». The core has no «reconnecting» state:
 //! a lost link closes the jam (`JamEvent::Closed`) and the page comes back here.
 //!
-//! Connecting: the loader and «Connessione in corso…», with «Esci dalla jam». In the room: the code in the
-//! pixel face with the copy button and the `LIVE` badge, who is there as avatars in a row, then the people
+//! Connecting: the loader and «Connessione in corso…», with «Esci dalla jam». In the room: the code in Geist
+//! Mono with the copy button and the `LIVE` badge, who is there as avatars in a row, then the people
 //! (`PersonRow`, «Tu» marks you) and the friends to invite (Scegli / Scelto, «Invia l'invito»). Everything
 //! sits at the frame margins and enters with the page-enter move.
 //!
@@ -24,11 +24,11 @@ use gpui::{
 use psytify_core::command::{JamCmd, SocialCmd};
 use psytify_core::jam::{self, CODE_LEN, MAX_MEMBERS, MAX_NAME_CHARS};
 use psytify_core::snapshot::{Account, JamEvent, JamPhase, JamView, SocialEvent, SocialView};
-use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_META};
+use psytify_design::{identity, sprite};
 
 use super::PageEvent;
 use super::page_frame::PageFrame;
@@ -46,7 +46,7 @@ use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::notices::Notice;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{IdText, TypeStyle, col, dp};
 
 /// The code filter while typing: ASCII letters and digits, in upper case. The
 /// field keeps at most [`CODE_LEN`] of them.
@@ -751,7 +751,7 @@ impl JamPage {
         padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
     }
 
-    /// The room card: «Codice» with the `LIVE` badge, the code in the pixel face and «Copia», the line, the
+    /// The room card: «Codice» with the `LIVE` badge, the code in Geist Mono and «Copia», the line, the
     /// avatars in a row. While connecting: the loader and «Connessione in corso…».
     fn room_card(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.model.stage == Stage::Connecting {
@@ -788,7 +788,15 @@ impl JamPage {
                     .flex()
                     .items_center()
                     .gap(dp(SPACE_3))
-                    .child(div().text_color(col(TEXT_PRIMARY)).pixel_type(true).child(code))
+                    .child(
+                        // A code to read out and type: Geist Mono (tabular) at the page-title size.
+                        div()
+                            .id_type(identity::typography::NUMERIC)
+                            .text_size(dp(identity::typography::PAGE_TITLE.size))
+                            .line_height(dp(identity::typography::PAGE_TITLE.line))
+                            .text_color(col(TEXT_PRIMARY))
+                            .child(code),
+                    )
                     .child(
                         IconButton::new("jam-copy", sprite::ICON_COPY)
                             .tooltip("Copia il codice", None)

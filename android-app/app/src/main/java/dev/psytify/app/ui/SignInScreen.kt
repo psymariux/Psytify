@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -350,16 +352,23 @@ fun SignInSuccess(done: SignInDone, onContinue: () -> Unit, modifier: Modifier =
     }
 }
 
-/** The screen's background: the plain `background` plane (an account screen is Quiet, D-015) and a scroll. */
+/**
+ * The screen's background: the plain `background` plane (an account screen is Quiet, D-015) and a scroll. The form
+ * sits in the middle of the screen when it fits (a column at least as tall as the viewport, centred), and scrolls
+ * from the top when it does not (a small screen, the keyboard up).
+ */
 @Composable
 private fun SignInBackdrop(modifier: Modifier, content: @Composable () -> Unit) {
-    Box(
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState()),
-        contentAlignment = Alignment.TopCenter,
-    ) { content() }
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        val viewport = maxHeight
+        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth().heightIn(min = viewport), contentAlignment = Alignment.Center) { content() }
+        }
+    }
 }
 
 /** The logo, the wordmark and the line under it. */

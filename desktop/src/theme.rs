@@ -280,7 +280,7 @@ pub mod md {
     /// An opaque panel colour, for what must stay solid in every style (text on light fills, shadows).
     pub fn solid_panel() -> Rgba {
         match current() {
-            Style::Material => m3::color::DESKTOP_PANEL_DARK,
+            Style::Moonlit => m3::color::DESKTOP_PANEL_DARK,
             Style::Amoled => m3::color::DESKTOP_WINDOW_DARK,
         }
     }
@@ -330,7 +330,7 @@ pub mod md {
     /// The background a page paints (sidebar, content, Now Playing): the panel colour, black in AMOLED.
     pub fn panel() -> Hsla {
         match current() {
-            Style::Material => col(m3::color::DESKTOP_PANEL_DARK),
+            Style::Moonlit => col(m3::color::DESKTOP_PANEL_DARK),
             Style::Amoled => col(m3::color::DESKTOP_WINDOW_DARK),
         }
     }

@@ -123,7 +123,7 @@ import dev.psytify.app.ui.m3.DialogShape
 private class Choosing(val title: String, val select: Select, val onChoose: (Int) -> Unit)
 
 /** The settings categories, in the order the list shows them. */
-private enum class Category(val title: String, val icon: ImageVector) {
+internal enum class Category(val title: String, val icon: ImageVector) {
     LOOK("Aspetto", SimpIcons.Smartphone),
     PLAYBACK("Riproduzione", SimpIcons.PlayCircle),
     SOUND("Suono", SimpIcons.GraphicEq),
@@ -137,16 +137,16 @@ private enum class Category(val title: String, val icon: ImageVector) {
  * «Impostazioni», from the Profilo tab: a list of categories, each opening a sub-screen of the reference design's
  * grouped cards (back, system back too, returns to the list). Every value comes from the core's snapshot and
  * every change goes back as a `SettingsAction`; nothing is kept here but the open category, a band while it
- * is dragged and the open dialog.
+ * is dragged and the open dialog. [startIn] opens a category first (the screenshot test of «Aspetto»).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(core: PsytifyCore, onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SettingsScreen(core: PsytifyCore, onBack: () -> Unit, modifier: Modifier = Modifier, startIn: Category? = null) {
     val settings by CoreHub.settings.collectAsStateWithLifecycle()
     val system = rememberSystemMotion()
     val shown = settings
     var choosing by remember { mutableStateOf<Choosing?>(null) }
-    var openName by rememberSaveable { mutableStateOf<String?>(null) }
+    var openName by rememberSaveable { mutableStateOf(startIn?.name) }
     val open = Category.entries.find { it.name == openName }
     BackHandler(enabled = open != null) { openName = null }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
@@ -283,7 +283,7 @@ private fun AccentItem(chosen: String, onChoose: (String) -> Unit) {
         else -> AccentSwatches.firstOrNull { it.key == chosen }?.label ?: AccentSwatches.first { it.key == ACCENT_PSYTIFY }.label
     }
     val detail = if (chosen == ACCENT_PSYTIFY) {
-        "$name: l'identità dell'app, scura e sobria."
+        "$name: un accento caldo e discreto, solo dove serve."
     } else {
         "$name: tutta l'app usa questo colore."
     }
@@ -321,9 +321,9 @@ private fun Swatch(label: String, fill: Color, selected: Boolean, glyph: ImageVe
     }
 }
 
-/** What a style does. */
+/** What a style does («Moonlit» is the `MATERIAL` choice, D-017). */
 private fun styleDetail(style: StyleChoice): String = when (style) {
-    StyleChoice.MATERIAL -> "Superfici piene e scure, sobrie."
+    StyleChoice.MATERIAL -> "Nero morbido e superfici tenui: l'identità di Psytify."
     StyleChoice.AMOLED -> "Nero vero: consuma meno sugli schermi OLED."
 }
 

@@ -134,7 +134,7 @@ pub fn swatch(i: u8) -> Option<psytify_design::tokens::color::Rgba> {
 pub fn scheme(style: Style) -> &'static Scheme {
     let schemes = table().get(usize::from(current_load())).unwrap_or(&table()[0]);
     match style {
-        Style::Material => &schemes.dark,
+        Style::Moonlit => &schemes.dark,
         Style::Amoled => &schemes.amoled,
     }
 }

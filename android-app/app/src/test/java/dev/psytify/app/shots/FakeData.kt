@@ -256,7 +256,7 @@ object FakeData {
         motion = MotionChoice.SYSTEM,
         motionOptions = listOf("Come il sistema", "Ridotto", "Completo"),
         style = StyleChoice.MATERIAL,
-        styleOptions = listOf("Nero morbido", "AMOLED"),
+        styleOptions = listOf("Moonlit", "AMOLED"),
         accent = "psytify",
         eqEnabled = false,
         eqPreset = Select(listOf("Piatto", "Bassi"), 0u),

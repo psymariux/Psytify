@@ -11,7 +11,7 @@ All notable changes are documented here. The format follows
 - New logo, "Kiku": headphones over a ribbon fringe with a swallowtail and a closed, listening eye, in one colour. It replaces the lava-lamp P in the title bar, intro, sign-in and About, on the desktop and Android app icons, the launcher, the status bar icon and the README art. The old mark is archived in `design/assets/brand/directions/`.
 - Icons are now Lucide on desktop and Android: one thin, even stroke, with filled shapes only for active states (favourite, star, playback controls). Generated from one table by `design/tools/icons.py`, so both apps use the same drawing for each name.
 - The Psytify mark inside the app is drawn in one colour (the text colour) in the title bar, intro, sign-in and About.
-- The Liquid Glass style is removed on desktop and Android: Settings › Aspetto › Stile offers Material and AMOLED. A saved Liquid Glass reads as Material.
+- The Liquid Glass style is removed on desktop and Android: Settings › Aspetto › Stile offers Moonlit (the default, the soft-black identity, formerly labelled Material) and AMOLED. A saved Liquid Glass reads as Moonlit.
 - The "Dalla copertina" accent is removed from Settings on desktop and Android, and a saved one reads as Psytify. Artwork no longer colours the shell, lists, headers or Settings; its colour stays for the stage and the expanded player.
 
 ## [0.5.0] - 2026-12-08

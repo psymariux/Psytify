@@ -28,6 +28,7 @@ import dev.psytify.app.rust.LyricsCursor
 import dev.psytify.app.rust.LyricsSnapshot
 import dev.psytify.app.rust.LyricsStatus
 import dev.psytify.app.rust.SignInStep
+import dev.psytify.app.ui.Category
 import dev.psytify.app.ui.SignInScreen
 import dev.psytify.app.ui.m3.FullscreenLyricsContent
 import dev.psytify.app.design.PsytifyIdentity
@@ -228,6 +229,12 @@ class ScreenshotTest {
     fun settings() = shot("settings") {
         SettingsScreen(core, onBack = {})
         Bar(BarTab.PROFILE, mini = true, Modifier.align(Alignment.BottomCenter))
+    }
+
+    /** «Aspetto»: the style (Moonlit or AMOLED) and the colour with their lines. */
+    @Test
+    fun settingsLook() = shot("settings_look") {
+        SettingsScreen(core, onBack = {}, startIn = Category.LOOK)
     }
 
     @Test

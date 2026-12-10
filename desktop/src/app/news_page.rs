@@ -495,7 +495,7 @@ impl NewsPage {
             }
         }));
         if group == Group::Fresh {
-            row = row.badge("Nuovo", BadgeKind::Count);
+            row = row.badge("Nuovo", BadgeKind::New);
         }
         Some(row.into_any_element())
     }

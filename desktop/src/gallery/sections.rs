@@ -204,6 +204,7 @@ fn badges() -> AnyElement {
             cell("neutral", Badge::new("MP3 320", BadgeKind::Neutral)),
             cell("quality", Badge::new("FLAC 24/96", BadgeKind::Quality)),
             cell("count", Badge::new("12", BadgeKind::Count)),
+            cell("new", Badge::new("Nuovo", BadgeKind::New)),
             cell("live", Badge::new("Live", BadgeKind::Live)),
             cell("error", Badge::new("Errore", BadgeKind::Error)),
             cell("disabled", Badge::new("CC BY", BadgeKind::Neutral).disabled(true)),

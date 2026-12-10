@@ -115,14 +115,15 @@ pub(crate) fn read_accent(ui: &Map<String, Value>) -> String {
         .to_owned()
 }
 
-/// «Stile»: how the phone app is drawn. A saved `liquid-glass` (the retired Glass style, D-014) reads as
-/// Material.
+/// «Stile»: how the phone app is drawn. The variant keeps its old name `Material` (it crosses to Kotlin as
+/// `StyleChoice.MATERIAL`, and its saved key is `material`); the person sees it as «Moonlit», the identity's soft
+/// black (D-017). A saved `liquid-glass` (the retired Glass style, D-014) reads as it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum StyleChoice {
-    /// Today's flat Material look.
+    /// The Moonlit identity (D-017), shown as «Moonlit»: the soft black page, surfaces a step above it.
     #[default]
     Material,
-    /// True black, no glow from the artwork.
+    /// True black under the surfaces (OLED screens).
     Amoled,
 }
 
@@ -138,12 +139,12 @@ impl StyleChoice {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Material => "Material",
+            Self::Material => "Moonlit",
             Self::Amoled => "AMOLED",
         }
     }
 
-    /// The saved choice, «Material» when missing or unknown.
+    /// The saved choice, «Moonlit» when missing or unknown.
     pub(crate) fn read(ui: &Map<String, Value>) -> Self {
         ui.get(STYLE_KEY)
             .and_then(Value::as_str)
@@ -548,7 +549,7 @@ mod tests {
         send(&mut core, SettingsAction::Motion { choice: MotionChoice::Reduce });
         assert!(!shown.clip, "the cover until the person picks «Video»");
         send(&mut core, SettingsAction::Clip { on: true });
-        assert_eq!(shown.style, StyleChoice::Material, "Material until the person picks another");
+        assert_eq!(shown.style, StyleChoice::Material, "Moonlit until the person picks another");
         send(&mut core, SettingsAction::Style { choice: StyleChoice::Amoled });
 
         let shown = SettingsSnapshot::of(&core.snapshot(), Some(1 << 30));
@@ -560,7 +561,7 @@ mod tests {
         assert_eq!(shown.motion, MotionChoice::Reduce);
         assert!(shown.clip);
         assert_eq!(shown.style, StyleChoice::Amoled);
-        assert_eq!(shown.style_options, ["Material", "AMOLED"]);
+        assert_eq!(shown.style_options, ["Moonlit", "AMOLED"]);
         assert_eq!(shown.accent, "psytify");
         send(&mut core, SettingsAction::Accent { key: "violet".into() });
         send(&mut core, SettingsAction::Accent { key: "magenta".into() });

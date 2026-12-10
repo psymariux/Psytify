@@ -1,9 +1,9 @@
 // Derived from SimpMusic (GPL-3.0, https://github.com/maxrave-dev/SimpMusic):
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/extension/UIExt.kt
-// (titleMarquee, shimmer, angledGradientBackground, smoothScrimBrush, artworkScrimBrush, rgbFactor,
+// (titleMarquee, shimmer, smoothScrimBrush, artworkScrimBrush, rgbFactor,
 // GradientOffset) and ui/component/... (isScrollingUp).
 // Changes: the marquee follows Psytify's reduced motion instead of a DataStore setting; shimmer colours
-// from PsytifyM3Colors; only the helpers the ported screens use.
+// from PsytifyM3Colors; only the helpers the ported screens use (no ambient glow, D-019).
 package dev.psytify.app.ui.m3
 
 import androidx.compose.animation.core.animateFloat
@@ -24,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -34,12 +33,7 @@ import androidx.compose.ui.unit.IntSize
 import dev.psytify.app.design.LocalIsDarkTheme
 import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyM3Colors
-import kotlin.math.PI
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.min
-import kotlin.math.sin
 
 /** [basicMarquee] that stands still with reduced motion on (the text is cut at its edge instead). */
 fun Modifier.titleMarquee(
@@ -82,49 +76,6 @@ fun Modifier.shimmer(): Modifier = composed {
         ),
     ).onGloballyPositioned { size = it.size }
 }
-
-/** [colors] as stops eased with smoothstep, so the ramp shows no crease. */
-private fun easedColorStops(colors: List<Color>, stepsPerSegment: Int = PsytifyM3Colors.SCRIM_STEPS): Array<Pair<Float, Color>> {
-    val segments = colors.size - 1
-    val total = segments * stepsPerSegment
-    return Array(total + 1) { i ->
-        val segment = minOf(i / stepsPerSegment, segments - 1)
-        val t = (i - segment * stepsPerSegment) / stepsPerSegment.toFloat()
-        i / total.toFloat() to lerp(colors[segment], colors[segment + 1], t * t * (3f - 2f * t))
-    }
-}
-
-/** A gradient at [degrees] that always spans the whole box (Home's ambient glow). */
-fun Modifier.angledGradientBackground(colors: List<Color>, degrees: Float): Modifier = this.then(
-    if (colors.size < 2) {
-        Modifier
-    } else {
-        Modifier.drawBehind {
-            val (x, y) = size
-            val gamma = atan2(y, x)
-            if (gamma == 0f || gamma == (PI / 2).toFloat()) return@drawBehind
-            val normalised = (degrees % 360).let { if (it < 0) it + 360 else it }
-            val alpha = (normalised * PI / 180).toFloat()
-            val length = when (alpha) {
-                in 0f..gamma, in (2 * PI - gamma).toFloat()..(2 * PI).toFloat() -> x / cos(alpha)
-                in gamma..(PI - gamma).toFloat() -> y / sin(alpha)
-                in (PI - gamma).toFloat()..(PI + gamma).toFloat() -> x / -cos(alpha)
-                in (PI + gamma).toFloat()..(2 * PI - gamma).toFloat() -> y / -sin(alpha)
-                else -> hypot(x, y)
-            }
-            val dx = cos(alpha) * length / 2
-            val dy = sin(alpha) * length / 2
-            drawRect(
-                brush = Brush.linearGradient(
-                    colorStops = easedColorStops(colors),
-                    start = Offset(center.x - dx, center.y - dy),
-                    end = Offset(center.x + dx, center.y + dy),
-                ),
-                size = size,
-            )
-        }
-    },
-)
 
 /**
  * Vertical scrim from [from] to [to] without a visible edge: smoothstep easing and colours

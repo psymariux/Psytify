@@ -6,6 +6,17 @@ Status: specification. No concept art, model or animation exists yet.
 
 An original character that belongs to Psytify. Art direction: contemporary Japanese illustration, Japanese independent music culture, subtle visual kei influence, minimalist silhouette, editorial illustration, selected 2000s aesthetics. Toon-shaded (anime-informed), but it must not read as a generic anime mascot and must never copy an existing commercial character. Identity, proportions, silhouette, colours, expressions and animation states stay consistent.
 
+## Style reference (owner, 2026-12-08)
+
+The owner's reference is the original idea of Hatsune Miku: the vocaloid, digital-idol genre. The Companion takes the genre, never the character. Crypton's character, name, twin-tail silhouette, outfit and exact colour scheme are not used.
+
+What we take from the genre:
+- Clean anime line and flat cel shading.
+- A futuristic, music-made-visible outfit: headphones, light details, interface or equaliser motifs worked into the clothes.
+- One signature colour, teal or mint, set against Psytify's goth blacks.
+
+The logo (D-018: headphones, a ribbon fringe and a closed, listening eye) is the Companion's face language.
+
 ## States (required)
 
 Idle, listening, thinking, speaking, happy, focused, sleeping, loading, error.

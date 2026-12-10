@@ -32,6 +32,23 @@ pub fn smooth_vertical(top: Hsla, bottom: Hsla, steps: u32) -> Div {
     column
 }
 
+/// A horizontal scrim from `left` to `right`, eased with smoothstep over `steps` segments, as
+/// [`smooth_vertical`]. It fills its parent.
+pub fn smooth_horizontal(left: Hsla, right: Hsla, steps: u32) -> Div {
+    let steps = steps.max(1);
+    let mut row = div().size_full().flex();
+    for i in 0..steps {
+        let (t0, t1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
+        let (c0, c1) = (mix(left, right, smoothstep(t0)), mix(left, right, smoothstep(t1)));
+        row = row.child(div().flex_1().h_full().bg(linear_gradient(
+            90.0,
+            linear_color_stop(c0, 0.0),
+            linear_color_stop(c1, 1.0),
+        )));
+    }
+    row
+}
+
 /// [`smooth_vertical`] made of `steps` solid bands instead of gradients: a solid quad is the cheapest thing to
 /// fill, and a software renderer pays for a gradient on every pixel of every redraw. Enough bands and a dim
 /// colour keep the steps invisible. It fills its parent.

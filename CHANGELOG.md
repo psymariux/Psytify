@@ -8,8 +8,18 @@ All notable changes are documented here. The format follows
 
 ### Changed
 
+- New look, "Moonlit", on desktop and Android: airy pages with soft rounded shapes instead of tables, hairlines and numbered headings, a large cover and title at the top of Home, album, artist and playlist pages, and a calm Settings. No glows, halos or coloured shadows anywhere.
+- The player is a flat stage: the cover stands alone, followed by title, a wave seek line and a round transport with a dark play pill and light skip buttons. The lyrics come right after the controls, keep the current line bright, and open in large with the expand button or a click; "Dopo" is a slim line underneath that opens the queue.
+- Full-screen lyrics: the cover fills the window, darkened, with large lyrics whose past lines dim and upcoming lines fade; title, seek line and controls sit at the bottom left, with a small toolbar and lyrics and zoom buttons. Android has a two-column landscape layout.
+- Desktop: the full-width bottom bar is replaced by the side stage, or a floating capsule when the window is narrow or the panel is closed. The sidebar is redesigned: a soft highlight for the open page, a readable library with filter pills and two-line rows, and account, notifications and settings at its foot.
+- Android: the mini player is a floating card above the navigation, the active tab is marked with a small crescent, and the sign-in form is centred.
+- The heart is no longer pink: it uses the text colour, filled when liked.
+- New releases are marked with a small dot and the word «NUOVO»; the Jam code is set in Geist Mono.
+- New logo, "Kiku": headphones over a ribbon fringe with a swallowtail and a closed, listening eye, in one colour. It replaces the lava-lamp P in the title bar, intro, sign-in and About, on the desktop and Android app icons, the launcher, the status bar icon and the README art. The old mark is archived in `design/assets/brand/directions/`.
 - Icons are now Lucide on desktop and Android: one thin, even stroke, with filled shapes only for active states (favourite, star, playback controls). Generated from one table by `design/tools/icons.py`, so both apps use the same drawing for each name.
-- The Psytify mark inside the app is drawn in one colour (the text colour) in the title bar, intro, sign-in and About; the coloured mark stays on the app icon.
+- The Psytify mark inside the app is drawn in one colour (the text colour) in the title bar, intro, sign-in and About.
+- The Liquid Glass style is removed on desktop and Android: Settings › Aspetto › Stile offers Moonlit (the default, the soft-black identity, formerly labelled Material) and AMOLED. A saved Liquid Glass reads as Moonlit.
+- The "Dalla copertina" accent is removed from Settings on desktop and Android, and a saved one reads as Psytify. Artwork no longer colours the shell, lists, headers or Settings; its colour stays for the stage and the expanded player.
 
 ## [0.5.0] - 2026-12-08
 

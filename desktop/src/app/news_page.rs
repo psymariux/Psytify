@@ -21,10 +21,8 @@ use psytify_core::command::{CatalogCmd, PlaybackCmd, Resource};
 use psytify_core::feed::{self, ArtistCard, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::TEXT_ERROR;
 use psytify_design::tokens::size::TILE_GAP;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
-use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
@@ -38,12 +36,12 @@ use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, title_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
-use crate::components::tile::AlbumTile;
+use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
 
 /// Skeleton rows while the Home arrives.
 const SKELETON: usize = 6;
@@ -335,6 +333,7 @@ impl NewsPage {
         let element = match ix.checked_sub(1) {
             None => Some(
                 PageTitle::screen("Novità")
+                    .plain()
                     .meta(self.subline.clone())
                     .margin(self.frame.margin())
                     .into_any_element(),
@@ -368,21 +367,13 @@ impl NewsPage {
             )
             .into_any_element(),
             Row::Failed => note_at(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_5))
-                    .child(
-                        div()
-                            .type_role(TYPE_BODY)
-                            .text_color(col(TEXT_ERROR))
-                            .child("Le novità non sono arrivate."),
-                    )
-                    .child(Button::new("news-retry", "Riprova").secondary().on_click(cx.listener(
+                Note::error("Le novità non sono arrivate: riprova.").action(
+                    Button::new("news-retry", "Riprova").secondary().on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.core.read(cx).catalog(CatalogCmd::Retry(Resource::Home));
                         },
-                    ))),
+                    )),
+                ),
                 margin,
             )
             .into_any_element(),
@@ -411,13 +402,12 @@ impl NewsPage {
                 )
                 .into_any_element(),
             Row::Artists => self.artists_shelf(cx),
-            Row::Heading(group) => section_heading_at(
+            Row::Heading(group) => title_at(
                 match group {
                     Group::Fresh => "Da ascoltare",
                     Group::Earlier => "Uscite precedenti",
                 }
                 .into(),
-                SharedString::default(),
                 margin,
             )
             .into_any_element(),
@@ -452,8 +442,10 @@ impl NewsPage {
             });
         let title = if self.library.followed.is_empty() { "Da cui iniziare" } else { "Artisti che segui" };
         let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Shelf::new("news-artists", title, page)
+        Shelf::new("news-artists", 0, title, page)
+            .plain()
             .frame(self.frame.margin(), TILE_GAP)
+            .bleed(TILE_PAD)
             .tiles(tiles.collect::<Vec<_>>())
             .on_page(move |start, _, cx| {
                 paged.update(cx, |this, cx| this.move_to(start, cx)).ok();
@@ -485,6 +477,7 @@ impl NewsPage {
             item.title.clone(),
         )
         .inset(SPACE_3)
+        .soft()
         .detail(item.detail.clone())
         .hover_action(
             IconButton::new(
@@ -502,7 +495,7 @@ impl NewsPage {
             }
         }));
         if group == Group::Fresh {
-            row = row.badge("Nuovo", BadgeKind::Count);
+            row = row.badge("Nuovo", BadgeKind::New);
         }
         Some(row.into_any_element())
     }
@@ -512,7 +505,7 @@ impl Render for NewsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, Some(&self.list));
         let measure = self.frame.measure(cx.entity().downgrade(), Self::set_frame);
-        div().relative().size_full().bg(crate::theme::md::panel()).child(measure).child(
+        div().relative().size_full().bg(crate::theme::md::window()).child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),

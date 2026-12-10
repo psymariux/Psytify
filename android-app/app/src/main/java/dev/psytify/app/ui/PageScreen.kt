@@ -3,11 +3,26 @@
 // (the header: the artwork's colour fading into the page, the centred artwork, title, subtitle, the year
 // and kind line, the row of round actions; the top bar that shows the title once the header scrolls away).
 // Changes: one screen for every object page the Rust core builds (album, artist, playlist, external
-// source, profile, downloads); the buttons come from the core's `Header`; no liquid glass (flat fallback).
+// source, profile, downloads); the buttons come from the core's `Header`; the header is Psytify's Moonlit hero
+// (D-017): a left-aligned cover with its own soft light, display title, mono lines, pill and round actions.
 package dev.psytify.app.ui
 
-import dev.psytify.app.design.LocalUiStyle
-import dev.psytify.app.rust.StyleChoice
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyM3Colors
+import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.ui.icon.PlayArrow
+import dev.psytify.app.ui.m3.Artwork
+import dev.psytify.app.ui.m3.MonoMeta
+import dev.psytify.app.ui.m3.MoonShapes
+import dev.psytify.app.ui.m3.PhoneGutter
+import dev.psytify.app.ui.m3.PillButton
+import dev.psytify.app.ui.m3.RoundIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,10 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -43,16 +55,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.artworkTintsApp
-import dev.psytify.app.design.rememberArtworkTheme
 import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.Header
 import dev.psytify.app.rust.HeaderButton
@@ -162,17 +169,18 @@ fun PageScreen(
                         title = {
                             Text(
                                 shown?.header?.title ?: shown?.title.orEmpty(),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = PsytifyText.SECTION_TITLE,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 modifier = Modifier.titleMarquee(),
                             )
                         },
-                        navigationIcon = { BackButton(onBack) },
+                        navigationIcon = { Box(Modifier.padding(start = PsytifyLayout.S1)) { BackButton(onBack) } },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                         windowInsets = WindowInsets(0, 0, 0, 0),
                     )
                 }
-                if (!barShown) Box(Modifier.padding(start = 4.dp, top = 4.dp)) { BackButton(onBack) }
+                if (!barShown) Box(Modifier.padding(start = PsytifyLayout.S3, top = PsytifyLayout.S2)) { BackButton(onBack) }
             }
         }
     }
@@ -180,72 +188,80 @@ fun PageScreen(
 
 @Composable
 private fun BackButton(onBack: () -> Unit) {
-    IconButton(onClick = onBack) {
-        Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Indietro", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
-    }
+    RoundIconButton(
+        SimpIcons.ArrowBackIosNew,
+        "Indietro",
+        onBack,
+        size = PsytifyLayout.CONTROL_LARGE,
+        container = MaterialTheme.colorScheme.background.copy(alpha = 0.6f),
+        iconSize = PsytifyLayout.ICON,
+    )
 }
 
 /**
- * The header of an object page as the reference design draws a playlist: the artwork's colour fading into the
- * page, the centred artwork (round for an artist), the title, the subtitle (the artist link), the facts,
- * the round actions with the toggles on the left and shuffle on the right, and the note.
+ * The hero header of an object page (D-017): the cover at `HERO` (round for an artist), flat (D-019), the mono
+ * kicker, the title in display type, the subtitle (the artist link), the mono facts, then
+ * the pill «Riproduci» and the round actions, and the note. Left-aligned on the page's gutter, as the Home hero.
  */
 @Composable
 private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit) {
-    val url = when (val art = header.art) {
-        is Art.Cover -> art.url
-        is Art.Round -> art.url
-        else -> null
-    }
-    val theme = rememberArtworkTheme(url)
-    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
-    val glow = theme?.takeIf { !amoled }?.let { argbColor(it.player) } ?: if (artworkTintsApp()) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primaryContainer
-    val page = MaterialTheme.colorScheme.background
-    val flatGlow = if (amoled) page else glow
+    val colors = MaterialTheme.colorScheme
+    val round = header.art is Art.Round
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(0f to flatGlow.copy(alpha = 0.85f), 0.75f to page, 1f to page))
             .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(top = if (back) 48.dp else 16.dp),
+            .padding(top = if (back) PsytifyLayout.S8 else PsytifyLayout.S5, bottom = PsytifyLayout.S5)
+            .padding(horizontal = PhoneGutter),
     ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val round = header.art is Art.Round
-            ArtThumb(header.art, Modifier.size(if (round) 220.dp else 250.dp))
+        val side = if (round) 220.dp else 264.dp
+        // Flat (D-019): no light or shadow around the art.
+        Box(Modifier.size(side)) {
+            when (val art = header.art) {
+                is Art.Cover -> Artwork(art.url, Modifier.fillMaxSize(), shape = MoonShapes.Hero, large = true)
+                is Art.Round -> Artwork(art.url, Modifier.fillMaxSize(), shape = CircleShape, large = true)
+                else -> ArtThumb(art, Modifier.fillMaxSize().clip(MoonShapes.Hero))
+            }
         }
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(PsytifyLayout.S5))
+        if (header.kicker.isNotBlank()) {
+            MonoMeta(header.kicker, color = colors.primary)
+            Spacer(Modifier.height(PsytifyLayout.S2))
+        }
+        Text(
+            header.title,
+            style = if (header.title.length > 28) PsytifyText.PAGE_TITLE else PsytifyText.DISPLAY,
+            color = colors.onSurface,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() },
+        )
+        header.subtitle?.let { subtitle ->
+            Spacer(Modifier.height(PsytifyLayout.S2))
             Text(
-                header.title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                modifier = Modifier.semantics { heading() },
+                subtitle,
+                style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (header.subtitleOpens) {
+                    Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri l'artista") { onAction(PageAction.OPEN_ARTIST) }
+                } else {
+                    Modifier
+                },
             )
-            header.subtitle?.let { subtitle ->
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = if (header.subtitleOpens) Modifier.clickable { onAction(PageAction.OPEN_ARTIST) } else Modifier,
-                )
-            }
-            val facts = listOf(header.meta, header.kicker).filter { it.isNotBlank() }.joinToString(" • ")
-            if (facts.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(facts.replace(" · ", " • "), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-            }
-            if (header.buttons.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                HeaderActions(header.buttons, onAction)
-            }
-            header.note?.let { note ->
-                Spacer(Modifier.height(4.dp))
-                Text(note, style = MaterialTheme.typography.bodyMedium, maxLines = 4)
-            }
-            Spacer(Modifier.height(12.dp))
+        }
+        if (header.meta.isNotBlank()) {
+            Spacer(Modifier.height(PsytifyLayout.S1))
+            MonoMeta(header.meta, maxLines = 2)
+        }
+        if (header.buttons.isNotEmpty()) {
+            Spacer(Modifier.height(PsytifyLayout.S5))
+            HeaderActions(header.buttons, onAction)
+        }
+        header.note?.let { note ->
+            Spacer(Modifier.height(PsytifyLayout.S4))
+            Text(note, style = PsytifyText.SECONDARY_BODY, color = colors.onSurfaceVariant, maxLines = 4)
         }
     }
 }
@@ -266,15 +282,25 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.FOLLOW, PageAction.RELATION, PageAction.OPEN_ARTIST -> null
 }
 
+/** The primary action as the pill, the others as round buttons after it; a labelled one as a soft pill. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeaderActions(buttons: List<HeaderButton>, onAction: (PageAction) -> Unit) {
-    val left = buttons.filter { it.action != PageAction.SHUFFLE && it.action != PageAction.RADIO }
-    val right = buttons.filter { it.action == PageAction.SHUFFLE || it.action == PageAction.RADIO }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            left.forEach { button -> HeaderAction(button, onAction) }
+    val primary = buttons.firstOrNull { it.primary && it.icon() != null }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S3),
+        verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        primary?.let { button ->
+            PillButton(
+                button.label,
+                onClick = { onAction(button.action) },
+                icon = SimpIcons.PlayArrow.takeIf { button.action == PageAction.PLAY } ?: button.icon(),
+                enabled = button.enabled,
+            )
         }
-        right.forEach { button -> HeaderAction(button, onAction) }
+        buttons.filter { it != primary }.forEach { button -> HeaderAction(button, onAction) }
     }
 }
 
@@ -282,22 +308,17 @@ private fun HeaderActions(buttons: List<HeaderButton>, onAction: (PageAction) ->
 private fun HeaderAction(button: HeaderButton, onAction: (PageAction) -> Unit) {
     val icon = button.icon()
     if (icon == null) {
-        OutlinedButton(onClick = { onAction(button.action) }, enabled = button.enabled) {
-            Text(button.label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-        }
+        PillButton(button.label, onClick = { onAction(button.action) }, filled = false, enabled = button.enabled)
         return
     }
-    val tint = when {
-        button.action == PageAction.SAVE && button.on -> dev.psytify.app.design.PsytifyM3Colors.FAVORITE
-        button.on -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    IconButton(onClick = { onAction(button.action) }, enabled = button.enabled, modifier = Modifier.size(48.dp)) {
-        Icon(
-            icon,
-            contentDescription = button.label,
-            tint = if (button.enabled) tint else tint.copy(alpha = 0.38f),
-            modifier = Modifier.size(if (button.primary) 40.dp else 28.dp),
-        )
-    }
+    val colors = MaterialTheme.colorScheme
+    RoundIconButton(
+        icon,
+        button.label,
+        onClick = { onAction(button.action) },
+        tint = colors.onSurface,
+        container = if (button.on && button.action != PageAction.SAVE) colors.surfaceContainerHighest else colors.surfaceContainerHigh,
+        state = if (button.on) "attivo" else null,
+        enabled = button.enabled,
+    )
 }

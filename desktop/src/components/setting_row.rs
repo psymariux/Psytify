@@ -87,9 +87,10 @@ pub fn setting_gap() -> gpui::Div {
     div().w_full().h(dp(SPACE_5))
 }
 
-/// A group's label: the reference design's small category title in the primary colour.
-pub fn setting_label(title: SharedString, margin: f32) -> gpui::Div {
-    use crate::theme::md::{self, MdText};
+/// A group's label (D-013): the section's mono label, `"02 — INTERFACCIA"`, in `text-secondary`.
+pub fn setting_label(number: u32, title: SharedString, margin: f32) -> gpui::Div {
+    use crate::theme::IdText;
+    use crate::theme::md;
     div()
         .w_full()
         .h(dp(40.0))
@@ -97,7 +98,29 @@ pub fn setting_label(title: SharedString, margin: f32) -> gpui::Div {
         .items_end()
         .px(dp(margin))
         .pb(dp(8.0))
-        .child(div().md(md::type_::TITLE_SMALL).text_color(md::primary()).child(title))
+        .id_type(psytify_design::identity::typography::METADATA)
+        .text_color(md::c(md::scheme().on_surface_variant))
+        .child(super::section::numbered(number, &title))
+}
+
+/// A group's title (D-017, Quiet): the section-title role at its small size in `text-primary`, no number,
+/// no rule; space above it separates the groups.
+pub fn setting_title(title: SharedString, margin: f32) -> gpui::Div {
+    use psytify_design::identity::typography::SECTION_TITLE;
+
+    use crate::theme::IdText;
+    use crate::theme::md;
+    div()
+        .w_full()
+        .h(dp(56.0))
+        .flex()
+        .items_end()
+        .px(dp(margin))
+        .pb(dp(SPACE_2))
+        .id_type(SECTION_TITLE)
+        .text_size(dp(SECTION_TITLE.min_size))
+        .text_color(md::c(md::scheme().on_surface))
+        .child(title)
 }
 
 /// A drawn key: the name in `TYPE_META` in a 1 AP `LINE_STRONG` box (like the search field's «Ctrl K» hint).
@@ -139,6 +162,47 @@ pub fn shortcut_row(what: impl Into<SharedString>, keys: &[&'static str]) -> gpu
         )
 }
 
+/// A soft key (D-017): the name in `TYPE_META` on a faint `text-primary` wash with `S` corners, no box.
+pub fn soft_key_cap(text: impl Into<SharedString>) -> gpui::Div {
+    use crate::theme::md;
+    div()
+        .px(dp(SPACE_2))
+        .py(dp(2.0))
+        .rounded(crate::theme::r(psytify_design::identity::shape::S))
+        .bg(md::alpha(md::scheme().on_surface, 0.08))
+        .type_role(TYPE_META)
+        .text_color(md::on_surface_variant())
+        .child(text.into())
+}
+
+/// [`shortcut_row`] with soft keys (D-017).
+pub fn soft_shortcut_row(what: impl Into<SharedString>, keys: &[&'static str]) -> gpui::Div {
+    div()
+        .w_full()
+        .h(dp(TRACK_ROW_DENSE_H))
+        .flex()
+        .items_center()
+        .gap(dp(SPACE_6))
+        .px(dp(SPACE_6))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .type_role(TYPE_BODY)
+                .text_color(col(TEXT_SECONDARY))
+                .child(what.into()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(dp(SPACE_2))
+                .children(keys.iter().map(|key| soft_key_cap(*key))),
+        )
+}
+
 /// Where a row sits in its card: the card rounds only the outer corners of the first and the last row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardPlace {
@@ -156,6 +220,8 @@ pub struct SettingCategory {
     summary: SharedString,
     place: CardPlace,
     margin: f32,
+    /// The Moonlit row (D-017), see [`SettingCategory::soft`].
+    soft: bool,
     on_click: Option<super::control::OnClick>,
 }
 
@@ -176,8 +242,16 @@ impl SettingCategory {
             summary: summary.into(),
             place: CardPlace { first: true, last: true },
             margin: SPACE_6,
+            soft: false,
             on_click: None,
         }
+    }
+
+    /// The Moonlit row (D-017, Quiet): no card behind the rows and no hairline between them; each row is
+    /// its own soft shape that shows on hover (`TILE` corners), and space groups them.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     pub fn place(mut self, place: CardPlace) -> Self {
@@ -206,7 +280,11 @@ impl RenderOnce for SettingCategory {
         let scheme = md::scheme();
         let wired = super::control::wire(&self.id, false, super::control::Preview::Live, window, cx);
         let v = wired.visual;
-        let radius = dp(md::round(md::shape::MENU));
+        let radius = if self.soft {
+            crate::theme::r(psytify_design::identity::shape::TILE)
+        } else {
+            dp(md::round(md::shape::MENU))
+        };
         let layer = if v.pressed {
             Some(md::pressed_layer(scheme.on_surface))
         } else if v.hover_t > 0.0 {
@@ -248,9 +326,10 @@ impl RenderOnce for SettingCategory {
             .items_center()
             .gap(dp(16.0))
             .px(dp(16.0))
-            .bg(md::c(scheme.surface_container_low))
-            .when(self.place.first, |row| row.rounded_t(radius))
-            .when(self.place.last, |row| row.rounded_b(radius))
+            .when(!self.soft, |row| row.bg(md::c(scheme.surface_container_low)))
+            .when(self.soft, |row| row.rounded(radius))
+            .when(!self.soft && self.place.first, |row| row.rounded_t(radius))
+            .when(!self.soft && self.place.last, |row| row.rounded_b(radius))
             .child(badge)
             .child(text)
             .child(Icon::new(icons::ARROW_FORWARD_IOS, md::on_surface_variant()).size(16.0));
@@ -261,12 +340,13 @@ impl RenderOnce for SettingCategory {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .when(self.place.first, |l| l.rounded_t(radius))
-                    .when(self.place.last, |l| l.rounded_b(radius))
+                    .when(self.soft, |l| l.rounded(radius))
+                    .when(!self.soft && self.place.first, |l| l.rounded_t(radius))
+                    .when(!self.soft && self.place.last, |l| l.rounded_b(radius))
                     .bg(layer),
             );
         }
-        if !self.place.last {
+        if !self.place.last && !self.soft {
             // The hairline between two rows, from the text's edge.
             row = row.child(
                 div()
@@ -277,6 +357,13 @@ impl RenderOnce for SettingCategory {
                     .h(dp(1.0))
                     .bg(md::c(scheme.outline_variant).opacity(0.5)),
             );
+        }
+        if self.soft {
+            row = row.child(crate::md::shape::inset_ring(
+                psytify_design::identity::shape::TILE,
+                wired.focus.clone(),
+                v.force_ring,
+            ));
         }
         div().w_full().px(dp(self.margin)).child(super::control::with_click(row, self.on_click))
     }

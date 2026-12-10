@@ -23,8 +23,8 @@ use psytify_core::catalog::Load;
 use psytify_core::command::ExternalCmd;
 use psytify_core::snapshot::ExternalView;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::space::{SPACE_5, SPACE_6};
+use psytify_design::tokens::color::{TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::space::SPACE_5;
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 
 use super::album_page::skeleton_page;
@@ -36,7 +36,7 @@ use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, measure};
 use crate::components::page_header::{HeaderArt, PageHeader};
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, plain_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -280,6 +280,7 @@ impl SourcePage {
             playlist.title.clone(),
         )
         .margin(self.frame.margin())
+        .hero()
         .meta(self.meta.clone());
         if self.body == Body::Items {
             header = header
@@ -313,7 +314,7 @@ impl SourcePage {
         let shown = if self.body == Body::Items { self.rows.len() } else { 1 };
         if let Some(extra) = ix.checked_sub(shown) {
             return Some(match extra {
-                0 => section_heading_at(
+                0 => plain_heading_at(
                     "Non trovati nel catalogo".into(),
                     format::tracks(self.unmatched_rows.len()).into(),
                     margin,
@@ -332,25 +333,20 @@ impl SourcePage {
         Some(match &self.body {
             Body::Loading => div().into_any_element(),
             Body::Failed(error) => note_at(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_6))
-                    .child(div().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(error.clone()))
-                    .child(Button::new("source-retry", "Riprova").secondary().on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.core.read(cx).external(ExternalCmd::RetryPlaylist),
-                    ))),
+                Note::error(error.clone()).action(
+                    Button::new("source-retry", "Riprova").secondary().on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.core.read(cx).external(ExternalCmd::RetryPlaylist);
+                        },
+                    )),
+                ),
                 margin,
             )
             .into_any_element(),
-            Body::Empty => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Questa playlist non ha brani che si possano ascoltare."),
-                margin,
-            )
-            .into_any_element(),
+            Body::Empty => {
+                note_at(Note::empty("Questa playlist non ha brani che si possano ascoltare."), margin)
+                    .into_any_element()
+            }
             Body::Items => {
                 let item = self.items.as_ref()?.get(ix)?;
                 self.frame.row(
@@ -378,7 +374,7 @@ impl Render for SourcePage {
         let page = div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         if self.playlist.is_none() || self.body == Body::Loading {
             return page.child(skeleton_page(false, self.frame.margin()));

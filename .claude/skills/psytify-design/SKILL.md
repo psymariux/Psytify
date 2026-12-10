@@ -13,7 +13,7 @@ Identity: **Quiet interface. Expressive music. Original identity.** Usable AND w
 
 1. **Intensity.** Pick the level from `identity::Surface`: Quiet (settings, search, library, queue, forms, account), Balanced (home, album, artist, playlist, navigation, standard player), Expressive (full-screen player, Companion, artwork transitions, visualiser). Never raise a Quiet surface; Expressive never enters ordinary workflows.
 2. **Tokens only.** Colours, type and timings come from `identity` through `desktop/src/theme.rs`. No hex values in components. Palette: `#0B0B0C #151517 #252528 #EAE9E6 #929296 #343438`, accent `#B5A08A` used sparingly. Do not change it without a decision entry.
-3. **Artwork never recolours the interface.** Artwork colour only inside artwork regions.
+3. **Artwork never recolours the interface.** Artwork colour only inside artwork regions, plus the soft cover light around the desktop player stage and faintly behind the Home (D-017); never on Settings, forms or dialogs.
 4. **Typography.** Geist Sans for text, Geist Mono only for metadata and numbers, Noto Sans JP for Japanese. Do not swap fonts without a documented reason.
 5. **Icons.** Lucide only. One family, consistent stroke and size, tooltips on icon buttons.
 6. **Motion.** Use `identity::motion` timings, honour reduced motion, real audio data for reactivity, no random loops, no bounce.

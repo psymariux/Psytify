@@ -3,8 +3,6 @@
 
 use crate::tokens::color::Rgba;
 
-/// Liked state: heart buttons, favourite tiles. A muted rose, per the Constitution.
-pub const FAVORITE: Rgba = Rgba::rgb(0xD9, 0x6B, 0x86);
 /// The lyric line being sung (and translation lines): the primary text colour, per the Constitution.
 pub const LYRIC_ACTIVE: Rgba = Rgba::rgb(0xEA, 0xE9, 0xE6);
 /// Shimmer skeleton, dark theme: fill and moving line (Constitution border/ground steps).

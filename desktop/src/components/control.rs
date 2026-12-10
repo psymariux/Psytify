@@ -65,7 +65,9 @@ pub fn wire(id: &ElementId, disabled: bool, preview: Preview, window: &mut Windo
         hovered: false,
         pressed: false,
         hover: Tween::at(0.0),
-        focus: cx.focus_handle(),
+        // GPUI's Tab reads the stop on the handle: `.tab_stop` on the element alone is ignored with
+        // `track_focus`, and Tab would never reach the control.
+        focus: cx.focus_handle().tab_stop(true),
     });
     let now = Instant::now();
     let (hovered, pressed, focus, hover) = {

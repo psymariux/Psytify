@@ -1,6 +1,11 @@
-//! The «in riproduzione» bar (72 dp at the bottom): cover, title and artist, the heart; transport and seek bar
-//! in the centre; lyrics, queue, volume and the stage on the right (the art direction's order). Every command
-//! goes to the core. The cover opens the side panel on *In riproduzione*.
+//! The capsule (D-016, restyled by D-017 «Moonlit» and D-020 «hybrid transport»): the desktop player whenever
+//! the Now deck is not on screen (a narrow window, the queue or lyrics tab, the panel closed). A calm card on
+//! `surface-container-high` with `TILE` corners, at most 760 dp wide and 64 dp tall, centred under the page;
+//! flat, no light, no shadow (D-019). The seek line is a thin line along its bottom edge, inset by the corner
+//! radius. Left: the 44 dp rounded cover, the title over the artist; then the mono times, the transport (light
+//! outline previous and next around the dark play pill, the one filled control) and the round actions (heart,
+//! lyrics, queue, volume, stage), every glyph one size. The controls give way as the capsule narrows (`plan`).
+//! Every command goes to the core. The cover and the title open the side panel on *In riproduzione*.
 //!
 //! With the `video` feature and a track that has a clip, «Videoclip» left of the lyrics button turns the clip
 //! on in the side panel's media slot (lit while the clip is on screen).
@@ -8,8 +13,8 @@
 //! In a jam, left of the lyrics button, the jam mark: the group and the `LIVE` badge, which opens the Jam page;
 //! while connecting the group has the loader. It changes only with the phase, the code or the head count.
 //!
-//! A track change cross-fades the cover in `MOTION_BASE` and raises the title and artist 2 AP, asking for
-//! frames only while that runs.
+//! A track change cross-fades the cover in the component timing (`identity::motion::COMPONENT`, 210 ms) and
+//! raises the title and artist 4 dp, asking for frames only while that runs; reduced motion cuts it.
 //!
 //! The position is not in the snapshot: it comes from `clock.at(now)` at every draw. A 250 ms timer
 //! (`PROGRESS_TICK_MS`) checks it and **exists only while playing** and the bar is visible: paused, stopped,
@@ -17,6 +22,7 @@
 //! device pixel of the line changes (`ProgressTick`): every frame repaints the whole window.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,23 +35,26 @@ use psytify_core::api::Track;
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::player::{PlaybackState, Repeat as QueueRepeat};
 use psytify_core::snapshot::{JamPhase, JamView, PlaybackView};
+use psytify_design::identity;
 use psytify_design::sprite;
-use psytify_design::tokens::motion::{MOTION_BASE, PROGRESS_TICK_MS, ease_out};
+use psytify_design::tokens::motion::{PROGRESS_TICK_MS, ease_out};
+use psytify_design::tokens::size::SEEK_HIT_H;
 use uuid::Uuid;
 
 use super::SidePanel;
 use crate::components::badge::{Badge, BadgeKind};
+use crate::components::control::{Preview, wire, with_click};
 use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
 use crate::components::tile::Cover;
+use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons;
-use crate::md::tap::Tap;
+use crate::md::shape::focus_ring;
 use crate::motion::keep_running;
-use crate::theme::dp;
-use crate::theme::md::{self, MdText};
-use psytify_design::m3;
+use crate::theme::md;
+use crate::theme::{IdText, dp, r};
 
 /// What the bar asks of the window.
 pub enum BarEvent {
@@ -97,8 +106,8 @@ pub fn jam_chip(view: &JamView) -> JamChip {
     }
 }
 
-/// What the capsule shows at a width: controls drop in the reverse of this order as it narrows (the volume
-/// slider first, then the jam and clip buttons, shuffle and repeat, lyrics, queue, the seek line).
+/// What the capsule shows at a width: controls drop in the reverse of this order as it narrows (the jam and
+/// clip buttons first, then shuffle and repeat, the volume line, lyrics, queue, the mono times).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub slider: bool,
@@ -109,14 +118,17 @@ pub struct Plan {
     pub seek: bool,
 }
 
-/// Space of the parts in dp: padding, dividers, transport, cover and a short title.
-const BASE_W: f32 = 32.0 + 124.0 + 50.0 + 120.0;
-const BUTTON_W: f32 = 40.0;
+/// Space of the parts in dp: the frame's insets, the zone gaps and the rule, the cover, the shortest title and
+/// the bare transport (previous, the pill, next, with their gaps).
+const BASE_W: f32 =
+    2.0 * INSET + 4.0 * 12.0 + 13.0 + COVER + 130.0 + 2.0 * TRANSPORT_BUTTON + PLAY_PILL_W + 16.0;
+/// A small button and its gap.
+const BUTTON_W: f32 = SMALL_BUTTON + 4.0;
 
 /// Which controls fit in `width` dp. Pure. `extras` counts the jam and clip buttons that exist.
 pub fn plan(width: f32, extras: usize) -> Plan {
-    // Heart, stage and mute are always there.
-    let mut left = width - BASE_W - 3.0 * BUTTON_W;
+    // Heart, stage and the volume toggle are always there.
+    let mut left = width - BASE_W - (TRANSPORT_BUTTON + 2.0) - 2.0 * BUTTON_W - 10.0;
     let mut take = |cost: f32| {
         if left >= cost {
             left -= cost;
@@ -126,13 +138,14 @@ pub fn plan(width: f32, extras: usize) -> Plan {
             false
         }
     };
-    let seek = take(240.0);
+    // `seek` is the mono times: the position line itself is the top edge and always there.
+    let seek = take(96.0);
     let queue = take(BUTTON_W);
     let lyrics = take(BUTTON_W);
-    let shuffle_repeat = take(72.0);
+    let slider = take(VOLUME_LINE + 6.0);
+    let shuffle_repeat = take(2.0 * BUTTON_W);
     let extras_cost = extras as f32 * BUTTON_W;
     let extras_fit = extras == 0 || take(extras_cost);
-    let slider = take(112.0);
     Plan { slider, extras: extras_fit, lyrics, queue, shuffle_repeat, seek }
 }
 
@@ -322,7 +335,8 @@ impl PlayerBar {
     /// Progress of the track-change move (0..=1), or `None` at rest.
     fn swap_progress(&mut self, now: Instant) -> Option<f32> {
         let (_, start) = self.swap.as_ref()?;
-        let t = now.saturating_duration_since(*start).as_secs_f32() * 1000.0 / MOTION_BASE.ms as f32;
+        let ms = identity::motion::COMPONENT.default_ms as f32;
+        let t = now.saturating_duration_since(*start).as_secs_f32() * 1000.0 / ms;
         if t >= 1.0 {
             self.swap = None;
             return None;
@@ -368,15 +382,16 @@ impl PlayerBar {
 }
 
 impl Render for PlayerBar {
-    /// The reference design's desktop capsule (`MiniPlayer.kt`, flat): `surfaceContainer`, fully rounded, 60 dp high;
-    /// the small transport (200 dp), a divider, the track (cover 32, title and artist, the thin progress line
-    /// at its foot), a divider, then the heart, the jam, the clip, lyrics, queue, volume and the stage.
+    /// The capsule (D-020): a calm `surface-container-high` card with `TILE` corners, at most `CAPSULE_MAX_W`
+    /// wide and floating above the foot of the page column. The playback position is a thin `text-primary`
+    /// line along its bottom edge (seekable). At the left the rounded cover and the strong white title over the
+    /// artist; then the mono times, the transport (previous and next as light outline glyphs, the play pill in
+    /// `surface-bright`, the one filled control) and the round secondary buttons, every glyph 20 dp. Lit
+    /// toggles are the accent with a dot; the heart stays `text-primary`, filled when liked.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let swap = self.swap_progress(Instant::now());
         keep_running(window, swap.is_some());
         let scheme = md::scheme();
-        let on = md::c(scheme.on_surface);
-        let accent = md::primary();
         let view = Arc::clone(&self.view);
         let active = view.is_active();
         let position = if active { view.position(Instant::now()) } else { Duration::ZERO };
@@ -387,19 +402,12 @@ impl Render for PlayerBar {
 
         let queue = &view.queue;
         let playing = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
-        let (repeat_glyph, repeat_on) = match queue.repeat() {
-            QueueRepeat::Off => (icons::REPEAT, false),
-            QueueRepeat::All => (icons::REPEAT, true),
-            QueueRepeat::One => (icons::REPEAT_ONE, true),
+        let (repeat_icon, repeat_on) = match queue.repeat() {
+            QueueRepeat::Off => (sprite::ICON_REPEAT, false),
+            QueueRepeat::All => (sprite::ICON_REPEAT, true),
+            QueueRepeat::One => (sprite::ICON_REPEAT_ONE, true),
         };
         let volume = if view.muted { 0.0 } else { view.volume };
-        let volume_glyph = if volume <= 0.0 {
-            icons::VOLUME_OFF
-        } else if volume < 0.5 {
-            icons::VOLUME_DOWN
-        } else {
-            icons::VOLUME_UP
-        };
         let empty = queue.is_empty();
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
@@ -428,63 +436,104 @@ impl Render for PlayerBar {
         let video = self.video_button(cx);
         let extras = usize::from(self.jam != JamChip::None) + usize::from(video.is_some());
         let plan = plan(self.width, extras);
+        let small = SMALL_BUTTON;
 
-        let controls = div()
+        // The transport (D-020): the pill is the one filled control; previous and next are light outline
+        // glyphs in `text-secondary` with no fill at rest; every target is at least 44 dp.
+        let transport = div()
             .flex_none()
-            .h_full()
             .flex()
             .items_center()
-            .gap(dp(2.0))
+            .gap(dp(identity::space::S1))
             .when(plan.shuffle_repeat, |row| {
                 row.child(
-                    Tap::new("bar-shuffle", icons::SHUFFLE, if queue.shuffle() { accent } else { on })
-                        .sized(22.0, 36.0)
-                        .tip("Casuale")
+                    IconButton::new("bar-shuffle", sprite::ICON_SHUFFLE)
+                        .size(small)
+                        .glyph_size(GLYPH)
+                        .selected(queue.shuffle())
+                        .tooltip("Casuale", Some("Ctrl+S"))
                         .disabled(empty)
                         .on_click(command(PlaybackCmd::ToggleShuffle)),
                 )
             })
             .child(
-                Tap::new("bar-prev", icons::SKIP_PREVIOUS, on)
-                    .sized(28.0, 40.0)
-                    .tip("Precedente")
+                IconButton::new("bar-prev", icons::ICON_PREVIOUS_LINE)
+                    .size(TRANSPORT_BUTTON)
+                    .glyph_size(GLYPH)
+                    .tooltip("Precedente", Some("Ctrl+←"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Previous)),
             )
             .child(
-                Tap::new("bar-play", if playing { icons::PAUSE } else { icons::PLAY_ARROW }, on)
-                    .sized(34.0, 48.0)
-                    .tip(if playing { "Pausa" } else { "Riproduci" })
-                    .disabled(empty)
-                    .on_click(command(PlaybackCmd::Toggle)),
+                div().mx(dp(identity::space::S1)).child(
+                    IconButton::new("bar-play", if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
+                        .pill(PLAY_PILL_W, md::c(scheme.surface_bright))
+                        .size(PLAY_PILL_H)
+                        .glyph_size(GLYPH)
+                        .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
+                        .disabled(empty)
+                        .on_click(command(PlaybackCmd::Toggle)),
+                ),
             )
             .child(
-                Tap::new("bar-next", icons::SKIP_NEXT, on)
-                    .sized(28.0, 40.0)
-                    .tip("Successivo")
+                IconButton::new("bar-next", icons::ICON_NEXT_LINE)
+                    .size(TRANSPORT_BUTTON)
+                    .glyph_size(GLYPH)
+                    .tooltip("Successivo", Some("Ctrl+→"))
                     .disabled(empty)
                     .on_click(command(PlaybackCmd::Next)),
             )
             .when(plan.shuffle_repeat, |row| {
                 row.child(
-                    Tap::new("bar-repeat", repeat_glyph, if repeat_on { accent } else { on })
-                        .sized(22.0, 36.0)
-                        .tip("Ripeti")
+                    IconButton::new("bar-repeat", repeat_icon)
+                        .size(small)
+                        .glyph_size(GLYPH)
+                        .selected(repeat_on)
+                        .tooltip(
+                            match queue.repeat() {
+                                QueueRepeat::Off => "Ripeti",
+                                QueueRepeat::All => "Ripeti: tutta la coda",
+                                QueueRepeat::One => "Ripeti: questo brano",
+                            },
+                            Some("Ctrl+R"),
+                        )
                         .disabled(empty)
                         .on_click(command(PlaybackCmd::CycleRepeat)),
                 )
             });
-        let divider =
-            || div().flex_none().mx(dp(12.0)).w(dp(1.0)).h(dp(28.0)).bg(md::alpha(scheme.on_surface, 0.2));
 
-        // The track: cover, title and artist. With the seek line it has a fixed share of the width.
-        let open_now = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow));
-        let mut track = div().relative().min_w_0().h_full().flex().items_center().gap(dp(10.0));
-        track = if plan.seek {
-            track.flex_none().w(dp((self.width * 0.2).clamp(150.0, 250.0)))
-        } else {
-            track.flex_1()
-        };
+        // The playback position (D-020): a thin line along the card's bottom edge, inset by the corner radius,
+        // seekable; its hit band straddles the edge so the line sits just inside the card.
+        let seek_core = self.core.clone();
+        let seek =
+            div().absolute().bottom(dp(SEEK_BELOW)).left(dp(CAPSULE_RADIUS)).right(dp(CAPSULE_RADIUS)).child(
+                ProgressBar::new("seek", fraction)
+                    .line()
+                    .bright()
+                    .width_out(self.line_px.clone())
+                    .disabled(!active)
+                    .label(move |fraction| format::clock(duration.mul_f32(fraction)))
+                    .on_change(move |fraction, _, cx| {
+                        seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+                    }),
+            );
+        let times = plan.seek.then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(dp(6.0))
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface_variant))
+                .child(div().text_color(md::c(scheme.on_surface)).child(elapsed.clone()))
+                .child("/")
+                .child(total.clone())
+        });
+
+        // The track: the cover with the obi on its edge, the catalogue line, the title and the artist.
+        let rise = swap.map_or(0.0, |t| (1.0 - t) * TEXT_RISE);
+        let fade = swap.unwrap_or(1.0);
+        let mut track = div().flex_1().min_w_0().h_full().flex().items_center().gap(dp(identity::space::S3));
         match &self.now {
             Some(now) => {
                 let mut cover = div()
@@ -493,8 +542,8 @@ impl Render for PlayerBar {
                     .flex_none()
                     .size(dp(COVER))
                     .cursor_pointer()
-                    .on_click(open_now);
-                let fade = swap.unwrap_or(1.0);
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow)));
+                cover = with_tooltip(cover, "In riproduzione", None);
                 if let (Some(t), Some((old, _))) = (swap, self.swap.as_ref()) {
                     cover = cover.child(
                         div()
@@ -502,112 +551,99 @@ impl Render for PlayerBar {
                             .top_0()
                             .left_0()
                             .opacity(1.0 - t)
-                            .child(Cover::new(COVER).url(old.clone())),
+                            .child(Cover::new(COVER).url(old.clone()).radius(identity::shape::SOFT)),
                     );
                 }
-                cover = cover.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .opacity(fade)
-                        .child(Cover::new(COVER).url(now.cover_url.clone())),
-                );
-                let status: gpui::AnyElement = match &view.state {
+                cover =
+                    cover.child(
+                        div().absolute().top_0().left_0().opacity(fade).child(
+                            Cover::new(COVER).url(now.cover_url.clone()).radius(identity::shape::SOFT),
+                        ),
+                    );
+                let second: gpui::AnyElement = match &view.state {
+                    // A failure is a shape and a sentence, never a red paragraph.
                     PlaybackState::Error(message) => div()
-                        .md(m3::type_::BODY_SMALL)
-                        .text_color(md::c(scheme.error))
-                        .truncate()
-                        .child(SharedString::from(message.clone()))
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(dp(6.0))
+                        .child(div().flex_none().size(dp(6.0)).bg(md::c(scheme.error)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id_type(identity::typography::SECONDARY_BODY)
+                                .text_color(md::c(scheme.on_surface_variant))
+                                .truncate()
+                                .child(SharedString::from(message.clone())),
+                        )
                         .into_any_element(),
                     _ => {
                         let artist = now.track.artist.id;
                         div()
-                            .flex()
+                            .id("bar-artist")
                             .min_w_0()
-                            .child(
-                                div()
-                                    .id("bar-artist")
-                                    .md(m3::type_::BODY_SMALL)
-                                    .text_color(md::alpha(scheme.on_surface, 0.7))
-                                    .truncate()
-                                    .cursor_pointer()
-                                    .hover(|style| style.underline())
-                                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                        cx.emit(BarEvent::OpenArtist(artist));
-                                    }))
-                                    .child(now.artist.clone()),
-                            )
+                            .id_type(identity::typography::SECONDARY_BODY)
+                            .text_color(md::c(scheme.on_surface_variant))
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|style| style.underline().text_color(md::c(scheme.on_surface)))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(BarEvent::OpenArtist(artist));
+                            }))
+                            .child(now.artist.clone())
                             .into_any_element()
                     }
                 };
                 track = track.child(cover).child(
                     div()
-                        .id("bar-texts")
+                        .relative()
+                        .top(dp(rise))
+                        .opacity(fade)
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleNow)))
+                        .gap(dp(2.0))
                         .child(
                             div()
                                 .min_w_0()
-                                .md_sized(m3::type_::LABEL_SMALL, 13.0)
-                                .text_color(on)
-                                .truncate()
-                                .child(now.title.clone()),
-                        )
-                        .child(status),
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .id("bar-title")
+                                        .min_w_0()
+                                        .id_type(identity::typography::TRACK_TITLE)
+                                        .font_weight(crate::theme::geist_weight(600))
+                                        .text_size(dp(15.0))
+                                        .text_color(md::c(scheme.on_surface))
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                            cx.emit(BarEvent::ToggleNow)
+                                        }))
+                                        .child(now.title.clone()),
+                                )
+                                .child(second),
+                        ),
                 );
             }
             None => {
-                track = track.child(Cover::new(COVER)).child(
+                track = track.child(Cover::new(COVER).radius(identity::shape::SOFT)).child(
                     div()
-                        .md(m3::type_::BODY_SMALL)
+                        .id_type(identity::typography::SECONDARY_BODY)
                         .text_color(md::c(scheme.on_surface_variant))
                         .child("Nessun brano"),
                 );
             }
         }
 
-        // The seek line between its two times, in one row.
-        let seek_core = self.core.clone();
-        let time = |text: SharedString, right: bool| {
-            let cell = div()
-                .flex_none()
-                .w(dp(42.0))
-                .md_sized(m3::type_::BODY_SMALL, 11.0)
-                .text_color(md::alpha(scheme.on_surface, 0.7))
-                .child(text);
-            if right { cell.text_right() } else { cell }
-        };
-        let seek = plan.seek.then(|| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(dp(8.0))
-                .child(time(elapsed.clone(), true))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        ProgressBar::new("seek", fraction)
-                            .width_out(self.line_px.clone())
-                            .disabled(!active)
-                            .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                            .on_change(move |fraction, _, cx| {
-                                seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                            }),
-                    ),
-                )
-                .child(time(total.clone(), false))
-        });
-
         let jam = match &self.jam {
             JamChip::None => None,
             JamChip::Connecting => Some(
                 IconButton::new("jam-chip", sprite::ICON_PEOPLE)
+                    .size(small)
+                    .glyph_size(GLYPH)
                     .loading(true)
                     .tooltip("Jam: connessione in corso…", None)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::OpenJam)))
@@ -619,6 +655,8 @@ impl Render for PlayerBar {
                     .items_center()
                     .child(
                         IconButton::new("jam-chip", sprite::ICON_PEOPLE)
+                            .size(small)
+                            .glyph_size(GLYPH)
                             .tooltip(tip.clone(), None)
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::OpenJam))),
                     )
@@ -626,22 +664,31 @@ impl Render for PlayerBar {
                     .into_any_element(),
             ),
         };
+        // The heart: `text-primary` outline or fill, never the old pink.
         let heart = self.now.as_ref().map(|now| {
             let liked = self.liked.contains(&now.track.id);
             let track = now.track.clone();
             let core = self.core.clone();
-            Tap::new(
-                "bar-like",
-                if liked { icons::FAVORITE } else { icons::FAVORITE_BORDER },
-                if liked { md::c(m3::color::FAVORITE) } else { on },
-            )
-            .sized(24.0, 40.0)
-            .tip(if liked { "Togli dai preferiti" } else { "Mi piace" })
-            .on_click(move |_, _, cx| core.read(cx).library(LibraryCmd::ToggleLike(track.clone())))
+            IconButton::new("bar-like", sprite::ICON_HEART)
+                .size(TRANSPORT_BUTTON)
+                .glyph_size(GLYPH)
+                .icon_on(sprite::ICON_HEART_FILL)
+                .selected(liked)
+                .on_style(OnStyle::Active)
+                .bright()
+                .tooltip(if liked { "Togli dai preferiti" } else { "Mi piace" }, None)
+                .on_click(move |_, _, cx| core.read(cx).library(LibraryCmd::ToggleLike(track.clone())))
         });
         let volume_core = self.core.clone();
         let commit_core = self.core.clone();
         let mute_core = self.core.clone();
+        let vol = MonoToggle {
+            id: "mute",
+            text: if volume <= 0.0 { "MUTO" } else { "VOL" },
+            tip: if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" },
+            shortcut: None,
+            on_click: Rc::new(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
+        };
         let actions = div()
             .flex_none()
             .h_full()
@@ -652,40 +699,31 @@ impl Render for PlayerBar {
             .when(plan.extras, |row| row.children(jam).children(video))
             .when(plan.lyrics, |row| {
                 row.child(
-                    Tap::new(
-                        "lyrics-toggle",
-                        icons::LYRICS,
-                        if self.panel == Some(SidePanel::Lyrics) { accent } else { on },
-                    )
-                    .sized(22.0, 40.0)
-                    .tip("Testo")
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
+                    IconButton::new("lyrics-toggle", sprite::ICON_LYRICS)
+                        .size(small)
+                        .glyph_size(GLYPH)
+                        .selected(self.panel == Some(SidePanel::Lyrics))
+                        .tooltip("Testo", Some("T"))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleLyrics))),
                 )
             })
             .when(plan.queue, |row| {
                 row.child(
-                    Tap::new(
-                        "queue-toggle",
-                        icons::QUEUE_MUSIC,
-                        if self.panel == Some(SidePanel::Queue) { accent } else { on },
-                    )
-                    .sized(22.0, 40.0)
-                    .tip("Coda")
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
+                    IconButton::new("queue-toggle", sprite::ICON_QUEUE)
+                        .size(small)
+                        .glyph_size(GLYPH)
+                        .selected(self.panel == Some(SidePanel::Queue))
+                        .tooltip("Coda", Some("Q"))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleQueue))),
                 )
             })
-            .child(
-                Tap::new("mute", volume_glyph, on)
-                    .sized(22.0, 40.0)
-                    .tip(if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" })
-                    .on_click(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
-            )
+            .child(div().flex_none().ml(dp(identity::space::S1)).child(vol))
             .when(plan.slider, |row| {
                 row.child(
-                    div().flex_none().mr(dp(6.0)).child(
+                    div().flex_none().mr(dp(identity::space::S1)).child(
                         ProgressBar::slider("volume", volume)
-                            .width(96.0)
-                            .thumb()
+                            .neutral()
+                            .width(VOLUME_LINE)
                             .label(|fraction| format!("{}%", (fraction * 100.0).round()))
                             .on_change(move |level, _, cx| {
                                 volume_core.read(cx).playback(PlaybackCmd::Volume(level))
@@ -695,44 +733,112 @@ impl Render for PlayerBar {
                 )
             })
             .child(
-                Tap::new("focus-toggle", icons::OPEN_IN_FULL, on)
-                    .sized(20.0, 40.0)
-                    .tip("Palco")
+                IconButton::new("focus-toggle", sprite::ICON_FOCUS)
+                    .size(small)
+                    .glyph_size(GLYPH)
+                    .tooltip("Palco", Some("F"))
                     .disabled(self.now.is_none())
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleFocus))),
             );
-
+        // A calm card (D-020): `surface-container-high`, `TILE` corners, no rule, no light, no shadow.
         div()
             .id("capsule")
+            .relative()
             .size_full()
-            .rounded_full()
-            // In glass the window draws the capsule's pane under this view.
-            .when(!crate::style::glass(), |capsule| {
-                capsule
-                    .bg(md::c(scheme.surface_container))
-                    .border_1()
-                    .border_color(md::alpha(scheme.outline_variant, 0.4))
-            })
-            .flex()
-            .items_center()
-            .px(dp(16.0))
-            .overflow_hidden()
+            .bg(md::c(scheme.surface_container_high))
+            .rounded(dp(CAPSULE_RADIUS))
             .child(probe)
-            .child(controls)
-            .child(divider())
-            .child(track)
-            .children(
-                seek.map(|seek| {
-                    div().flex_1().min_w_0().h_full().flex().items_center().px(dp(8.0)).child(seek)
-                }),
+            .child(
+                div()
+                    .absolute()
+                    .top(dp(INSET))
+                    .bottom(dp(INSET))
+                    .left(dp(INSET))
+                    .right(dp(INSET + identity::space::S2))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(dp(identity::space::S3))
+                    .child(track)
+                    .children(times)
+                    .child(transport)
+                    .child(actions),
             )
-            .child(divider())
-            .child(actions)
+            .child(seek)
     }
 }
 
-/// The capsule's cover side in dp.
-const COVER: f32 = 40.0;
+/// A mono text button of the player (`VOL` / `MUTO` in the strip, `APRI` and `CODA` in the Now panel): the
+/// identity's metadata role in `text-secondary`, rising to `text-primary` on hover over a
+/// `surface-container-high` fill, `S` corners, the outset focus ring and a tooltip. A toggle changes its word
+/// with the state, so the state is not colour alone.
+#[derive(IntoElement)]
+pub(super) struct MonoToggle {
+    pub id: &'static str,
+    pub text: &'static str,
+    pub tip: &'static str,
+    pub shortcut: Option<&'static str>,
+    pub on_click: crate::components::control::OnClick,
+}
+
+impl gpui::RenderOnce for MonoToggle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = md::scheme();
+        let id = gpui::ElementId::Name(self.id.into());
+        let wired = wire(&id, false, Preview::Live, window, cx);
+        let v = wired.visual;
+        let mut element = wired
+            .element
+            .relative()
+            .flex_none()
+            .h(dp(28.0))
+            .px(dp(identity::space::S2))
+            .rounded(r(identity::shape::PILL))
+            .flex()
+            .items_center()
+            .id_type(identity::typography::METADATA)
+            .text_color(md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, v.hover_t)))
+            .child(self.text)
+            .child(focus_ring(identity::shape::PILL, wired.focus.clone()));
+        if v.pressed {
+            element = element.bg(md::c(scheme.surface_container_highest));
+        } else if v.hover_t > 0.0 {
+            element = element.bg(md::alpha(scheme.surface_container_high, v.hover_t));
+        }
+        with_tooltip(
+            with_click(element, Some(self.on_click)),
+            self.tip,
+            self.shortcut.map(SharedString::new_static),
+        )
+    }
+}
+
+/// The capsule's height (the shell gives it this much, `CAPSULE_H` there).
+pub const CAPSULE_H: f32 = 64.0;
+/// The capsule's widest (the shell centres it in the page column).
+pub const CAPSULE_MAX_W: f32 = 760.0;
+/// The card's corners (D-020): the tile radius, not a pill.
+pub const CAPSULE_RADIUS: f32 = identity::shape::TILE;
+/// The content's inset from the card's edge: enough that the cover keeps clear of the seek line on the
+/// bottom edge.
+const INSET: f32 = 10.0;
+/// The cover side (44 dp): the capsule's height inside the frame.
+const COVER: f32 = CAPSULE_H - 2.0 * INSET;
+/// The play pill (D-020), the one filled control: wider than tall.
+const PLAY_PILL_W: f32 = 56.0;
+const PLAY_PILL_H: f32 = 40.0;
+/// Previous, next and the heart: light glyphs on a 44 dp target.
+const TRANSPORT_BUTTON: f32 = identity::space::CONTROL_LARGE;
+/// The small secondary buttons.
+const SMALL_BUTTON: f32 = 32.0;
+/// Every glyph of the capsule has one size (D-020).
+const GLYPH: f32 = 20.0;
+/// How far the seek line's hit band reaches below the card: its 2 dp line then sits 2 dp inside the edge.
+const SEEK_BELOW: f32 = -(SEEK_HIT_H / 2.0 - 3.0);
+/// The volume line.
+const VOLUME_LINE: f32 = 56.0;
+/// How far the title and artist rise in on a track change.
+const TEXT_RISE: f32 = 4.0;
 
 #[cfg(test)]
 mod tests {

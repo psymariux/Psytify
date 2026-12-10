@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import dev.psytify.app.ui.icon.PsytifyMark
 import dev.psytify.app.ui.icon.SimpIcons
 
-/** Psytify's logo: the mono mark in the text colour, with no tile behind it (the launcher icon keeps its gradient). */
+/** Psytify's logo: the mono mark in the text colour, with no tile behind it (the launcher icon has the dark tile). */
 @Composable
 fun PsytifyLogo(size: Dp = 72.dp, modifier: Modifier = Modifier) {
     Icon(

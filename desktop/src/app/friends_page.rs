@@ -22,9 +22,7 @@ use psytify_core::catalog::Load;
 use psytify_core::command::SocialCmd;
 use psytify_core::snapshot::{Account, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY};
-use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_9};
-use psytify_design::tokens::type_::TYPE_BODY;
+use psytify_design::tokens::space::{SPACE_3, SPACE_9};
 
 use super::page_frame::PageFrame;
 use super::people::{at, status};
@@ -34,9 +32,9 @@ use crate::components::frame::Frame;
 use crate::components::overlay::EmptyState;
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::search_field::SearchField;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{Note, PageTitle, note_at, plain_heading_at};
 use crate::core_model::{Changed, CoreModel};
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::dp;
 
 /// What the page can show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -351,7 +349,8 @@ impl FriendsPage {
         let element = self.row(ix, cx)?;
         let section =
             2 + self.model.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(..))).count();
-        let element = div().h(dp(crate::md::ROW_H)).w_full().child(element).into_any_element();
+        let element =
+            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -360,27 +359,16 @@ impl FriendsPage {
         Some(match *self.model.rows.get(ix)? {
             Row::Heading(section, count) => {
                 let meta = if count > 0 { count.to_string() } else { String::new() };
-                section_heading_at(section.title().into(), meta.into(), margin).into_any_element()
+                plain_heading_at(section.title().into(), meta.into(), margin).into_any_element()
             }
             Row::Person(person) => return self.person(person, cx),
-            Row::Note(line) => {
-                note_at(div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(line.text()), margin)
-                    .into_any_element()
-            }
+            Row::Note(line) => note_at(Note::empty(line.text()), margin).into_any_element(),
             Row::Retry => note_at(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_5))
-                    .child(
-                        div()
-                            .type_role(TYPE_BODY)
-                            .text_color(col(TEXT_ERROR))
-                            .child(self.model.error.clone().unwrap_or_default()),
-                    )
-                    .child(Button::new("friends-retry", "Riprova").secondary().on_click(cx.listener(
+                Note::error(self.model.error.clone().unwrap_or_default()).action(
+                    Button::new("friends-retry", "Riprova").secondary().on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| this.core.read(cx).social(SocialCmd::RefreshFriends),
-                    ))),
+                    )),
+                ),
                 margin,
             )
             .into_any_element(),
@@ -402,11 +390,11 @@ impl Render for FriendsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match self.model.gate {
             Gate::SignedOut => {
-                return page.child(PageTitle::screen("Amici").margin(margin)).child(centered(
+                return page.child(PageTitle::screen("Amici").plain().margin(margin)).child(centered(
                     EmptyState::new(
                         sprite::NASTRO_IDLE,
                         "Accedi per trovare i tuoi amici",
@@ -418,7 +406,7 @@ impl Render for FriendsPage {
                 ));
             }
             Gate::NoProfile => {
-                return page.child(PageTitle::screen("Amici").margin(margin)).child(centered(
+                return page.child(PageTitle::screen("Amici").plain().margin(margin)).child(centered(
                     EmptyState::crate_(
                         "Scegli un nome utente",
                         "Gli amici ti trovano così: sceglilo nelle impostazioni, in Account.",
@@ -432,7 +420,7 @@ impl Render for FriendsPage {
             }
             Gate::Ready => {}
         }
-        let title = PageTitle::screen("Amici").margin(margin).meta(self.model.me.clone());
+        let title = PageTitle::screen("Amici").plain().margin(margin).meta(self.model.me.clone());
         let search =
             div().flex().items_center().gap(dp(SPACE_3)).px(dp(margin)).child(self.search.clone()).child(
                 Button::new("friends-search-go", "Cerca").secondary().on_click(cx.listener(

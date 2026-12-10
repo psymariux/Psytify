@@ -95,7 +95,7 @@ const STATES: [(&str, Preview); 4] = [
 
 pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let sections: Vec<AnyElement> = vec![
-        section("Marchio · la lampada di lava", brand()),
+        section("Marchio · Kiku", brand()),
         section("Button · primary, secondary, ghost, destructive", buttons()),
         section("IconButton", icon_buttons(g, cx)),
         section("Badge, Separator, Tooltip", badges()),
@@ -161,7 +161,7 @@ fn buttons() -> AnyElement {
     }
     rows.push(row(vec![
         cell("selected (toggle)", Button::new("btn-sel", "Segui già").secondary().selected(true)),
-        cell("large 40", Button::new("btn-large", "Riproduci").primary().large().icon(sprite::ICON_PLAY)),
+        cell("large 44", Button::new("btn-large", "Riproduci").primary().large().icon(sprite::ICON_PLAY)),
         cell("live", Button::new("btn-live", "Clicca me").primary()),
     ]));
     div().flex().flex_col().gap(dp(SPACE_5)).children(rows).into_any_element()
@@ -173,7 +173,10 @@ fn icon_buttons(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         cells.push(cell(state, IconButton::new(format!("ib-{state}"), sprite::ICON_QUEUE).preview(preview)));
     }
     cells.push(cell("disabled", IconButton::new("ib-dis", sprite::ICON_QUEUE).disabled(true)));
-    cells.push(cell("selected (lime)", IconButton::new("ib-sel", sprite::ICON_SHUFFLE).selected(true)));
+    cells.push(cell(
+        "selected (accent + dot)",
+        IconButton::new("ib-sel", sprite::ICON_SHUFFLE).selected(true),
+    ));
     cells.push(cell(
         "selected (cuore, bianco)",
         IconButton::new("ib-heart", sprite::ICON_HEART)
@@ -201,6 +204,7 @@ fn badges() -> AnyElement {
             cell("neutral", Badge::new("MP3 320", BadgeKind::Neutral)),
             cell("quality", Badge::new("FLAC 24/96", BadgeKind::Quality)),
             cell("count", Badge::new("12", BadgeKind::Count)),
+            cell("new", Badge::new("Nuovo", BadgeKind::New)),
             cell("live", Badge::new("Live", BadgeKind::Live)),
             cell("error", Badge::new("Errore", BadgeKind::Error)),
             cell("disabled", Badge::new("CC BY", BadgeKind::Neutral).disabled(true)),
@@ -499,7 +503,7 @@ fn settings(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         .w(dp(720.0))
         .flex()
         .flex_col()
-        .child(section_heading("Qualità".into(), SharedString::default()))
+        .child(section_heading(2, "Qualità".into(), SharedString::default()))
         .child(
             SettingRow::new("Qualità dei download")
                 .description("AAC 256 kbps: alta qualità, circa 8 MB a brano. Dal menu di un brano si sceglie caso per caso.")
@@ -511,7 +515,7 @@ fn settings(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
                 .control(toggle),
         )
         .child(setting_gap())
-        .child(section_heading("Informazioni".into(), SharedString::default()))
+        .child(section_heading(3, "Informazioni".into(), SharedString::default()))
         .child(SettingRow::new("Server").description("Indirizzo non valido.").error(true).control(Button::new("set-use", "Usa").secondary()));
     let gains = g.bands;
     let bank = SliderBank::new("gal-bands", gains.to_vec())
@@ -749,7 +753,7 @@ fn page_parts() -> AnyElement {
         ))
         .child(cell(
             "intestazione di sezione (48 dp, come una riga)",
-            framed(section_heading("Sul dispositivo".into(), "12 brani".into()).into_any_element()),
+            framed(section_heading(2, "Sul dispositivo".into(), "12 brani".into()).into_any_element()),
         ))
         .child(cell(
             "riga di lista: playlist, sprite, scaricato in corso, file perso, in hover",
@@ -798,6 +802,23 @@ fn page_parts() -> AnyElement {
         .child(cell(
             "nota (48 dp)",
             framed(note(LoadingIndicator::new().caption("Controllo dei file…")).into_any_element()),
+        ))
+        .child(cell(
+            "nota di errore: kicker mono, quadrato error, frase in text-secondary, una azione",
+            framed(
+                note(
+                    crate::components::section::Note::error("Le novità non sono arrivate: riprova.")
+                        .action(Button::new("note-retry", "Riprova").secondary()),
+                )
+                .into_any_element(),
+            ),
+        ))
+        .child(cell(
+            "nota vuota",
+            framed(
+                note(crate::components::section::Note::empty("Nessuna playlist, per ora: creane una."))
+                    .into_any_element(),
+            ),
         ))
         .into_any_element()
 }
@@ -856,7 +877,7 @@ fn tiles() -> AnyElement {
     row(vec![
         cell("rest", AlbumTile::new("at-rest", "Neon Harbour", "2024 · Album").side(160.0)),
         cell(
-            "hover (Play)",
+            "hover",
             AlbumTile::new("at-hover", "Neon Harbour", "2024 · Album")
                 .side(160.0)
                 .preview(Preview::Hover)
@@ -939,7 +960,7 @@ fn shelves(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         }
         tile.into_any_element()
     });
-    let shelf = Shelf::new("shelf-demo", "Novità dai tuoi artisti", page)
+    let shelf = Shelf::new("shelf-demo", 2, "Novità dai tuoi artisti", page)
         .meta(format!("{}–{} di {}", page.range().start + 1, page.range().end, SHELF_DEMO.len()))
         .tiles(tiles)
         .on_page(value_cb(cx, |g, start, cx| {

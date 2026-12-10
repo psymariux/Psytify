@@ -3,6 +3,7 @@ import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.roborazzi)
 }
 
 // Built by scripts/android-kotlin.sh before Gradle runs: jniLibs/<abi>/libpsytify_mobile.so (cargo-ndk)
@@ -60,6 +61,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        // The screenshot tests (src/test, Robolectric) render with the real resources: fonts and drawables.
+        unitTests.isIncludeAndroidResources = true
     }
 
     packaging {
@@ -152,8 +158,17 @@ dependencies {
     // the session, so one copy of media3-common; GStreamer has no maintained Android build.
     implementation(libs.media3.exoplayer)
     implementation(libs.coroutines.android)
-    // Liquid Glass style: backdrop blur, lens and highlight (libs.versions.toml).
-    implementation(libs.backdrop)
     implementation("${libs.jna.get()}@aar")
     testImplementation(libs.junit)
+    // Screenshot tests: Compose screens rendered on the JVM (Robolectric, native graphics), saved as PNGs
+    // by Roborazzi (`./gradlew :app:recordRoborazziDebug`). Test-only: nothing reaches the APK.
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.compose.ui.test.manifest)
+    // The plain JNA jar carries the host's libjnidispatch, so a test can call the core's pure functions
+    // (formatClock, …) in a host build of libpsytify_mobile.so (`cargo build -p psytify-mobile`).
+    testImplementation(libs.jna)
 }

@@ -1,6 +1,7 @@
 //! Writes the Kotlin design tokens. Usage: `kotlin-tokens [OUT]`; without `OUT`, the file in the
 //! Android app (`psytify_mobile_gen::TOKENS_KT`, from the repository root), and then the Material 3
-//! tokens (`psytify_mobile_gen::m3::M3_KT`) and the providers' marks in `psytify_mobile_gen::BRANDS_DIR`.
+//! tokens (`psytify_mobile_gen::m3::M3_KT`), the identity tokens (`psytify_mobile_gen::identity::IDENTITY_KT`)
+//! and the providers' marks in `psytify_mobile_gen::BRANDS_DIR`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -32,6 +33,13 @@ fn main() -> ExitCode {
     let m3 = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(psytify_mobile_gen::m3::M3_KT);
     if let Err(err) = std::fs::write(&m3, psytify_mobile_gen::m3::kotlin_m3()) {
         eprintln!("kotlin-tokens: {}: {err}", m3.display());
+        return ExitCode::FAILURE;
+    }
+    let identity = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(psytify_mobile_gen::identity::IDENTITY_KT);
+    if let Err(err) = std::fs::write(&identity, psytify_mobile_gen::identity::kotlin_identity()) {
+        eprintln!("kotlin-tokens: {}: {err}", identity.display());
         return ExitCode::FAILURE;
     }
     let brands = match psytify_mobile_gen::brand_vectors() {

@@ -104,8 +104,21 @@ pub struct CoreModel {
     /// local file, failed). The video commands do not start then: nothing is asked of the server.
     #[cfg(all(feature = "video", feature = "fixtures"))]
     clip_fixture: Option<Arc<crate::video::ClipView>>,
+    /// With the `fixtures` feature and `--fixture catalog`: the test catalogue, library and player, which
+    /// stand in for the core's four domains (see [`CatalogStage`]).
+    #[cfg(feature = "fixtures")]
+    stage: Option<CatalogStage>,
     /// The task that waits for the snapshots: it ends with the model.
     _pump: Option<Task<()>>,
+}
+
+/// The test catalogue and the way the screens' commands reach it. The commands travel on a channel, as they
+/// do to the core, and a task applies them to the stage and publishes the result.
+#[cfg(feature = "fixtures")]
+struct CatalogStage {
+    stage: crate::fixtures::Stage,
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    _task: Task<()>,
 }
 
 impl EventEmitter<Changed> for CoreModel {}
@@ -151,6 +164,8 @@ impl CoreModel {
                     jam_fixture: None,
                     #[cfg(feature = "fixtures")]
                     update_fixture: None,
+                    #[cfg(feature = "fixtures")]
+                    stage: None,
                     _pump: Some(pump),
                 }
             }
@@ -169,6 +184,8 @@ impl CoreModel {
                 jam_fixture: None,
                 #[cfg(feature = "fixtures")]
                 update_fixture: None,
+                #[cfg(feature = "fixtures")]
+                stage: None,
                 _pump: None,
             },
         })
@@ -181,6 +198,8 @@ impl CoreModel {
             return;
         }
         let changed = Changed::between(&self.snapshot.versions, &next.versions);
+        #[cfg(feature = "fixtures")]
+        let (next, changed) = self.keep_stage(next, changed);
         if changed.library {
             self.liked = Arc::new(next.library.liked.iter().map(|track| track.id).collect());
         }
@@ -190,6 +209,70 @@ impl CoreModel {
         }
         self.snapshot = next;
         if changed.any() {
+            cx.emit(changed);
+        }
+    }
+
+    /// With the test catalogue the core's publication keeps its settings and downloads (filled with the stage's
+    /// test downloads while it has none), but the catalogue,
+    /// library and playback are the stage's: they are put back into `next` and their changes are not reported.
+    #[cfg(feature = "fixtures")]
+    fn keep_stage(&self, next: Arc<Snapshot>, changed: Changed) -> (Arc<Snapshot>, Changed) {
+        let Some(link) = &self.stage else { return (next, changed) };
+        let views = link.stage.views();
+        let mut next = next;
+        let snapshot = Arc::make_mut(&mut next);
+        snapshot.library = views.library;
+        snapshot.playback = views.playback;
+        snapshot.catalog = views.catalog;
+        snapshot.external = views.external;
+        if let Some(downloads) = link.stage.downloads(&snapshot.downloads) {
+            snapshot.downloads = Arc::new(downloads);
+        }
+        (next, Changed { library: false, playback: false, catalog: false, external: false, ..changed })
+    }
+
+    /// Shows the test catalogue, library and player (`--fixture catalog`) in place of the core's. Their
+    /// commands, and every command but the settings', go to the stage, not to the core: nothing is asked of
+    /// the server and nothing is played. The covers of the stage are drawn in code (see `artwork`).
+    #[cfg(feature = "fixtures")]
+    pub fn set_catalog_fixture(&mut self, stage: crate::fixtures::Stage, cx: &mut Context<Self>) {
+        let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(command) = received.recv().await {
+                if this.update(cx, |model, cx| model.stage_command(command, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.stage = Some(CatalogStage { stage, commands, _task: task });
+        self.show_stage();
+    }
+
+    /// Puts the stage's views into the snapshot (the version stays: the core's next publication replaces it).
+    #[cfg(feature = "fixtures")]
+    fn show_stage(&mut self) {
+        let Some(link) = &self.stage else { return };
+        let views = link.stage.views();
+        let mut next = (*self.snapshot).clone();
+        next.library = views.library;
+        next.playback = views.playback;
+        next.catalog = views.catalog;
+        next.external = views.external;
+        if let Some(downloads) = link.stage.downloads(&next.downloads) {
+            next.downloads = Arc::new(downloads);
+        }
+        self.liked = Arc::new(next.library.liked.iter().map(|track| track.id).collect());
+        self.snapshot = Arc::new(next);
+    }
+
+    /// A command for the stage: applied, published, and the views told which domains changed.
+    #[cfg(feature = "fixtures")]
+    fn stage_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        let Some(link) = &mut self.stage else { return };
+        let changed = link.stage.handle(command);
+        if changed.any() {
+            self.show_stage();
             cx.emit(changed);
         }
     }
@@ -285,6 +368,14 @@ impl CoreModel {
     }
 
     pub fn send(&self, command: Command) {
+        // With the test catalogue only the settings reach the core (the style, the accent, the zoom).
+        #[cfg(feature = "fixtures")]
+        if let Some(link) = &self.stage
+            && !matches!(command, Command::Settings(_))
+        {
+            let _ = link.commands.send(command);
+            return;
+        }
         if let Some(core) = &self.core {
             core.send(command);
         }
@@ -362,11 +453,19 @@ impl CoreModel {
     /// Asks the core for a cover (downloaded and decoded on its runtime). `None` if the core
     /// is no longer there.
     pub fn artwork(&self, url: String) -> Option<oneshot::Receiver<Option<CoverPixels>>> {
+        #[cfg(feature = "fixtures")]
+        if self.stage.is_some() {
+            return Some(crate::fixtures::pixels_answer(&url, psytify_core::artwork::COVER_SIDE));
+        }
         self.core.as_ref().map(|core| core.artwork(url))
     }
 
     /// [`CoreModel::artwork`] at most `side` pixels wide (the larger tiers of `covers.rs`).
     pub fn artwork_side(&self, url: String, side: u32) -> Option<oneshot::Receiver<Option<CoverPixels>>> {
+        #[cfg(feature = "fixtures")]
+        if self.stage.is_some() {
+            return Some(crate::fixtures::pixels_answer(&url, side));
+        }
         self.core.as_ref().map(|core| core.artwork_side(url, side))
     }
 
@@ -376,6 +475,10 @@ impl CoreModel {
         &self,
         url: String,
     ) -> Option<oneshot::Receiver<Option<Arc<psytify_core::artwork::theme::ArtworkTheme>>>> {
+        #[cfg(feature = "fixtures")]
+        if self.stage.is_some() {
+            return Some(crate::fixtures::theme_answer(&url));
+        }
         self.core.as_ref().map(|core| core.artwork_theme(url))
     }
 

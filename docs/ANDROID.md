@@ -98,10 +98,6 @@ adb logcat | grep -iE "psytify|AndroidRuntime"
 If the emulator cannot find the AVD, look where `avdmanager` wrote it (for example
 `~/.config/.android/avd`) and pass that path in `ANDROID_AVD_HOME`.
 
-## Libraries
-
-- **Backdrop** (`io.github.kyant0:backdrop`, Apache-2.0, compatible with AGPL): the blur, lens and highlight of the optional «Liquid Glass» style (API 31+; below it the surfaces stay opaque).
-
 ## Known limits
 
 - **Video clips**: there are none on Android (the desktop uses GStreamer, which Android lacks).

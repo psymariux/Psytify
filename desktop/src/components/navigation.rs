@@ -1,19 +1,20 @@
 //! NavigationItem (barra laterale) e Tabs (in pagina).
 //!
-//! NavigationItem: 32 dp by default, 12 AP icon + `TYPE_NAV` label; hover eases the tone in and nudges the
-//! icon 1 AP right; selected = the `MARKER_W` lime bar on the left (it grows from the centre in three frames
-//! when the selection moves), filled icon, primary label, no fill. Tabs: sottolineatura di 2 AP
-//! `WARM_WHITE` sulla linea di base `LINE_SUBTLE`, niente lime.
+//! NavigationItem (D-013): 36 dp, radius `S`, icon 16, label body 14. Rest `text-secondary`; hover and
+//! selected `text-primary` on a `surface` fill, selected with a 2 dp `accent` bar on the left edge that grows
+//! in the component timing. Tabs are a row of filter tags.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::tokens::size::NAV_ITEM_H;
+use psytify_design::identity;
+use psytify_design::tokens::motion::Motion;
 use psytify_design::tokens::space::SPACE_4;
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click};
 use super::tooltip::with_tooltip;
-use crate::theme::dp;
-use crate::theme::md::{self, MdText};
+use crate::md::shape::inset_ring;
+use crate::theme::md;
+use crate::theme::{IdText, dp, r};
 
 #[derive(IntoElement)]
 pub struct NavigationItem {
@@ -26,6 +27,8 @@ pub struct NavigationItem {
     count: Option<u32>,
     rail: bool,
     height: f32,
+    /// The Moonlit look (D-017, D-021): a soft filled row for the selected item, no bar or dot.
+    soft: bool,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -41,10 +44,20 @@ impl NavigationItem {
             disabled: false,
             count: None,
             rail: false,
-            height: NAV_ITEM_H,
+            height: identity::space::CONTROL,
+            soft: false,
             preview: Preview::Live,
             on_click: None,
         }
+    }
+
+    /// The Moonlit look (D-017, reworked by D-021): no fill at rest (a faint wash under the pointer), the
+    /// selected item on a soft filled row with `TILE` corners (a step of `text-primary` over its ground, so it
+    /// reads on the window and on the laid-over sidebar alike) with its label and glyph in `text-primary`; a
+    /// 20 dp glyph and a 15 dp label. Selection is the fill, the filled glyph and the colour together.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     /// Full variant of the icon, used when the entry is selected.
@@ -79,7 +92,7 @@ impl NavigationItem {
         self
     }
 
-    /// Row height in dp (`NAV_ITEM_H` by default).
+    /// Row height in dp (`identity::space::CONTROL`, 36, by default).
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
         self
@@ -91,46 +104,84 @@ impl NavigationItem {
     }
 }
 
+/// The soft item's washes of `text-primary` (D-021): the selected row, the extra under the pointer, pressed.
+pub const SOFT_SELECTED: f32 = 0.075;
+pub const SOFT_HOVER: f32 = 0.05;
+pub const SOFT_PRESSED: f32 = 0.11;
+
+/// The selected bar grows in the component timing (`identity::motion::COMPONENT`); reduced motion cuts it.
+const BAR_MOTION: Motion = Motion {
+    ms: identity::motion::COMPONENT.default_ms,
+    curve: psytify_design::tokens::motion::Curve::EaseOut,
+};
+
 impl RenderOnce for NavigationItem {
-    /// The reference design's desktop sidebar row (`SidebarNavRow`): 48 dp, a 24 dp pill, icon and `bodyMedium` label
-    /// 16 dp apart; selected = `primary` content on the flat glass fill (`surfaceContainerHighest` at 80 %).
+    /// The identity navigation item (D-013): 36 dp, radius `S`, icon 16 and label body 14, 12 dp apart. Rest
+    /// `text-secondary`; hover `text-primary` on a `surface` fill; selected `text-primary` 500 on `surface`
+    /// with a 2 dp `accent` bar on the left edge (inset 8 dp, grown in 210 ms); pressed `surface-elevated`;
+    /// inset focus ring. The rail keeps the same item as a square.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
+        let lit = self.selected || v.hover_t > 0.0 || v.pressed;
         let color = if self.disabled {
             md::alpha(scheme.on_surface, 0.38)
-        } else if self.selected {
-            md::c(scheme.primary)
+        } else if lit {
+            md::c(scheme.on_surface)
         } else {
             md::c(scheme.on_surface_variant)
         };
-        let fill = if self.selected {
-            Some(md::alpha(scheme.surface_container_highest, 0.8))
+        let fill = if self.soft {
+            if v.pressed {
+                Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+            } else if self.selected {
+                Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
+            } else if v.hover_t > 0.0 {
+                Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
+            } else {
+                None
+            }
         } else if v.pressed {
-            Some(md::pressed_layer(scheme.on_surface))
+            Some(md::c(scheme.surface_container_highest))
+        } else if self.selected {
+            Some(md::c(scheme.surface))
         } else if v.hover_t > 0.0 {
-            Some(md::hover_layer(scheme.on_surface, v.hover_t))
+            Some(md::alpha(scheme.surface, v.hover_t))
         } else {
             None
         };
         let icon = if self.selected { self.icon_selected.unwrap_or(self.icon) } else { self.icon };
         let glyph = crate::md::icons::for_sprite(icon).unwrap_or(crate::md::icons::HOME);
+        let bar_t = crate::motion::follow(
+            (self.id.clone(), "bar"),
+            if self.selected { 1.0 } else { 0.0 },
+            BAR_MOTION,
+            window,
+            cx,
+        );
+        let weight = if self.selected || self.soft { 500 } else { 400 };
+        let radius = if self.soft { identity::shape::TILE } else { identity::shape::S };
+        let glyph_side = if self.soft { 20.0 } else { identity::space::ICON_SMALL };
         let mut row = wired
             .element
             .relative()
             .h(dp(self.height))
             .flex()
             .items_center()
-            .rounded(dp(md::shape::PILL))
+            .rounded(r(radius))
             .text_color(color)
-            .md(md::type_::BODY_MEDIUM)
-            .child(crate::md::icons::Icon::new(glyph, color));
+            .id_type(identity::typography::BODY)
+            .font_weight(crate::theme::geist_weight(weight))
+            .child(crate::md::icons::Icon::new(glyph, color).size(glyph_side));
+        if self.soft {
+            row = row.text_size(dp(identity::typography::TRACK_TITLE.max_size));
+        }
         let label = self.label.clone();
         if self.rail {
             row = row.w(dp(self.height)).justify_center();
         } else {
-            row = row.w_full().px(dp(12.0)).gap(dp(16.0)).child(div().flex_1().truncate().child(self.label));
+            row = row.w_full().px(dp(12.0)).gap(dp(12.0)).child(div().flex_1().truncate().child(self.label));
             if let Some(count) = self.count {
                 row = row.child(Badge::new(count.to_string(), BadgeKind::Count));
             }
@@ -138,7 +189,22 @@ impl RenderOnce for NavigationItem {
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
-        let row = with_click(row, if self.disabled { None } else { self.on_click });
+        if !self.soft && bar_t > 0.0 {
+            let full = (self.height - 16.0).max(0.0);
+            row = row.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(dp((self.height - full * bar_t) / 2.0))
+                    .w(dp(2.0))
+                    .h(dp(full * bar_t))
+                    .bg(md::c(scheme.primary)),
+            );
+        }
+        let row = with_click(
+            row.child(inset_ring(radius.min(self.height / 2.0), wired.focus.clone(), v.force_ring)),
+            if self.disabled { None } else { self.on_click },
+        );
         if self.rail { with_tooltip(row, label, None) } else { row }
     }
 }
@@ -168,12 +234,20 @@ pub struct Tabs {
     /// Side padding of each tab, in dp (`SPACE_4`; the sidebar uses `SPACE_3` to keep its left edge).
     inset: f32,
     previews: Vec<(usize, Preview)>,
+    /// The Moonlit pills (D-017) instead of the D-013 tags.
+    pills: bool,
     on_select: Option<OnSelect>,
 }
 
 impl Tabs {
     pub fn new(tabs: Vec<Tab>, selected: usize) -> Self {
-        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), on_select: None }
+        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), pills: false, on_select: None }
+    }
+
+    /// The tabs as Moonlit filter pills (D-017, `Chip::pill`): same keys, focus and selection.
+    pub fn pills(mut self) -> Self {
+        self.pills = true;
+        self
     }
 
     pub fn inset(mut self, inset: f32) -> Self {
@@ -203,6 +277,9 @@ impl RenderOnce for Tabs {
                 .selected(ix == self.selected)
                 .disabled(tab.disabled)
                 .preview(preview);
+            if self.pills {
+                chip = chip.pill();
+            }
             if let Some(on_select) = self.on_select.clone() {
                 chip = chip.on_click(move |_, w, c| on_select(ix, w, c));
             }

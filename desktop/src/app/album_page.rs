@@ -39,11 +39,11 @@ use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, measure};
-use crate::components::icon_button::{IconButton, OnStyle};
+use crate::components::icon_button::OnStyle;
 use crate::components::indicators::{PlayState, Skeleton};
-use crate::components::page_header::{HeaderArt, PageHeader};
+use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, title_at};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -342,6 +342,7 @@ impl AlbumPage {
             album.title.clone(),
         )
         .margin(self.frame.margin())
+        .hero()
         .link(
             "album-artist",
             album.artist.name.clone(),
@@ -362,7 +363,7 @@ impl AlbumPage {
                     }),
                 )
                 .action(
-                    IconButton::new("album-shuffle", sprite::ICON_SHUFFLE)
+                    hero_button("album-shuffle", sprite::ICON_SHUFFLE)
                         .tooltip("Riproduci in ordine casuale", None)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.core.read(cx).playback(PlaybackCmd::ShufflePlay(Arc::clone(&this.tracks)));
@@ -376,7 +377,7 @@ impl AlbumPage {
             cover_url: album.cover_url.clone(),
         };
         header = header.action(
-            IconButton::new("album-save", sprite::ICON_HEART)
+            hero_button("album-save", sprite::ICON_HEART)
                 .icon_on(sprite::ICON_HEART_FILL)
                 .on_style(OnStyle::Active)
                 .selected(self.saved)
@@ -393,7 +394,7 @@ impl AlbumPage {
             }
             (None, Some(label)) => {
                 header = header.action(
-                    IconButton::new("album-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
+                    hero_button("album-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.core.read(cx).downloads(DownloadsCmd::DownloadAll(Arc::clone(&this.tracks)));
                         }),
@@ -408,17 +409,9 @@ impl AlbumPage {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match *self.rows.get(ix)? {
-            Row::Empty => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Questo album non ha ancora brani pubblicati."),
-                margin,
-            )
-            .into_any_element(),
-            Row::CreditsHeading => {
-                section_heading_at("Crediti".into(), SharedString::default(), margin).into_any_element()
-            }
+            Row::Empty => note_at(Note::empty("Questo album non ha ancora brani pubblicati."), margin)
+                .into_any_element(),
+            Row::CreditsHeading => title_at("Crediti".into(), margin).into_any_element(),
             Row::Credit(position) => {
                 credit_line(self.credits.get(position)?.clone(), position + 1 == self.credits.len(), margin)
                     .into_any_element()
@@ -445,6 +438,7 @@ impl AlbumPage {
         let download_track = track.clone();
         let menu_track = track.clone();
         let mut row = TrackRow::new(("album-row", position), data)
+            .soft()
             .show_album(false)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if plays(event) {
@@ -483,7 +477,7 @@ impl AlbumPage {
 /// The skeleton of an object page: the head and a few rows, at their real size.
 pub fn skeleton_page(round: bool, margin: f32) -> gpui::Div {
     let rows = (0..SKELETON_ROWS).map(|_| skeleton_row(margin));
-    div().size_full().flex().flex_col().child(PageHeader::loading(round, margin)).children(rows)
+    div().size_full().flex().flex_col().child(PageHeader::loading_hero(round, margin)).children(rows)
 }
 
 /// A waiting track row on the `TrackRow` grid: margin, index column, cover, two lines.
@@ -531,7 +525,7 @@ impl Render for AlbumPage {
         let page = div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(false, self.frame.margin())),

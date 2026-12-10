@@ -21,6 +21,7 @@ use psytify_design::tokens::size::TITLE_BAR_H;
 use crate::components::button::Button;
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
+use crate::components::separator::Separator;
 use crate::core_model::CoreModel;
 use crate::theme::dp;
 
@@ -139,17 +140,11 @@ impl Render for UpdateBanner {
         use crate::theme::md::{self, MdText};
         let scheme = md::scheme();
         // A tonal Material banner on the black window strip (the reference design shows its update notice as a card).
-        let strip = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(dp(12.0))
-            .pl(dp(16.0))
-            .pr(dp(4.0))
-            .rounded(dp(md::shape::PANEL))
-            .bg(md::c(scheme.secondary_container));
-        let outer =
-            |strip: gpui::Div| div().size_full().px(dp(8.0)).pb(dp(4.0)).bg(md::window()).child(strip);
+        let strip =
+            div().size_full().flex().items_center().gap(dp(12.0)).pl(dp(16.0)).pr(dp(4.0)).bg(md::panel());
+        let outer = |strip: gpui::Div| {
+            div().size_full().flex().flex_col().bg(md::window()).child(strip).child(Separator::horizontal())
+        };
         let Some(line) = &self.line else { return outer(strip) };
         let control = line.control.and_then(|control| match control {
             UpdateControl::Download => Some(

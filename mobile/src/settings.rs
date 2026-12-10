@@ -31,8 +31,9 @@ pub(crate) const MOTION_KEY: &str = "motion";
 const LEGACY_REDUCE_MOTION_KEY: &str = "reduce_motion";
 /// The interface style among the frontend keys of `config.json` (phone only).
 pub(crate) const STYLE_KEY: &str = "phone_style";
-/// The accent colour among the frontend keys of `config.json` (phone only): `psytify` (the default), `cover`, `system`
-/// (Material You) or the key of a fixed colour of `psytify_design::m3::accent`.
+/// The accent colour among the frontend keys of `config.json` (phone only): `psytify` (the default), `system`
+/// (Material You) or the key of a fixed colour of `psytify_design::m3::accent`. A saved `cover` (the retired
+/// «Dalla copertina», D-015) reads as `psytify`: the artwork colours the expanded player alone.
 pub(crate) const ACCENT_KEY: &str = "phone_accent";
 /// «Video» on the full player's media slot: the clip shows whenever the track has one.
 pub(crate) const CLIP_KEY: &str = "phone_clip";
@@ -105,47 +106,45 @@ impl MotionChoice {
     }
 }
 
-/// The saved accent key, `psytify` when missing or unknown.
+/// The saved accent key, `psytify` when missing or unknown (`cover` included).
 pub(crate) fn read_accent(ui: &Map<String, Value>) -> String {
     ui.get(ACCENT_KEY)
         .and_then(Value::as_str)
-        .filter(|key| matches!(*key, "cover" | "system") || psytify_design::m3::accent::by_key(key).is_some())
+        .filter(|key| *key == "system" || psytify_design::m3::accent::by_key(key).is_some())
         .unwrap_or("psytify")
         .to_owned()
 }
 
-/// «Stile»: how the phone app is drawn.
+/// «Stile»: how the phone app is drawn. The variant keeps its old name `Material` (it crosses to Kotlin as
+/// `StyleChoice.MATERIAL`, and its saved key is `material`); the person sees it as «Moonlit», the identity's soft
+/// black (D-017). A saved `liquid-glass` (the retired Glass style, D-014) reads as it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum StyleChoice {
-    /// Today's flat Material look.
+    /// The Moonlit identity (D-017), shown as «Moonlit»: the soft black page, surfaces a step above it.
     #[default]
     Material,
-    /// Glass on the bars, the mini player, the sheets and the dialogs.
-    LiquidGlass,
-    /// True black, no glow from the artwork.
+    /// True black under the surfaces (OLED screens).
     Amoled,
 }
 
 impl StyleChoice {
-    const ALL: [Self; 3] = [Self::Material, Self::LiquidGlass, Self::Amoled];
+    const ALL: [Self; 2] = [Self::Material, Self::Amoled];
 
     fn key(self) -> &'static str {
         match self {
             Self::Material => "material",
-            Self::LiquidGlass => "liquid-glass",
             Self::Amoled => "amoled",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Material => "Material",
-            Self::LiquidGlass => "Liquid Glass",
+            Self::Material => "Moonlit",
             Self::Amoled => "AMOLED",
         }
     }
 
-    /// The saved choice, «Material» when missing or unknown.
+    /// The saved choice, «Moonlit» when missing or unknown.
     pub(crate) fn read(ui: &Map<String, Value>) -> Self {
         ui.get(STYLE_KEY)
             .and_then(Value::as_str)
@@ -238,7 +237,7 @@ pub struct SettingsSnapshot {
     pub motion_options: Vec<String>,
     pub style: StyleChoice,
     pub style_options: Vec<String>,
-    /// «Colore»: `cover`, `system` or a fixed colour's key (see `accent_swatches`).
+    /// «Colore»: `system` or a fixed colour's key (see `accent_swatches`).
     pub accent: String,
     pub eq_enabled: bool,
     /// The presets, «Personalizzato» when none matches.
@@ -396,7 +395,7 @@ pub enum SettingsAction {
     Style {
         choice: StyleChoice,
     },
-    /// «Colore»: `cover`, `system` or a fixed colour's key; anything else is ignored.
+    /// «Colore»: `system` or a fixed colour's key; anything else (`cover` included) is ignored.
     Accent {
         key: String,
     },
@@ -550,8 +549,8 @@ mod tests {
         send(&mut core, SettingsAction::Motion { choice: MotionChoice::Reduce });
         assert!(!shown.clip, "the cover until the person picks «Video»");
         send(&mut core, SettingsAction::Clip { on: true });
-        assert_eq!(shown.style, StyleChoice::Material, "Material until the person picks another");
-        send(&mut core, SettingsAction::Style { choice: StyleChoice::LiquidGlass });
+        assert_eq!(shown.style, StyleChoice::Material, "Moonlit until the person picks another");
+        send(&mut core, SettingsAction::Style { choice: StyleChoice::Amoled });
 
         let shown = SettingsSnapshot::of(&core.snapshot(), Some(1 << 30));
         assert_eq!(shown.quality.chosen, Some(1));
@@ -561,12 +560,18 @@ mod tests {
         assert_eq!(shown.sleep.chosen, Some(3));
         assert_eq!(shown.motion, MotionChoice::Reduce);
         assert!(shown.clip);
-        assert_eq!(shown.style, StyleChoice::LiquidGlass);
-        assert_eq!(shown.style_options, ["Material", "Liquid Glass", "AMOLED"]);
+        assert_eq!(shown.style, StyleChoice::Amoled);
+        assert_eq!(shown.style_options, ["Moonlit", "AMOLED"]);
         assert_eq!(shown.accent, "psytify");
         send(&mut core, SettingsAction::Accent { key: "violet".into() });
         send(&mut core, SettingsAction::Accent { key: "magenta".into() });
         assert_eq!(SettingsSnapshot::of(&core.snapshot(), None).accent, "violet", "unknown keys are ignored");
+        send(&mut core, SettingsAction::Accent { key: "cover".into() });
+        assert_eq!(
+            SettingsSnapshot::of(&core.snapshot(), None).accent,
+            "violet",
+            "the retired cover is ignored"
+        );
         send(&mut core, SettingsAction::Accent { key: "system".into() });
         assert_eq!(SettingsSnapshot::of(&core.snapshot(), None).accent, "system");
         assert!(shown.space.contains("Liberi sul telefono"), "{}", shown.space);
@@ -578,6 +583,17 @@ mod tests {
         assert_eq!(shown.eq_preset.chosen, Some(u32::try_from(PRESETS.len()).unwrap_or(0)));
         assert!(apply(&SettingsAction::EqBand { band: 10, gain_db: 0.0 }, &core.snapshot()).0.is_empty());
         assert!(apply(&SettingsAction::Sleep { index: 99 }, &core.snapshot()).0.is_empty());
+    }
+
+    #[test]
+    fn retired_values_read_as_the_defaults() {
+        let mut ui = Map::new();
+        ui.insert(STYLE_KEY.into(), Value::String("liquid-glass".into()));
+        assert_eq!(StyleChoice::read(&ui), StyleChoice::Material, "the retired Glass style");
+        ui.insert(ACCENT_KEY.into(), Value::String("cover".into()));
+        assert_eq!(read_accent(&ui), "psytify", "the retired «Dalla copertina»");
+        ui.insert(ACCENT_KEY.into(), Value::String("system".into()));
+        assert_eq!(read_accent(&ui), "system");
     }
 
     #[test]

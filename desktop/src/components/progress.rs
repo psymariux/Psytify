@@ -92,6 +92,40 @@ pub struct ProgressBar {
     on_commit: Option<OnValue>,
     width_out: Option<LineWidth>,
     thumb: bool,
+    /// The identity line (D-013): see [`ProgressBar::line`].
+    line: bool,
+    /// The line's fill in `text-secondary` instead of the accent ([`ProgressBar::neutral`]).
+    neutral: bool,
+    /// The line's fill in `text-primary` ([`ProgressBar::bright`]).
+    bright: bool,
+    /// The Moonlit seek line ([`ProgressBar::wave`]).
+    wave: Option<Wave>,
+}
+
+/// The Moonlit seek line (D-017): the played part a gentle sine, the rest a flat faint line, a round thumb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wave {
+    /// The sine's phase in radians: the caller moves it with the position, so it drifts while playing.
+    phase: f32,
+    /// The colour the played part starts from (the cover's light), easing into `text-primary`.
+    tint: gpui::Hsla,
+}
+
+/// The wave's half height and wavelength in dp.
+const WAVE_AMPLITUDE: f32 = 3.0;
+const WAVE_LENGTH: f32 = 41.0;
+/// The wave's stroke in dp.
+const WAVE_STROKE: f32 = 3.0;
+
+/// The wave's offset at `x` dp of a played part `played` dp long: the sine, eased to zero over the first
+/// and the last few dp so it leaves the start and meets the thumb on the centre line. Pure.
+pub fn wave_offset(x: f32, played: f32, phase: f32) -> f32 {
+    let ease = |d: f32, span: f32| {
+        let t = (d / span).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let envelope = ease(x, 10.0) * ease(played - x, 14.0);
+    (x / WAVE_LENGTH * std::f32::consts::TAU + phase).sin() * WAVE_AMPLITUDE * envelope
 }
 
 impl ProgressBar {
@@ -111,6 +145,10 @@ impl ProgressBar {
             on_commit: None,
             width_out: None,
             thumb: false,
+            line: false,
+            neutral: false,
+            bright: false,
+            wave: None,
         }
     }
 
@@ -123,6 +161,38 @@ impl ProgressBar {
     /// The round thumb always shown, not only under the mouse.
     pub fn thumb(mut self) -> Self {
         self.thumb = true;
+        self
+    }
+
+    /// The identity line (D-013, player strip and Now panel): a 2 dp line, `border` track and `accent` fill,
+    /// that does not grow; a 10 dp round `text-primary` thumb under the mouse, while dragging or with
+    /// [`ProgressBar::thumb`]; the keyboard focus draws the outset 2 dp ring around the hit area.
+    pub fn line(mut self) -> Self {
+        self.line = true;
+        self
+    }
+
+    /// The identity line with a `text-primary` fill (D-020: the capsule's position line on its bottom edge).
+    pub fn bright(mut self) -> Self {
+        self.line = true;
+        self.bright = true;
+        self
+    }
+
+    /// The identity line with a `text-secondary` fill (the volume): the accent stays for the playback position.
+    pub fn neutral(mut self) -> Self {
+        self.line = true;
+        self.neutral = true;
+        self
+    }
+
+    /// The Moonlit seek line (D-017): the played part a gentle sine wave from `tint` into `text-primary`, the
+    /// rest a flat faint line, a round `text-primary` thumb always shown. `phase` (radians) is the wave's
+    /// drift: the caller moves it with the playback position and keeps it still under reduced motion.
+    pub fn wave(mut self, phase: f32, tint: gpui::Hsla) -> Self {
+        self.line = true;
+        self.thumb = true;
+        self.wave = Some(Wave { phase, tint });
         self
     }
 
@@ -220,6 +290,119 @@ fn paint_track(
     }
 }
 
+/// Paints the identity line ([`ProgressBar::line`]).
+/// The played part's colour of the identity line.
+#[derive(Clone, Copy)]
+enum LineFill {
+    Accent,
+    Neutral,
+    Bright,
+}
+
+fn paint_line(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    value: f32,
+    show_thumb: bool,
+    disabled: bool,
+    fill_with: LineFill,
+) {
+    let scheme = md::scheme();
+    let track_h = dp(2.0);
+    let w = bounds.size.width;
+    let y = bounds.origin.y + (bounds.size.height - track_h) / 2.0;
+    let x0 = bounds.origin.x;
+    let value = value.clamp(0.0, 1.0);
+    window.paint_quad(fill(Bounds::new(point(x0, y), size(w, track_h)), md::c(scheme.outline_variant)));
+    let played = if disabled {
+        md::alpha(scheme.on_surface, 0.38)
+    } else {
+        match fill_with {
+            LineFill::Neutral => md::c(scheme.on_surface_variant),
+            LineFill::Bright => md::c(scheme.on_surface),
+            LineFill::Accent => md::c(scheme.primary),
+        }
+    };
+    if value > 0.0 {
+        window.paint_quad(fill(Bounds::new(point(x0, y), size(w * value, track_h)), played));
+    }
+    if show_thumb && !disabled {
+        let side = dp(10.0);
+        let center = point(x0 + w * value, y + track_h / 2.0);
+        let b = Bounds::centered_at(center, size(side, side));
+        window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
+    }
+}
+
+/// Paints the Moonlit seek line ([`ProgressBar::wave`]).
+fn paint_wave(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    value: f32,
+    wave: Wave,
+    disabled: bool,
+    hovered: bool,
+) {
+    use gpui::PathBuilder;
+    let scheme = md::scheme();
+    let unit = f32::from(dp(1.0));
+    let w = f32::from(bounds.size.width);
+    let x0 = f32::from(bounds.origin.x);
+    let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
+    let value = value.clamp(0.0, 1.0);
+    let thumb_x = x0 + w * value;
+    let stroke = px(WAVE_STROKE * unit);
+    // The rest: a flat faint line with round ends.
+    if value < 1.0 {
+        let mut rest = PathBuilder::stroke(stroke);
+        rest.move_to(point(px(thumb_x), px(cy)));
+        rest.line_to(point(px(x0 + w), px(cy)));
+        if let Ok(path) = rest.build() {
+            window.paint_path(path, md::alpha(scheme.on_surface, 0.12));
+        }
+    }
+    // The played part: short strokes so the colour can ease from the cover's light into `text-primary`.
+    let played = w * value / unit;
+    if played > 0.5 {
+        let end = if disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
+        let start = if disabled { end } else { wave.tint };
+        let pieces = ((played / 6.0).ceil() as usize).max(1);
+        let at = |d: f32| point(px(x0 + d * unit), px(cy + wave_offset(d, played, wave.phase) * unit));
+        for piece in 0..pieces {
+            let (a, b) = (piece as f32 * played / pieces as f32, (piece + 1) as f32 * played / pieces as f32);
+            let mut path = PathBuilder::stroke(stroke);
+            path.move_to(at(a));
+            let steps = 4;
+            for step in 1..=steps {
+                path.line_to(at(a + (b - a) * step as f32 / steps as f32));
+            }
+            let t = (a + b) / 2.0 / played.max(1.0);
+            let color = gpui::Hsla {
+                h: if t < 0.5 { start.h } else { end.h },
+                s: start.s + (end.s - start.s) * t,
+                l: start.l + (end.l - start.l) * t,
+                a: (start.a * 0.7) + (end.a - start.a * 0.7) * t,
+            };
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+    if !disabled {
+        let side = (if hovered { 16.0 } else { 14.0 }) * unit;
+        let center = point(px(thumb_x), px(cy));
+        if hovered {
+            // The hover state layer (a plain translucent disc, no blur); at rest the thumb is bare.
+            let ring = Bounds::centered_at(center, size(px(side + 10.0 * unit), px(side + 10.0 * unit)));
+            window.paint_quad(
+                fill(ring, md::alpha(scheme.on_surface, 0.12)).corner_radii(px((side + 10.0 * unit) / 2.0)),
+            );
+        }
+        let b = Bounds::centered_at(center, size(px(side), px(side)));
+        window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(px(side / 2.0)));
+    }
+}
+
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let _ap = Ap::of(window);
@@ -228,7 +411,9 @@ impl RenderOnce for ProgressBar {
                 bounds: Bounds::default(),
                 drag: None,
                 hover: None,
-                focus: cx.focus_handle(),
+                // GPUI's Tab reads the stop on the handle: `.tab_stop` on the element alone is ignored with
+                // `track_focus`, and Tab would never reach the control.
+                focus: cx.focus_handle().tab_stop(true),
             });
         let (drag, hover, focus) = {
             let s = state.read(cx);
@@ -248,6 +433,10 @@ impl RenderOnce for ProgressBar {
         let head = if hovered || dragging { PURE_WHITE } else { WARM_WHITE };
         let disabled = self.disabled;
         let always_thumb = self.thumb;
+        let line = self.line;
+        let neutral = self.neutral;
+        let bright = self.bright;
+        let wave = self.wave;
         let buffered = self.buffered;
         let paint_state = state.clone();
         let width_out = self.width_out.clone();
@@ -257,6 +446,21 @@ impl RenderOnce for ProgressBar {
                 paint_state.update(cx, |s, _| s.bounds = bounds);
                 if let Some(width) = &width_out {
                     width.set(f32::from(bounds.size.width) * window.scale_factor());
+                }
+                if let Some(wave) = wave {
+                    paint_wave(window, bounds, shown, wave, disabled, hovered || dragging);
+                    return;
+                }
+                if line {
+                    let fill = if neutral {
+                        LineFill::Neutral
+                    } else if bright {
+                        LineFill::Bright
+                    } else {
+                        LineFill::Accent
+                    };
+                    paint_line(window, bounds, shown, always_thumb || hovered || dragging, disabled, fill);
+                    return;
                 }
                 let ap = Ap::of(window);
                 paint_track(
@@ -338,6 +542,14 @@ impl RenderOnce for ProgressBar {
         let key_commit = on_commit.clone();
         let wheel_commit = on_commit.clone();
         let value = self.value;
+        if line {
+            let radius = if self.wave.is_some() {
+                psytify_design::identity::shape::ROUND
+            } else {
+                psytify_design::identity::shape::S
+            };
+            root = root.child(crate::md::shape::focus_ring(radius, focus.clone()));
+        }
         let mut root = root
             .track_focus(&focus)
             .tab_stop(true)
@@ -435,6 +647,14 @@ mod tests {
         assert!(tick.due(ms(11_000), total, 300.0));
         // Before the line's first paint every tick draws.
         assert!(tick.due(ms(11_000), total, 0.0));
+    }
+
+    #[test]
+    fn the_wave_leaves_the_start_and_meets_the_thumb_on_the_centre_line() {
+        assert!(wave_offset(0.0, 120.0, 1.3).abs() < 1e-4);
+        assert!(wave_offset(120.0, 120.0, 0.7).abs() < 1e-4);
+        let peak = (0..1200).map(|i| wave_offset(i as f32 / 10.0, 120.0, 0.0).abs()).fold(0.0, f32::max);
+        assert!(peak <= WAVE_AMPLITUDE + 1e-4 && peak > WAVE_AMPLITUDE * 0.8);
     }
 
     #[test]

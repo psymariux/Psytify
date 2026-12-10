@@ -8,7 +8,7 @@
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::tokens::color::{
-    ICON_ACTIVE, PURE_WHITE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
+    ICON_ACTIVE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
 use psytify_design::tokens::size::{TRACK_INDEX_W, cover::COVER_XS};
 use psytify_design::tokens::space::{SPACE_3, SPACE_4};
@@ -143,7 +143,7 @@ impl RenderOnce for SourceRow {
                     .text_color(col(TEXT_TERTIARY))
                     .child(self.data.duration),
             )
-            .child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
+            .child(inset_ring(0.0, wired.focus.clone(), v.force_ring));
         if let Some(color) = fill {
             row = row.bg(color);
         }

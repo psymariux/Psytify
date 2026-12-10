@@ -128,32 +128,46 @@ type OnWheel = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Shelf {
     id: ElementId,
+    number: u32,
     title: SharedString,
     meta: SharedString,
     page: ShelfPage,
     tiles: Vec<AnyElement>,
     gap: f32,
+    /// The room each tile keeps around its cover: the row starts that much before the margin.
+    bleed: f32,
     margin: f32,
     actions: Vec<AnyElement>,
     more: Option<(SharedString, OnClick)>,
     on_page: Option<OnPage>,
     on_wheel: Option<OnWheel>,
+    /// A plain section title instead of the numbered mono label (D-017).
+    plain: bool,
 }
 
 impl Shelf {
-    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, page: ShelfPage) -> Self {
+    /// A shelf: `number` is its section number on the page ("04 — NOVITÀ").
+    pub fn new(
+        id: impl Into<ElementId>,
+        number: u32,
+        title: impl Into<SharedString>,
+        page: ShelfPage,
+    ) -> Self {
         Self {
             id: id.into(),
+            number,
             title: title.into(),
             meta: SharedString::default(),
             page,
             tiles: Vec::new(),
             gap: GRID_GAP,
+            bleed: 0.0,
             margin: SPACE_6,
             actions: Vec::new(),
             more: None,
             on_page: None,
             on_wheel: None,
+            plain: false,
         }
     }
 
@@ -161,6 +175,19 @@ impl Shelf {
     pub fn frame(mut self, margin: f32, gap: f32) -> Self {
         self.margin = margin;
         self.gap = gap;
+        self
+    }
+
+    /// Tiles that keep room around their cover (`tile::TILE_PAD`): the covers, not the tiles, sit on the
+    /// margin and keep the gap between them.
+    pub fn bleed(mut self, bleed: f32) -> Self {
+        self.bleed = bleed;
+        self
+    }
+
+    /// A plain section title (the section-title role, no number, no count) and round arrows (D-017).
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
         self
     }
 
@@ -208,9 +235,12 @@ impl Shelf {
 impl RenderOnce for Shelf {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let page = self.page;
-        let mut heading = section_heading_at(self.title, self.meta, self.margin)
-            .child(div().flex_1())
-            .children(self.actions);
+        let heading = if self.plain {
+            super::section::title_at(self.title, self.margin)
+        } else {
+            section_heading_at(self.number, self.title, self.meta, self.margin)
+        };
+        let mut heading = heading.child(div().flex_1()).children(self.actions);
         if page.overflows() {
             if let Some(on_page) = self.on_page.clone() {
                 let arrow = |suffix: &str, icon: &'static str, label: &str, enabled: bool, to: usize| {
@@ -249,7 +279,12 @@ impl RenderOnce for Shelf {
                 );
             }
         }
-        let mut row = div().flex().gap(dp(self.gap)).px(dp(self.margin)).pb(dp(SPACE_6)).children(self.tiles);
+        let mut row = div()
+            .flex()
+            .gap(dp(self.gap - 2.0 * self.bleed))
+            .px(dp(self.margin - self.bleed))
+            .pb(dp(if self.plain { 2.0 * SPACE_6 - 16.0 } else { SPACE_6 }))
+            .children(self.tiles);
         if let Some(on_wheel) = self.on_wheel.filter(|_| page.overflows()) {
             row = row.on_scroll(move |event, window, cx| {
                 if let Some(dx) = horizontal(event) {

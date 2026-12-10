@@ -25,10 +25,10 @@ use psytify_core::config::FollowedArtist;
 use psytify_core::feed::{self, ArtistCard};
 use psytify_core::snapshot::{ArtistExtras, CatalogView, DownloadsView, ExternalView, LibraryView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::tokens::size::{BP_FLOW_3, TILE_GAP};
 use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META, TYPE_NUMERIC};
+use psytify_design::tokens::type_::{TYPE_META, TYPE_NUMERIC};
 use uuid::Uuid;
 
 use super::album_page::{credit_line, credits, failure, skeleton_page, skeleton_row};
@@ -43,12 +43,11 @@ use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Flow, Frame, TileGrid, measure};
-use crate::components::icon_button::IconButton;
 use crate::components::indicators::PlayState;
 use crate::components::navigation::{Tab, Tabs};
-use crate::components::page_header::{HeaderArt, PageHeader};
+use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, title_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::components::tile::AlbumTile;
 use crate::components::track_row::{TrackData, TrackRow};
@@ -615,6 +614,7 @@ impl ArtistPage {
         let mut header =
             PageHeader::new(HeaderArt::Round(self.portrait.clone()), "Artista", artist.name.clone())
                 .margin(self.frame.margin())
+                .hero()
                 .meta(self.meta.clone());
         let can_play =
             self.extras.as_ref().is_some_and(|extras| !extras.top.is_empty()) || !self.tracks.is_empty();
@@ -652,7 +652,7 @@ impl ArtistPage {
             }
             (None, Some(label)) => {
                 header = header.action(
-                    IconButton::new("artist-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
+                    hero_button("artist-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.core.read(cx).downloads(DownloadsCmd::DownloadAll(Arc::clone(&this.tracks)));
                         }),
@@ -674,7 +674,7 @@ impl ArtistPage {
             Section::About => "Informazioni".into(),
             Section::Credits => "Crediti".into(),
         };
-        let heading = section_heading_at(title, SharedString::default(), self.frame.margin());
+        let heading = title_at(title, self.frame.margin());
         let more = self.extras.as_ref().is_some_and(|extras| extras.top.len() > POPULAR);
         if section == Section::Popular && more {
             let label = if self.more_popular { "Mostra meno" } else { "Mostra altri" };
@@ -708,7 +708,7 @@ impl ArtistPage {
                 div()
                     .px(dp(margin))
                     .pb(dp(SPACE_5))
-                    .child(Tabs::new(tabs, selected).on_select(move |ix, _, cx| {
+                    .child(Tabs::new(tabs, selected).pills().on_select(move |ix, _, cx| {
                         let filter = Discography::ALL.get(ix).copied().unwrap_or_default();
                         entity.update(cx, |this, cx| this.set_filter(filter, cx)).ok();
                     }))
@@ -717,22 +717,13 @@ impl ArtistPage {
             Row::Popular(line) => self.popular_line(line, cx),
             Row::Releases(start) => self.releases_row(start, cx),
             Row::ExtrasLoading => skeleton_row(margin).into_any_element(),
-            Row::ExtrasFailed => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_ERROR))
-                    .child("Il catalogo ufficiale non risponde: riprova più tardi."),
-                margin,
-            )
-            .into_any_element(),
-            Row::Empty => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Il catalogo non ha brani di questo artista."),
-                margin,
-            )
-            .into_any_element(),
+            Row::ExtrasFailed => {
+                note_at(Note::error("Il catalogo ufficiale non risponde: riprova più tardi."), margin)
+                    .into_any_element()
+            }
+            Row::Empty => {
+                note_at(Note::empty("Il catalogo non ha brani di questo artista."), margin).into_any_element()
+            }
             Row::Track(position) => self.frame.row(self.track_row(position, cx)?),
             Row::Related => self.related_row(cx),
             Row::About => self.about_card(cx),
@@ -853,6 +844,7 @@ impl ArtistPage {
         let download_track = track.clone();
         let menu_track = track.clone();
         let mut row = TrackRow::new(("artist-row", position), data)
+            .soft()
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if plays(event) {
                     this.play_track(position, cx);
@@ -895,7 +887,7 @@ impl Render for ArtistPage {
         let page = div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(true, self.frame.margin())),

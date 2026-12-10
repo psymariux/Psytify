@@ -482,7 +482,7 @@ Use the following skills selectively when available.
 
 ### Anthropic Frontend Design
 
-`claude plugin install frontend-design@claude-plugins-official`
+the official `frontend-design` plugin
 
 Use for:
 
@@ -780,7 +780,7 @@ Prefer a small number of reliable integrations.
 
 ---
 
-# 09. CLAUDE CODE TEAM AND AGENTS
+# 09. CODING AGENT TEAM AND AGENTS
 
 Create focused agents where supported.
 
@@ -857,7 +857,7 @@ Recommended:
 - PreCompact: preserve design decisions and work state.
 - Stop: verify completion requirements.
 
-Use hooks supported by the installed Claude Code version.
+Use hooks supported by the installed coding agent version.
 
 Review every hook before activation.
 
@@ -988,7 +988,7 @@ Create focused agents where useful:
 
 `.claude/agents/`
 
-Update project-specific Claude instructions.
+Update project-specific agent instructions.
 
 Document important dependency choices, rejected alternatives, licenses, and implementation trade-offs.
 

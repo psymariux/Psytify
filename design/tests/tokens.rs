@@ -248,7 +248,7 @@ fn grid_columns_and_phone_cover_formulas() {
 #[test]
 fn type_scale_matches_the_doc() {
     use type_::*;
-    // Desktop v2 §1: five sizes and the lyric pair.
+    // Desktop v2 §1: five sizes and the lyric sizes (the full-screen one since D-023).
     let ramp = [
         ("DISPLAY", FAMILY_PIXEL, 40.0, 44.0),
         ("TITLE", FAMILY_UI, 22.0, 28.0),
@@ -262,14 +262,19 @@ fn type_scale_matches_the_doc() {
     }
     assert_eq!((LYRIC_PANEL.size, LYRIC_PANEL.line_height), (20.0, 28.0));
     assert_eq!((LYRIC_STAGE.size, LYRIC_STAGE.line_height), (32.0, 40.0));
+    assert_eq!((LYRIC_FULL.size, LYRIC_FULL.line_height, LYRIC_FULL.weight), (26.0, 34.0, 600));
     assert_eq!((TITLE.weight, BODY.weight, META.weight), (600, 500, 400));
     // Every role is one size of the ramp (or of the lyric pair): nothing else is visible.
     let sizes: Vec<(f32, f32)> = RAMP
         .iter()
         .map(|(_, r)| (r.size, r.line_height))
-        .chain([(LYRIC_PANEL.size, LYRIC_PANEL.line_height), (LYRIC_STAGE.size, LYRIC_STAGE.line_height)])
+        .chain([
+            (LYRIC_PANEL.size, LYRIC_PANEL.line_height),
+            (LYRIC_FULL.size, LYRIC_FULL.line_height),
+            (LYRIC_STAGE.size, LYRIC_STAGE.line_height),
+        ])
         .collect();
-    assert_eq!(type_::ALL.len(), 15);
+    assert_eq!(type_::ALL.len(), 16);
     for (name, role) in type_::ALL.iter() {
         assert!(
             sizes.contains(&(role.size, role.line_height)),

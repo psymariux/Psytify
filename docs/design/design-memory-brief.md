@@ -4,7 +4,7 @@ You must permanently establish and preserve the complete visual identity of Psyt
 
 This is a design-system preservation task.
 
-I do not want you to simply remember a few aesthetic preferences in this conversation. I want you to translate every design decision into permanent, structured project documentation and implementation rules that future Claude Code sessions can understand and follow.
+I do not want you to simply remember a few aesthetic preferences in this conversation. I want you to translate every design decision into permanent, structured project documentation and implementation rules that future agent sessions can understand and follow.
 
 You are responsible for making the design identity reproducible.
 
@@ -411,7 +411,7 @@ Permanent Companion visual specification.
 
 Record important design decisions and their rationale.
 
-# 10. CREATE A PERMANENT CLAUDE CODE SKILL
+# 10. CREATE A PERMANENT AGENT SKILL
 
 Create:
 
@@ -419,7 +419,7 @@ Create:
 
 This skill must be concise enough to be loaded effectively but sufficiently detailed to preserve the identity.
 
-It must explicitly instruct future Claude Code sessions to:
+It must explicitly instruct future agent sessions to:
 
 1. Read the Design Constitution before making UI changes.
 2. Respect the three intensity levels.
@@ -510,7 +510,7 @@ At completion, provide:
 - Final font decisions.
 - Existing versus implemented design tokens.
 - Remaining inconsistencies.
-- How future Claude Code sessions will load and follow the design rules.
+- How future agent sessions will load and follow the design rules.
 
 The goal is simple:
 

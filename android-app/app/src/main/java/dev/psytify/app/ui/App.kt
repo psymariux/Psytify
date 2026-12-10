@@ -44,11 +44,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.psytify.app.design.LocalReduceMotion
-import dev.psytify.app.design.LocalUiStyle
-import dev.psytify.app.rust.StyleChoice
-import dev.psytify.app.ui.m3.LocalGlassSource
-import dev.psytify.app.ui.m3.glassSource
-import dev.psytify.app.ui.m3.rememberGlassSource
 import dev.psytify.app.rust.MotionChoice
 import dev.psytify.app.rust.reduceMotion
 import androidx.compose.runtime.getValue
@@ -115,12 +110,7 @@ fun PsytifyApp() {
     val system = rememberSystemMotion()
     val motion = settings?.motion ?: MotionChoice.SYSTEM
     val still = remember(motion, system) { reduceMotion(motion, system.animationsOff, system.powerSaver) }
-    val glass = LocalUiStyle.current == StyleChoice.LIQUID_GLASS
-    val source = rememberGlassSource(MaterialTheme.colorScheme.background)
-    CompositionLocalProvider(
-        LocalReduceMotion provides still,
-        LocalGlassSource provides source.takeIf { glass },
-    ) { Shell() }
+    CompositionLocalProvider(LocalReduceMotion provides still) { Shell() }
 }
 
 @Composable
@@ -213,10 +203,9 @@ private fun Shell() {
         Box(Modifier.fillMaxSize().then(if (covered) hidden else Modifier)) {
             val top = stack.lastOrNull()
             val place = "${tab.name}/${stack.size}/${top.orEmpty()}"
-            val glassSource = LocalGlassSource.current
             AnimatedContent(
                 targetState = place,
-                modifier = Modifier.fillMaxSize().then(if (glassSource != null) Modifier.glassSource(glassSource) else Modifier),
+                modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     if (still) {
                         fadeIn(tween(PsytifyM3Motion.SHORT_MS)) togetherWith fadeOut(tween(PsytifyM3Motion.SHORT_MS))

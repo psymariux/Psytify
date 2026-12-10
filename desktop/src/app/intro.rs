@@ -164,8 +164,8 @@ const WORD_H_DP: f32 = 40.0;
 /// black splash fades over the shell in its four steps.
 pub fn overlay(frame: Frame, ap: Ap) -> Div {
     let base = div().absolute().top_0().left_0().size_full().occlude();
-    // The window's own fill: in glass `md::window` is clear, and the splash must cover.
-    let window = crate::theme::md::window_base();
+    // The window's own fill: the splash covers the shell.
+    let window = crate::theme::md::window();
     match frame {
         Frame::Logo { covered, rise_ap, typed } => base.bg(window).child(logo(ap, covered, rise_ap, typed)),
         Frame::Exit { covered } => {

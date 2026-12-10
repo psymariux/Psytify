@@ -9,6 +9,7 @@ use gpui::{
     App, Div, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
     Styled, Window, div, px,
 };
+use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
     CONTROL_BORDER, CONTROL_BORDER_HOVER, ERROR, LEDGE_PRIMARY, LEDGE_SECONDARY, LINE_STRONG, PURE_WHITE,
@@ -17,9 +18,9 @@ use psytify_design::tokens::color::{
 };
 
 use super::control::{OnClick, Preview, Visual, Wired, wire, with_click};
-use crate::md::shape::{focus_ring, ledge, notch_box, static_ring};
-use crate::theme::md::{self, MdText};
-use crate::theme::{Ap, col, dp, fade, mix};
+use crate::md::shape::{focus_ring, hairline_border, ledge, notch_box, radius, static_ring};
+use crate::theme::md;
+use crate::theme::{Ap, IdText, col, dp, fade, hairline, mix, r};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -65,17 +66,6 @@ pub fn button_look(kind: ButtonKind, v: Visual, disabled: bool, selected: bool, 
         ButtonKind::Secondary => {
             if disabled {
                 return Look { border: Some(LINE_STRONG), text: Some(TEXT_DISABLED), ..Look::default() };
-            }
-            // Glass has no hairline outlines: the control is a frosted chip that brightens under the mouse.
-            if crate::style::glass() {
-                let fill = if pressed || hovered || selected { SURFACE_SELECTED } else { SURFACE_RAISED };
-                return Look {
-                    fill: Some(fill),
-                    border: None,
-                    text: Some(TEXT_PRIMARY),
-                    ledge: None,
-                    shifted: pressed,
-                };
             }
             let border = if hovered || selected { CONTROL_BORDER_HOVER } else { CONTROL_BORDER };
             let fill = if pressed {
@@ -187,11 +177,7 @@ pub fn pressable(
     content: impl IntoElement,
 ) -> Stateful<Div> {
     let Wired { element, visual, focus } = wired;
-    let ring = if visual.force_ring {
-        static_ring(notch, col(PURE_WHITE), ap)
-    } else {
-        focus_ring(notch, col(PURE_WHITE), focus, ap)
-    };
+    let ring = if visual.force_ring { static_ring(radius(notch)) } else { focus_ring(radius(notch), focus) };
     let (width, height) = size;
     let mut body = div()
         .relative()
@@ -340,31 +326,59 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    /// Material 3 common buttons, as the reference design draws them: a 40 dp pill (48 large), `labelSmall` label.
-    /// Primary = filled (`primary`), Secondary = outlined (or tonal with a check when selected), Ghost = text
-    /// button, Destructive = filled `error`.
+    /// The identity button (D-013): 36 dp (44 large), `S` corners, label in the track-title role.
+    /// Primary: `text-primary` fill, `background` label. Secondary: a hairline `border`, `text-primary`
+    /// label; selected: `surface-elevated` fill and a check. Ghost: `text-secondary` label that rises to
+    /// `text-primary` on a `surface` fill. Destructive (dialogs only): hairline and label in `error`.
+    /// Hover adds an 8 % layer of the label colour, pressed 12 %; nothing moves. Keyboard focus is an outset
+    /// 2 dp accent ring.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let v = if self.loading { Visual::default() } else { wired.visual };
+        let t = v.hover_t;
         let selected = self.selected && self.kind == ButtonKind::Secondary;
-        let (fill, text, border) = match self.kind {
-            ButtonKind::Primary => (Some(scheme.primary), scheme.on_primary, None),
-            ButtonKind::Destructive => (Some(scheme.error), scheme.on_error, None),
+        let (mut fill, mut text, mut border) = match self.kind {
+            ButtonKind::Primary => (Some(md::c(scheme.on_surface)), scheme.background, None),
+            ButtonKind::Destructive => (None, scheme.error, Some(md::c(scheme.error))),
             ButtonKind::Secondary if selected => {
-                (Some(scheme.secondary_container), scheme.on_secondary_container, None)
+                (Some(md::c(scheme.surface_container_highest)), scheme.on_surface, None)
             }
-            ButtonKind::Secondary => (None, scheme.on_surface, Some(scheme.outline_variant)),
-            ButtonKind::Ghost => (None, scheme.primary, None),
+            ButtonKind::Secondary => (None, scheme.on_surface, Some(md::c(scheme.outline_variant))),
+            ButtonKind::Ghost => (None, scheme.on_surface_variant, None),
         };
-        let (fill, text) = if self.disabled {
-            (fill.map(|_| scheme.on_surface.with_alpha(31)), scheme.on_surface.with_alpha(97))
+        let mut label_color = md::c(text);
+        if self.disabled {
+            match self.kind {
+                ButtonKind::Primary | ButtonKind::Destructive => {
+                    fill = Some(md::c(scheme.surface_container_highest));
+                    border = None;
+                }
+                _ => border = border.map(|_| md::alpha(scheme.outline_variant, 0.38)),
+            }
+            label_color = md::alpha(text, 0.38);
         } else {
-            (fill, text)
-        };
-        let height = dp(if self.large { 48.0 } else { 40.0 });
+            match self.kind {
+                ButtonKind::Secondary if !selected => {
+                    border = Some(md::c(md::lerp(scheme.outline_variant, scheme.on_surface_variant, t)));
+                }
+                ButtonKind::Ghost => {
+                    text = md::lerp(scheme.on_surface_variant, scheme.on_surface, t);
+                    label_color = md::c(text);
+                    if t > 0.0 {
+                        fill = Some(md::alpha(scheme.surface_container_high, t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let height = dp(if self.large { identity::space::CONTROL_LARGE } else { identity::space::CONTROL });
         let leading_icon = if selected && self.icon.is_none() { Some(sprite::ICON_CHECK) } else { self.icon };
+        // A pill wants more air at its round ends than a square button.
+        let pad = if leading_icon.is_some() || self.mark.is_some() { 16.0 } else { 20.0 };
+        // A pill (D-017): the ends are half circles.
+        let radius = r(identity::shape::PILL);
         let mut row = div()
             .relative()
             .h_full()
@@ -372,39 +386,41 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(dp(8.0))
-            .pl(dp(if leading_icon.is_some() || self.mark.is_some() { 16.0 } else { 24.0 }))
-            .pr(dp(24.0))
-            .rounded_full();
+            .px(dp(pad))
+            .rounded(radius);
         if let Some(fill) = fill {
-            row = row.bg(md::c(fill));
+            row = row.bg(fill);
         }
         if let Some(border) = border {
-            row = row.border_1().border_color(md::c(border));
+            row = hairline_border(row, hairline(window)).border_color(border);
         }
-        // The state layer over the fill.
-        let layer = if v.pressed {
-            Some(md::pressed_layer(text))
-        } else if v.hover_t > 0.0 {
-            Some(md::hover_layer(text, v.hover_t * 2.0))
+        // The state layer over the fill: 8 % hover (eased), 12 % pressed, in the label's colour.
+        let layer = if inert {
+            None
+        } else if v.pressed {
+            Some(md::alpha(text, 0.12))
+        } else if t > 0.0 && self.kind != ButtonKind::Ghost {
+            Some(md::alpha(text, 0.08 * t))
         } else {
             None
         };
         if let Some(layer) = layer {
-            row = row.child(div().absolute().top_0().left_0().size_full().rounded_full().bg(layer));
+            row = row.child(div().absolute().top_0().left_0().size_full().rounded(radius).bg(layer));
         }
         if let Some(width) = self.min_width {
             row = row.min_w(dp(width));
         }
         if let Some(mark) = self.mark {
-            row = row.child(gpui::svg().data(mark).flex_none().size(dp(MARK_SIDE)).text_color(md::c(text)));
+            row = row.child(gpui::svg().data(mark).flex_none().size(dp(MARK_SIDE)).text_color(label_color));
         }
         if let Some(icon) = leading_icon {
             let glyph = crate::md::icons::for_sprite(icon).unwrap_or(crate::md::icons::CHECK);
-            row = row.child(crate::md::icons::Icon::new(glyph, md::c(text)).size(18.0));
+            row =
+                row.child(crate::md::icons::Icon::new(glyph, label_color).size(identity::space::ICON_SMALL));
         }
         let label = div()
-            .md(md::type_::LABEL_SMALL)
-            .text_color(md::c(text))
+            .id_type(identity::typography::TRACK_TITLE)
+            .text_color(label_color)
             .whitespace_nowrap()
             .child(self.label.clone());
         row = row.child(if self.loading { label.invisible() } else { label });
@@ -418,16 +434,25 @@ impl RenderOnce for Button {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::md::progress::Spinner::new().side(18.0).color(md::c(text))),
+                    .child(
+                        crate::md::progress::Spinner::new()
+                            .side(identity::space::ICON_SMALL)
+                            .color(label_color),
+                    ),
             );
         }
+        let ring = if self.preview == Preview::Focused {
+            static_ring(identity::shape::PILL)
+        } else {
+            focus_ring(identity::shape::PILL, wired.focus.clone())
+        };
         let on_click = if inert { None } else { self.on_click };
-        let mut outer = wired.element.flex_none().h(height).rounded_full();
+        let mut outer = wired.element.relative().flex_none().h(height).rounded(radius);
         if let Some(width) = self.width {
             outer = outer.w(dp(width));
             row = row.w_full();
         }
-        with_click(outer.child(row), on_click)
+        with_click(outer.child(row).child(ring), on_click)
     }
 }
 

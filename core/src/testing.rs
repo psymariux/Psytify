@@ -247,6 +247,18 @@ pub enum SocialWork {
         tracks: Vec<Uuid>,
     },
     UnpublishPlaylist(Uuid),
+    /// The playlist's own image goes to the server: its size.
+    SendCover {
+        id: Uuid,
+        bytes: usize,
+    },
+    /// The playlist's own image is removed from the server (`quiet`: its playlist is gone).
+    DropCover {
+        id: Uuid,
+        quiet: bool,
+    },
+    /// The account's playlist images are asked for.
+    ReadCovers,
 }
 
 impl SocialWork {
@@ -285,6 +297,9 @@ impl SocialWork {
                 Self::PublishPlaylist { id: *id, name: name.clone(), tracks: tracks.clone() }
             }
             J::DeletePlaylist { id, .. } => Self::UnpublishPlaylist(*id),
+            J::Covers { .. } => Self::ReadCovers,
+            J::PutCover { id, image, .. } => Self::SendCover { id: *id, bytes: image.bytes().len() },
+            J::DeleteCover { id, report, .. } => Self::DropCover { id: *id, quiet: !*report },
         }
     }
 }
@@ -838,6 +853,28 @@ impl LocalCore {
     /// The profile has been saved (or not).
     pub fn profile_saved(&mut self, result: Result<MyProfile, AppError>) -> Option<Arc<Snapshot>> {
         self.social_done(social::Done::ProfileSaved(result))
+    }
+
+    /// The server has listed the account's playlist images.
+    pub fn covers_listed(
+        &mut self,
+        result: Result<Vec<crate::playlist_cover::CoverEntry>, AppError>,
+    ) -> Option<Arc<Snapshot>> {
+        self.social_done(social::Done::Covers(result))
+    }
+
+    /// The server has answered a playlist image that was sent.
+    pub fn cover_set(
+        &mut self,
+        id: Uuid,
+        result: Result<crate::playlist_cover::CoverReceipt, AppError>,
+    ) -> Option<Arc<Snapshot>> {
+        self.social_done(social::Done::CoverSet { id, result })
+    }
+
+    /// The server has answered the removal of a playlist image.
+    pub fn cover_removed(&mut self, id: Uuid, result: Result<(), AppError>) -> Option<Arc<Snapshot>> {
+        self.social_done(social::Done::CoverRemoved { id, result })
     }
 
     /// A send that shows nothing (track being listened to, play, playlist) has finished.

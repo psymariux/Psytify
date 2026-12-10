@@ -19,7 +19,7 @@ pub use models::{
     Album, AlbumSummary, ArtistPage, ArtistSummary, DiscoverImport, DiscoverItem, DiscoverLibrary,
     DiscoverPage, DownloadQuality, ImportedPlaylist, LibraryPage, Lyrics, Me, MetaArtist, MetaArtistPage,
     MetaSearch, Page, Quality, SearchResults, SignedUrl, SourceItem, SourceKind, SourcePlaylist,
-    SourcePlaylistPage, TopKind, Track, UnmatchedItem,
+    SourcePlaylistPage, TopKind, Track, UnmatchedItem, VideoSource,
 };
 pub use transfer::{Cancel, Progress};
 
@@ -208,6 +208,16 @@ pub async fn download_track(
                 let extension =
                     url.format.as_deref().filter(|f| is_known_extension(f)).unwrap_or(track.extension());
                 let fetched = api.fetch_into(&url.url, &dir, &progress).await?;
+                // A storage that answers 200 with an error page, or with nothing, is not a song: it is not
+                // published (the temporary goes with `fetched`).
+                let head = fetched
+                    .temp
+                    .head(HEAD_BYTES)
+                    .await
+                    .map_err(|_| AppError::Io(dir.display().to_string()))?;
+                if !looks_like_audio(&head) {
+                    return Err(AppError::InvalidResponse);
+                }
                 let (size, sha256) = (fetched.size, fetched.sha256.clone());
                 let filename = download_filename(&track.title, extension);
                 let path = fetched
@@ -223,22 +233,59 @@ pub async fn download_track(
     .await
 }
 
+/// Bytes of a downloaded file read to tell an error page from a song.
+const HEAD_BYTES: usize = 64;
+
+/// Whether the start of a downloaded file can be audio: it is not empty and not an HTML, XML or JSON page, which
+/// is what a storage or a proxy sends with a `200` when something has gone wrong. No audio container this app
+/// plays starts with `<`, `{` or `[` (MP4 starts with a box size, whose first byte is 0 for any real file).
+fn looks_like_audio(head: &[u8]) -> bool {
+    match head.iter().find(|byte| !byte.is_ascii_whitespace()) {
+        None => false,
+        Some(first) => !matches!(first, b'<' | b'{' | b'['),
+    }
+}
+
 fn is_known_extension(extension: &str) -> bool {
     matches!(extension, "flac" | "mp3" | "ogg" | "wav" | "m4a")
 }
 
-/// Same rule as the server: ASCII letters and digits, spaces, hyphens and underscores, at most
-/// 100 characters; if it stays empty, `track`.
+/// Letters and digits of any alphabet (a Japanese or accented title keeps its name), spaces, hyphens and
+/// underscores; no path separators or other symbols. At most 100 characters and 120 bytes, so the name plus
+/// " (2)" and the extension fits every file system's 255. If nothing is left, or the stem is a name Windows
+/// reserves for devices (`Aux`, `Con`, `Nul`, `Com1`, …: such a file cannot be created there, even with an
+/// extension), the stem is `track` or gets a leading underscore.
 pub fn download_filename(title: &str, ext: &str) -> String {
     let filtered: String = title
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
         .collect();
     let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    let stem: String = collapsed.chars().take(100).collect();
+    let mut stem = String::new();
+    for c in collapsed.chars().take(100) {
+        if stem.len() + c.len_utf8() > 120 {
+            break;
+        }
+        stem.push(c);
+    }
     let stem = stem.trim();
-    format!("{}.{ext}", if stem.is_empty() { "track" } else { stem })
+    if stem.is_empty() {
+        return format!("track.{ext}");
+    }
+    if is_reserved_device_name(stem) {
+        return format!("_{stem}.{ext}");
+    }
+    format!("{stem}.{ext}")
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, in any case, as the whole name or before a space.
+fn is_reserved_device_name(stem: &str) -> bool {
+    let first = stem.split(' ').next().unwrap_or(stem).to_ascii_uppercase();
+    matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (first.len() == 4
+            && (first.starts_with("COM") || first.starts_with("LPT"))
+            && first.as_bytes().get(3).is_some_and(|d| (b'1'..=b'9').contains(d)))
 }
 
 /// Never overwrites an existing file: it adds " (2)", " (3)", ...
@@ -297,6 +344,7 @@ mod tests {
             height: None,
             format: None,
             quality: None,
+            video: None,
         }
     }
 
@@ -386,7 +434,40 @@ mod tests {
 
     #[test]
     fn download_filename_falls_back_to_track() {
-        assert_eq!(download_filename("城市", "ogg"), "track.ogg");
+        assert_eq!(download_filename("\"/..\"", "ogg"), "track.ogg");
+        assert_eq!(download_filename("   ", "ogg"), "track.ogg");
+    }
+
+    #[test]
+    fn download_filename_keeps_every_alphabet_so_songs_do_not_all_become_track() {
+        assert_eq!(download_filename("城市", "ogg"), "城市.ogg");
+        assert_eq!(download_filename("Perché sì?", "flac"), "Perché sì.flac");
+        // 100 characters, but never more than 120 bytes: three-byte letters are cut earlier.
+        let long = "あ".repeat(200);
+        assert_eq!(download_filename(&long, "m4a").len(), 40 * 3 + ".m4a".len());
+    }
+
+    #[test]
+    fn download_filename_avoids_the_names_windows_reserves() {
+        assert_eq!(download_filename("Aux", "flac"), "_Aux.flac");
+        assert_eq!(download_filename("nul", "mp3"), "_nul.mp3");
+        assert_eq!(download_filename("COM1 live", "mp3"), "_COM1 live.mp3");
+        assert_eq!(download_filename("Lpt9", "wav"), "_Lpt9.wav");
+        assert_eq!(download_filename("Console", "flac"), "Console.flac");
+        assert_eq!(download_filename("Com10", "flac"), "Com10.flac");
+    }
+
+    #[test]
+    fn an_error_page_is_not_a_song() {
+        assert!(!looks_like_audio(b""));
+        assert!(!looks_like_audio(b"  \r\n<!doctype html>"));
+        assert!(!looks_like_audio(br#"{"error":"expired"}"#));
+        assert!(!looks_like_audio(b"<Error><Code>AccessDenied</Code>"));
+        for head in
+            [&b"fLaC\0\0"[..], b"ID3\x04", b"\xff\xfb\x90", b"OggS", b"RIFF....WAVE", b"\0\0\0\x20ftypM4A "]
+        {
+            assert!(looks_like_audio(head), "{head:?}");
+        }
     }
 
     // ---------- Tests against a real server (cargo test -- --ignored) ----------

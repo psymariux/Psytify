@@ -6,6 +6,17 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop: the bottom player bar is back and always on screen, restyled: cover, title and heart on the left; shuffle, previous, a dark play pill, next and repeat over the wave seek line with its times in the centre; lyrics, queue, stage and a volume icon (which mutes) with its line on the right. It sits under the sidebar, the page, the right panel and the stage, and gives way gracefully in narrow windows. The Now deck and the stage no longer repeat its transport and volume.
+- The progress line moves with the audio instead of in quarter-second steps, eases away the small jumps when the player re-syncs, stays on the target of a seek until the player answers, and stops when playback pauses. «Completo» is now the default for «Riduci il movimento» on desktop and Android; saved choices are kept.
+- New opening animation on desktop and Android, built on the Kiku mark: on desktop the mark draws in (headphones, fringe, then the closed eye) with the wordmark under it, then glides into the title bar while the interface lifts in behind it; on the phone the system splash hands off to the same mark, which lifts as the wordmark wipes in, then glides into the top bar. It plays only at start, never waits for the library, ends at a tap or a key, and under reduced motion is a short fade of the mark.
+
+### Fixed
+
+- «Nuova uscita» is now decided from the album's original release date, never from the day it entered the catalogue: a record from the 80s or 90s that was just indexed, a remaster, a deluxe edition or an anniversary reissue is no longer called new. A release is new only with a valid release date, precise to the day, from the last eight weeks (two days ahead at most); with a missing, malformed, coarse or conflicting date there is no label. The date next to the label is the original release date. «Novità» counts only releases that are really new. The backend contract (`released_on`, `original_released_on` on tracks) is in `docs/BACKEND.md`.
+- Downloads: an HTML or empty page served in place of a song is refused instead of saved as a broken file; song titles keep their own alphabet in the file name (Japanese and accented titles no longer all become «track»), and names Windows reserves (`Aux`, `Nul`, `Com1`…) are made safe; temporary files left by a killed download are swept on the next run; a download waiting for a prepared version honours `retry_after_secs` in the reply body. An end-to-end test now downloads a song, an album and a playlist with duplicates and failures against a local server.
+
 ## [0.6.0] - 2026-12-10
 
 ### Changed

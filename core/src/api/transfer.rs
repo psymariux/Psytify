@@ -122,6 +122,14 @@ impl TempFile {
         &self.path
     }
 
+    /// The first `len` bytes written so far (fewer for a shorter file): what a sniff of the content reads.
+    pub(crate) async fn head(&self, len: usize) -> io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let mut head = Vec::with_capacity(len);
+        tokio::fs::File::open(&self.path).await?.take(len as u64).read_to_end(&mut head).await?;
+        Ok(head)
+    }
+
     /// The finished file takes the name `filename` in `dir`. Without `overwrite` it never covers an
     /// existing one: it picks " (2)", " (3)", … and takes the name with a hard link (which fails
     /// if the name is already taken) before removing the temporary; a file system without hard links

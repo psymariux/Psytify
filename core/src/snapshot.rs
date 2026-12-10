@@ -21,7 +21,10 @@ pub use crate::state::{
     library::LibraryView,
     playback::{LyricsState, LyricsView, PlaybackEvent, PlaybackView, Raised, SleepTimer},
     settings::SettingsView,
-    social::{Account, AuthView, CodeHint, MAX_FOUND, OpenProfile, SocialEvent, SocialRaised, SocialView},
+    social::{
+        Account, AuthView, CodeHint, CoverPhase, CoverWork, MAX_FOUND, OpenProfile, SocialEvent,
+        SocialRaised, SocialView,
+    },
 };
 
 /// The state of the core seen from outside, at a given instant.

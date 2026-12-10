@@ -30,6 +30,7 @@ use psytify_core::api::Track;
 use psytify_core::catalog::Load;
 use psytify_core::command::SocialCmd;
 use psytify_core::command::{DownloadsCmd, LibraryCmd, PlaybackCmd};
+use psytify_core::error::AppError;
 use psytify_core::snapshot::{DownloadsView, LibraryView, SocialView};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
@@ -37,6 +38,7 @@ use psytify_design::tokens::space::SPACE_5;
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_NUMERIC};
 use uuid::Uuid;
 
+use super::cover_dialog;
 use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::playlist_dialog::DialogRequest;
@@ -56,6 +58,7 @@ use crate::components::section::note_at;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::notices::Notice;
 use crate::theme::{TypeStyle, col, dp};
 
 /// The album column shows from this inner width (dp) up.
@@ -79,6 +82,8 @@ struct Found {
     pending: Option<(usize, &'static str)>,
     /// Whose public playlist it is: handle and name.
     owner: Option<(String, SharedString)>,
+    /// The playlist's own image, as the core draws it (`Playlist::art_url`); `None` without one.
+    own_cover: Option<SharedString>,
 }
 
 fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Option<Found> {
@@ -88,12 +93,14 @@ fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Opti
             tracks: Arc::from(view.liked.as_slice()),
             pending: None,
             owner: None,
+            own_cover: None,
         }),
         Collection::Playlist(id) => view.playlists.iter().find(|p| p.id == id).map(|playlist| Found {
             name: playlist.name.clone(),
             tracks: Arc::from(playlist.tracks.as_slice()),
             pending: playlist.pending.first().map(|first| (playlist.pending.len(), first.source.label())),
             owner: None,
+            own_cover: playlist.cover.as_ref().map(|cover| cover.art_url().into()),
         }),
         Collection::Public(id) => match &social.playlist {
             Some(Load::Ready(playlist)) if playlist.id == id => Some(Found {
@@ -101,6 +108,7 @@ fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Opti
                 tracks: Arc::clone(&playlist.tracks),
                 pending: None,
                 owner: Some((playlist.owner.handle.clone(), playlist.owner.display_name.clone().into())),
+                own_cover: playlist.cover_url.clone().map(Into::into),
             }),
             _ => None,
         },
@@ -156,6 +164,11 @@ pub struct CollectionPage {
 
 impl EventEmitter<PageEvent> for CollectionPage {}
 
+/// The glyph of «Cambia immagine…».
+fn sprite_image_add() -> &'static str {
+    crate::md::icons::ICON_IMAGE_ADD
+}
+
 impl CollectionPage {
     /// This view's equalizer spot, for `Shell`'s layer.
     pub fn spot(&self) -> PlayingSpot {
@@ -203,6 +216,30 @@ impl CollectionPage {
             self.frame.frame = frame;
             cx.notify();
         }
+    }
+
+    /// «Cambia immagine…»: the system's file picker, then the preview dialog. Without an account there is
+    /// nowhere to keep the image, so the person is told before they pick; a file that is not usable is told
+    /// in a notice and no dialog opens.
+    fn pick_cover(&mut self, id: Uuid, name: String, cx: &mut Context<Self>) {
+        if !self.core.read(cx).can_send_cover() {
+            let notice = Notice::error(AppError::SignInRequired.to_string());
+            cx.emit(PageEvent::Notice(notice));
+            return;
+        }
+        let core = self.core.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cover_dialog::choose(&core, cx).await;
+            this.update(cx, |_, cx| match outcome {
+                Ok(Some(picked)) => {
+                    cx.emit(PageEvent::Dialog(DialogRequest::PlaylistCover { id, name, picked }));
+                }
+                Ok(None) => {}
+                Err(error) => cx.emit(PageEvent::Notice(Notice::error(error.to_string()))),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows `handle`'s public playlist `id` and asks the core for it.
@@ -405,9 +442,11 @@ impl CollectionPage {
     }
 
     fn header(&self, found: &Found, cx: &mut Context<Self>) -> PageHeader {
-        let art = match self.collection {
-            Collection::Liked => HeaderArt::Sprite(sprite::ICON_HEART_FILL),
-            Collection::Playlist(_) | Collection::Public(_) => HeaderArt::Mosaic(self.mosaic.clone()),
+        let art = match (self.collection, &found.own_cover) {
+            (Collection::Liked, _) => HeaderArt::Sprite(sprite::ICON_HEART_FILL),
+            // The person's own image replaces the mosaic of the first covers.
+            (_, Some(url)) => HeaderArt::Cover(Some(url.clone())),
+            (Collection::Playlist(_) | Collection::Public(_), None) => HeaderArt::Mosaic(self.mosaic.clone()),
         };
         let kicker = if found.owner.is_some() { "Playlist pubblica" } else { "Playlist" };
         let mut title = PageHeader::new(art, kicker, found.name.clone())
@@ -468,6 +507,30 @@ impl CollectionPage {
         if let Collection::Playlist(id) = self.collection {
             let rename = found.name.clone();
             let delete = found.name.clone();
+            let change = found.name.clone();
+            title = title.art_action(
+                "col-art",
+                "Cambia immagine",
+                cx.listener({
+                    let name = change.clone();
+                    move |this, _: &ClickEvent, _, cx| this.pick_cover(id, name.clone(), cx)
+                }),
+            );
+            title = title.action(
+                hero_button("col-image", sprite_image_add()).tooltip("Cambia immagine…", None).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_cover(id, change.clone(), cx)),
+                ),
+            );
+            if found.own_cover.is_some() {
+                let name = found.name.clone();
+                title = title.action(
+                    hero_button("col-image-off", crate::md::icons::ICON_IMAGE_OFF)
+                        .tooltip("Rimuovi immagine", None)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(PageEvent::Dialog(DialogRequest::RemoveCover { id, name: name.clone() }))
+                        })),
+                );
+            }
             title = title
                 .action(hero_button("col-rename", sprite::ICON_EDIT).tooltip("Rinomina", None).on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -595,6 +658,7 @@ mod tests {
             id,
             name: "Sera al porto".to_owned(),
             owner: Profile { handle: "luca".to_owned(), display_name: "Luca".to_owned(), avatar_url: None },
+            cover_url: None,
             tracks: Arc::from(vec![fixtures::track(1)]),
         })));
         assert_ne!(public_key(&social), loading);

@@ -19,13 +19,14 @@ use psytify_core::api::models::{
 };
 use psytify_core::api::{DownloadQuality, Sort};
 use psytify_core::catalog::{Load, clean_query};
-use psytify_core::command::{CatalogCmd, LibraryCmd, PlaybackCmd, Resource};
+use psytify_core::command::{CatalogCmd, LibraryCmd, PlaybackCmd, Resource, SocialCmd};
 use psytify_core::config::{FollowedArtist, PlayStat, Playlist, SavedAlbum};
 use psytify_core::error::AppError;
 use psytify_core::feed::Feed;
 use psytify_core::player::lyrics::Text;
 use psytify_core::player::queue::Advance;
 use psytify_core::player::{Clock, PlaybackState, Queue};
+use psytify_core::playlist_cover::PlaylistCover;
 use psytify_core::shared::Shared;
 use psytify_core::snapshot::{
     ArtistExtras, CatalogView, DownloadsView, ExternalView, Item, ItemState, LibraryView, LyricsState,
@@ -121,6 +122,9 @@ impl Data {
             let cover = art::url(ix as u32 + 1);
             // Newer albums have later dates: month 12 for the first, then back a month at a time.
             let month = 12 - ix;
+            // The second album is a catalogue entry of old music added recently (its `created_at` is
+            // fresh, its release date is not): it must never be called new.
+            let released = if ix == 1 { "1997-05-21".to_owned() } else { format!("2026-{month:02}-05") };
             let album_tracks: Vec<Track> = names
                 .iter()
                 .enumerate()
@@ -139,12 +143,14 @@ impl Data {
                     cover_url: Some(cover.clone()),
                     // Within an album the first track is the newest, as the real catalogue sorts them.
                     created_at: format!("2026-{month:02}-{:02}T10:00:00Z", 7 - n),
+                    released_on: Some(released.clone()),
+                    original_released_on: None,
                 })
                 .collect();
             albums.push(Album {
                 id: album_ref.id,
                 title: album_ref.title,
-                released_on: Some(format!("2026-{month:02}-05")),
+                released_on: Some(released),
                 artist: artist.clone(),
                 cover_url: Some(cover),
                 tracks: album_tracks.clone(),
@@ -185,6 +191,7 @@ impl Data {
                     .collect(),
                 pending: Vec::new(),
                 public: ix == 0,
+                cover: None,
             })
             .collect();
         Self { artists, albums, tracks, playlists }
@@ -286,6 +293,15 @@ fn search_view(data: &Data, query: &str) -> SearchView {
 
 impl Stage {
     pub fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// As [`Stage::new`], with a music video on the tracks of the queue (`--fixture catalog-video`).
+    pub fn with_clips() -> Self {
+        Self::build(true)
+    }
+
+    fn build(clips: bool) -> Self {
         let data = Data::new();
         let now = Instant::now();
         let home_recent: Vec<Track> = data.tracks.iter().take(18).cloned().collect();
@@ -350,7 +366,10 @@ impl Stage {
             ..CatalogView::default()
         };
         // Nine in the queue: the one playing and the eight that follow.
-        let queue_tracks = data.tracks_at(pick(data.tracks.len(), 31, 7, 9));
+        let mut queue_tracks = data.tracks_at(pick(data.tracks.len(), 31, 7, 9));
+        for track in &mut queue_tracks {
+            track.has_video |= clips;
+        }
         let mut queue = Queue::default();
         queue.replace(queue_tracks, 0, 7);
         let mut playback = PlaybackView {
@@ -429,8 +448,34 @@ impl Stage {
             Command::Catalog(command) => self.catalog_command(command),
             Command::Playback(command) => self.playback_command(command),
             Command::Library(command) => self.library_command(*command),
+            Command::Social(command) => self.cover_command(command),
             _ => Changed::default(),
         }
+    }
+
+    /// A playlist's own image, as the server would answer it, with nobody to ask: the picked bytes are
+    /// kept in memory and become the playlist's cover at once. Every other social command does nothing.
+    fn cover_command(&mut self, command: SocialCmd) -> Changed {
+        let mut view = (*self.library).clone();
+        let (id, cover) = match command {
+            SocialCmd::SetPlaylistCover { id, image } => {
+                let version = view
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map_or(1, |p| p.cover.as_ref().map_or(0, |cover| cover.version) + 1);
+                let url = art::keep_own(id, version, image.bytes().to_vec());
+                (id, Some(PlaylistCover { url, version }))
+            }
+            SocialCmd::RemovePlaylistCover(id) => (id, None),
+            _ => return Changed::default(),
+        };
+        match view.playlists.make_mut().iter_mut().find(|p| p.id == id) {
+            Some(playlist) => playlist.cover = cover,
+            None => return Changed::default(),
+        }
+        self.library = Arc::new(view);
+        Changed { library: true, ..Changed::default() }
     }
 
     fn catalog_command(&mut self, command: CatalogCmd) -> Changed {

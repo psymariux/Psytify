@@ -28,13 +28,29 @@ pub struct Cover {
     unavailable: bool,
     round: bool,
     url: Option<SharedString>,
+    /// An image already decoded in memory (the preview of a picked file): drawn in place of `url`.
+    image: Option<Arc<RenderImage>>,
     /// The corner radii in dp (top left, top right, bottom right, bottom left): `XS` unless set.
     corners: [f32; 4],
 }
 
 impl Cover {
     pub fn new(side: f32) -> Self {
-        Self { side, unavailable: false, round: false, url: None, corners: [identity::shape::XS; 4] }
+        Self {
+            side,
+            unavailable: false,
+            round: false,
+            url: None,
+            image: None,
+            corners: [identity::shape::XS; 4],
+        }
+    }
+
+    /// An image the app already holds (not fetched from the backend), square: it takes the place of the
+    /// address.
+    pub fn image(mut self, image: Arc<RenderImage>) -> Self {
+        self.image = Some(image);
+        self
     }
 
     /// The corner radius in dp (`identity::shape::TILE`, `HERO`...), clamped to half the side.
@@ -104,13 +120,16 @@ fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::
 impl RenderOnce for Cover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let device_px = f32::from(dp(self.side)) * window.scale_factor();
-        let art = self.url.as_deref().and_then(|url| {
-            // The small versions first: the 256 tier may ride on their answer.
-            let sized = Covers::art(url, cx);
-            match Covers::tier(url, device_px, cx) {
-                Some(image) => Some(Art::Whole(image)),
-                None => sized.map(Art::Sized),
-            }
+        let held = self.image.clone().map(Art::Whole);
+        let art = held.or_else(|| {
+            self.url.as_deref().and_then(|url| {
+                // The small versions first: the 256 tier may ride on their answer.
+                let sized = Covers::art(url, cx);
+                match Covers::tier(url, device_px, cx) {
+                    Some(image) => Some(Art::Whole(image)),
+                    None => sized.map(Art::Sized),
+                }
+            })
         });
         // The reference design's `ArtworkShape` (4 dp) or a circle; the placeholder is a tonal tile with the note.
         let half = self.side / 2.0;

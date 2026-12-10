@@ -62,6 +62,9 @@ pub enum Clip {
     Ready(Source),
     /// It did not open: the error text, for «Riprova».
     Failed(String),
+    /// The server's video for the track is not a music video of it (a lyric video, an audio upload...): the
+    /// lyrics stay and the video is not offered.
+    Unsuitable,
 }
 
 /// The video view as the desktop reads it: the core's or, with `--fixture video-*`, a test one.
@@ -82,6 +85,7 @@ impl ClipView {
                 Clip::Ready(Source { seq: clip.seq, height: clip.height, url: clip.url().to_owned() })
             }
             ClipState::Failed(error) => Clip::Failed(error.to_string()),
+            ClipState::Unsuitable => Clip::Unsuitable,
         };
         Self { track: view.track, clip, failures: view.failures }
     }
@@ -92,6 +96,11 @@ impl ClipView {
             Clip::Ready(source) if self.track == Some(track) => Some(source),
             _ => None,
         }
+    }
+
+    /// The server's video for `track` is not a music video of it.
+    pub fn unsuitable_for(&self, track: Uuid) -> bool {
+        self.clip == Clip::Unsuitable && self.track == Some(track)
     }
 
     /// The video of `track` did not open: the error text.
@@ -114,6 +123,20 @@ mod tests {
         let line = format!("{:?}", ClipView { track: None, clip: Clip::Ready(source), failures: 0 });
         assert!(!line.contains("SECRET") && !line.contains("media"), "{line}");
         assert!(line.contains("seq: 3"));
+    }
+
+    #[test]
+    fn an_unsuitable_video_is_unsuitable_only_for_its_own_track() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let view = ClipView { track: Some(a), clip: Clip::Unsuitable, failures: 0 };
+        assert!(view.unsuitable_for(a) && !view.unsuitable_for(b));
+        assert!(view.ready_for(a).is_none() && view.failed_for(a).is_none());
+        let from_core = ClipView::of(&psytify_core::snapshot::VideoView {
+            track: Some(a),
+            state: ClipState::Unsuitable,
+            failures: 0,
+        });
+        assert_eq!(from_core, view);
     }
 
     #[test]

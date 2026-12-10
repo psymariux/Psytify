@@ -10,10 +10,13 @@ use psytify_core::Snapshot;
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
 use psytify_core::command::{PlaybackCmd, SocialCmd};
+use psytify_core::snapshot::CoverPhase;
 use uuid::Uuid;
 
 use super::album::{button, download_all};
-use super::{Art, Built, Header, Mark, PageAction, PageStatus, Route, Row, RowState, Target, Tone};
+use super::{
+    Art, Built, Header, HeaderButton, Mark, PageAction, PageStatus, Route, Row, RowState, Target, Tone,
+};
 use crate::dialog::Request;
 use crate::downloads::DownloadMark;
 use crate::format;
@@ -35,14 +38,27 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
         return page;
     };
     let tracks: Arc<[Track]> = Arc::from(playlist.tracks.as_slice());
-    let cover = tracks.iter().find_map(|track| track.cover_url.clone());
-    let mut page = collection(&playlist.name, Art::Cover { url: cover }, &tracks, snapshot);
+    // The person's own image, else the first cover there is (`Playlist::art_url`).
+    let mut page = collection(&playlist.name, Art::Cover { url: playlist.art_url() }, &tracks, snapshot);
+    let working = cover_work(snapshot, playlist.id);
     if let Some(header) = page.header.as_mut() {
+        header.buttons.push(HeaderButton {
+            enabled: working.is_none(),
+            ..button(PageAction::ChangeImage, "Cambia immagine", false, false)
+        });
+        if playlist.cover.is_some() {
+            header.buttons.push(HeaderButton {
+                enabled: working.is_none(),
+                ..button(PageAction::RemoveImage, "Rimuovi immagine", false, false)
+            });
+        }
         header.buttons.push(button(PageAction::Rename, "Rinomina", false, false));
         header.buttons.push(button(PageAction::Delete, "Elimina", false, false));
+        header.note = working;
     }
     let (id, name) = (playlist.id, playlist.name.clone());
     page.action(PageAction::Rename, Target::Dialog(Request::Rename { id, name: name.clone() }));
+    page.action(PageAction::RemoveImage, Target::Dialog(Request::RemoveCover { id, name: name.clone() }));
     page.action(PageAction::Delete, Target::Dialog(Request::Delete { id, name }));
     if !playlist.pending.is_empty() {
         let text = format!("{} in arrivo: entrano uno alla volta.", format::tracks(playlist.pending.len()));
@@ -52,6 +68,16 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
         page.status = PageStatus::Empty { message: "Questa playlist è vuota.".into() };
     }
     page
+}
+
+/// What the page says while the server takes or drops the playlist's image.
+fn cover_work(snapshot: &Snapshot, playlist: Uuid) -> Option<String> {
+    let work = snapshot.social.cover.as_ref().filter(|work| work.playlist == playlist)?;
+    match work.phase {
+        CoverPhase::Uploading => Some("Carico l'immagine…".to_owned()),
+        CoverPhase::Removing => Some("Tolgo l'immagine…".to_owned()),
+        CoverPhase::Failed(_) => None,
+    }
 }
 
 /// A friend's public playlist (from their profile): «Playlist pubblica», the owner (who opens their
@@ -69,7 +95,8 @@ pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
         _ => return Built::titled("Playlist pubblica"),
     };
     let tracks = Arc::clone(&open.tracks);
-    let cover = tracks.iter().find_map(|track| track.cover_url.clone());
+    // The owner's own image if they chose one, else the first cover.
+    let cover = open.cover_url.clone().or_else(|| tracks.iter().find_map(|track| track.cover_url.clone()));
     let mut page = collection(&open.name, Art::Cover { url: cover }, &tracks, snapshot);
     page.title = "Playlist pubblica".into();
     if let Some(header) = page.header.as_mut() {

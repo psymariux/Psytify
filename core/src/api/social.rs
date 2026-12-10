@@ -74,6 +74,10 @@ pub struct PlaylistSummary {
     pub id: Uuid,
     pub name: String,
     pub track_count: u32,
+    /// The image its owner chose, as the server gives it (a path on the backend, or absolute). `None`:
+    /// the playlist is drawn from its tracks.
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -122,6 +126,9 @@ pub struct PublicPlaylist {
     pub id: Uuid,
     pub name: String,
     pub owner: Profile,
+    /// As [`PlaylistSummary::cover_url`].
+    #[serde(default)]
+    pub cover_url: Option<String>,
     /// Shared with the queue when play is pressed, without copies.
     #[serde(deserialize_with = "shared_tracks")]
     pub tracks: Arc<[Track]>,

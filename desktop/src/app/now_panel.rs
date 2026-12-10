@@ -3,12 +3,15 @@
 //! the mono «IN RIPRODUZIONE», the jam mark, more, close); the cover with round corners (or the clip in the
 //! same slot) on its own, flat, with no light (D-019) and no arch or moon around it (D-021); the title at
 //! page-title size, the artist, a mono meta line (album and place in the queue) and the heart; the wave seek
-//! line with mono times; the transport (D-020: shuffle, light previous, the dark play pill, light next,
-//! repeat); then the lyrics first (D-022): a soft card with the synced lines that takes the rest of the deck's
-//! height, and «Ingrandisci», which opens the stage (F) with the lyrics at 32 / 40; at the foot one slim line,
-//! «Dopo» folded into the queue entry (a click opens *Coda*), beside a compact volume.
+//! line with mono times; then the lyrics first (D-022): a soft card with the synced lines that takes the rest
+//! of the deck's height, and «Ingrandisci», which opens the stage (F) with the lyrics at 32 / 40; at the foot one
+//! slim line, «Dopo» folded into the queue entry (a click opens *Coda*).
 //!
-//! The 250 ms beat for the slider runs only while the track plays and the panel shows; the card's lyrics
+//! The transport and the volume are not here: the player bar under the whole window has them and is always on
+//! screen (D-024), so the deck keeps what is about this track: the cover or clip, the titles, the heart, the wave
+//! (the listening surface, D-017), the lyrics and what comes next.
+//!
+//! The wave moves at frame rate while the track plays and the panel shows (`PositionTrack`); the card's lyrics
 //! have their own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over
 //! the well. The equaliser is painted by `Shell` over the cached panel (`components::playing_spot`).
 
@@ -21,19 +24,18 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use psytify_core::api::Track;
-use psytify_core::command::{LibraryCmd, PlaybackCmd};
-use psytify_core::player::{PlaybackState, Queue, Repeat};
+use psytify_core::command::LibraryCmd;
+use psytify_core::player::{PlaybackState, Queue};
 use psytify_core::snapshot::PlaybackView;
-use psytify_design::tokens::motion::PROGRESS_TICK_MS;
 use psytify_design::{identity, m3, sprite};
 use uuid::Uuid;
 
 use super::lyrics_view::{Look, LyricsView};
 use super::media::{Slot, media_slot};
-use super::player_bar::{JamChip, MonoToggle, jam_chip};
+use super::player_bar::{JamChip, jam_chip};
 use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
@@ -41,7 +43,7 @@ use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::indicators::PlayState;
 use crate::components::now_playing::UpNext;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::progress::{LineWidth, ProgressBar, ProgressTick};
+use crate::components::progress::{PositionTrack, ProgressBar, fraction_of, seeker};
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -145,13 +147,14 @@ pub struct NowPanel {
     now: Option<NowTrack>,
     next: Vec<UpNext>,
     lyrics: Entity<LyricsView>,
-    /// The clip is on in the media slot.
+    /// The clip takes the lyrics card's place (the person has not chosen the lyrics).
     video: bool,
+    /// The clip is on offer: the setting «Videoclip al posto del testo» is on and the track's video is a suitable
+    /// one (D-027).
+    offered: bool,
     visible: bool,
-    /// The slider's beat: only while playing and on screen.
-    tick: Option<Task<()>>,
-    /// The progress line's width in device pixels, for the timer's gate.
-    line_px: LineWidth,
+    /// The position the wave draws at each frame.
+    position: PositionTrack,
     #[cfg(feature = "video")]
     stage: Entity<VideoStage>,
     #[cfg(feature = "video")]
@@ -208,9 +211,9 @@ impl NowPanel {
             lyrics,
             jam: jam_chip(&core.read(cx).jam_view()),
             video: false,
+            offered: false,
             visible: false,
-            tick: None,
-            line_px: LineWidth::default(),
+            position: PositionTrack::default(),
             #[cfg(feature = "video")]
             spot: stage.read(cx).spot(Surface::Panel),
             #[cfg(feature = "video")]
@@ -234,7 +237,6 @@ impl NowPanel {
             let url = self.now.as_ref().and_then(|now| now.cover_url.clone());
             self.tinted.follow(url.as_deref(), core, |panel: &mut Self| &mut panel.tinted, cx);
         }
-        self.sync_tick(cx);
         cx.notify();
     }
 
@@ -243,54 +245,39 @@ impl NowPanel {
         self.eq.clone()
     }
 
-    /// On screen or not: the excerpt and the slider beat run only while it shows.
+    /// On screen or not: the lyrics' timer and the wave's frames run only while it shows.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
             self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(visible, cx));
-            self.sync_tick(cx);
+            cx.notify();
         }
     }
 
-    /// The clip on or off in the media slot.
+    /// The track's clip may take the lyrics card's place (or not): the card's switch shows with it.
+    pub fn set_video_offered(&mut self, offered: bool, cx: &mut Context<Self>) {
+        if self.offered != offered {
+            self.offered = offered;
+            cx.notify();
+        }
+    }
+
+    /// The clip's frames show in the lyrics card: wanted, on offer, and the first frame is there. Until then the
+    /// lyrics stay.
+    #[cfg(feature = "video")]
+    fn clip_visible(&self, cx: &gpui::App) -> bool {
+        self.video
+            && self.offered
+            && self.now.as_ref().is_some_and(|now| now.has_video)
+            && matches!(self.stage.read(cx).status(), crate::video::stage::Status::Playing)
+    }
+
+    /// The clip takes the lyrics card's place or not (the lyrics are chosen).
     pub fn set_video(&mut self, video: bool, cx: &mut Context<Self>) {
         if self.video != video {
             self.video = video;
             cx.notify();
         }
-    }
-
-    fn sync_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.view.is_playing() || !self.visible {
-            self.tick = None;
-            return;
-        }
-        if self.tick.is_some() {
-            return;
-        }
-        self.tick = Some(cx.spawn(async move |this, cx| {
-            let mut gate = ProgressTick::default();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(u64::from(PROGRESS_TICK_MS))).await;
-                let ticked = this.update(cx, |this, cx| {
-                    let position = if this.view.is_active() {
-                        this.view.position(Instant::now())
-                    } else {
-                        Duration::ZERO
-                    };
-                    if gate.due(
-                        position,
-                        this.now.as_ref().map_or(Duration::ZERO, |now| now.duration),
-                        this.line_px.get(),
-                    ) {
-                        cx.notify();
-                    }
-                });
-                if ticked.is_err() {
-                    break;
-                }
-            }
-        }));
     }
 
     fn menu(&self, event: &ClickEvent, cx: &mut Context<Self>) {
@@ -428,34 +415,26 @@ impl Render for NowPanel {
         let cover_w = stage_cover(art_w, deck_h);
         let tint = self.tinted.tint(window);
         let light = md::c(tint.light);
-        let entity = cx.entity().downgrade();
-        let video = self.video && now.has_video;
+        // The cover stays a cover: the clip takes the lyrics card's place instead (D-027).
         let slot = Slot {
             id: "panel-media",
             width: cover_w,
             cover_url: now.cover_url.clone(),
             large: true,
-            has_video: now.has_video,
-            video,
-            on_toggle: Rc::new(move |video, _, cx| {
-                entity.update(cx, |_, cx| cx.emit(NowEvent::Video(video))).ok();
-            }),
+            has_video: false,
+            video: false,
+            on_toggle: Rc::new(|_, _, _| {}),
             radius: identity::shape::HERO,
         };
         let media = media_slot(
             slot,
             #[cfg(feature = "video")]
-            Some((&self.stage, Surface::Panel)),
+            None,
             window,
             cx,
         );
         // Flat (D-019): no shadow or halo; the cover keeps its `HERO` corners.
         let media = div().relative().rounded(r(identity::shape::HERO)).child(media);
-        #[cfg(feature = "video")]
-        let status =
-            video.then(|| super::media::video_status(&self.stage, "panel-video-retry", cx)).flatten();
-        #[cfg(not(feature = "video"))]
-        let status: Option<gpui::AnyElement> = None;
 
         // The cover stands on its own (D-021): no arch, no moon, a short breath under the top bar.
         let stage = div()
@@ -465,8 +444,7 @@ impl Render for NowPanel {
             .flex()
             .flex_col()
             .gap(dp(identity::space::S3))
-            .child(media)
-            .children(status);
+            .child(media);
 
         // Title, artist, the mono meta line (album and place in the queue) and the heart in a round button.
         let artist_id = now.artist_id;
@@ -549,11 +527,12 @@ impl Render for NowPanel {
         // The seek line: a gentle wave for the played part, flat for the rest, the mono times under it. The
         // wave drifts with the position (so it moves only while playing) and stands still with reduced motion.
         let active = view.is_active();
-        let position = if active { view.position(Instant::now()) } else { Duration::ZERO };
         let duration = now.duration;
-        let fraction = if duration.is_zero() { 0.0 } else { position.as_secs_f32() / duration.as_secs_f32() };
+        let position = self.position.at(&view.clock, active, duration, Instant::now());
+        let fraction = fraction_of(position, duration);
+        // Frames only while the track plays in a deck that shows: the wave and the times move with the audio.
+        crate::motion::keep_running(window, view.is_playing() && self.visible);
         let phase = if crate::motion::reduced(cx) { 0.0 } else { -position.as_secs_f32() * 0.9 };
-        let seek_core = self.core.clone();
         let time = |text: SharedString| {
             div().id_type(identity::typography::METADATA).text_color(secondary).child(text)
         };
@@ -565,12 +544,9 @@ impl Render for NowPanel {
             .child(
                 ProgressBar::new("now-seek", fraction)
                     .wave(phase, light)
-                    .width_out(self.line_px.clone())
                     .disabled(!active)
                     .label(move |fraction| format::clock(duration.mul_f32(fraction)))
-                    .on_change(move |fraction, _, cx| {
-                        seek_core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
-                    }),
+                    .on_change(seeker(self.core.clone(), self.position.asked(), duration)),
             )
             .child(
                 div()
@@ -578,65 +554,6 @@ impl Render for NowPanel {
                     .justify_between()
                     .child(time(format::clock(position).into()))
                     .child(time(now.total.clone())),
-            );
-
-        // The transport (D-020): shuffle and repeat as quiet circles, previous and next as light outline
-        // glyphs in `text-secondary` with no fill at rest, and the play pill in the middle, the one filled
-        // control: `surface-elevated` on the stage's black, its glyph `text-primary`. Flat: no halo, no shadow.
-        let core = self.core.clone();
-        let command = move |command: PlaybackCmd| {
-            let core = core.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| core.read(cx).playback(command.clone())
-        };
-        let playing = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
-        let (repeat_icon, repeat_on, repeat_tip) = match self.queue.repeat() {
-            Repeat::Off => (sprite::ICON_REPEAT, false, "Ripeti"),
-            Repeat::All => (sprite::ICON_REPEAT, true, "Ripeti: tutta la coda"),
-            Repeat::One => (sprite::ICON_REPEAT_ONE, true, "Ripeti: questo brano"),
-        };
-        let transport = div()
-            .w(dp(art_w + 2.0 * identity::space::S2))
-            .h(dp(88.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                IconButton::new("now-shuffle", sprite::ICON_SHUFFLE)
-                    .size(identity::space::CONTROL_LARGE)
-                    .glyph_size(TRANSPORT_GLYPH)
-                    .selected(self.queue.shuffle())
-                    .tooltip("Casuale", Some("Ctrl+S"))
-                    .on_click(command(PlaybackCmd::ToggleShuffle)),
-            )
-            .child(
-                IconButton::new("now-prev", icons::ICON_PREVIOUS_LINE)
-                    .size(identity::space::CONTROL_LARGE)
-                    .glyph_size(TRANSPORT_GLYPH)
-                    .tooltip("Precedente", Some("Ctrl+←"))
-                    .on_click(command(PlaybackCmd::Previous)),
-            )
-            .child(
-                IconButton::new("now-play", if playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
-                    .pill(PLAY_PILL_W, md::c(scheme.surface_container_highest))
-                    .size(PLAY_PILL_H)
-                    .glyph_size(TRANSPORT_GLYPH + 2.0)
-                    .tooltip(if playing { "Pausa" } else { "Riproduci" }, Some("Spazio"))
-                    .on_click(command(PlaybackCmd::Toggle)),
-            )
-            .child(
-                IconButton::new("now-next", icons::ICON_NEXT_LINE)
-                    .size(identity::space::CONTROL_LARGE)
-                    .glyph_size(TRANSPORT_GLYPH)
-                    .tooltip("Successivo", Some("Ctrl+→"))
-                    .on_click(command(PlaybackCmd::Next)),
-            )
-            .child(
-                IconButton::new("now-repeat", repeat_icon)
-                    .size(identity::space::CONTROL_LARGE)
-                    .glyph_size(TRANSPORT_GLYPH)
-                    .selected(repeat_on)
-                    .tooltip(repeat_tip, Some("Ctrl+R"))
-                    .on_click(command(PlaybackCmd::CycleRepeat)),
             );
 
         // The lyrics first (D-022): a soft card right under the transport that takes the rest of the deck's
@@ -650,12 +567,53 @@ impl Render for NowPanel {
                 cx.stop_propagation();
                 cx.emit(NowEvent::Expand);
             }));
+        // The clip takes the words' place (D-027) once its first frame is there; the card then grows to hold it at
+        // 16:9, and a switch beside «Ingrandisci» brings the lyrics back.
+        let clip_w = art_w - 2.0 * identity::space::S3;
+        let clip_h = super::media::slot_height(clip_w, true);
+        let card_head = identity::space::CONTROL_LARGE + identity::space::S1;
+        #[cfg(feature = "video")]
+        let clip = self.clip_visible(cx);
+        #[cfg(not(feature = "video"))]
+        let clip = false;
+        #[cfg(feature = "video")]
+        let body_clip = {
+            if self.video && self.offered {
+                // The pipeline decodes at the box's size, also while the lyrics wait for the first frame.
+                let scale = window.scale_factor() * crate::theme::zoom();
+                self.stage.update(cx, |stage, _| {
+                    stage.set_surface_px(crate::video::size::device(clip_w, clip_h, scale));
+                });
+            }
+            let veil = super::media::dissolve_veil(crate::motion::since_change(
+                "now-lyrics-face",
+                clip,
+                psytify_design::tokens::motion::MOTION_BASE.ms,
+                window,
+                cx,
+            ));
+            clip.then(|| self.stage.read(cx).well(Surface::Panel, clip_w, clip_h, veil))
+        };
+        #[cfg(not(feature = "video"))]
+        let body_clip: Option<gpui::Div> = None;
+        let swap = (self.offered && now.has_video).then(|| {
+            let wanted = self.video;
+            IconButton::new("now-lyrics-clip", if wanted { sprite::ICON_LYRICS } else { sprite::ICON_VIDEO })
+                .size(identity::space::CONTROL_LARGE)
+                .glyph_size(20.0)
+                .tooltip(if wanted { "Mostra il testo" } else { "Mostra il videoclip" }, None)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    let video = !this.video;
+                    cx.emit(NowEvent::Video(video));
+                }))
+        });
         let lyrics = div()
             .id("now-lyrics-card")
             .w(dp(art_w))
             .mt(dp(identity::space::S2))
             .flex_1()
-            .min_h(dp(LYRICS_MIN))
+            .min_h(dp(if clip { card_head + clip_h + identity::space::S3 } else { LYRICS_MIN }))
             .flex()
             .flex_col()
             .rounded(r(identity::shape::TILE))
@@ -677,14 +635,18 @@ impl Render for NowPanel {
                             .min_w_0()
                             .id_type(identity::typography::METADATA)
                             .text_color(secondary)
-                            .child("TESTO"),
+                            .child(if clip { "VIDEOCLIP" } else { "TESTO" }),
                     )
+                    .children(swap)
                     .child(expand),
             )
             // The verses pad themselves by `SPACE_4` (12 dp): 4 more put them on «TESTO»'s edge. The frame is laid out
             // absolutely in the grown body, so the lyrics measure a definite height.
-            .child(
-                div().relative().flex_1().min_h_0().child(
+            .child(match body_clip {
+                Some(well) => {
+                    div().flex_none().px(dp(identity::space::S3)).pb(dp(identity::space::S3)).child(well)
+                }
+                None => div().relative().flex_1().min_h_0().child(
                     div()
                         .absolute()
                         .top_0()
@@ -693,51 +655,16 @@ impl Render for NowPanel {
                         .bottom(dp(identity::space::S3))
                         .child(self.lyrics.clone()),
                 ),
-            );
+            });
 
-        // The foot: «Dopo» folded into the queue's entry (one slim line, a click opens *Coda*) and the
-        // volume, compact beside it; on a narrow deck the volume takes a line of its own under it.
+        // The foot: «Dopo» folded into the queue's entry, one slim line; a click opens *Coda*.
         let after = match self.next.first() {
             Some(item) => (Some(item.title.clone()), Some(item.artist.clone())),
             None => (None, None),
         };
         let queue_line = QueueLine { title: after.0, artist: after.1 }
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenQueue)));
-        let volume = if view.muted { 0.0 } else { view.volume };
-        let (volume_core, commit_core, mute_core) = (self.core.clone(), self.core.clone(), self.core.clone());
-        let narrow = foot_stacked(art_w);
-        let volume_w = if narrow { art_w - VOLUME_TOGGLE } else { VOLUME_W };
-        let volume_box = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(dp(identity::space::S1))
-            .child(MonoToggle {
-                id: "now-mute",
-                text: if volume <= 0.0 { "MUTO" } else { "VOL" },
-                tip: if volume <= 0.0 { "Riattiva l'audio" } else { "Muto" },
-                shortcut: None,
-                on_click: Rc::new(move |_, _, cx| mute_core.read(cx).playback(PlaybackCmd::ToggleMute)),
-            })
-            .child(
-                ProgressBar::slider("now-volume", volume)
-                    .neutral()
-                    .width(volume_w)
-                    .label(|fraction| format!("{}%", (fraction * 100.0).round()))
-                    .on_change(move |level, _, cx| volume_core.read(cx).playback(PlaybackCmd::Volume(level)))
-                    .on_commit(move |_, _, cx| commit_core.read(cx).playback(PlaybackCmd::Save)),
-            );
-        let foot = div().w(dp(art_w)).flex_none().pt(dp(identity::space::S2)).flex();
-        let foot = if narrow {
-            foot.flex_col()
-                .child(queue_line)
-                .child(div().h(dp(FOOT_LINE)).flex().items_center().child(volume_box))
-        } else {
-            foot.items_center()
-                .gap(dp(identity::space::S3))
-                .child(div().flex_1().min_w_0().child(queue_line))
-                .child(volume_box)
-        };
+        let foot = div().w(dp(art_w)).flex_none().pt(dp(identity::space::S2)).child(queue_line);
 
         // Frameless on the page (D-017): no fill, no rule. The column is at least the deck's height, so the
         // lyrics card grows into what is left; a short deck scrolls with the card at its least.
@@ -771,7 +698,6 @@ impl Render for NowPanel {
                         .child(stage)
                         .child(info)
                         .child(seek)
-                        .child(transport)
                         .child(lyrics)
                         .child(foot),
                 ),
@@ -789,21 +715,8 @@ pub fn stage_art(panel_w: f32) -> f32 {
 /// The stage cover's side in a column `art_w` dp wide on a deck `deck_h` dp tall: the column's width, but on a
 /// short deck it gives way so the lyrics card keeps `LYRICS_MIN` (D-022); never under `STAGE_COVER_MIN`. Pure.
 pub fn stage_cover(art_w: f32, deck_h: f32) -> f32 {
-    let beside = BESIDE_COVER + if foot_stacked(art_w) { FOOT_LINE } else { 0.0 };
-    art_w.min(deck_h - beside).max(STAGE_COVER_MIN.min(art_w))
+    art_w.min(deck_h - BESIDE_COVER).max(STAGE_COVER_MIN.min(art_w))
 }
-
-/// On a column narrower than `FOOT_ONE_LINE` the foot is two lines: «Dopo», then the volume. Pure.
-pub fn foot_stacked(art_w: f32) -> bool {
-    art_w < FOOT_ONE_LINE
-}
-
-/// The narrowest column whose foot holds «Dopo» and the volume on one line.
-const FOOT_ONE_LINE: f32 = 288.0;
-/// One line of the foot.
-const FOOT_LINE: f32 = identity::space::CONTROL_LARGE;
-/// The «VOL» toggle and its gap, beside the volume line.
-const VOLUME_TOGGLE: f32 = 44.0;
 
 /// The largest stage cover.
 const STAGE_ART_MAX: f32 = 320.0;
@@ -811,12 +724,10 @@ const STAGE_ART_MAX: f32 = 320.0;
 const STAGE_COVER_MIN: f32 = 160.0;
 /// The lyrics card's least height: «TESTO» and about four verses.
 const LYRICS_MIN: f32 = 192.0;
-/// The volume line at the foot.
-const VOLUME_W: f32 = 80.0;
-/// Everything on the deck but the cover, at its least: the top bar, the room above the cover, title, seek,
-/// transport, the lyrics card at `LYRICS_MIN`, the foot and the bottom room.
-const BESIDE_COVER: f32 = TOP_BAR_H + STAGE_TOP + 116.0 + 56.0 + 88.0 + 8.0 + LYRICS_MIN + 52.0 + 16.0;
-/// The least room beside the stage cover (the transport reaches `S2` past it on each side).
+/// Everything on the deck but the cover, at its least: the top bar, the room above the cover, title, seek, the
+/// lyrics card at `LYRICS_MIN`, the foot and the bottom room.
+const BESIDE_COVER: f32 = TOP_BAR_H + STAGE_TOP + 116.0 + 56.0 + 8.0 + LYRICS_MIN + 52.0 + 16.0;
+/// The least room beside the stage cover.
 const STAGE_SIDE: f32 = identity::space::S6;
 /// The room between the top bar and the cover.
 const STAGE_TOP: f32 = identity::space::S2;
@@ -829,13 +740,6 @@ pub fn place(position: Option<usize>, len: usize) -> Option<SharedString> {
     let position = position?;
     (len > 0).then(|| SharedString::from(format!("{:02}/{:02}", position + 1, len)))
 }
-
-/// The play pill of the stage (D-020): wider than tall, the one filled control of the transport.
-const PLAY_PILL_W: f32 = 76.0;
-const PLAY_PILL_H: f32 = 52.0;
-/// Every glyph of the transport has one size, so the row reads as one weight (the play glyph is 2 dp more,
-/// to hold its own inside the pill).
-const TRANSPORT_GLYPH: f32 = 22.0;
 
 /// «Dopo» folded into the queue's entry (D-022): one slim 40 dp line at the deck's foot, the queue glyph, the
 /// mono «DOPO» and the next title (or «fine della coda»), the artist after it. Hover a faint pill of light,
@@ -956,17 +860,11 @@ mod tests {
             (stage_cover(320.0, 2000.0) - 320.0).abs() < f32::EPSILON,
             "a tall deck keeps the full cover"
         );
-        let short = stage_cover(320.0, 820.0);
+        let short = stage_cover(320.0, 700.0);
         assert!((STAGE_COVER_MIN..320.0).contains(&short), "{short}");
-        assert!((short - (820.0 - BESIDE_COVER)).abs() < f32::EPSILON);
+        assert!((short - (700.0 - BESIDE_COVER)).abs() < f32::EPSILON);
         assert!((stage_cover(320.0, 300.0) - STAGE_COVER_MIN).abs() < f32::EPSILON, "never under the least");
         assert!((stage_cover(150.0, 300.0) - 150.0).abs() < f32::EPSILON, "never wider than the column");
-        let narrow = stage_cover(260.0, 800.0);
-        assert!(foot_stacked(260.0) && !foot_stacked(320.0));
-        assert!(
-            (narrow - (800.0 - BESIDE_COVER - FOOT_LINE)).abs() < f32::EPSILON,
-            "the stacked foot's line"
-        );
     }
 
     #[test]

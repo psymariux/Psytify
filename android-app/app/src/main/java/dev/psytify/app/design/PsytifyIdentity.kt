@@ -136,3 +136,19 @@ object PsytifyTiming {
     const val STAGGER_MS = 40
     val FAST_OUT_SLOW_IN = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)
 }
+
+/** The opening animation's phone timeline in ms (D-025, `identity::intro::PHONE`); the desktop has its own. */
+object PsytifyIntro {
+    const val WORD_FROM_MS = 80
+    const val WORD_TO_MS = 400
+    const val GLIDE_FROM_MS = 0
+    const val GLIDE_TO_MS = 380
+    const val VEIL_FROM_MS = 60
+    const val VEIL_TO_MS = 400
+    const val HOLD_MS = 520
+    const val WAIT_MS = 1400
+    const val QUICK_MS = 160
+    const val REDUCED_HOLD_MS = 120
+    const val REDUCED_WAIT_MS = 500
+    const val REDUCED_FADE_MS = 160
+}

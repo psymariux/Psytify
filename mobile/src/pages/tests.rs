@@ -419,13 +419,142 @@ fn a_playlist_row_knows_its_place_for_the_menu() {
     assert_eq!(page.track_at(1).map(|(track, from)| (track.id, from)), Some((track(2).id, Some((id, 1)))));
     let header = page.built.header.clone().unwrap();
     let labels: Vec<&str> = header.buttons.iter().map(|button| button.label.as_str()).collect();
-    assert_eq!(labels, ["Riproduci", "Casuale", "Scarica i brani disponibili", "Rinomina", "Elimina"]);
+    assert_eq!(
+        labels,
+        ["Riproduci", "Casuale", "Scarica i brani disponibili", "Cambia immagine", "Rinomina", "Elimina"]
+    );
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Delete),
         Some((_, Target::Dialog(Request::Delete { name, .. }))) if name == "Sera"
     ));
     let library = build(&Page::Library, &core.snapshot(), &Ui::default(), &mut downloads::Memo::default());
     assert!(library.actions.iter().any(|(action, _)| *action == PageAction::NewPlaylist));
+}
+
+#[test]
+fn a_playlist_image_goes_up_shows_in_the_library_and_comes_off() {
+    use psytify_core::api::Me;
+    use psytify_core::api::social::MyProfile;
+    use psytify_core::auth::{ClerkApp, Session};
+    use psytify_core::command::SocialCmd;
+    use psytify_core::playlist_cover::{CoverImage, CoverReceipt};
+
+    let mut config = Config::default();
+    config.core.clerk_issuer = "https://clerk.example.test".into();
+    let mut core = LocalCore::new(config, 1);
+    let profile = MyProfile {
+        handle: "ada".into(),
+        display_name: "Ada".into(),
+        avatar_url: None,
+        share_activity: false,
+    };
+    let me = Me { user_id: "user_1".into(), admin: false, profile: Some(profile) };
+    let app = ClerkApp { issuer: "https://clerk.example.test".into(), port: 0, session_file: None };
+    core.signed_in(Session::for_tests(app), me);
+    let id = Uuid::from_u128(77);
+    core.send(Command::library(LibraryCmd::CreatePlaylist {
+        id,
+        name: "Sera".into(),
+        tracks: vec![track(1)],
+        pending: Vec::new(),
+    }));
+    let page_of = |core: &LocalCore| {
+        build(&Page::Playlist(id), &core.snapshot(), &Ui::default(), &mut downloads::Memo::default())
+    };
+    let art = |built: &Built| match built.header.as_ref().map(|header| header.art.clone()) {
+        Some(Art::Cover { url }) => url,
+        other => panic!("not a cover: {other:?}"),
+    };
+    let before = art(&page_of(&core));
+
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.resize(64, 0);
+    core.send(Command::Social(SocialCmd::SetPlaylistCover { id, image: CoverImage::new(png) }));
+    let sending = page_of(&core);
+    let header = sending.header.clone().unwrap();
+    assert_eq!(header.note.as_deref(), Some("Carico l'immagine…"), "the page says it is on its way");
+    let change = header.buttons.iter().find(|b| b.action == PageAction::ChangeImage).unwrap();
+    assert!(!change.enabled, "a second change waits for the first");
+    assert!(header.buttons.iter().all(|b| b.action != PageAction::RemoveImage), "nothing to remove yet");
+
+    let receipt = CoverReceipt { cover_url: "/v1/playlist-covers/ab.webp".into(), cover_version: 3 };
+    core.cover_set(id, Ok(receipt));
+    let done = page_of(&core);
+    assert_eq!(
+        art(&done).as_deref(),
+        Some("/v1/playlist-covers/ab.webp?v=3"),
+        "the page draws the new image"
+    );
+    assert_eq!(done.header.as_ref().unwrap().note, None);
+    assert_ne!(art(&done), before);
+    let labels: Vec<String> = done.header.unwrap().buttons.iter().map(|b| b.label.clone()).collect();
+    assert!(labels.contains(&"Rimuovi immagine".to_owned()));
+    assert!(matches!(
+        done.actions.iter().find(|(action, _)| *action == PageAction::RemoveImage),
+        Some((_, Target::Dialog(Request::RemoveCover { name, .. }))) if name == "Sera"
+    ));
+    let library = build(&Page::Library, &core.snapshot(), &Ui::default(), &mut downloads::Memo::default());
+    assert!(
+        library.rows.iter().any(|row| matches!(
+            row,
+            Row::Item { art: Art::Cover { url: Some(url) }, title, .. }
+                if title == "Sera" && url == "/v1/playlist-covers/ab.webp?v=3"
+        )),
+        "the Library row draws it too"
+    );
+
+    core.send(Command::Social(SocialCmd::RemovePlaylistCover(id)));
+    assert_eq!(page_of(&core).header.unwrap().note.as_deref(), Some("Tolgo l'immagine…"));
+    core.cover_removed(id, Ok(()));
+    assert_eq!(art(&page_of(&core)), before, "back to the tracks' cover");
+}
+
+#[test]
+fn a_refused_playlist_image_leaves_the_page_as_it_was() {
+    use psytify_core::api::Me;
+    use psytify_core::api::social::MyProfile;
+    use psytify_core::auth::{ClerkApp, Session};
+    use psytify_core::command::SocialCmd;
+    use psytify_core::playlist_cover::CoverImage;
+
+    let mut config = Config::default();
+    config.core.clerk_issuer = "https://clerk.example.test".into();
+    let mut core = LocalCore::new(config, 1);
+    let profile = MyProfile {
+        handle: "ada".into(),
+        display_name: "Ada".into(),
+        avatar_url: None,
+        share_activity: false,
+    };
+    let app = ClerkApp { issuer: "https://clerk.example.test".into(), port: 0, session_file: None };
+    core.signed_in(
+        Session::for_tests(app),
+        Me { user_id: "user_1".into(), admin: false, profile: Some(profile) },
+    );
+    let id = Uuid::from_u128(77);
+    core.send(Command::library(LibraryCmd::CreatePlaylist {
+        id,
+        name: "Sera".into(),
+        tracks: Vec::new(),
+        pending: Vec::new(),
+    }));
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.resize(64, 0);
+    core.send(Command::Social(SocialCmd::SetPlaylistCover { id, image: CoverImage::new(png) }));
+    let refused = psytify_core::error::AppError::Api {
+        status: 422,
+        code: "too_many_pixels".into(),
+        message: "L'immagine ha troppi pixel".into(),
+    };
+    core.cover_set(id, Err(refused));
+    let snapshot = core.snapshot();
+    assert!(matches!(
+        snapshot.social.cover.as_ref().map(|work| &work.phase),
+        Some(psytify_core::snapshot::CoverPhase::Failed(_))
+    ));
+    let page = build(&Page::Playlist(id), &snapshot, &Ui::default(), &mut downloads::Memo::default());
+    assert_eq!(page.header.unwrap().note, None, "the refusal is a notice, not a stuck «Carico…»");
+    assert!(snapshot.library.playlists[0].cover.is_none());
 }
 
 fn free(n: u128) -> Track {
@@ -631,7 +760,12 @@ mod social {
             relation,
             friend_count: 2,
             mutual_friends: vec![person("sara")],
-            playlists: vec![PlaylistSummary { id: Uuid::from_u128(9), name: "Sera".into(), track_count: 3 }],
+            playlists: vec![PlaylistSummary {
+                id: Uuid::from_u128(9),
+                name: "Sera".into(),
+                track_count: 3,
+                cover_url: None,
+            }],
             activity: None,
         }
     }
@@ -694,6 +828,7 @@ mod social {
             id,
             name: "Sera".into(),
             owner: person("luca"),
+            cover_url: None,
             tracks,
         })));
         let page = collection::public("luca", id, &core.snapshot());

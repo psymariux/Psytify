@@ -196,6 +196,21 @@ impl Core {
         answer
     }
 
+    /// Decodes an image the person picked for a playlist, for the preview they confirm: a square RGBA of at
+    /// most [`artwork::COVER_SIDE_MAX`] pixels, centre-cropped as the playlist art is drawn. `None` if the
+    /// image cannot be read here (a format the server converts, a file too large to decode): the frontend
+    /// shows the file's facts without a picture. Nothing leaves the computer.
+    pub fn preview_image(
+        &self,
+        image: crate::playlist_cover::CoverImage,
+    ) -> oneshot::Receiver<Option<CoverPixels>> {
+        let (done, answer) = oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = done.send(artwork::decode_side(image.bytes().to_vec(), artwork::COVER_SIDE_MAX).await);
+        });
+        answer
+    }
+
     /// The theme of a cover ([`ArtworkTheme`]: per-track Material schemes, the palette colours the reference design
     /// paints with and a pre-blurred backdrop), computed once per address off the frontend's thread and
     /// kept in a bounded LRU ([`artwork::theme::THEME_CACHE`]): asking again is free. `None` as for
@@ -1324,6 +1339,76 @@ mod tests {
         assert_eq!(backend.count("/v1/media"), media_before, "nessun byte dalla rete");
         assert!(playing.downloads.lost.is_empty());
         core.shutdown().await.unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// "Scarica tutto" on a real core (real timers, real job runner, real settings file): every track of an
+    /// album is saved, none is lost after the first, the overall count reaches the end, the files are whole,
+    /// and the index is still there, entry by entry, when the core starts again.
+    #[tokio::test]
+    async fn an_album_downloads_whole_on_a_real_core_and_the_index_survives_a_restart() {
+        use sha2::{Digest, Sha256};
+
+        use crate::api::models::fixtures;
+        use crate::command::DownloadsCmd;
+        use crate::snapshot::DownloadsEvent;
+        use crate::testing::fake_backend;
+
+        let audio = include_bytes!("../tests/fixtures/tone-4s.flac").to_vec();
+        let backend = fake_backend::start(audio.clone(), "flac").await;
+        let dir = data_dir();
+        std::fs::write(config::file_in(&dir), format!(r#"{{"server":"{}"}}"#, backend.url)).unwrap();
+        let options = || CoreOptions { data_dir: Some(dir.clone()), ..borrowing(Handle::current()) };
+        let core = Core::start(options()).unwrap();
+        let mut changes = core.changes();
+        let album: Vec<crate::api::Track> =
+            (1..=5).map(|n| crate::api::Track { downloadable: true, ..fixtures::track(n) }).collect();
+
+        core.send(Command::Downloads(DownloadsCmd::DownloadAll(Arc::from(album.clone()))));
+        let done = until(&mut changes, |snapshot| {
+            snapshot.downloads.saved.len() == 5
+                && snapshot.downloads.items.is_empty()
+                && snapshot.downloads.batch.is_none()
+        })
+        .await;
+        assert!(done.downloads.events.iter().any(|raised| matches!(
+            raised.event,
+            DownloadsEvent::BatchFinished { done: 5, failed: 0, last_error: None }
+        )));
+        let downloads = dir.join("Download");
+        let mut names: Vec<String> = std::fs::read_dir(&downloads)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Brano 1.flac", "Brano 2.flac", "Brano 3.flac", "Brano 4.flac", "Brano 5.flac"]);
+        for track in &album {
+            let entry = done.downloads.saved_track(track.id).expect("an entry per track");
+            assert_eq!(entry.path.parent(), Some(downloads.as_path()));
+            assert_eq!(std::fs::read(&entry.path).unwrap(), audio);
+            assert_eq!(entry.sha256, crate::offline::hex(&Sha256::digest(&audio)));
+        }
+        // The same album again: nothing is downloaded a second time.
+        let media_before = backend.count("/v1/media");
+        core.send(Command::Downloads(DownloadsCmd::DownloadAll(Arc::from(album.clone()))));
+        let again = until(&mut changes, |snapshot| {
+            snapshot.downloads.events.iter().any(|raised| {
+                matches!(raised.event, DownloadsEvent::Refused(crate::snapshot::Refusal::AlreadySaved))
+            })
+        })
+        .await;
+        assert_eq!(again.downloads.saved.len(), 5);
+        assert_eq!(backend.count("/v1/media"), media_before);
+        core.shutdown().await.unwrap().unwrap();
+
+        // A new core reads the index from `config.json`: the five tracks are there with their files.
+        let restarted = Core::start(options()).unwrap();
+        let snapshot = restarted.snapshot();
+        assert_eq!(snapshot.downloads.saved.len(), 5);
+        assert!(snapshot.downloads.lost.is_empty());
+        assert!(album.iter().all(|track| snapshot.downloads.is_offline_ready(track.id)));
+        restarted.shutdown().await.unwrap().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

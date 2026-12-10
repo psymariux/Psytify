@@ -11,8 +11,9 @@ publish = false
 
 [dependencies]
 # Internet Archive covers: `image` 0.25 with only the image codecs used by the items (JPEG,
-# PNG, GIF, WebP). The frontends only receive ready RGBA pixels (`artwork`).
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# PNG, GIF, WebP), and BMP, which a person may pick as a playlist image (the preview reads it).
+# The frontends only receive ready RGBA pixels (`artwork`).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 # Cover pixels reach the frontends without a copy: the image handles take
 # `Bytes` directly. It is already in the graph (reqwest).
 bytes = "1"

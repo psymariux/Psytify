@@ -29,6 +29,11 @@ pub(crate) enum Request {
         id: Uuid,
         name: String,
     },
+    /// Taking a playlist's own image away (D-026).
+    RemoveCover {
+        id: Uuid,
+        name: String,
+    },
     /// Removing a friend, from their profile (the owner's choice: a confirmation, as on the desktop).
     Unfriend {
         handle: String,
@@ -88,6 +93,16 @@ pub(crate) fn view(id: u64, request: &Request, snapshot: &Snapshot) -> DialogVie
             confirm: "Elimina".into(),
             destructive: true,
         },
+        Request::RemoveCover { name, .. } => DialogView {
+            id,
+            title: "Togliere l'immagine?".into(),
+            hint: Some(format!(
+                "«{name}» tornerà a usare le copertine dei suoi brani. Potrai scegliere un'altra immagine quando vuoi."
+            )),
+            field: None,
+            confirm: "Rimuovi".into(),
+            destructive: true,
+        },
         Request::Unfriend { name, .. } => DialogView {
             id,
             title: format!("Togliere {name} dagli amici?"),
@@ -131,6 +146,10 @@ pub(crate) fn confirm(request: Request, text: Option<String>, snapshot: &Snapsho
             notice: Some((format!("Playlist «{name}» eliminata"), false)),
             next: Next::Leave(Route::Playlist { id: id.to_string() }),
         },
+        // The page says «Tolgo l'immagine…» while it is on its way; the app's notice says how it ended.
+        Request::RemoveCover { id, .. } => {
+            Outcome::send(Command::Social(SocialCmd::RemovePlaylistCover(id)), None)
+        }
         // The core tells the outcome with its own social event.
         Request::Unfriend { handle, .. } => {
             Outcome::send(Command::Social(SocialCmd::FriendAction { handle, add: false }), None)

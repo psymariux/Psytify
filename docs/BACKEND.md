@@ -40,6 +40,7 @@ The server is not part of this repository.
 | `PUT /v1/me/presence`, `DELETE /v1/me/presence` | What you are playing now (`track_id`, `position_ms`, `paused`); expires on its own |
 | `POST /v1/me/listens` | A track you listened to (feeds recent listens and top artists) |
 | `PUT /v1/me/playlists/{id}`, `DELETE /v1/me/playlists/{id}` | Publish or withdraw a public playlist (`name`, up to 500 `track_ids`) |
+| `PUT /v1/me/playlists/{id}/cover`, `DELETE /v1/me/playlists/{id}/cover`, `GET /v1/me/playlist-covers` | Give a playlist an image of its own, take it away, list the account's images (see *Playlist covers*) |
 | `GET /v1/users?q=` | Find people by username or name |
 | `GET /v1/users/{handle}`, `GET /v1/users/{handle}/playlists/{id}` | A profile page and one of its public playlists |
 | `GET /v1/friends`, `POST /v1/friends/{handle}`, `DELETE /v1/friends/{handle}` | Friends with what they are playing, incoming and outgoing requests; send or accept, decline or remove |
@@ -61,7 +62,9 @@ The server is not part of this repository.
   "album": {"id": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", "title": "Banchi di sabbia"},
   "licence": {"kind": "cc-by", "attribution": "Marea"},
   "cover_url": "https://example.org/cover.jpg",
-  "created_at": "2026-10-01T09:30:00Z"
+  "created_at": "2026-10-01T09:30:00Z",
+  "released_on": "2026-09-26",
+  "original_released_on": null
 }
 ```
 
@@ -71,6 +74,27 @@ The server is not part of this repository.
   `cc-by-nc-nd`, `public-domain`, `live-trade`, `licensed-agreement`, `external`. The client shows the
   attribution for every `cc-by*` license.
 - `downloadable` is authoritative: the client never offers a download when it is `false`.
+- `created_at` is when the track entered the catalogue (imported, indexed, re-indexed). It orders «Aggiunti di
+  recente» and nothing else: the client never reads it as a release date.
+
+### Release dates and «Nuova uscita»
+
+The client labels a release «Nuova uscita» only from an **original release date**, never from `created_at`
+(`core/src/novelty.rs`, one pure rule used by the desktop and the phone):
+
+- `released_on` (optional): the release date of this track's album or single, `YYYY-MM-DD`. `YYYY-MM` and `YYYY`
+  are accepted but too coarse to call anything new. An ISO time after the day is ignored.
+- `original_released_on` (optional): the date the music was first published, sent when the release is a later
+  edition (remaster, reissue, deluxe, anniversary). Send it whenever the backend knows it.
+- A release is new only if its date is valid, precise to the day, no more than 2 days in the future and no more
+  than 56 days (eight weeks) in the past, its title is not marked as an edition (`Remaster(ed)`, `Deluxe`,
+  `Anniversary`, `Reissue`, `Expanded`, `Edition`, a year at least 5 years older than the date, …) unless
+  `original_released_on` vouches for a recent original, and the two dates, if both are sent, agree.
+- Anything else is not new: a missing, malformed, future or coarse date, a date that is only `created_at`, two
+  dates that disagree (the earliest is kept as the original and the release is called ambiguous).
+- A backend that sends neither field gets no «Nuova uscita» label and no «Novità» unread count at all, on
+  purpose: the client degrades to «Aggiunto di recente» rather than guess. The album endpoints already carry
+  `released_on`; the recent-tracks list (`GET /v1/tracks`) must carry it per track to light the label up.
 
 ## Signed links
 
@@ -87,7 +111,17 @@ The server is not part of this repository.
 - When the target answers `401` or `403` the link has expired: the client asks for a new one and
   retries **once**.
 - `download` links also carry `format` and `quality`, which say what is actually delivered.
+- While a download version is prepared the endpoint answers `202`; the client waits `Retry-After` (header) or
+  `retry_after_secs` (JSON body), 1 to 10 seconds, and asks again, up to 90 times.
+- The target of a download link must answer with the audio bytes. A `200` whose body is empty or starts like an
+  HTML, XML or JSON document (an error page) is refused by the client and nothing is saved.
 - `video` links also carry `height`.
+- `video` links may also carry `video`, an object that says what the served video is: `title` and `channel`
+  (the upload's own), `duration_ms` and `still_image` (a still picture with the song). Optional: when it is there the
+  client judges it (`core/src/clip_pick.rs`) and shows the video in place of the lyrics only if it is a music video
+  of the track (official video, then live; never a lyric video, an audio upload, a cover, a sped-up or slowed
+  version); when it is missing the video is trusted as it comes. The server should prefer the official music
+  video, then a live recording, and send no lyric video at all.
 
 ## Media and covers
 
@@ -98,6 +132,85 @@ The server is not part of this repository.
 
 Serving everything through the backend keeps the client's network footprint to a single host and lets
 the operator apply caching, authorization and rights checks in one place.
+
+## Playlist covers
+
+A person can choose any image on their device as the image of one of their playlists. The client sends
+the file as it is (it never asks the person to convert it) and the backend turns it into a small WebP.
+Signing in is required: the image is kept with the account, and the client explains that when someone who
+is signed out asks to change it.
+
+The playlist `{id}` is the UUID the client created. The client keeps playlists on the device, so the
+backend may never have seen it: the endpoints work for private playlists too (the first `PUT` for an id
+creates the cover record for that caller; it does **not** publish the playlist or make anything visible to
+anyone). `403` is for an id whose cover belongs to someone else.
+
+```
+PUT /v1/me/playlists/{id}/cover
+Authorization: Bearer <jwt>
+Content-Type: image/png
+
+<the file's bytes>
+```
+
+- The body is the **raw file**, not a form. `Content-Type` is the image's own (`image/png`, `image/jpeg`,
+  `image/webp`, `image/gif`, `image/bmp`) and `application/octet-stream` for anything else (AVIF, HEIC); it
+  is a hint, not trusted. At most **10 MB**.
+- Same Clerk bearer as the other `/v1/me/*` calls; only the owner can change a cover.
+- The server finds the format from the **magic bytes**, decodes it, applies the EXIF orientation, strips
+  every metadata block, refuses an image of more than **40 megapixels** once decoded, fits it inside
+  1024 x 1024 (the server may use 768) without upscaling, keeps the alpha channel and stores WebP under its
+  content hash. The client crops to a square when it draws, so the stored image may be any aspect ratio.
+- `200`:
+
+```json
+{"cover_url": "/v1/user-media/covers/3f9a….webp", "cover_version": 4}
+```
+
+  `cover_url` is relative to the API base (an absolute address on the same origin is accepted too).
+  `cover_version` is an integer that grows each time the playlist's cover changes; the client adds it to the
+  address as `?v=`, so a replaced image is never taken from a cache.
+- `GET cover_url` is public (the client fetches covers without credentials), must be on the same origin as
+  the API (the client reads nothing else as a playlist cover) and may be cached for a long time, since the
+  address changes with the content.
+
+```
+DELETE /v1/me/playlists/{id}/cover
+```
+
+`204 No Content`; removing a cover that is not there is not an error. Deleting a playlist
+(`DELETE /v1/me/playlists/{id}`) also drops its cover, and the client sends a `DELETE …/cover` when a
+playlist that had one leaves the library.
+
+```
+GET /v1/me/playlist-covers
+→ [{"playlist_id": "<uuid>", "cover_url": "/v1/user-media/covers/….webp", "cover_version": 4}]
+```
+
+The images of every playlist of the account, private ones included. The client reads it after each
+sign-in (and when the Library asks for it) so a playlist shows its image on a new device. It gives an
+image to a playlist that has none and replaces an older one; it never takes one away, and an entry it
+cannot read is skipped.
+
+Public playlist objects (`GET /v1/users/{handle}/playlists/{id}`, and the `playlists` of a user page) carry
+`"cover_url": string | null`. `null` means no custom cover: the client draws the playlist's own generated
+art (the first cover its tracks have). A cover chosen for a private playlist shows on it as soon as the
+playlist is published.
+
+Errors: the client maps the **HTTP status** to an Italian message and treats the body as optional (its shape
+is not fixed; a proxy may answer with a page, and an unexpected body is never a failure):
+
+| Status | Meaning |
+|---|---|
+| `400` | the bytes do not decode as an image |
+| `401` | missing or expired token (the client signs in again) |
+| `403` | the id belongs to someone else |
+| `404` | the route or the owner is unknown |
+| `413` | more than 10 MB |
+| `415` | the magic bytes are not a supported format |
+| `422` | more than 40 megapixels once decoded |
+
+For any other status the client reads a plain-string `error` (or `code`) from a JSON body, if there is one.
 
 ## Jam (shared listening)
 

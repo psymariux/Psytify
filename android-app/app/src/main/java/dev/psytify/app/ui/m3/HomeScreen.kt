@@ -78,7 +78,9 @@ import dev.psytify.app.ui.icon.Person
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.icon.PsytifyMark
 import dev.psytify.app.ui.icon.Settings
+import dev.psytify.app.ui.LocalIntroDock
 import dev.psytify.app.ui.icon.SimpIcons
+import dev.psytify.app.ui.introDock
 import java.time.LocalTime
 import kotlinx.coroutines.launch
 
@@ -153,7 +155,8 @@ fun HomeScreen(
                     val shelf = shelves[heroShelf]
                     item(key = "hero") {
                         HomeHero(
-                            kicker = if (shelf.kind == ShelfKind.RELEASES) "Nuova uscita" else shelf.title,
+                            // «Nuova uscita» only when the core says the release is really new (it comes with its original date).
+                            kicker = shelf.tiles[0].badge ?: shelf.title,
                             tile = shelf.tiles[0],
                             onOpen = { onTile(version, heroShelf, 0) },
                             onMore = if (shelf.tiles.size > 1) {
@@ -192,7 +195,7 @@ fun HomeScreen(
                 Modifier.fillMaxWidth().height(HomeTopBarHeight).padding(start = PhoneGutter, end = PhoneGutter - 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(SimpIcons.PsytifyMark, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(26.dp))
+                Icon(SimpIcons.PsytifyMark, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(26.dp).introDock(LocalIntroDock.current))
                 Spacer(Modifier.width(PsytifyLayout.S2))
                 Text("Psytify", style = PsytifyText.SECTION_TITLE, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 HomeAccountButton(onProfile, onSettings)

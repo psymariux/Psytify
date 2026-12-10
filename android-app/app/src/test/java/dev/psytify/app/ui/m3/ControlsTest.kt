@@ -10,9 +10,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -75,15 +79,32 @@ class ControlsTest {
         assertEquals(2, seenBy)
     }
 
-    /** Folded, the labels are gone but every tab keeps its name for TalkBack. */
+    /** Every tab shows its name (TalkBack reads it) and only the chosen one is selected. */
     @Test
-    fun foldedTabsKeepTheirNames() {
+    fun tabsKeepTheirNamesAndTheChosenOneIsSelected() {
         compose.setContent {
             PsytifyM3Theme(mode = ThemeMode.DARK, accent = PsytifyIdentity.SCHEME) {
-                FoldingBottomBar(selected = BarTab.HOME, expanded = false, onExpand = {}, onSelect = {})
+                PsytifyBottomBar(selected = BarTab.SEARCH, onSelect = {})
             }
         }
         compose.waitForIdle()
-        BarTab.entries.forEach { tab -> compose.onNodeWithContentDescription(tab.label).assertExists() }
+        BarTab.entries.forEach { tab ->
+            val node = compose.onNodeWithText(tab.label)
+            node.assertExists()
+            if (tab == BarTab.SEARCH) node.assertIsSelected() else node.assertIsNotSelected()
+        }
+    }
+
+    /** A tap on a place chooses it. */
+    @Test
+    fun tappingATabChoosesIt() {
+        var chosen: BarTab? = null
+        compose.setContent {
+            PsytifyM3Theme(mode = ThemeMode.DARK, accent = PsytifyIdentity.SCHEME) {
+                PsytifyBottomBar(selected = BarTab.HOME, onSelect = { chosen = it })
+            }
+        }
+        compose.onNodeWithText("Libreria").performClick()
+        assertEquals(BarTab.LIBRARY, chosen)
     }
 }

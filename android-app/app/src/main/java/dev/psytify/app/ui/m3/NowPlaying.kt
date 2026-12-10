@@ -9,7 +9,6 @@
 // or artist card; the video is Psytify's media slot; the sheet's menu is the core's track menu.
 package dev.psytify.app.ui.m3
 
-import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,7 +46,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,17 +90,20 @@ import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.RepeatMode
 import dev.psytify.app.rust.TrackItem
+import dev.psytify.app.rust.VideoSnapshot
 import dev.psytify.app.rust.formatClock
-import dev.psytify.app.ui.MediaSlot
+import dev.psytify.app.ui.LyricsOrClip
+import dev.psytify.app.ui.clipFailed
+import dev.psytify.app.ui.offersClip
 import dev.psytify.app.ui.QueueList
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.Fullscreen
+import dev.psytify.app.ui.icon.Lyrics
 import dev.psytify.app.ui.icon.OpenInFull
 import dev.psytify.app.ui.icon.KeyboardArrowDown
 import dev.psytify.app.ui.icon.MoreVert
 import dev.psytify.app.ui.icon.Movie
-import dev.psytify.app.ui.icon.MovieOff
 import dev.psytify.app.ui.icon.QueueMusic
 import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
@@ -113,10 +115,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
-/** The times move once a second at most; a quarter keeps them on the second. */
-private const val TICK_MS = 250L
 
 /** A little past the cursor's next change, so the core already sees the new line. */
+/** How long a seek's target stays on the line if the core never answers. */
+private const val SEEK_HOLD_MS = 1500L
+
 private const val WAKE_MARGIN_MS = 20L
 
 /** The stage cover's largest side, and the least room beside it (D-021: no arch, so the cover keeps the gutter). */
@@ -218,10 +221,9 @@ internal fun NowPlayingStage(
             Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars))
             StageTopBar(
                 album = track.album ?: track.artist,
-                clip = video?.hasClip == true,
+                clip = video.offersClip() && !video.clipFailed(),
                 clipOn = clipOn,
                 onDismiss = onDismiss,
-                onClip = { onClipOn(!clipOn) },
                 onFullVideo = { fullVideo = true },
                 onMenu = { menu() },
             )
@@ -232,11 +234,8 @@ internal fun NowPlayingStage(
                     playback = playback,
                     core = core,
                     cover = cover,
-                    clip = if (clipOn && video?.hasClip == true) {
-                        { side -> MediaSlot(track, video, clipOn, onClipOn, playback, core, side) }
-                    } else {
-                        null
-                    },
+                    // The cover stays a cover: the clip takes the lyrics' place instead (D-027).
+                    clip = null,
                 )
             }
             Spacer(Modifier.height(PsytifyLayout.S6))
@@ -263,7 +262,18 @@ internal fun NowPlayingStage(
                 ) { action -> core.playback(action) }
                 // The lyrics first (D-022), then «Dopo» as the queue's line.
                 Spacer(Modifier.height(PsytifyLayout.S4))
-                LyricsCard(lyrics, cursor, onExpand = { fullLyrics = true })
+                LyricsCard(
+                    lyrics,
+                    cursor,
+                    onExpand = { fullLyrics = true },
+                    video = video,
+                    clipOn = clipOn,
+                    onClipOn = onClipOn,
+                    // One decoder at a time: not while a full-screen view of this sheet shows the clip.
+                    clipActive = !fullLyrics && !fullVideo,
+                    playback = playback,
+                    core = core,
+                )
                 Spacer(Modifier.height(PsytifyLayout.S2))
                 NextLine(next, onOpen = { showQueue = true })
             }
@@ -301,7 +311,6 @@ private fun StageTopBar(
     clip: Boolean,
     clipOn: Boolean,
     onDismiss: () -> Unit,
-    onClip: () -> Unit,
     onFullVideo: () -> Unit,
     onMenu: () -> Unit,
 ) {
@@ -322,10 +331,8 @@ private fun StageTopBar(
                 modifier = Modifier.titleMarquee(),
             )
         }
-        if (clip) {
-            QuietIcon(if (clipOn) SimpIcons.MovieOff else SimpIcons.Movie, if (clipOn) "Mostra la copertina" else "Mostra il video", onClip)
-            if (clipOn) QuietIcon(SimpIcons.Fullscreen, "Video a schermo intero", onFullVideo)
-        }
+        // The clip's own switch is on the lyrics card (D-027); here only its full screen.
+        if (clip && clipOn) QuietIcon(SimpIcons.Fullscreen, "Video a schermo intero", onFullVideo)
         QuietIcon(SimpIcons.MoreVert, "Altro", onMenu)
     }
 }
@@ -468,16 +475,19 @@ internal fun PlaybackControls(playback: Playback, core: PsytifyCore, straight: B
     val snapshot = playback.snapshot
     val duration = snapshot.track?.durationMs?.toLong() ?: 0L
     val still = LocalReduceMotion.current
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(playback, snapshot.running) {
-        now = SystemClock.elapsedRealtime()
-        while (snapshot.running) {
-            delay(TICK_MS)
-            now = SystemClock.elapsedRealtime()
+    val moving by rememberPlaybackPosition(playback)
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    // A seek stays on its target until the core answers with the new position: the line does not fall back to the
+    // old one for the moment in between.
+    LaunchedEffect(playback) { scrub = null }
+    var released by remember { mutableIntStateOf(0) }
+    LaunchedEffect(released) {
+        if (released > 0) {
+            delay(SEEK_HOLD_MS)
+            scrub = null
         }
     }
-    var scrub by remember { mutableStateOf<Float?>(null) }
-    val position = scrub?.let { (it * duration).toLong() } ?: playback.positionMs(now)
+    val position = scrub?.let { (it * duration).toLong() } ?: moving
     val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val colors = MaterialTheme.colorScheme
     if (snapshot.state is PlayerState.Loading) {
@@ -493,8 +503,11 @@ internal fun PlaybackControls(playback: Playback, core: PsytifyCore, straight: B
             label = "Posizione, ${formatClock(position.toULong())} di ${formatClock(duration.toULong())}",
             onScrub = { scrub = it },
             onSeek = { target ->
-                if (duration > 0) core.playback(PlaybackAction.SeekTo((target * duration).toLong().toULong()))
-                scrub = null
+                if (duration > 0) {
+                    core.playback(PlaybackAction.SeekTo((target * duration).toLong().toULong()))
+                    scrub = target
+                    released++
+                }
             },
         )
     }
@@ -637,10 +650,25 @@ internal fun rememberLyricsCursor(lyrics: LyricsSnapshot?, playback: Playback, c
  * opens the full-screen lyrics; there a tap on a verse seeks. Without lyrics it is one quiet line.
  */
 @Composable
-private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, onExpand: () -> Unit) {
+private fun LyricsCard(
+    lyrics: LyricsSnapshot?,
+    cursor: LyricsCursor,
+    onExpand: () -> Unit,
+    video: VideoSnapshot?,
+    clipOn: Boolean,
+    onClipOn: (Boolean) -> Unit,
+    clipActive: Boolean,
+    playback: Playback,
+    core: PsytifyCore,
+) {
     val colors = MaterialTheme.colorScheme
     val status = lyrics?.status
-    val tall = status is LyricsStatus.Synced || status is LyricsStatus.Plain
+    // The clip takes the words' place when the track has a suitable one and the person has not chosen the lyrics.
+    val offered = video.offersClip()
+    val clipWanted = offered && !video.clipFailed() && clipOn && clipActive
+    var framed by remember { mutableStateOf(false) }
+    val clipShown = clipWanted && framed
+    val tall = status is LyricsStatus.Synced || status is LyricsStatus.Plain || clipWanted
     Column(
         Modifier
             .fillMaxWidth()
@@ -650,8 +678,25 @@ private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, onExpand: 
             .padding(start = PsytifyLayout.S4, end = PsytifyLayout.S1, top = PsytifyLayout.S1, bottom = PsytifyLayout.S4),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Testo", style = PsytifyText.SECTION_TITLE, color = colors.onSurface, modifier = Modifier.weight(1f))
-            QuietIcon(SimpIcons.OpenInFull, "Ingrandisci il testo", onExpand)
+            Text(
+                if (clipShown) "Videoclip" else "Testo",
+                style = PsytifyText.SECTION_TITLE,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (offered) {
+                // The way back to the lyrics, and to the clip again (a clip that did not open is tried again).
+                val failed = video.clipFailed()
+                QuietIcon(
+                    if (clipOn && !failed) SimpIcons.Lyrics else SimpIcons.Movie,
+                    when {
+                        failed -> "Riprova il videoclip"
+                        clipOn -> "Mostra il testo"
+                        else -> "Mostra il videoclip"
+                    },
+                ) { if (failed) core.retryVideo() else onClipOn(!clipOn) }
+            }
+            QuietIcon(SimpIcons.OpenInFull, if (clipShown) "Ingrandisci il videoclip" else "Ingrandisci il testo", onExpand)
         }
         Box(
             Modifier
@@ -659,18 +704,20 @@ private fun LyricsCard(lyrics: LyricsSnapshot?, cursor: LyricsCursor, onExpand: 
                 .then(if (tall) Modifier.height(LyricsCardBody) else Modifier)
                 .padding(end = PsytifyLayout.S3),
         ) {
-            when (status) {
-                null, LyricsStatus.Loading -> LyricsNote("Carico il testo…")
-                LyricsStatus.NoTrack -> LyricsNote("Scegli un brano per leggere il testo.")
-                LyricsStatus.Missing -> LyricsNote("Nessun testo per questo brano.")
-                is LyricsStatus.Failed -> LyricsNote(status.message)
-                is LyricsStatus.Plain -> Text(
-                    status.text,
-                    style = PsytifyText.BODY,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                )
-                is LyricsStatus.Synced -> SyncedLines(status.lines, cursor)
+            LyricsOrClip(video, clipOn && clipActive, playback, core, Modifier.fillMaxSize(), onClipShown = { framed = it }) {
+                when (status) {
+                    null, LyricsStatus.Loading -> LyricsNote("Carico il testo…")
+                    LyricsStatus.NoTrack -> LyricsNote("Scegli un brano per leggere il testo.")
+                    LyricsStatus.Missing -> LyricsNote("Nessun testo per questo brano.")
+                    is LyricsStatus.Failed -> LyricsNote(status.message)
+                    is LyricsStatus.Plain -> Text(
+                        status.text,
+                        style = PsytifyText.BODY,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    )
+                    is LyricsStatus.Synced -> SyncedLines(status.lines, cursor)
+                }
             }
         }
     }

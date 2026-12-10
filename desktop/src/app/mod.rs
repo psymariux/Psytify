@@ -19,6 +19,7 @@ mod album_page;
 mod artist_page;
 mod chrome;
 mod collection_page;
+mod cover_dialog;
 mod downloads_page;
 mod friends_page;
 mod home_page;
@@ -67,7 +68,7 @@ use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::motion::{MOTION_BASE, MOTION_ENTER, MOTION_FAST, MOTION_PANEL, TOAST_HOLD_MS};
+use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, MOTION_PANEL, TOAST_HOLD_MS};
 use psytify_design::tokens::size::BP_RAIL;
 
 use crate::actions::{
@@ -532,7 +533,8 @@ impl Shell {
             stage_moving: false,
             #[cfg(feature = "video")]
             video,
-            video_on: false,
+            // The clip takes the lyrics' place by default (D-027); the person can choose the lyrics.
+            video_on: true,
             video_full: false,
             fullscreen: window_mode::Fullscreen::default(),
             clip_seen: false,
@@ -599,7 +601,7 @@ impl Shell {
             ),
             sidebar_rail: false,
             has_track: core.read(cx).snapshot().playback.queue.current().is_some(),
-            intro: launch.wants_intro().then(|| intro::Intro::begin(cx)).flatten(),
+            intro: launch.wants_intro().then(|| intro::Intro::begin(cx)),
             intro_nudge: gpui::px(0.0),
             _subscriptions: Vec::new(),
             core: core.clone(),
@@ -647,6 +649,7 @@ impl Shell {
                 StageViewEvent::Close => this.set_focus(false, cx),
                 StageViewEvent::Video(on) => this.set_video_on(*on, cx),
                 StageViewEvent::Full(on) => this.set_video_full(*on, cx),
+                StageViewEvent::Lyrics => this.sync_panels(cx),
             }
         }));
         shell._subscriptions.push(cx.subscribe(
@@ -870,6 +873,11 @@ impl Shell {
             #[cfg(feature = "video")]
             self.sync_panels(cx);
         }
+        // The setting, or the server's video turning out unsuitable, changes what the lyrics areas show.
+        #[cfg(feature = "video")]
+        if changed.settings || changed.video {
+            self.sync_panels(cx);
+        }
         if changed.library
             && let Some(id) = self.pending_playlist
             && snapshot.library.playlists.iter().any(|playlist| playlist.id == id)
@@ -933,22 +941,22 @@ impl Shell {
             self.intro = None;
             return None;
         }
-        let start_home = matches!(frame, intro::Frame::Exit { .. }) && !intro.entered;
+        let start_home =
+            matches!(frame, intro::Frame::Exit { .. } | intro::Frame::Fade { .. }) && !intro.entered;
         intro.entered |= start_home;
-        if let Some(ms) = intro.next_change_ms(now) {
-            crate::md::anim::request_refresh(window, cx, u64::from(ms));
-        }
+        intro.keep_going(now, window, cx);
         if start_home {
             self.home_page.update(cx, |page, cx| page.enter(true, cx));
         }
         Some(frame)
     }
 
-    /// Any click or key ends the intro at once: the shell as it is, the Home entering.
+    /// Any click or key during the drawing or the hold starts the intro's hand-off at once, quickly; once the
+    /// hand-off runs the interface keeps the input (`false`).
     fn skip_intro(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(intro) = self.intro.take() else { return false };
-        if !intro.entered {
-            self.home_page.update(cx, |page, cx| page.enter(true, cx));
+        let Some(intro) = self.intro.as_mut() else { return false };
+        if !intro.skip(std::time::Instant::now()) {
+            return false;
         }
         cx.notify();
         true
@@ -1620,9 +1628,24 @@ impl Shell {
         }
     }
 
-    /// The playing track has a clip.
+    /// The playing track has a clip that may take the lyrics' place: the setting «Videoclip al posto del testo» is
+    /// on and the server's video is not known to be something else than a music video of the track (D-027).
     fn has_video(&self, cx: &App) -> bool {
-        self.core.read(cx).snapshot().playback.queue.current().is_some_and(|track| track.has_video)
+        let core = self.core.read(cx);
+        let snapshot = core.snapshot();
+        if !snapshot.settings.config.video_instead_of_lyrics {
+            return false;
+        }
+        let Some(track) = snapshot.playback.queue.current().filter(|track| track.has_video) else {
+            return false;
+        };
+        #[cfg(feature = "video")]
+        if core.clip_view().unsuitable_for(track.id) {
+            return false;
+        }
+        #[cfg(not(feature = "video"))]
+        let _ = track;
+        true
     }
 
     /// The bar's «Videoclip» and V: off if the clip is on screen; else on, in the stage's slot when the stage
@@ -1689,31 +1712,42 @@ impl Shell {
         if let Some(tab) = panel {
             self.panel_last = tab;
         }
-        let deck = panel == Some(SidePanel::Now);
-        self.bar.update(cx, |bar, cx| {
-            bar.set_panel(panel, cx);
-            bar.set_hidden(stage || deck, cx);
-        });
         let shown = |tab| panel == Some(tab) && !stage;
         self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(shown(SidePanel::Lyrics), cx));
         let now_shown = shown(SidePanel::Now);
-        let video_on = self.video_on && self.has_video(cx);
+        let offered = self.has_video(cx);
+        let video_on = self.video_on && offered;
         let full = self.video_full && stage && video_on;
         self.video_full = full;
+        // The bar is always on screen (D-024), also under the stage; only the clip alone in the window hides it.
+        self.bar.update(cx, |bar, cx| {
+            bar.set_panel(panel, cx);
+            bar.set_stage(stage, cx);
+            bar.set_hidden(full, cx);
+        });
         self.now_panel.update(cx, |view, cx| {
             view.set_visible(now_shown, cx);
+            view.set_video_offered(offered, cx);
             view.set_video(video_on, cx);
         });
         self.stage_view.update(cx, |view, cx| {
             view.set_open(stage, cx);
+            view.set_inset_bottom(if full { 0.0 } else { player_bar::BAR_H }, cx);
+            view.set_video_offered(offered, cx);
             view.set_video(video_on, cx);
             view.set_full(full, cx);
         });
         #[cfg(feature = "video")]
         {
-            let surface = video_surface(panel, stage, video_on);
+            // The stage shows the clip only where it shows the lyrics: with them off the cover is there, and
+            // nothing decodes for it (the full-screen clip excepted).
+            let shown = video_on && (!stage || full || self.stage_view.read(cx).lyrics_wanted());
+            let surface = video_surface(panel, stage, shown);
             self.video.update(cx, |video, cx| video.set_surface(surface, cx));
-            self.bar.update(cx, |bar, cx| bar.set_video_shown(surface.is_some(), cx));
+            self.bar.update(cx, |bar, cx| {
+                bar.set_video_offered(offered, cx);
+                bar.set_video_shown(surface.is_some(), cx);
+            });
         }
         let wanted = shown(SidePanel::Lyrics) || now_shown || stage;
         if wanted != self.lyrics_wanted {
@@ -1864,6 +1898,8 @@ impl Shell {
         self.toast_last = current.clone();
         crate::motion::keep_running(window, exiting.is_some());
         let (turn, notice) = current.or_else(|| self.toast_exit.value().cloned())?;
+        // It floats above the player bar (the full-screen clip has none).
+        let bottom = (if self.video_full { 0.0 } else { player_bar::BAR_H }) + 16.0;
         // Each notice rises 4 AP into place with opacity (`MOTION_BASE`) and leaves the same way backwards.
         let appear = Appear::new(
             ("toast", turn),
@@ -1875,16 +1911,7 @@ impl Shell {
             Some(progress) => appear.exiting(progress),
             None => appear,
         };
-        Some(
-            div()
-                .absolute()
-                .bottom(dp(player_bar::CAPSULE_H + PLAYER_INSET + PLAYER_INSET_TOP + 16.0))
-                .left_0()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(appear),
-        )
+        Some(div().absolute().bottom(dp(bottom)).left_0().w_full().flex().justify_center().child(appear))
     }
 
     /// The title bar's close: to the system tray or quit (`crate::life`).
@@ -1894,8 +1921,8 @@ impl Shell {
 
     /// The desktop body (D-013, D-016, D-017 «Moonlit»): open planes on the background, no hairlines between
     /// them. The sidebar and the page on the background, the open side panel beside the page if there is room,
-    /// otherwise over it. The player is the Now deck, a frameless stage, flat (D-019); when the deck is not on
-    /// screen, the capsule (a calm card, D-020) floats under the page column.
+    /// otherwise over it. The deck is a frameless stage, flat (D-019). The player bar is not part of the body: it
+    /// has its own row under it (D-024).
     #[allow(clippy::too_many_arguments)]
     fn body(
         &mut self,
@@ -1942,41 +1969,9 @@ impl Shell {
         }
         let page =
             page.child(self.page_with_search(width_dp(window))).children(self.page_spot().map(spot_overlay));
-        // The page column: the page, then the capsule floating under it (D-016), centred and at most
-        // `CAPSULE_MAX_W` wide, so the page's lists end above it and it never sits under the sidebar. While the
-        // Now deck shows, the deck is the player and the capsule steps away.
-        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(page);
-        if self.has_track && !self.deck_shown() {
-            column = column.child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .w_full()
-                    .h(dp(player_bar::CAPSULE_H + PLAYER_INSET + PLAYER_INSET_TOP))
-                    .pt(dp(PLAYER_INSET_TOP))
-                    .pb(dp(PLAYER_INSET))
-                    .px(dp(PLAYER_INSET))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .max_w(dp(player_bar::CAPSULE_MAX_W))
-                            .h(dp(player_bar::CAPSULE_H))
-                            .rounded(dp(player_bar::CAPSULE_RADIUS))
-                            .child(
-                                Appear::new(
-                                    "capsule",
-                                    MOTION_ENTER,
-                                    0,
-                                    div().size_full().child(self.bar.clone().cached(bar_style())),
-                                )
-                                .cover(),
-                            ),
-                    ),
-            );
-        }
+        // The page column: just the page. The player is not in it: the bar has a row of its own under the whole
+        // body (`render`), so no panel opening beside the page can move, clip or cover it (D-024).
+        let column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(page);
         let left = div().relative().flex_1().min_w_0().h_full().flex().child(slot).child(column);
         let mut body = div().relative().flex_1().min_h_0().flex().child(left);
         if panel_w > 0.0 {
@@ -2118,11 +2113,6 @@ impl Shell {
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
-    /// The Now deck shows: it is the player, the capsule steps away.
-    fn deck_shown(&self) -> bool {
-        self.panel == Some(SidePanel::Now) && !self.stage_open
-    }
-
     /// The equaliser spot of the current page, if it is a page with track rows.
     fn page_spot(&self) -> Option<PlayingSpot> {
         let spot = match self.history.current() {
@@ -2243,9 +2233,9 @@ fn width_dp(window: &Window) -> f32 {
     to_dp(window.viewport_size().width)
 }
 
-/// The capsule in `.cached()`: the width of its box (at most `CAPSULE_MAX_W`), `CAPSULE_H` high.
+/// The player bar in `.cached()`: as wide as the window, `BAR_H` high.
 fn bar_style() -> StyleRefinement {
-    StyleRefinement::default().size_full()
+    StyleRefinement::default().w_full().h(dp(player_bar::BAR_H)).flex_none()
 }
 
 /// The page column keeps at least this width: when the sidebar, the open panel and the gutters would leave it
@@ -2260,12 +2250,8 @@ fn panel_docks(window_w: f32, sidebar_w: f32, panel_full: f32) -> bool {
 }
 /// No gutter between the window's planes (D-013): they are flat and meet at a hairline.
 const PANEL_GAP: f32 = 0.0;
-/// The capsule's inset from the page column's sides and foot (the seek line's hit band reaches a little below
-/// its bottom edge), and the room above it.
-const PLAYER_INSET: f32 = 16.0;
-const PLAYER_INSET_TOP: f32 = 12.0;
-/// The width the capsule assumes before it has measured itself.
-pub(crate) const CAPSULE_MAX: f32 = player_bar::CAPSULE_MAX_W;
+/// The width the player bar assumes before it has measured itself.
+pub(crate) const BAR_ASSUMED_W: f32 = 1280.0;
 
 /// The title bar row in `.cached()`: as wide as the window, `TITLE_BAR_H` high.
 fn title_style() -> StyleRefinement {
@@ -2288,7 +2274,8 @@ impl Render for Shell {
         let width = to_dp(window.viewport_size().width);
         let layout = self.sidebar.layout(width);
         let intro_frame = self.intro_frame(window, cx);
-        self.intro_nudge = Ap::of(window).n(intro_frame.map_or(0, intro::sidebar_nudge_ap));
+        self.intro_nudge =
+            intro_frame.map_or(gpui::px(0.0), |frame| intro::sidebar_nudge(frame, Ap::of(window)));
         let (side_w, moving) = self.sidebar.width(layout.flow, crate::motion::duration(MOTION_PANEL, cx));
         crate::motion::keep_running(window, moving);
         // The rail's icons only once the width has settled: while it moves the expanded content stays at its
@@ -2435,11 +2422,9 @@ impl Render for Shell {
             );
         }
         root = if stage_shown {
-            // The stage takes everything under the title bar: no page, panel or bar.
+            // The stage takes everything between the title bar and the player bar.
             root.child(div().flex_1().min_h_0().child(self.stage_view.clone().cached(fill())))
         } else {
-            // The capsule is cached like the pages: redrawn when it notifies itself (its 250 ms tick while playing,
-            // a track or state change), not at every `Shell` draw (BACKLOG 23).
             let mut below = div()
                 .relative()
                 .flex_1()
@@ -2454,6 +2439,13 @@ impl Render for Shell {
             }
             root.child(below)
         };
+        // The player bar (D-024): its own row at the foot of the window, under the sidebar, the page, the panel and
+        // the stage alike, so nothing opening above it can cover, move or clip it. Cached like the pages: it redraws
+        // when it notifies itself (a state change, or a frame while the track plays), not at every `Shell` draw
+        // (BACKLOG 23). Only the clip alone in the window has none.
+        if !self.video_full {
+            root = root.child(self.bar.clone().cached(bar_style()));
+        }
         // The video stage after the page, panels and immersive view: it paints the frame in the well that the
         // panel or the immersive view marked in this same draw (`VideoStage::well`). A
         // frame redoes `Shell` (the root: GPUI redoes it on every draw) and the stage; the cached views, the
@@ -2563,7 +2555,7 @@ impl Render for Shell {
                 this.skip_intro(cx);
             };
             root = root.child(deferred(
-                intro::overlay(frame, Ap::of(window))
+                intro::overlay(frame, window)
                     .on_mouse_down(MouseButton::Left, cx.listener(skip))
                     .on_mouse_down(MouseButton::Right, cx.listener(skip)),
             ));

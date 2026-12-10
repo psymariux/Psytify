@@ -337,6 +337,12 @@ private fun LazyListScope.playback(shown: SettingsSnapshot, send: (SettingsActio
             "Quando la coda sta per finire, aggiunge brani dello stesso artista e simili: la musica continua da sola.",
             switch = shown.autoplay to { on: Boolean -> send(SettingsAction.Autoplay(on)) },
         )
+        SettingItem(
+            "Videoclip al posto del testo",
+            "Se il brano ha un videoclip ufficiale (o un video dal vivo), lo mostra al posto del testo. " +
+                "Spento, l'app non carica né riproduce alcun video e mostra sempre il testo: risparmia dati e batteria.",
+            switch = shown.videoInsteadOfLyrics to { on: Boolean -> send(SettingsAction.VideoInsteadOfLyrics(on)) },
+        )
         SettingItem("Timer di spegnimento", shown.sleep.label(), onClick = {
             choose("Timer di spegnimento", shown.sleep) { send(SettingsAction.Sleep(it.toUInt())) }
         })

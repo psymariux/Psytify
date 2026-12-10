@@ -19,5 +19,7 @@ pub(crate) fn track(n: u128) -> Track {
         licence: Licence { kind: "cc0".into(), attribution: String::new() },
         cover_url: Some(format!("https://archive.org/services/img/item-{n}")),
         created_at: format!("2026-11-{:02}T00:00:00Z", 1 + n % 28),
+        released_on: None,
+        original_released_on: None,
     }
 }

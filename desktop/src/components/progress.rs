@@ -9,7 +9,10 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use psytify_core::command::PlaybackCmd;
+use psytify_core::player::{Clock, smooth_position};
 
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -22,6 +25,7 @@ use psytify_design::tokens::size::{SEEK_HIT_H, VOLUME_W};
 
 use super::control::Preview;
 use super::tooltip::TooltipBox;
+use crate::core_model::CoreModel;
 use crate::motion::{ap_round, follow};
 use crate::theme::md;
 use crate::theme::{Ap, dp, to_dp};
@@ -31,38 +35,81 @@ pub type OnValue = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 /// Preview text (target time, percentage) for a value 0..=1.
 pub type Label = Rc<dyn Fn(f32) -> String>;
 
-/// The device-pixel width of a progress line, written by the line at each paint and read by the view's
-/// progress timer.
-pub type LineWidth = Rc<Cell<f32>>;
+/// What a seek asked for, set by the seek line's `on_change`: the track shows it at once, without waiting for
+/// the core to answer (see [`PositionTrack`]).
+pub type SeekAsked = Rc<Cell<Option<Duration>>>;
 
-/// Gates the 250 ms progress timer of a view: a tick asks for a frame only when it would show something new,
-/// the second of the clock or one device pixel of the line. GPUI redraws the whole window at every frame, so
-/// on a 150 s track and a 300 px line (2 px/s) most ticks would repaint every pixel for nothing.
+/// How long a seek's target is shown on its own if the core never answers.
+const SEEK_HOLD: Duration = Duration::from_millis(1500);
+
+/// The position a view draws, frame after frame: the core's clock extrapolated to this frame
+/// (`Clock::at`), eased by `smooth_position` when the core re-anchors it, and held on the target of a seek
+/// until the core answers, so the line neither jumps back after the release nor skips ahead on a re-anchor.
+/// Each view that draws a progress line keeps one and asks for a frame at every draw while the track plays.
 #[derive(Default)]
-pub struct ProgressTick {
-    shown: Option<(u64, u32)>,
+pub struct PositionTrack {
+    /// What the last frame drew, and when.
+    shown: Option<(Duration, Instant)>,
+    asked: SeekAsked,
+    /// A seek waiting for the core: the target, the clock it was asked against and when.
+    held: Option<(Duration, Clock, Instant)>,
 }
 
-impl ProgressTick {
-    /// Whether this tick changes what the view shows. `line_px` is the line's width in device pixels (0 before
-    /// its first paint: every tick is due).
-    pub fn due(&mut self, position: Duration, duration: Duration, line_px: f32) -> bool {
-        if line_px <= 0.0 {
-            return true;
-        }
-        let step = if duration.is_zero() {
-            0
-        } else {
-            let fraction = (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-            (fraction * line_px) as u32
-        };
-        let key = (position.as_secs(), step);
-        if self.shown == Some(key) {
-            return false;
-        }
-        self.shown = Some(key);
-        true
+impl PositionTrack {
+    /// The handle the seek line's `on_change` fills with the position it asks for.
+    pub fn asked(&self) -> SeekAsked {
+        Rc::clone(&self.asked)
     }
+
+    /// The position to draw at `now`; `active` is a track playing or paused, `duration` caps it (zero: unknown).
+    pub fn at(&mut self, clock: &Clock, active: bool, duration: Duration, now: Instant) -> Duration {
+        if let Some(target) = self.asked.take() {
+            self.held = Some((target, *clock, now));
+        }
+        let cap = |position: Duration| if duration.is_zero() { position } else { position.min(duration) };
+        if !active {
+            self.shown = Some((Duration::ZERO, now));
+            self.held = None;
+            return Duration::ZERO;
+        }
+        if let Some((target, anchored, since)) = self.held {
+            if *clock == anchored && now.saturating_duration_since(since) < SEEK_HOLD {
+                let moved = if clock.playing { now.saturating_duration_since(since) } else { Duration::ZERO };
+                let position = cap(target + moved);
+                self.shown = Some((position, now));
+                return position;
+            }
+            self.held = None;
+        }
+        let target = cap(clock.at(now));
+        let position = match self.shown {
+            Some((shown, at)) => {
+                smooth_position(shown, target, now.saturating_duration_since(at), clock.playing)
+            }
+            None => target,
+        };
+        let position = cap(position);
+        self.shown = Some((position, now));
+        position
+    }
+}
+
+/// The seek line's `on_change` for a track `duration` long: the core is asked to seek and the view's
+/// [`PositionTrack`] is told what was asked, so the line stays on the target until the core answers.
+pub fn seeker(
+    core: Entity<CoreModel>,
+    asked: SeekAsked,
+    duration: Duration,
+) -> impl Fn(f32, &mut Window, &mut App) + 'static {
+    move |fraction, _, cx| {
+        asked.set(Some(duration.mul_f32(fraction.clamp(0.0, 1.0))));
+        core.read(cx).playback(PlaybackCmd::SeekFraction(fraction));
+    }
+}
+
+/// The played share of a track (0..=1) at `position`.
+pub fn fraction_of(position: Duration, duration: Duration) -> f32 {
+    if duration.is_zero() { 0.0 } else { (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0) }
 }
 
 struct TrackState {
@@ -90,7 +137,6 @@ pub struct ProgressBar {
     preview: Preview,
     on_change: Option<OnValue>,
     on_commit: Option<OnValue>,
-    width_out: Option<LineWidth>,
     thumb: bool,
     /// The identity line (D-013): see [`ProgressBar::line`].
     line: bool,
@@ -109,6 +155,8 @@ struct Wave {
     phase: f32,
     /// The colour the played part starts from (the cover's light), easing into `text-primary`.
     tint: gpui::Hsla,
+    /// 1 is the deck's wave; the bar's calmer one is smaller (height and stroke).
+    scale: f32,
 }
 
 /// The wave's half height and wavelength in dp.
@@ -143,7 +191,6 @@ impl ProgressBar {
             preview: Preview::Live,
             on_change: None,
             on_commit: None,
-            width_out: None,
             thumb: false,
             line: false,
             neutral: false,
@@ -192,7 +239,15 @@ impl ProgressBar {
     pub fn wave(mut self, phase: f32, tint: gpui::Hsla) -> Self {
         self.line = true;
         self.thumb = true;
-        self.wave = Some(Wave { phase, tint });
+        self.wave = Some(Wave { phase, tint, scale: 1.0 });
+        self
+    }
+
+    /// A calmer wave (the bar's): its height and stroke are `scale` times the deck's. Call after [`ProgressBar::wave`].
+    pub fn wave_scale(mut self, scale: f32) -> Self {
+        if let Some(wave) = &mut self.wave {
+            wave.scale = scale.clamp(0.0, 1.0);
+        }
         self
     }
 
@@ -212,12 +267,6 @@ impl ProgressBar {
 
     pub fn step(mut self, step: f32) -> Self {
         self.step = step;
-        self
-    }
-
-    /// Writes the line's device-pixel width into `width` at each paint (for [`ProgressTick`]).
-    pub fn width_out(mut self, width: LineWidth) -> Self {
-        self.width_out = Some(width);
         self
     }
 
@@ -351,7 +400,7 @@ fn paint_wave(
     let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
     let value = value.clamp(0.0, 1.0);
     let thumb_x = x0 + w * value;
-    let stroke = px(WAVE_STROKE * unit);
+    let stroke = px(WAVE_STROKE * wave.scale.max(0.5) * unit);
     // The rest: a flat faint line with round ends.
     if value < 1.0 {
         let mut rest = PathBuilder::stroke(stroke);
@@ -367,7 +416,9 @@ fn paint_wave(
         let end = if disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
         let start = if disabled { end } else { wave.tint };
         let pieces = ((played / 6.0).ceil() as usize).max(1);
-        let at = |d: f32| point(px(x0 + d * unit), px(cy + wave_offset(d, played, wave.phase) * unit));
+        let at = |d: f32| {
+            point(px(x0 + d * unit), px(cy + wave_offset(d, played, wave.phase) * wave.scale * unit))
+        };
         for piece in 0..pieces {
             let (a, b) = (piece as f32 * played / pieces as f32, (piece + 1) as f32 * played / pieces as f32);
             let mut path = PathBuilder::stroke(stroke);
@@ -439,14 +490,10 @@ impl RenderOnce for ProgressBar {
         let wave = self.wave;
         let buffered = self.buffered;
         let paint_state = state.clone();
-        let width_out = self.width_out.clone();
         let track = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 paint_state.update(cx, |s, _| s.bounds = bounds);
-                if let Some(width) = &width_out {
-                    width.set(f32::from(bounds.size.width) * window.scale_factor());
-                }
                 if let Some(wave) = wave {
                     paint_wave(window, bounds, shown, wave, disabled, hovered || dragging);
                     return;
@@ -634,19 +681,86 @@ impl RenderOnce for ProgressBar {
 mod tests {
     use super::*;
 
+    fn clock_at(position_ms: u64, at: Instant, playing: bool) -> Clock {
+        let position = Duration::from_millis(position_ms);
+        if playing { Clock::running(position, at) } else { Clock::paused(position, at) }
+    }
+
     #[test]
-    fn a_tick_is_due_only_for_a_new_second_or_pixel() {
-        let mut tick = ProgressTick::default();
-        let total = Duration::from_secs(150);
-        let ms = Duration::from_millis;
-        // 300 px over 150 s: one pixel every 500 ms.
-        assert!(tick.due(ms(10_000), total, 300.0));
-        assert!(!tick.due(ms(10_250), total, 300.0));
-        assert!(tick.due(ms(10_600), total, 300.0));
-        assert!(!tick.due(ms(10_800), total, 300.0));
-        assert!(tick.due(ms(11_000), total, 300.0));
-        // Before the line's first paint every tick draws.
-        assert!(tick.due(ms(11_000), total, 0.0));
+    fn the_track_follows_the_clock_frame_by_frame() {
+        let t0 = Instant::now();
+        let clock = clock_at(10_000, t0, true);
+        let total = Duration::from_secs(200);
+        let mut track = PositionTrack::default();
+        let mut last = track.at(&clock, true, total, t0);
+        assert_eq!(last, Duration::from_secs(10));
+        for frame in 1..=120_u64 {
+            let now = t0 + Duration::from_millis(frame * 16);
+            let position = track.at(&clock, true, total, now);
+            assert_eq!(position - last, Duration::from_millis(16), "frame {frame}: one frame of motion");
+            last = position;
+        }
+    }
+
+    #[test]
+    fn a_reanchor_is_absorbed_and_a_pause_or_a_stop_land_at_once() {
+        let t0 = Instant::now();
+        let total = Duration::from_secs(200);
+        let mut track = PositionTrack::default();
+        track.at(&clock_at(10_000, t0, true), true, total, t0);
+        // 400 ms into the track the core re-anchors 300 ms ahead: the next frames do not jump.
+        let t1 = t0 + Duration::from_millis(400);
+        let before = track.at(&clock_at(10_000, t0, true), true, total, t1);
+        let after = track.at(&clock_at(10_700, t1, true), true, total, t1 + Duration::from_millis(16));
+        assert!(after - before <= Duration::from_millis(24), "{before:?} -> {after:?}");
+        // A pause lands on the paused position.
+        let paused = track.at(&clock_at(10_500, t1, false), true, total, t1 + Duration::from_millis(32));
+        assert_eq!(paused, Duration::from_millis(10_500));
+        // Nothing playing: zero.
+        assert_eq!(track.at(&Clock::default(), false, total, t1), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_seek_is_shown_at_once_and_kept_until_the_core_answers() {
+        let t0 = Instant::now();
+        let total = Duration::from_secs(200);
+        let old = clock_at(10_000, t0, true);
+        let mut track = PositionTrack::default();
+        track.at(&old, true, total, t0);
+        track.asked().set(Some(Duration::from_secs(120)));
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(
+            track.at(&old, true, total, t1),
+            Duration::from_secs(120),
+            "the target, not the old position"
+        );
+        let t2 = t1 + Duration::from_millis(50);
+        assert_eq!(track.at(&old, true, total, t2), Duration::from_millis(120_050), "and it keeps moving");
+        // The core answers: the line carries on from there.
+        let answer = clock_at(120_030, t2, true);
+        let t3 = t2 + Duration::from_millis(16);
+        let position = track.at(&answer, true, total, t3);
+        assert!(
+            position.abs_diff(Duration::from_millis(120_066)) < Duration::from_millis(30),
+            "{position:?}"
+        );
+        // A core that never answers does not hold the line forever.
+        track.asked().set(Some(Duration::from_secs(50)));
+        let stuck = t3 + SEEK_HOLD + Duration::from_millis(1);
+        track.at(&answer, true, total, t3);
+        assert_eq!(track.at(&answer, true, total, stuck), clock_at(120_030, t2, true).at(stuck));
+    }
+
+    #[test]
+    fn the_position_never_passes_the_end() {
+        let t0 = Instant::now();
+        let total = Duration::from_secs(30);
+        let mut track = PositionTrack::default();
+        let clock = clock_at(29_900, t0, true);
+        let position = track.at(&clock, true, total, t0 + Duration::from_secs(5));
+        assert_eq!(position, total);
+        assert_eq!(fraction_of(position, total), 1.0);
+        assert_eq!(fraction_of(position, Duration::ZERO), 0.0);
     }
 
     #[test]

@@ -11,6 +11,21 @@ pub enum AppError {
     Api { status: u16, code: String, message: String },
     #[error("Il collegamento al file è scaduto.")]
     UrlExpired,
+    /// A chosen playlist image over the upload limit (checked before sending).
+    #[error("L'immagine pesa troppo: il limite è 10 MB.")]
+    ImageTooLarge,
+    /// A chosen file that is empty or not an image (checked before sending).
+    #[error("Questo file non è un'immagine che Psytify sa leggere. Scegli un PNG, JPG, WebP, GIF o BMP.")]
+    ImageNotSupported,
+    /// The system's file picker would not open (no portal on this desktop).
+    #[error("Non riesco ad aprire la scelta del file su questo desktop.")]
+    FilePickerUnavailable,
+    /// The chosen file could not be opened or read.
+    #[error("Non riesco a leggere questo file.")]
+    FileUnreadable,
+    /// A playlist image needs the account: the server keeps it.
+    #[error("Accedi per usare un'immagine personalizzata.")]
+    SignInRequired,
     #[error("Il server ha inviato una risposta non valida.")]
     InvalidResponse,
     #[error("Indirizzo del server non valido: {0}")]

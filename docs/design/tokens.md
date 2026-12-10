@@ -44,6 +44,8 @@ Colour status: the palette reaches every screen through `identity::scheme::SCHEM
 
 `identity::motion`: micro 100-140 (120), hover 140-180 (160), component 180-240 (210), panel 240-320 (280), page 280-380 (330), artwork 350-500 (420) ms. `Timing::resolve` and `default_for` return 0 under reduced motion. Defined, tested. The running app still uses `m3::motion` constants.
 
+Opening animation (D-025): `identity::intro::{DESKTOP, PHONE}` (`Timeline`: the spans of the band, fringe, eye and wordmark, the hold and wait, the glide and veil, the quick skip, the reduced-motion hold and fade). **Wired**: the desktop's `app/intro.rs` reads `DESKTOP` and the generated `PsytifyIntro` (phone values) is read by `ui/Intro.kt`; seen in desktop Xvfb frames and Android Robolectric renders (2026-12-10), not on a device.
+
 ## Spacing, sizing, radii, borders (D-013)
 
 | Group | Tokens | Rust | Status |

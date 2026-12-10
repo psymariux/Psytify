@@ -73,12 +73,14 @@ pub const MOTION_KEY: &str = "motion";
 /// new choice removes it.
 pub const LEGACY_REDUCE_MOTION_KEY: &str = "reduce_motion";
 
-/// «Riduci il movimento»: follows the system (the default), always reduced or always full.
+/// «Riduci il movimento»: full (the default, «Completo»), always reduced, or follows the system. Nothing saved is
+/// full: a person who chose «Segui il sistema» or «Ridotto» keeps that choice (the key is only written by the
+/// choice itself), a new config has none and gets every animation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MotionPref {
-    #[default]
     System,
     Reduce,
+    #[default]
     Full,
 }
 
@@ -103,7 +105,7 @@ impl MotionPref {
     }
 
     /// The saved preference, read from the frontends' keys: the new key if it has a known value,
-    /// else the old one (`reduce_motion: true` is «Ridotto»), else «Segui il sistema».
+    /// else the old one (`reduce_motion: true` is «Ridotto»), else «Completo» (the default).
     pub fn read(ui: &Map<String, Value>) -> Self {
         let chosen = ui
             .get(MOTION_KEY)
@@ -112,7 +114,7 @@ impl MotionPref {
         chosen.unwrap_or(if ui.get(LEGACY_REDUCE_MOTION_KEY).and_then(Value::as_bool) == Some(true) {
             Self::Reduce
         } else {
-            Self::System
+            Self::default()
         })
     }
 
@@ -137,8 +139,14 @@ pub fn motion_reduced(pref: MotionPref, system: SystemMotion) -> bool {
 
 /// The row's explanation: when following the system it says what the system asks right now.
 fn motion_detail(pref: MotionPref, system: SystemMotion) -> &'static str {
-    if pref != MotionPref::System {
-        return "Gli sprite restano fermi, il testo salta alla riga senza scorrere e il cursore non lampeggia.";
+    match pref {
+        MotionPref::Full => {
+            return "Tutte le animazioni: l'onda del player, i pannelli, i testi che scorrono e le transizioni.";
+        }
+        MotionPref::Reduce => {
+            return "Gli sprite e l'onda restano fermi, il testo salta alla riga senza scorrere e il cursore non lampeggia; la riga di avanzamento scorre comunque.";
+        }
+        MotionPref::System => {}
     }
     match system.reason() {
         None => "Ora il sistema chiede movimento pieno.",
@@ -258,6 +266,7 @@ enum Row {
     Gap,
     Quality,
     Autoplay,
+    VideoInsteadOfLyrics,
     Sleep,
     CloseToTray,
     Zoom,
@@ -307,6 +316,7 @@ fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
             Row::Gap,
             Row::Heading("Riproduzione"),
             Row::Autoplay,
+            Row::VideoInsteadOfLyrics,
             Row::Sleep,
         ],
         Section::Sound => vec![Row::Heading("Equalizzatore"), Row::EqEnabled, Row::EqPreset, Row::EqBands],
@@ -403,6 +413,8 @@ impl AccountShown {
 struct Mirror {
     quality: Quality,
     autoplay: bool,
+    /// «Videoclip al posto del testo» (D-027).
+    video_instead_of_lyrics: bool,
     sleep: Option<SleepChoice>,
     eq: eq::Settings,
     download_quality: DownloadQuality,
@@ -442,6 +454,7 @@ impl Mirror {
         Self {
             quality: snapshot.playback.quality,
             autoplay: snapshot.playback.autoplay,
+            video_instead_of_lyrics: config.video_instead_of_lyrics,
             sleep: snapshot.playback.sleep.map(|timer| timer.choice),
             eq: snapshot.playback.equalizer,
             download_quality: snapshot.downloads.quality,
@@ -1131,6 +1144,21 @@ impl SettingsPage {
                     },
                 )))
                 .into_any_element(),
+            Row::VideoInsteadOfLyrics => SettingRow::new("Videoclip al posto del testo")
+                .description(if m.video_instead_of_lyrics {
+                    "Se il brano ha un videoclip ufficiale (o un video dal vivo), lo mostra al posto del testo; \
+                     la copertina e i comandi restano dove sono. Spento, non carica né riproduce alcun video."
+                } else {
+                    "Nessun video viene cercato, caricato o riprodotto: sotto il brano c'è sempre il testo. \
+                     Risparmia dati, memoria e batteria."
+                })
+                .control(Toggle::new("set-video-lyrics", m.video_instead_of_lyrics).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        let on = !this.mirror.video_instead_of_lyrics;
+                        this.store(move |config| config.video_instead_of_lyrics = on, cx);
+                    },
+                )))
+                .into_any_element(),
             Row::Sleep => SettingRow::new("Timer di spegnimento")
                 .description("Ferma la musica dopo un tempo o alla fine del brano.")
                 .control(
@@ -1588,6 +1616,7 @@ mod tests {
         for row in [
             Row::Quality,
             Row::Autoplay,
+            Row::VideoInsteadOfLyrics,
             Row::Sleep,
             Row::CloseToTray,
             Row::Zoom,
@@ -1733,13 +1762,14 @@ mod tests {
     #[test]
     fn the_motion_preference_reads_the_new_key_and_migrates_the_old_one() {
         let mut ui = Map::new();
-        assert_eq!(MotionPref::read(&ui), MotionPref::System, "il predefinito segue il sistema");
+        assert_eq!(MotionPref::read(&ui), MotionPref::Full, "il predefinito è «Completo»");
+        assert_eq!(MotionPref::default(), MotionPref::Full);
         ui.insert(LEGACY_REDUCE_MOTION_KEY.into(), Value::Bool(false));
-        assert_eq!(MotionPref::read(&ui), MotionPref::System);
+        assert_eq!(MotionPref::read(&ui), MotionPref::Full);
         ui.insert(LEGACY_REDUCE_MOTION_KEY.into(), Value::Bool(true));
         assert_eq!(MotionPref::read(&ui), MotionPref::Reduce, "l'interruttore acceso del passo 6.5");
         ui.insert(LEGACY_REDUCE_MOTION_KEY.into(), Value::String("sì".into()));
-        assert_eq!(MotionPref::read(&ui), MotionPref::System, "un valore che non è un booleano");
+        assert_eq!(MotionPref::read(&ui), MotionPref::Full, "un valore che non è un booleano");
         ui.insert(LEGACY_REDUCE_MOTION_KEY.into(), Value::Bool(true));
         for pref in MotionPref::ALL {
             let saved = pref.prefs();
@@ -1758,6 +1788,21 @@ mod tests {
             MotionPref::Reduce,
             "un valore sconosciuto: vale la vecchia chiave"
         );
+    }
+
+    #[test]
+    fn a_saved_choice_is_never_overridden_by_the_new_default() {
+        for pref in MotionPref::ALL {
+            let mut ui = Map::new();
+            ui.extend(pref.prefs().into_iter().filter(|(_, value)| !value.is_null()));
+            assert_eq!(MotionPref::read(&ui), pref, "{pref:?} stays what was chosen");
+        }
+        // A config of an older version that followed the system without saving the key now reads as complete: the
+        // key was never written, so there is no choice to keep. Following the system is still one click away.
+        assert!(!motion_reduced(
+            MotionPref::default(),
+            SystemMotion { reduced_motion: Some(true), power_saver: Some(true) }
+        ));
     }
 
     #[test]

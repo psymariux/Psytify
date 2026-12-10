@@ -8,6 +8,7 @@ pub mod api;
 pub mod artwork;
 pub mod auth;
 pub mod catalog;
+pub mod clip_pick;
 pub mod command;
 pub mod config;
 // Compiled everywhere: its status type is in the core's views; the IPC thread only runs off Android.
@@ -22,9 +23,11 @@ pub mod jam;
 #[cfg(target_os = "linux")]
 pub mod launch;
 pub mod media;
+pub mod novelty;
 pub mod offline;
 pub mod platform;
 pub mod player;
+pub mod playlist_cover;
 pub mod shared;
 pub mod snapshot;
 mod state;

@@ -1,4 +1,4 @@
-//! The Home's own pieces, drawn only here: the date of the hero's kicker, the hero title cut in two lines and
+//! The Home's own pieces, drawn only here: the hero title cut in two lines and
 //! the figures of *Il tuo ascolto*. Pure where they can be: the strings arrive ready, the view only lays them
 //! out (D-017, Balanced).
 
@@ -8,17 +8,6 @@ use psytify_design::identity::typography::{BODY, METADATA, SECTION_TITLE};
 
 use crate::theme::md;
 use crate::theme::{IdText, dp};
-
-/// «07.12» and «07.12.2026» from an ISO 8601 date: the register's column and the feature's kicker.
-pub fn dotted_date(iso: &str) -> Option<(String, String)> {
-    let year = iso.get(0..4)?;
-    let month = iso.get(5..7)?;
-    let day = iso.get(8..10)?;
-    if ![year, month, day].iter().all(|part| part.bytes().all(|b| b.is_ascii_digit())) {
-        return None;
-    }
-    Some((format!("{day}.{month}"), format!("{day}.{month}.{year}")))
-}
 
 /// A mono label of the identity: metadata role, upper case, `text-secondary`.
 fn mono(text: impl Into<SharedString>) -> gpui::Div {
@@ -87,12 +76,5 @@ mod tests {
         assert_eq!(split_title("Yoru no Naviglio"), ("Yoru no".to_owned(), Some("Naviglio".to_owned())));
         assert_eq!(split_title("Mizu"), ("Mizu".to_owned(), None));
         assert_eq!(split_title("Sera ai Navigli"), ("Sera ai".to_owned(), Some("Navigli".to_owned())));
-    }
-
-    #[test]
-    fn dates_are_dotted_for_the_register_and_the_kicker() {
-        assert_eq!(dotted_date("2026-12-07T10:00:00Z"), Some(("07.12".to_owned(), "07.12.2026".to_owned())));
-        assert_eq!(dotted_date("2026-1"), None);
-        assert_eq!(dotted_date("abcd-ef-ghT"), None);
     }
 }

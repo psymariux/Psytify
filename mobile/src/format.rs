@@ -1,6 +1,8 @@
 //! Short texts the app shows (times, counts), the same rules as `desktop/src/format.rs` and the
 //! client, so the three frontends say the same thing.
 
+use std::time::Duration;
+
 /// `m:ss`, or `h:mm:ss` past the hour, of a time in milliseconds (whole seconds, rounded down).
 pub fn clock(ms: u64) -> String {
     let secs = ms / 1000;
@@ -87,9 +89,35 @@ pub fn format_clock(ms: u64) -> String {
     clock(ms)
 }
 
+/// The position to draw on this frame, from the one drawn on the last frame (`shown_us`), the extrapolated one
+/// (`target_us`, the published position plus the time since it arrived) and the time between the two frames, all in
+/// microseconds (a frame is too short to count in milliseconds without drifting). A small error is closed by
+/// running a little faster or slower than real time instead of jumping; a seek, a pause or a long stall lands at
+/// once (`psytify_core::player::smooth_position`, the desktop's rule).
+#[uniffi::export]
+pub fn smooth_position_us(shown_us: u64, target_us: u64, frame_us: u64, playing: bool) -> u64 {
+    let micros = Duration::from_micros;
+    let next =
+        psytify_core::player::smooth_position(micros(shown_us), micros(target_us), micros(frame_us), playing);
+    u64::try_from(next.as_micros()).unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smoothed_position_follows_the_core_rule_in_microseconds() {
+        assert_eq!(
+            smooth_position_us(10_000_000, 95_000_000, 16_000, true),
+            95_000_000,
+            "a seek lands at once"
+        );
+        assert_eq!(smooth_position_us(10_000_000, 10_200_000, 16_000, false), 10_200_000, "paused");
+        assert_eq!(smooth_position_us(10_000_000, 10_016_667, 16_667, true), 10_016_667, "on time");
+        let behind = smooth_position_us(10_000_000, 10_300_000, 16_000, true);
+        assert!(behind > 10_016_000 && behind < 10_300_000, "catching up without a jump: {behind}");
+    }
 
     #[test]
     fn clock_uses_minutes_and_seconds_and_hours_only_when_needed() {

@@ -20,6 +20,7 @@ use crate::error::AppError;
 use crate::offline::SavedTrack;
 use crate::player::Queue;
 use crate::player::eq;
+use crate::playlist_cover::PlaylistCover;
 use crate::shared::Shared;
 
 pub mod taste;
@@ -79,11 +80,31 @@ pub struct Playlist {
     /// Visible on one's own profile (to whoever is connected), with the catalog's tracks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public: bool,
+    /// The image the person chose for the playlist, kept by the server (`playlist_cover`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<PlaylistCover>,
 }
 
 impl Playlist {
     pub fn new(name: &str, tracks: Vec<Track>) -> Self {
-        Self { id: Uuid::new_v4(), name: clean_name(name), tracks, pending: Vec::new(), public: false }
+        Self {
+            id: Uuid::new_v4(),
+            name: clean_name(name),
+            tracks,
+            pending: Vec::new(),
+            public: false,
+            cover: None,
+        }
+    }
+
+    /// The address of the playlist's art, for every place that draws it (sidebar, library, home,
+    /// the page): the person's own image if there is one, else the cover of the first track that has
+    /// one. `None` leaves the frontend on its drawn cover.
+    pub fn art_url(&self) -> Option<String> {
+        match &self.cover {
+            Some(cover) => Some(cover.art_url()),
+            None => self.tracks.iter().find_map(|track| track.cover_url.clone()),
+        }
     }
 
     pub fn contains(&self, track_id: Uuid) -> bool {
@@ -215,6 +236,9 @@ pub struct CoreConfig {
     pub autoplay: bool,
     /// Last searches, the most recent at the top (`remember_search`).
     pub search_history: Shared<String>,
+    /// The music video of the track playing takes the place of the lyrics when there is a suitable one (on by
+    /// default). Off: the app asks for no video, prepares none, opens none, and shows the lyrics.
+    pub video_instead_of_lyrics: bool,
 }
 
 impl Default for CoreConfig {
@@ -245,6 +269,7 @@ impl Default for CoreConfig {
             news_seen: String::new(),
             autoplay: true,
             search_history: Shared::default(),
+            video_instead_of_lyrics: true,
         }
     }
 }
@@ -664,6 +689,7 @@ mod tests {
             news_seen: "2026-10-01T09:30:00Z".into(),
             autoplay: false,
             search_history: vec!["daft punk".to_owned(), "eminem".to_owned()].into(),
+            video_instead_of_lyrics: false,
             ..CoreConfig::default()
         };
         let queue = Arc::make_mut(&mut core.queue);
@@ -766,6 +792,38 @@ mod tests {
         for key in ["last_screen", "panel_open", "queue_open", "unknown_future_key"] {
             assert!(!is_core_key(key), "{key}");
         }
+    }
+
+    #[test]
+    fn a_playlist_draws_its_own_image_else_the_first_cover_there_is() {
+        let mut bare = track(1);
+        bare.cover_url = None;
+        let mut covered = track(2);
+        covered.cover_url = Some("https://archive.org/c.jpg".into());
+        let mut playlist = Playlist::new("Sera", vec![bare, covered]);
+        assert_eq!(
+            playlist.art_url().as_deref(),
+            Some("https://archive.org/c.jpg"),
+            "the first track with a cover"
+        );
+        playlist.cover = Some(PlaylistCover { url: "/v1/c/a.webp".into(), version: 2 });
+        assert_eq!(playlist.art_url().as_deref(), Some("/v1/c/a.webp?v=2"), "the person's image wins");
+        playlist.cover = None;
+        playlist.tracks.clear();
+        assert_eq!(playlist.art_url(), None);
+    }
+
+    #[test]
+    fn a_playlist_image_round_trips_in_the_config_and_an_old_file_still_loads() {
+        let mut playlist = Playlist::new("Sera", Vec::new());
+        playlist.cover = Some(PlaylistCover { url: "/v1/c/a.webp".into(), version: 3 });
+        let json = serde_json::to_value(&playlist).unwrap();
+        assert_eq!(json["cover"]["url"], "/v1/c/a.webp");
+        assert_eq!(serde_json::from_value::<Playlist>(json).unwrap(), playlist);
+        let old = serde_json::json!({"id": playlist.id, "name": "Sera", "tracks": []});
+        assert_eq!(serde_json::from_value::<Playlist>(old).unwrap().cover, None, "no field, no image");
+        let plain = serde_json::to_value(Playlist::new("Senza", Vec::new())).unwrap();
+        assert!(plain.get("cover").is_none(), "nothing written for a playlist without one");
     }
 
     #[test]

@@ -22,17 +22,20 @@ use psytify_core::api::Track;
 use psytify_core::command::{ExternalCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
 use psytify_core::import_link::{PlaylistLink, SUPPORTED, playlist_link, video_link};
+use psytify_core::snapshot::CoverPhase;
 use psytify_design::tokens::color::TEXT_ERROR;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_META;
 use uuid::Uuid;
 
+use super::cover_dialog::Picked;
 use crate::components::button::Button;
 use crate::components::overlay::Dialog;
 use crate::components::search_field::SearchField;
-use crate::core_model::CoreModel;
+use crate::components::tile::Cover;
+use crate::core_model::{Changed, CoreModel};
 use crate::notices::Notice;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{IdText, TypeStyle, col, dp};
 
 /// Which dialog to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +60,17 @@ pub enum DialogRequest {
     },
     /// A playlist from a streaming service link.
     ImportLink,
+    /// The image the person picked for a playlist: the preview, then «Conferma» sends it (D-026).
+    PlaylistCover {
+        id: Uuid,
+        name: String,
+        picked: Picked,
+    },
+    /// Taking the playlist's own image away.
+    RemoveCover {
+        id: Uuid,
+        name: String,
+    },
 }
 
 /// How the dialog ended.
@@ -114,6 +128,22 @@ pub fn import_refusal(text: &str) -> Option<String> {
     }
 }
 
+/// The notice when a playlist's image has been sent.
+pub const COVER_SAVED: &str = "Immagine della playlist aggiornata";
+/// The notice when a playlist's image has been taken away.
+pub const COVER_REMOVED: &str = "Immagine della playlist rimossa";
+
+/// Where the change of a playlist's image stands, read from the core.
+#[derive(Clone, Debug, PartialEq)]
+enum CoverStep {
+    /// Nothing sent yet.
+    Waiting,
+    /// The server has the bytes (or is removing the image).
+    Working,
+    /// It did not work: the reason, in Italian.
+    Failed(SharedString),
+}
+
 /// The notice while the server reads a pasted playlist.
 pub const READING_LINK: &str = "Leggo la playlist e cerco i brani nel catalogo…";
 
@@ -129,7 +159,14 @@ pub struct PlaylistDialog {
     field: Option<Entity<SearchField>>,
     /// Why the pasted link was refused (import).
     error: Option<SharedString>,
+    /// The change of a playlist's image: where it stands, and the image the playlist had when the dialog
+    /// opened (a change of it, or the core's «done», closes the dialog).
+    cover: CoverStep,
+    cover_before: Option<psytify_core::playlist_cover::PlaylistCover>,
+    /// The core has shown the change in progress.
+    saw_busy: bool,
     focus: FocusHandle,
+    _changes: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<DialogEvent> for PlaylistDialog {}
@@ -147,7 +184,10 @@ impl PlaylistDialog {
             }
             DialogRequest::Rename { name, .. } => Some(name.clone()),
             DialogRequest::ImportLink => Some(String::new()),
-            DialogRequest::Delete { .. } | DialogRequest::Unfriend { .. } => None,
+            DialogRequest::Delete { .. }
+            | DialogRequest::Unfriend { .. }
+            | DialogRequest::PlaylistCover { .. }
+            | DialogRequest::RemoveCover { .. } => None,
         };
         let placeholder = match &request {
             DialogRequest::ImportLink => "https://open.spotify.com/playlist/…",
@@ -190,10 +230,75 @@ impl PlaylistDialog {
             }
             None => window.focus(&focus, cx),
         }
-        Self { core, request, field, error: None, focus }
+        let cover_id = match &request {
+            DialogRequest::PlaylistCover { id, .. } | DialogRequest::RemoveCover { id, .. } => Some(*id),
+            _ => None,
+        };
+        let cover_before = cover_id.and_then(|id| {
+            core.read(cx)
+                .snapshot()
+                .library
+                .playlists
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.cover.clone())
+        });
+        // Only the image dialogs wait for the core: the others answer at once.
+        let changes = cover_id.map(|id| {
+            cx.subscribe(&core, move |this, core, changed: &Changed, cx| {
+                if changed.social || changed.library {
+                    this.cover_moved(id, &core, cx);
+                }
+            })
+        });
+        Self {
+            core,
+            request,
+            field,
+            error: None,
+            cover: CoverStep::Waiting,
+            cover_before,
+            saw_busy: false,
+            focus,
+            _changes: changes,
+        }
+    }
+
+    /// The core published something while an image change was waiting: the server's answer, or the library
+    /// holding the new image, ends it; the server's refusal stays on the dialog with its reason.
+    fn cover_moved(&mut self, id: Uuid, core: &Entity<CoreModel>, cx: &mut Context<Self>) {
+        if self.cover == CoverStep::Waiting {
+            return;
+        }
+        let snapshot = core.read(cx).snapshot();
+        let social = core.read(cx).social_view();
+        let now = snapshot.library.playlists.iter().find(|p| p.id == id).and_then(|p| p.cover.clone());
+        let notice = match self.request {
+            DialogRequest::RemoveCover { .. } => COVER_REMOVED,
+            _ => COVER_SAVED,
+        };
+        let done = DialogEvent::Done { notice: Some(Notice::info(notice)), open: None, deleted: None };
+        match social.cover.as_ref().filter(|work| work.playlist == id).map(|work| &work.phase) {
+            Some(CoverPhase::Uploading | CoverPhase::Removing) => self.saw_busy = true,
+            Some(CoverPhase::Failed(error)) => {
+                self.cover = CoverStep::Failed(error.to_string().into());
+                cx.notify();
+            }
+            // Idle again after being busy, or the playlist now has another image: it is done. (Idle alone
+            // proves nothing: a snapshot can come before the core has taken the command.)
+            None if self.saw_busy || now != self.cover_before => cx.emit(done),
+            None => {}
+        }
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        // An image on its way cannot be called back: the dialog waits for the answer.
+        if self.cover == CoverStep::Working {
+            return;
+        }
+        if matches!(self.cover, CoverStep::Failed(_)) {
+            self.core.read(cx).social(SocialCmd::DismissCoverError);
+        }
         cx.emit(DialogEvent::Cancelled);
     }
 
@@ -241,6 +346,31 @@ impl PlaylistDialog {
             DialogRequest::Unfriend { handle, .. } => {
                 self.core.read(cx).social(unfriend(handle));
                 DialogEvent::Done { notice: None, open: None, deleted: None }
+            }
+            DialogRequest::PlaylistCover { id, picked, .. } => {
+                // Sending again after a refusal: the old error goes first.
+                if self.cover == CoverStep::Working {
+                    return;
+                }
+                let core = self.core.read(cx);
+                core.social(SocialCmd::DismissCoverError);
+                core.social(SocialCmd::SetPlaylistCover { id: *id, image: picked.image.clone() });
+                self.cover = CoverStep::Working;
+                self.saw_busy = false;
+                cx.notify();
+                return;
+            }
+            DialogRequest::RemoveCover { id, .. } => {
+                if self.cover == CoverStep::Working {
+                    return;
+                }
+                let core = self.core.read(cx);
+                core.social(SocialCmd::DismissCoverError);
+                core.social(SocialCmd::RemovePlaylistCover(*id));
+                self.cover = CoverStep::Working;
+                self.saw_busy = false;
+                cx.notify();
+                return;
             }
             DialogRequest::ImportLink => {
                 if let Some(refusal) = import_refusal(&typed) {
@@ -334,6 +464,35 @@ impl Render for PlaylistDialog {
             DialogRequest::ImportLink => Dialog::new("Importa una playlist", import_hint())
                 .button(cancel)
                 .button(ok("Importa").primary()),
+            DialogRequest::PlaylistCover { name, picked, .. } => {
+                let working = self.cover == CoverStep::Working;
+                let retry = matches!(self.cover, CoverStep::Failed(_));
+                let confirm = ok(if retry { "Riprova" } else { "Conferma" }).primary().loading(working);
+                let dialog = Dialog::new(
+                    "Immagine della playlist",
+                    SharedString::from(format!(
+                        "Così apparirà «{name}». Puoi cambiarla o toglierla quando vuoi."
+                    )),
+                )
+                .content(cover_preview(picked, &self.cover));
+                // While the image is on its way the dialog has one inert button and no way out.
+                if working { dialog.button(confirm) } else { dialog.button(cancel).button(confirm) }
+            }
+            DialogRequest::RemoveCover { name, .. } => {
+                let working = self.cover == CoverStep::Working;
+                let dialog = Dialog::new(
+                    "Togliere l'immagine?",
+                    SharedString::from(format!(
+                        "«{name}» tornerà a usare le copertine dei suoi brani. Potrai scegliere un'altra immagine in qualsiasi momento."
+                    )),
+                );
+                let dialog = match &self.cover {
+                    CoverStep::Failed(reason) => dialog.content(cover_error(reason)),
+                    _ => dialog,
+                };
+                let confirm = ok("Rimuovi").destructive().loading(working);
+                if working { dialog.button(confirm) } else { dialog.button(cancel).button(confirm) }
+            }
         };
         let dialog = match (&self.field, &self.error) {
             (Some(field), Some(error)) => dialog.content(
@@ -356,6 +515,52 @@ impl Render for PlaylistDialog {
             .occlude()
             .child(dialog)
     }
+}
+
+/// The side of the preview: the playlist page's art is 248 dp; this is the same shape, smaller.
+const PREVIEW_SIDE: f32 = 184.0;
+
+/// The error line of a refused image, in the quiet style of the other dialogs.
+fn cover_error(reason: &SharedString) -> gpui::Div {
+    div().type_role(TYPE_META).text_color(col(TEXT_ERROR)).child(reason.clone())
+}
+
+/// What the person is about to confirm: the image in the playlist art's shape (centre-cropped square, as
+/// the page draws it), its format and weight in the mono line, and where the send stands.
+fn cover_preview(picked: &Picked, step: &CoverStep) -> gpui::Div {
+    let scheme = crate::theme::md::scheme();
+    let art = match &picked.preview {
+        Some(image) => {
+            Cover::new(PREVIEW_SIDE).radius(psytify_design::identity::shape::HERO).image(image.clone())
+        }
+        None => Cover::new(PREVIEW_SIDE).radius(psytify_design::identity::shape::HERO),
+    };
+    let facts = div()
+        .id_type(psytify_design::identity::typography::METADATA)
+        .text_color(crate::theme::md::c(scheme.on_surface_variant))
+        .child(picked.facts());
+    let mut column = div().flex().flex_col().items_center().gap(dp(SPACE_3)).child(art).child(facts);
+    if picked.preview.is_none() {
+        column = column.child(
+            div()
+                .type_role(TYPE_META)
+                .text_color(crate::theme::md::c(scheme.on_surface_variant))
+                .child("Anteprima non disponibile per questo formato: il server lo converte."),
+        );
+    }
+    match step {
+        CoverStep::Waiting => {}
+        CoverStep::Working => {
+            column = column.child(
+                div()
+                    .type_role(TYPE_META)
+                    .text_color(crate::theme::md::c(scheme.on_surface_variant))
+                    .child("Carico l'immagine…"),
+            );
+        }
+        CoverStep::Failed(reason) => column = column.child(cover_error(reason)),
+    }
+    column
 }
 
 #[cfg(test)]

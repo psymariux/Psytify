@@ -19,6 +19,8 @@ const MARK_SMALL: Glyph = Glyph::from_static(
     include_bytes!("../../../design/assets/brand/psytify-mark-mono-small.svg"),
 );
 const WORDMARK: &str = include_str!("../../../design/assets/brand/psytify-wordmark-on-dark.svg");
+/// The three-layer mark (headphones, fringe, eye) in one colour each, for the opening animation.
+const MARK_LAYERED: &str = include_str!("../../../design/assets/brand/psytify-mark.svg");
 
 /// Raster height of the wordmark (its width follows the 762.3 x 240 view box).
 const WORDMARK_H: u32 = 160;
@@ -51,8 +53,103 @@ pub fn wordmark() -> Arc<Image> {
         .clone()
 }
 
+/// The mono mark's glyph: the full drawing, or the small one (16 to 31 px).
+pub fn glyph(small: bool) -> Glyph {
+    if small { MARK_SMALL } else { MARK }
+}
+
+/// The mark's layers, drawn one after the other by the opening animation: the headphones, the fringe and the eye.
+pub const LAYERS: usize = 3;
+
+/// The layers as mono glyphs (`fill="currentColor"`, same 128 view box, so they stack exactly).
+pub fn mark_layers() -> [Glyph; LAYERS] {
+    static DATA: OnceLock<[Vec<u8>; LAYERS]> = OnceLock::new();
+    const KEYS: [&str; LAYERS] =
+        ["brand/psytify-mark-layer-0", "brand/psytify-mark-layer-1", "brand/psytify-mark-layer-2"];
+    let data = DATA.get_or_init(|| {
+        let paths = layer_paths(MARK_LAYERED);
+        std::array::from_fn(|i| {
+            let d = paths.get(i).copied().unwrap_or_default();
+            layer_svg(d).into_bytes()
+        })
+    });
+    std::array::from_fn(|i| Glyph::from_static(KEYS[i], data[i].as_slice()))
+}
+
+/// One layer as a mono SVG.
+fn layer_svg(d: &str) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\"><path fill=\"currentColor\" d=\"{d}\"/></svg>"
+    )
+}
+
+/// The `d` of every `<path>` of `svg`, in order.
+fn layer_paths(svg: &str) -> Vec<&str> {
+    svg.split("<path ").skip(1).filter_map(|path| path.split(" d=\"").nth(1)?.split('"').next()).collect()
+}
+
+/// The word of the wordmark alone (the lockup without its mark: the letters in the light colour and the warm
+/// tittle), cropped to the letters; width over height.
+pub const WORD_RATIO: f32 = WORD_VIEW.2 / WORD_VIEW.3;
+/// The crop of the lockup's view box that holds the letters: x, y, width, height.
+const WORD_VIEW: (f32, f32, f32, f32) = (250.0, 56.0, 477.0, 138.0);
+
+/// The word image (see [`WORD_RATIO`]).
+pub fn word() -> Arc<Image> {
+    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            let width = (WORDMARK_H as f32 * WORD_RATIO).round() as u32;
+            Arc::new(Image::from_bytes(ImageFormat::Svg, sized(&word_svg(WORDMARK), width, WORDMARK_H)))
+        })
+        .clone()
+}
+
+/// The lockup's SVG without its mark group and with the view box cropped to the letters.
+fn word_svg(lockup: &str) -> String {
+    let (x, y, w, h) = WORD_VIEW;
+    let mut groups = lockup.split("<g ");
+    let head = groups.next().unwrap_or_default();
+    let letters: String = groups.skip(1).map(|g| format!("<g {g}")).collect();
+    let head = match head.find("viewBox=\"") {
+        Some(at) => {
+            let end = head[at + 9..].find('"').map_or(head.len(), |n| at + 9 + n + 1);
+            format!("{}viewBox=\"{x} {y} {w} {h}\"{}", &head[..at], &head[end..])
+        }
+        None => head.to_string(),
+    };
+    format!("{head}{letters}")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_three_layers_are_the_paths_of_the_layered_mark_and_two_of_them_are_in_the_mono_mark() {
+        let paths = super::layer_paths(super::MARK_LAYERED);
+        assert_eq!(paths.len(), super::LAYERS);
+        let mono = include_str!("../../../design/assets/brand/psytify-mark-mono.svg");
+        let mono_d = super::layer_paths(mono);
+        assert_eq!(mono_d.len(), 1);
+        // The headphones and the eye are in the mono drawing as they are; its fringe is the layer cut where
+        // the layers overlap, so the intro ends on the mono drawing, not on the stack.
+        assert!(mono_d[0].contains(paths[0]) && mono_d[0].contains(paths[2]));
+        let svg = super::layer_svg(paths[0]);
+        assert!(svg.starts_with("<svg") && svg.contains("currentColor") && !svg.contains("Gradient"));
+        assert_eq!(super::mark_layers().len(), super::LAYERS);
+    }
+
+    #[test]
+    fn the_word_alone_is_the_lockup_without_its_mark() {
+        let svg = super::word_svg(super::WORDMARK);
+        assert_eq!(
+            svg.matches("<path").count(),
+            2,
+            "the letters and the tittle, not the mark's three layers"
+        );
+        assert!(svg.contains("viewBox=\"250 56 477 138\""), "{}", &svg[..120.min(svg.len())]);
+        assert!(svg.contains("B5A08A") || svg.contains("b5a08a"), "the warm tittle stays");
+    }
+
     #[test]
     fn the_wordmark_gets_a_raster_size_once() {
         let svg = String::from_utf8(super::sized(super::WORDMARK, 10, 20)).unwrap_or_default();

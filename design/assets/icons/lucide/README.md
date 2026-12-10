@@ -6,8 +6,8 @@ licence (`LICENSE` in this folder).
 These files are generated, do not edit them: `python3 design/tools/icons.py` reads Lucide's `icon-nodes.json` and the
 mapping table inside the script (our name to Lucide name and style), and writes
 
-- this folder: one SVG per desktop icon (84), named like the constants of `desktop/src/md/icons.rs`;
-- the Android `SimpIcons.*` ImageVectors (121) and `SimpIcons.PsytifyMark` in `android-app/.../ui/icon/`.
+- this folder: one SVG per desktop icon (86), named like the constants of `desktop/src/md/icons.rs`;
+- the Android `SimpIcons.*` ImageVectors (122) and `SimpIcons.PsytifyMark` in `android-app/.../ui/icon/`.
 
 Every icon: 24 x 24 view box, stroke 1.75, round caps and joins. The filled state (heart, star, play, pause, skip,
 thumbs) is the same shape with a fill as well.

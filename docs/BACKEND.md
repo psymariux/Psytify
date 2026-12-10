@@ -118,7 +118,7 @@ The client labels a release «Nuova uscita» only from an **original release dat
 - `video` links also carry `height`.
 - `video` links may also carry `video`, an object that says what the served video is: `title` and `channel`
   (the upload's own), `duration_ms` and `still_image` (a still picture with the song). Optional: when it is there the
-  client judges it (`core/src/clip_pick.rs`) and shows the video in place of the lyrics only if it is a music video
+  client judges it (`core/src/clip_pick.rs`) and shows the video in the cover's place only if it is a music video
   of the track (official video, then live; never a lyric video, an audio upload, a cover, a sped-up or slowed
   version); when it is missing the video is trusted as it comes. The server should prefer the official music
   video, then a live recording, and send no lyric video at all.

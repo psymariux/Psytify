@@ -1,20 +1,23 @@
 //! The stage (F, and the lyrics card's «Ingrandisci»): the full-screen player, laid out after the owner's
 //! reference (D-023). It takes everything under the title bar.
 //!
-//! - Backdrop: the playing cover fills the window, darkened so the text reads. On the left it stays sharp
+//! - Backdrop: the playing cover fills the window, darkened so the text reads. With a music video on offer (D-027)
+//!   the video takes the cover's place there: once its first frame is there it plays full-bleed (cropped to
+//!   fill) behind everything, under the same scrims, and the lyrics, the titles and the buttons stay on top;
+//!   until then, and if it fails or is switched off, the cover is the backdrop. On the left it stays sharp
 //!   enough to recognise; towards the right half, where the lyrics are, it melts into the core's pre-blurred
 //!   copy of the same cover (GPUI has no per-element blur: the sharp and the blurred image are crossfaded in
 //!   vertical strips). Both are drawn grey with a faint wash of the blurred colour on top, then the `window`
 //!   scrims: lighter on the left, heavier behind the lyrics and along the foot. No glow, no shadow (D-019).
 //! - Right half: the synced lyrics (`LyricsView`, `Look::Stage`) at 26 / 34, the current line `text-primary`
 //!   at the upper middle, the past ones dimmed, the coming ones fainter and softer the further they are. With
-//!   the lyrics off (or the clip on) the same place shows the cover (or the clip) large.
+//!   the lyrics off the same place shows the cover large.
 //! - Foot, left: the title and the artist. The transport, the seek line, the heart and the volume are the player
 //!   bar's, which stays on screen under the stage (D-024), so they are not repeated here; the full-screen clip
 //!   (no bar) keeps its own copy of them in its auto-hiding controls.
 //! - Top left: a small floating bar of round buttons: *Coda* (Q), the clip full screen (V, when the track has
 //!   one), the window's full screen (F11), *Impostazioni* (Ctrl+,), close (Esc).
-//! - Foot, right: lyrics on and off, and the lyric size.
+//! - Foot, right: lyrics on and off, the clip and the cover (with a clip on offer), and the lyric size.
 //!
 //! Entering and leaving: `Shell` eases a reveal from 0 to 1 (or back) in `MOTION_PANEL` and shares it
 //! ([`Reveal`]); the stage fades in over the page while it moves. Reduced motion: a cut.
@@ -28,22 +31,27 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "video")]
+use gpui::StatefulInteractiveElement;
 use gpui::{
     AppContext, ClickEvent, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage,
-    Subscription, Task, Window, canvas, div,
+    ParentElement, Render, SharedString, StyleRefinement, Styled, StyledImage, Subscription, Task, Window,
+    canvas, div,
 };
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::player::{PlaybackState, Queue, Repeat as QueueRepeat};
 use psytify_core::snapshot::PlaybackView;
 use psytify_design::identity::{self, typography};
 use psytify_design::sprite;
+#[cfg(feature = "video")]
 use psytify_design::tokens::motion::MOTION_FAST;
 use psytify_design::tokens::size::cover::ART_STAGE_MAX;
 use uuid::Uuid;
 
 use super::lyrics_view::{Look, LyricsView};
-use super::media::{Slot, media_slot, slot_height};
+#[cfg(feature = "video")]
+use super::media::slot_height;
+use super::media::{Slot, media_slot};
 use super::now_panel::NowTrack;
 use crate::actions::{OpenSettings, ToggleFullscreen, ToggleQueue};
 use crate::components::icon_button::IconButton;
@@ -56,7 +64,7 @@ use crate::format;
 use crate::md::icons::{ICON_ZOOM_IN, ICON_ZOOM_OUT};
 use crate::theme::{IdText, dp, md, to_dp};
 #[cfg(feature = "video")]
-use crate::video::stage::{StageEvent as VideoEvent, Surface, VideoStage};
+use crate::video::stage::{StageEvent as VideoEvent, Surface, VideoStage, Well};
 
 /// The play pill's height on the stage (D-020: 1.4 times as wide), sized for the compact row of the foot.
 const PLAY_SIDE: f32 = 44.0;
@@ -112,7 +120,7 @@ pub struct Layout {
     pub lyrics_y: f32,
     pub lyrics_w: f32,
     pub lyrics_h: f32,
-    /// The large cover (a square) or the clip (16:9) in the lyric column's place, centred in it.
+    /// The large cover (a square) in the lyric column's place, centred in it (the lyrics off).
     pub media_w: f32,
     pub media_h: f32,
     pub media_x: f32,
@@ -120,7 +128,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn of(width: f32, height: f32, video: bool) -> Self {
+    pub fn of(width: f32, height: f32) -> Self {
         let edge = if width >= 1200.0 { identity::space::S6 } else { identity::space::S5 };
         let info_w = (width * INFO_SHARE).clamp(INFO_MIN, INFO_MAX).min((width - 2.0 * edge).max(0.0));
         let spare = info_w - ROW_FIXED;
@@ -129,15 +137,9 @@ impl Layout {
         let lyrics_w = (width - lyrics_x - edge).clamp(0.0, LYRICS_MAX);
         let lyrics_y = edge;
         let lyrics_h = (height - lyrics_y - edge - FOOT_BUTTONS).max(0.0);
-        let (media_w, media_h) = if video {
-            let w = lyrics_w.min(lyrics_h * 16.0 / 9.0);
-            (w, slot_height(w, true))
-        } else {
-            let side = lyrics_w.min(lyrics_h).min(ART_STAGE_MAX);
-            (side, side)
-        };
-        let media_x = lyrics_x + ((lyrics_w - media_w) / 2.0).max(0.0);
-        let media_y = lyrics_y + ((lyrics_h - media_h) / 2.0).max(0.0);
+        let side = lyrics_w.min(lyrics_h).min(ART_STAGE_MAX);
+        let media_x = lyrics_x + ((lyrics_w - side) / 2.0).max(0.0);
+        let media_y = lyrics_y + ((lyrics_h - side) / 2.0).max(0.0);
         Self {
             edge,
             info_w,
@@ -146,8 +148,8 @@ impl Layout {
             lyrics_y,
             lyrics_w,
             lyrics_h,
-            media_w,
-            media_h,
+            media_w: side,
+            media_h: side,
             media_x,
             media_y,
         }
@@ -170,6 +172,13 @@ fn letterbox(width: f32, height: f32) -> (f32, f32) {
     (w, slot_height(w, true))
 }
 
+/// The 16:9 box that covers a `width` x `height` dp stage: what the clip decodes at when it is the backdrop (the
+/// frame is cropped to the stage). Pure.
+#[cfg(feature = "video")]
+fn covering_box(width: f32, height: f32) -> (f32, f32) {
+    (width.max(height * 16.0 / 9.0), height.max(width * 9.0 / 16.0))
+}
+
 /// What the stage asks of the window.
 pub enum StageViewEvent {
     Close,
@@ -177,12 +186,11 @@ pub enum StageViewEvent {
     Video(bool),
     /// The full-screen clip on or off.
     Full(bool),
-    /// The lyrics on or off in the right half: the clip decodes only where it shows (D-027).
-    Lyrics,
 }
 
 impl EventEmitter<StageViewEvent> for StageView {}
 
+#[cfg_attr(not(feature = "video"), allow(dead_code))]
 pub struct StageView {
     core: Entity<CoreModel>,
     view: Arc<PlaybackView>,
@@ -196,9 +204,9 @@ pub struct StageView {
     lyrics_on: bool,
     /// The larger lyric size (the foot's zoom button).
     large: bool,
-    /// The clip takes the lyrics' place (the person has not chosen the lyrics).
+    /// The clip takes the cover's place (the person has not chosen the cover).
     video: bool,
-    /// The clip is on offer: the setting «Videoclip al posto del testo» is on and the track's video is a
+    /// The clip is on offer: the setting «Videoclip al posto della copertina» is on and the track's video is a
     /// suitable one (D-027).
     offered: bool,
     /// The clip fills the stage (letterboxed on black, controls on top).
@@ -252,8 +260,7 @@ impl StageView {
         #[cfg(feature = "video")]
         subscriptions.push(cx.subscribe(&stage, |this, _, event: &VideoEvent, cx| {
             if matches!(event, VideoEvent::Status) && this.open {
-                // The clip's first frame (or its loss) swaps the lyrics and the clip.
-                this.sync_lyrics(cx);
+                // The clip's first frame (or its loss) swaps the cover and the clip.
                 cx.notify();
             }
         }));
@@ -306,13 +313,12 @@ impl StageView {
         self.view = view;
     }
 
-    /// The clip's frames show in the right half: the lyrics are on, the clip is wanted and on offer, and its first
-    /// frame is there. Until then the lyrics stay (D-027).
+    /// The clip's frames show in the cover's place: wanted, on offer, and its first frame is there. Until then (and
+    /// when it fails) the cover is what shows (D-027).
     fn clip_visible(&self, cx: &gpui::App) -> bool {
         #[cfg(feature = "video")]
         {
-            self.lyrics_on
-                && self.video
+            self.video
                 && self.now.as_ref().is_some_and(|now| now.has_video)
                 && matches!(self.stage.read(cx).status(), crate::video::stage::Status::Playing)
         }
@@ -323,19 +329,7 @@ impl StageView {
         }
     }
 
-    /// The lyrics show in the right half: on, and not given up to the clip.
-    fn lyrics_shown(&self, cx: &gpui::App) -> bool {
-        self.lyrics_on && !self.clip_visible(cx)
-    }
-
-    /// The right half is the lyrics' (or the clip's): the foot's lyrics button is on. Off, the cover is there and
-    /// the clip has no place on the stage.
-    #[cfg(feature = "video")]
-    pub fn lyrics_wanted(&self) -> bool {
-        self.lyrics_on
-    }
-
-    /// The track's clip may take the lyrics' place (or not): the setting and the server's video decide.
+    /// The track's clip may take the cover's place (or not): the setting and the server's video decide.
     pub fn set_video_offered(&mut self, offered: bool, cx: &mut Context<Self>) {
         if self.offered != offered {
             self.offered = offered;
@@ -343,14 +337,13 @@ impl StageView {
             if let Some(now) = self.now.as_mut() {
                 now.has_video = has_video;
             }
-            self.sync_lyrics(cx);
             cx.notify();
         }
     }
 
     /// Only lyrics on screen keep their timer.
     fn sync_lyrics(&mut self, cx: &mut Context<Self>) {
-        let visible = self.open && self.lyrics_shown(cx);
+        let visible = self.open && self.lyrics_on;
         self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(visible, cx));
     }
 
@@ -382,15 +375,9 @@ impl StageView {
         }
     }
 
-    /// The foot's lyrics button: the lyrics in the right half, or the cover. With the clip showing, the
-    /// lyrics come back and the clip goes off.
+    /// The foot's lyrics button: the lyrics in the right half, or the cover. The clip never gives them up.
     fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
-        if self.lyrics_on && self.clip_visible(cx) {
-            cx.emit(StageViewEvent::Video(false));
-        } else {
-            self.lyrics_on = !self.lyrics_on;
-            cx.emit(StageViewEvent::Lyrics);
-        }
+        self.lyrics_on = !self.lyrics_on;
         self.sync_lyrics(cx);
         cx.notify();
     }
@@ -444,6 +431,7 @@ impl StageView {
         }));
     }
 
+    #[cfg_attr(not(feature = "video"), allow(dead_code))]
     fn times(&mut self, position: Duration) -> (SharedString, SharedString) {
         let secs = position.as_secs();
         if self.times.0 != secs {
@@ -476,6 +464,7 @@ impl StageView {
     /// The full-screen clip's foot block: title, artist, the thin seek line over the mono times, and the one row of controls
     /// (heart, transport, volume). Only the full-screen clip's controls use it: everywhere else the player bar has
     /// these.
+    #[cfg_attr(not(feature = "video"), allow(dead_code))]
     fn block(&mut self, now: &NowTrack, layout: &Layout) -> gpui::Div {
         let view = Arc::clone(&self.view);
         let active = view.is_active();
@@ -635,9 +624,10 @@ impl StageView {
         Self::float(buttons)
     }
 
-    /// The foot's pair: lyrics on and off, and the lyric size (only with the lyrics showing).
+    /// The foot's buttons: lyrics on and off, the clip and the cover (with a clip on offer, D-027) and the lyric
+    /// size (only with the lyrics showing).
     fn foot_buttons(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let shown = self.lyrics_shown(cx);
+        let shown = self.lyrics_on;
         let mut buttons = vec![
             IconButton::new("stage-lyrics", sprite::ICON_LYRICS)
                 .selected(shown)
@@ -645,13 +635,13 @@ impl StageView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lyrics(cx)))
                 .into_any_element(),
         ];
-        // The clip in the lyrics' place and the way back to the words (D-027): only with a clip on offer.
-        if self.lyrics_on && self.now.as_ref().is_some_and(|now| now.has_video) {
+        // The clip in the cover's place and the way back to the cover: only with a clip on offer.
+        if self.now.as_ref().is_some_and(|now| now.has_video) {
             let wanted = self.video;
             buttons.push(
                 IconButton::new("stage-clip", sprite::ICON_VIDEO)
                     .selected(wanted)
-                    .tooltip(if wanted { "Mostra il testo" } else { "Mostra il videoclip" }, None)
+                    .tooltip(if wanted { "Mostra la copertina" } else { "Mostra il videoclip" }, None)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         let video = !this.video;
                         cx.emit(StageViewEvent::Video(video));
@@ -679,6 +669,7 @@ impl StageView {
         now: &NowTrack,
         width: f32,
         height: f32,
+        clip: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -687,12 +678,16 @@ impl StageView {
         let (from, to) = ((width * RAMP_FROM).round(), (width * RAMP_TO).round());
         let side = height.max(to).ceil();
         let device = side * window.scale_factor();
-        let sharp = now.cover_url.as_deref().and_then(|url| {
+        let sharp = now.cover_url.as_deref().filter(|_| !clip).and_then(|url| {
             Covers::tier(url, device, cx)
                 .or_else(|| Covers::art(url, cx).map(|art| art.for_device_px(device)))
         });
-        let blurred = self.tinted.backdrop();
-        let mut layers = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(floor);
+        let blurred = self.tinted.backdrop().filter(|_| !clip);
+        let mut layers = div().absolute().top_0().left_0().size_full().overflow_hidden();
+        // With the clip the layer stays clear: the frames are under it and the scrims darken them as they do the cover.
+        if !clip {
+            layers = layers.bg(floor);
+        }
         if let Some(sharp) = sharp {
             layers = layers.child(
                 gpui::img(sharp)
@@ -783,7 +778,8 @@ impl StageView {
         let (w, h) = letterbox(width, height);
         let scale = window.scale_factor() * crate::theme::zoom();
         self.stage.update(cx, |stage, _| stage.set_surface_px(crate::video::size::device(w, h, scale)));
-        let well = self.stage.read(cx).well(Surface::Stage, w, h, 0);
+        let shape = Well { width: w, height: h, radius: 0.0, ground: md::window() };
+        let well = self.stage.read(cx).well(Surface::Stage, shape, 0);
         let status = super::media::video_status(&self.stage, "stage-video-retry", cx);
         let root = div()
             .id("stage-full")
@@ -832,7 +828,7 @@ impl StageView {
         let (ox, oy) = self.origin.get();
         let viewport = window.viewport_size();
         let (width, height) = (to_dp(viewport.width) - ox, to_dp(viewport.height) - oy);
-        let layout = Layout::of(width, height, true);
+        let layout = Layout::of(width, height);
         let entity = cx.entity().downgrade();
         let block = self.block(&now, &layout);
         let exit = IconButton::new("stage-full-exit", sprite::ICON_FULLSCREEN_EXIT)
@@ -896,10 +892,9 @@ impl Render for StageView {
         };
         #[cfg_attr(not(feature = "video"), allow(unused_variables))]
         let video = self.video && now.has_video;
-        // The clip's frames show once the first is there; until then (and with the lyrics off) the layout is the
-        // lyrics' and the cover's.
+        // The clip's frames show once the first is there; until then the cover is what shows (D-027).
         let clip = self.clip_visible(cx);
-        let layout = Layout::of(width, height, clip);
+        let layout = Layout::of(width, height);
         let reveal = self.reveal.get().clamp(0.0, 1.0);
         let moving = reveal < 1.0;
 
@@ -923,17 +918,28 @@ impl Render for StageView {
             return self.full_view((width, height), measure, window, cx);
         }
 
-        // The pipeline decodes at the clip's box, also while the lyrics wait for its first frame.
+        // The clip is the backdrop (D-027) once its first frame is there and the stage has landed: `Shell` puts the
+        // video stage under this view, which marks the whole stage as its place and leaves its own backdrop
+        // clear so the scrims, the lyrics and the buttons go over the frames. While the stage moves the cover is
+        // the backdrop.
+        let backdrop_clip = clip && !moving;
         #[cfg(feature = "video")]
-        if video && self.lyrics_on {
-            let clip_box = Layout::of(width, height, true);
+        if video {
+            // The pipeline decodes at the 16:9 box that covers the stage (the frame is cropped to fill it), also
+            // while the cover waits for the first frame.
             let scale = window.scale_factor() * crate::theme::zoom();
+            let (w, h) = covering_box(width, height);
             self.stage.update(cx, |stage, _| {
-                stage.set_surface_px(crate::video::size::device(clip_box.media_w, clip_box.media_h, scale));
+                stage.set_surface_px(crate::video::size::device(w, h, scale));
             });
+            if backdrop_clip {
+                let bounds =
+                    gpui::Bounds::new(gpui::point(dp(ox), dp(oy)), gpui::size(dp(width), dp(height)));
+                self.stage.read(cx).set_backdrop(Surface::Stage, bounds);
+            }
         }
 
-        let right: gpui::AnyElement = if self.lyrics_shown(cx) {
+        let right: gpui::AnyElement = if self.lyrics_on {
             div()
                 .absolute()
                 .left(dp(layout.lyrics_x))
@@ -943,44 +949,30 @@ impl Render for StageView {
                 .child(self.lyrics.clone().cached(fill()))
                 .into_any_element()
         } else {
-            // The cover large (lyrics off) or the clip in the lyrics' place (D-027): the way between them is the
-            // foot's clip button, not a switch on the slot.
+            // The cover large: the clip is the backdrop, the cover stays a cover.
             let media = media_slot(
                 Slot {
                     id: "stage-media",
                     width: layout.media_w,
+                    height: layout.media_h,
                     cover_url: now.cover_url.clone(),
-                    large: true,
                     has_video: false,
-                    video: clip,
+                    wanted: false,
+                    video: false,
+                    covered: 0,
                     on_toggle: Rc::new(|_, _, _| {}),
                     radius: identity::shape::HERO,
+                    ground: md::c(md::scheme().surface_container),
                 },
                 #[cfg(feature = "video")]
-                Some((&self.stage, Surface::Stage)),
+                None,
                 window,
                 cx,
             );
-            let status: Option<gpui::AnyElement> = None;
-            div()
-                .absolute()
-                .left(dp(layout.media_x))
-                .top(dp(layout.media_y))
-                .child(media)
-                .children(status.map(|line| {
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(dp(-identity::space::S6))
-                        .flex()
-                        .justify_center()
-                        .child(line)
-                }))
-                .into_any_element()
+            div().absolute().left(dp(layout.media_x)).top(dp(layout.media_y)).child(media).into_any_element()
         };
 
-        let backdrop = self.backdrop(&now, width, height, window, cx);
+        let backdrop = self.backdrop(&now, width, height, backdrop_clip, window, cx);
         // The foot: the title and the artist; the controls are the player bar's, under the stage (D-024).
         let titles = Self::titles(&now).w(dp(layout.info_w));
         let block_h = 44.0;
@@ -1019,7 +1011,7 @@ mod tests {
     #[test]
     fn the_lyrics_take_the_right_half_and_the_foot_block_the_left() {
         for (w, h) in [(2560.0, 1399.0), (1440.0, 860.0), (1280.0, 759.0), (960.0, 560.0)] {
-            let l = Layout::of(w, h, false);
+            let l = Layout::of(w, h);
             // The lyric column starts past the foot block and stays inside the window.
             assert!(l.lyrics_x >= l.edge + l.info_w + identity::space::S6 - 0.5, "{w}: {l:?}");
             assert!(l.lyrics_x + l.lyrics_w <= w - l.edge + 0.01, "{w}: {l:?}");
@@ -1032,17 +1024,19 @@ mod tests {
             assert!(l.media_x >= l.lyrics_x && l.media_x + l.media_w <= l.lyrics_x + l.lyrics_w + 0.01);
             assert!(l.media_w <= ART_STAGE_MAX);
         }
-        assert!(Layout::of(1440.0, 860.0, false).volume_w >= VOLUME_LEAST, "the volume line at 1440");
-        assert_eq!(Layout::of(1440.0, 860.0, false).lyrics_x, (1440.0 * LYRICS_SHARE).round());
+        assert!(Layout::of(1440.0, 860.0).volume_w >= VOLUME_LEAST, "the volume line at 1440");
+        assert_eq!(Layout::of(1440.0, 860.0).lyrics_x, (1440.0 * LYRICS_SHARE).round());
     }
 
+    #[cfg(feature = "video")]
     #[test]
-    fn the_clip_takes_the_lyrics_place_at_sixteen_by_nine() {
-        for (w, h) in [(1280.0, 759.0), (2560.0, 1399.0), (1000.0, 560.0)] {
-            let layout = Layout::of(w, h, true);
-            assert!((layout.media_w / layout.media_h - 16.0 / 9.0).abs() < 0.02, "{w} x {h}");
-            assert!(layout.media_w <= layout.lyrics_w + 0.01);
-        }
+    fn the_clip_backdrop_decodes_at_the_sixteen_by_nine_box_that_covers_the_stage() {
+        // A wide stage: the width fits and the height grows to 16:9; a tall one the other way round; 16:9 as is.
+        let (w, h) = covering_box(1440.0, 736.0);
+        assert!((w - 1440.0).abs() < 0.01 && (h - 810.0).abs() < 0.01, "{w} x {h}");
+        let (w, h) = covering_box(900.0, 900.0);
+        assert!((w - 1600.0).abs() < 0.01 && (h - 900.0).abs() < 0.01, "{w} x {h}");
+        assert_eq!(covering_box(1280.0, 720.0), (1280.0, 720.0));
     }
 
     #[cfg(feature = "video")]

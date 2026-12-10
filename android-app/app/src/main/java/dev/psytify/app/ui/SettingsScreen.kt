@@ -338,9 +338,9 @@ private fun LazyListScope.playback(shown: SettingsSnapshot, send: (SettingsActio
             switch = shown.autoplay to { on: Boolean -> send(SettingsAction.Autoplay(on)) },
         )
         SettingItem(
-            "Videoclip al posto del testo",
-            "Se il brano ha un videoclip ufficiale (o un video dal vivo), lo mostra al posto del testo. " +
-                "Spento, l'app non carica né riproduce alcun video e mostra sempre il testo: risparmia dati e batteria.",
+            "Videoclip al posto della copertina",
+            "Se il brano ha un videoclip ufficiale (o un video dal vivo), lo mostra dove c'è la copertina; il testo resta dov'è. " +
+                "Spento, l'app non carica né riproduce alcun video e mostra sempre la copertina: risparmia dati e batteria.",
             switch = shown.videoInsteadOfLyrics to { on: Boolean -> send(SettingsAction.VideoInsteadOfLyrics(on)) },
         )
         SettingItem("Timer di spegnimento", shown.sleep.label(), onClick = {

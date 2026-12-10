@@ -240,7 +240,8 @@ pub struct SettingsSnapshot {
     pub quality: Select,
     pub quality_detail: String,
     pub autoplay: bool,
-    /// «Videoclip al posto del testo»: the clip of the track replaces its lyrics when there is a suitable one.
+    /// «Videoclip al posto della copertina»: the clip of the track takes the cover's place when there is a suitable one
+    /// (the key keeps its first name, D-027).
     pub video_instead_of_lyrics: bool,
     pub sleep: Select,
     pub motion: MotionChoice,
@@ -396,7 +397,7 @@ pub enum SettingsAction {
     Autoplay {
         on: bool,
     },
-    /// «Videoclip al posto del testo». Off, the app loads and plays no video at all.
+    /// «Videoclip al posto della copertina». Off, the app loads and plays no video at all.
     VideoInsteadOfLyrics {
         on: bool,
     },

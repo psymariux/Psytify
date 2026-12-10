@@ -245,7 +245,7 @@ pub struct PlayerBar {
     /// The clip is on screen somewhere (the «Videoclip» button is lit).
     #[cfg(feature = "video")]
     video_shown: bool,
-    /// The clip may take the lyrics' place: the setting is on and the video is a suitable one (D-027).
+    /// The clip may take the cover's place: the setting is on and the video is a suitable one (D-027).
     #[cfg(feature = "video")]
     video_offered: bool,
     /// The cover of the track before a change and when the change began: the cross-fade.
@@ -314,7 +314,7 @@ impl PlayerBar {
         }
     }
 
-    /// The track's clip is on offer (the setting «Videoclip al posto del testo» and a suitable video): without
+    /// The track's clip is on offer (the setting «Videoclip al posto della copertina» and a suitable video): without
     /// it the «Videoclip» button is not there.
     #[cfg(feature = "video")]
     pub fn set_video_offered(&mut self, offered: bool, cx: &mut Context<Self>) {

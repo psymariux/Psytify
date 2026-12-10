@@ -46,8 +46,8 @@ pub enum ClipStatus {
 /// The clip as the media slot sees it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VideoSnapshot {
-    /// The current track has a clip and the setting «Videoclip al posto del testo» is on: the lyrics area may
-    /// show it, and the app may ask for it.
+    /// The current track has a clip and the setting «Videoclip al posto della copertina» is on: the cover's
+    /// place (and the full-screen lyrics' background) may show it, and the app may ask for it.
     pub has_clip: bool,
     pub status: ClipStatus,
     /// Grows with every clip that stops for good: a new number is a notice.

@@ -236,8 +236,10 @@ pub struct CoreConfig {
     pub autoplay: bool,
     /// Last searches, the most recent at the top (`remember_search`).
     pub search_history: Shared<String>,
-    /// The music video of the track playing takes the place of the lyrics when there is a suitable one (on by
-    /// default). Off: the app asks for no video, prepares none, opens none, and shows the lyrics.
+    /// The music video of the track playing takes the cover's place when there is a suitable one (on by default;
+    /// the setting «Videoclip al posto della copertina»). Off: the app asks for no video, prepares none, opens
+    /// none, and shows the cover. The key keeps its first name (the owner's first request was «in place of the
+    /// lyrics», D-027): renaming it would orphan every saved config for no gain.
     pub video_instead_of_lyrics: bool,
 }
 

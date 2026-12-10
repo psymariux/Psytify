@@ -413,7 +413,7 @@ impl AccountShown {
 struct Mirror {
     quality: Quality,
     autoplay: bool,
-    /// «Videoclip al posto del testo» (D-027).
+    /// «Videoclip al posto della copertina» (D-027; the config key keeps its first name, `video_instead_of_lyrics`).
     video_instead_of_lyrics: bool,
     sleep: Option<SleepChoice>,
     eq: eq::Settings,
@@ -1144,12 +1144,12 @@ impl SettingsPage {
                     },
                 )))
                 .into_any_element(),
-            Row::VideoInsteadOfLyrics => SettingRow::new("Videoclip al posto del testo")
+            Row::VideoInsteadOfLyrics => SettingRow::new("Videoclip al posto della copertina")
                 .description(if m.video_instead_of_lyrics {
-                    "Se il brano ha un videoclip ufficiale (o un video dal vivo), lo mostra al posto del testo; \
-                     la copertina e i comandi restano dove sono. Spento, non carica né riproduce alcun video."
+                    "Se il brano ha un videoclip ufficiale (o un video dal vivo), lo mostra dove c'è la copertina; \
+                     il testo e i comandi restano dove sono. Spento, non carica né riproduce alcun video."
                 } else {
-                    "Nessun video viene cercato, caricato o riprodotto: sotto il brano c'è sempre il testo. \
+                    "Nessun video viene cercato, caricato o riprodotto: c'è sempre la copertina. \
                      Risparmia dati, memoria e batteria."
                 })
                 .control(Toggle::new("set-video-lyrics", m.video_instead_of_lyrics).on_click(cx.listener(

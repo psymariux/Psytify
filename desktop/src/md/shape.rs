@@ -283,8 +283,17 @@ pub fn bayer2(col: u32, row: u32) -> u8 {
 const VEIL_CELLS: f32 = 40.0;
 
 /// The ordered-dither veil of a dissolve: `covered` of every 4 cells (0..=4, in Bayer order) painted in
-/// `color` over `bounds`. Cells are whole APs, a few AP wide on a large slot so a frame stays cheap.
-pub fn paint_dither_veil(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, covered: u8, color: Hsla) {
+/// `color` over `bounds`, whose corners are rounded by `radius` (a cell whose centre is outside the rounded
+/// shape is left out, so a round cover or clip never grows square corners while it dissolves). Cells are whole
+/// APs, a few AP wide on a large slot so a frame stays cheap.
+pub fn paint_dither_veil(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    ap: Ap,
+    covered: u8,
+    color: Hsla,
+    radius: Pixels,
+) {
     if covered == 0 {
         return;
     }
@@ -292,6 +301,7 @@ pub fn paint_dither_veil(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, co
     let unit = ap.device.max(1) as f32;
     let per = (r.w.max(r.h) / unit / VEIL_CELLS).ceil().max(1.0);
     let d = unit * per;
+    let radius = f32::from(radius) * ap.scale;
     // Whole cells over a bounded slot: the counts are small.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (cols, rows) = ((r.w / d).ceil() as u32, (r.h / d).ceil() as u32);
@@ -300,10 +310,22 @@ pub fn paint_dither_veil(window: &mut Window, bounds: Bounds<Pixels>, ap: Ap, co
             if bayer2(c, row) < covered.min(4) {
                 let x = r.x + c as f32 * d;
                 let y = r.y + row as f32 * d;
-                Dev { x, y, w: d.min(r.x + r.w - x), h: d.min(r.y + r.h - y) }.paint(window, ap.scale, color);
+                let cell = Dev { x, y, w: d.min(r.x + r.w - x), h: d.min(r.y + r.h - y) };
+                if inside_rounded(cell.x + cell.w / 2.0 - r.x, cell.y + cell.h / 2.0 - r.y, r.w, r.h, radius)
+                {
+                    cell.paint(window, ap.scale, color);
+                }
             }
         }
     }
+}
+
+/// The point (`x`, `y`) of a `w` x `h` box lies inside the box with its corners rounded by `radius`. Pure.
+fn inside_rounded(x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool {
+    let radius = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    let dx = (radius - x).max(x - (w - radius)).max(0.0);
+    let dy = (radius - y).max(y - (h - radius)).max(0.0);
+    dx * dx + dy * dy <= radius * radius
 }
 
 /// 1 AP squares at `dots` (offsets in AP from the centre of `bounds`): the like burst. Each dot sits on whole
@@ -528,6 +550,19 @@ mod tests {
         assert_eq!(sweep_step(250), (Some(2), 50));
         assert_eq!(sweep_step(1200), (None, 100));
         assert_eq!(sweep_step(1500), (Some(0), 100));
+    }
+
+    #[test]
+    fn a_rounded_slot_leaves_its_corners_out_of_the_veil() {
+        // A 100 x 60 box with 20 round corners: the middle and the straight edges are in, the very corner is out.
+        assert!(inside_rounded(50.0, 30.0, 100.0, 60.0, 20.0));
+        assert!(inside_rounded(2.0, 30.0, 100.0, 60.0, 20.0), "a straight edge");
+        assert!(!inside_rounded(1.0, 1.0, 100.0, 60.0, 20.0), "the top-left corner");
+        assert!(!inside_rounded(99.0, 59.0, 100.0, 60.0, 20.0), "the bottom-right corner");
+        assert!(inside_rounded(6.0, 6.0, 100.0, 60.0, 20.0), "inside the arc");
+        // No radius: every point of the box is in; a radius larger than the box is clamped.
+        assert!(inside_rounded(0.0, 0.0, 100.0, 60.0, 0.0));
+        assert!(inside_rounded(50.0, 30.0, 100.0, 60.0, 500.0));
     }
 
     #[test]

@@ -277,7 +277,7 @@ pub fn now_playing() -> AnyElement {
             .flex()
             .flex_col()
             .gap(dp(SPACE_2))
-            .child(div().relative().child(Cover::new(120.0)).child(veil(covered)))
+            .child(div().relative().child(Cover::new(120.0)).child(veil(covered, 0.0)))
             .child(label(["frame 1", "frame 2", "frame 3", "frame 4"][usize::from(4 - covered)]))
     }));
     div()

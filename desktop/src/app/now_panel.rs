@@ -1,7 +1,8 @@
 //! The right panel's *In riproduzione*, the desktop's player stage (D-016, restyled by D-017 «Moonlit»):
 //! opened by the shell with the first track, frameless on the page's background. A top bar (the equaliser and
-//! the mono «IN RIPRODUZIONE», the jam mark, more, close); the cover with round corners (or the clip in the
-//! same slot) on its own, flat, with no light (D-019) and no arch or moon around it (D-021); the title at
+//! the mono «IN RIPRODUZIONE», the jam mark, more, close); the cover with round corners on its own, flat, with
+//! no light (D-019) and no arch or moon around it (D-021); with a music video on offer the clip takes the
+//! cover's place (D-027), in the same slot, and a small Cover / Video switch sits on it; the title at
 //! page-title size, the artist, a mono meta line (album and place in the queue) and the heart; the wave seek
 //! line with mono times; then the lyrics first (D-022): a soft card with the synced lines that takes the rest
 //! of the deck's height, and «Ingrandisci», which opens the stage (F) with the lyrics at 32 / 40; at the foot one
@@ -13,7 +14,7 @@
 //!
 //! The wave moves at frame rate while the track plays and the panel shows (`PositionTrack`); the card's lyrics
 //! have their own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over
-//! the well. The equaliser is painted by `Shell` over the cached panel (`components::playing_spot`).
+//! the cover slot's well; the lyrics card is always the lyrics. The equaliser is painted by `Shell` over the cached panel (`components::playing_spot`).
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -61,7 +62,7 @@ pub const UP_NEXT_PANEL: usize = 1;
 /// What the panel asks of the window.
 pub enum NowEvent {
     OpenArtist(Uuid),
-    /// The Cover / Video switch.
+    /// The Cover / Video switch on the cover slot.
     Video(bool),
     /// The «Dopo» line at the foot: *Coda*.
     OpenQueue,
@@ -147,10 +148,10 @@ pub struct NowPanel {
     now: Option<NowTrack>,
     next: Vec<UpNext>,
     lyrics: Entity<LyricsView>,
-    /// The clip takes the lyrics card's place (the person has not chosen the lyrics).
+    /// The clip takes the cover's place (the person has not chosen the cover).
     video: bool,
-    /// The clip is on offer: the setting «Videoclip al posto del testo» is on and the track's video is a suitable
-    /// one (D-027).
+    /// The clip is on offer: the setting «Videoclip al posto della copertina» is on and the track's video is a
+    /// suitable one (D-027).
     offered: bool,
     visible: bool,
     /// The position the wave draws at each frame.
@@ -254,7 +255,7 @@ impl NowPanel {
         }
     }
 
-    /// The track's clip may take the lyrics card's place (or not): the card's switch shows with it.
+    /// The track's clip may take the cover's place (or not): the slot's switch shows with it.
     pub fn set_video_offered(&mut self, offered: bool, cx: &mut Context<Self>) {
         if self.offered != offered {
             self.offered = offered;
@@ -262,8 +263,8 @@ impl NowPanel {
         }
     }
 
-    /// The clip's frames show in the lyrics card: wanted, on offer, and the first frame is there. Until then the
-    /// lyrics stay.
+    /// The clip's frames show in the cover slot: wanted, on offer, and the first frame is there. Until then (and when
+    /// it fails) the cover stays, so nothing flashes.
     #[cfg(feature = "video")]
     fn clip_visible(&self, cx: &gpui::App) -> bool {
         self.video
@@ -272,7 +273,7 @@ impl NowPanel {
             && matches!(self.stage.read(cx).status(), crate::video::stage::Status::Playing)
     }
 
-    /// The clip takes the lyrics card's place or not (the lyrics are chosen).
+    /// The clip takes the cover's place or not (the cover is chosen).
     pub fn set_video(&mut self, video: bool, cx: &mut Context<Self>) {
         if self.video != video {
             self.video = video;
@@ -415,21 +416,46 @@ impl Render for NowPanel {
         let cover_w = stage_cover(art_w, deck_h);
         let tint = self.tinted.tint(window);
         let light = md::c(tint.light);
-        // The cover stays a cover: the clip takes the lyrics card's place instead (D-027).
+        // The clip takes the cover's place (D-027): same size, shape and corners; the cover shows until the clip's
+        // first frame is there and again if it fails or is switched off.
+        let entity = cx.entity().downgrade();
+        let offered = self.offered && now.has_video;
+        #[cfg(feature = "video")]
+        let (clip, failed) = (
+            self.clip_visible(cx),
+            matches!(self.stage.read(cx).status(), crate::video::stage::Status::Failed),
+        );
+        #[cfg(not(feature = "video"))]
+        let (clip, failed) = (false, false);
+        let wanted = self.video && offered && !failed;
+        #[cfg(feature = "video")]
+        if wanted {
+            // The pipeline decodes at the slot's size, also while the cover waits for the first frame.
+            let scale = window.scale_factor() * crate::theme::zoom();
+            self.stage.update(cx, |stage, _| {
+                stage.set_surface_px(crate::video::size::device(cover_w, cover_w, scale));
+            });
+        }
+        let covered = super::media::face_veil("panel-media", clip, window, cx);
         let slot = Slot {
             id: "panel-media",
             width: cover_w,
+            height: cover_w,
             cover_url: now.cover_url.clone(),
-            large: true,
-            has_video: false,
-            video: false,
-            on_toggle: Rc::new(|_, _, _| {}),
+            has_video: offered,
+            wanted,
+            video: clip,
+            covered,
+            on_toggle: Rc::new(move |video, _, cx| {
+                entity.update(cx, |_, cx| cx.emit(NowEvent::Video(video))).ok();
+            }),
             radius: identity::shape::HERO,
+            ground: md::c(scheme.surface_container),
         };
         let media = media_slot(
             slot,
             #[cfg(feature = "video")]
-            None,
+            Some((&self.stage, Surface::Panel)),
             window,
             cx,
         );
@@ -567,53 +593,12 @@ impl Render for NowPanel {
                 cx.stop_propagation();
                 cx.emit(NowEvent::Expand);
             }));
-        // The clip takes the words' place (D-027) once its first frame is there; the card then grows to hold it at
-        // 16:9, and a switch beside «Ingrandisci» brings the lyrics back.
-        let clip_w = art_w - 2.0 * identity::space::S3;
-        let clip_h = super::media::slot_height(clip_w, true);
-        let card_head = identity::space::CONTROL_LARGE + identity::space::S1;
-        #[cfg(feature = "video")]
-        let clip = self.clip_visible(cx);
-        #[cfg(not(feature = "video"))]
-        let clip = false;
-        #[cfg(feature = "video")]
-        let body_clip = {
-            if self.video && self.offered {
-                // The pipeline decodes at the box's size, also while the lyrics wait for the first frame.
-                let scale = window.scale_factor() * crate::theme::zoom();
-                self.stage.update(cx, |stage, _| {
-                    stage.set_surface_px(crate::video::size::device(clip_w, clip_h, scale));
-                });
-            }
-            let veil = super::media::dissolve_veil(crate::motion::since_change(
-                "now-lyrics-face",
-                clip,
-                psytify_design::tokens::motion::MOTION_BASE.ms,
-                window,
-                cx,
-            ));
-            clip.then(|| self.stage.read(cx).well(Surface::Panel, clip_w, clip_h, veil))
-        };
-        #[cfg(not(feature = "video"))]
-        let body_clip: Option<gpui::Div> = None;
-        let swap = (self.offered && now.has_video).then(|| {
-            let wanted = self.video;
-            IconButton::new("now-lyrics-clip", if wanted { sprite::ICON_LYRICS } else { sprite::ICON_VIDEO })
-                .size(identity::space::CONTROL_LARGE)
-                .glyph_size(20.0)
-                .tooltip(if wanted { "Mostra il testo" } else { "Mostra il videoclip" }, None)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    let video = !this.video;
-                    cx.emit(NowEvent::Video(video));
-                }))
-        });
         let lyrics = div()
             .id("now-lyrics-card")
             .w(dp(art_w))
             .mt(dp(identity::space::S2))
             .flex_1()
-            .min_h(dp(if clip { card_head + clip_h + identity::space::S3 } else { LYRICS_MIN }))
+            .min_h(dp(LYRICS_MIN))
             .flex()
             .flex_col()
             .rounded(r(identity::shape::TILE))
@@ -635,18 +620,14 @@ impl Render for NowPanel {
                             .min_w_0()
                             .id_type(identity::typography::METADATA)
                             .text_color(secondary)
-                            .child(if clip { "VIDEOCLIP" } else { "TESTO" }),
+                            .child("TESTO"),
                     )
-                    .children(swap)
                     .child(expand),
             )
             // The verses pad themselves by `SPACE_4` (12 dp): 4 more put them on «TESTO»'s edge. The frame is laid out
             // absolutely in the grown body, so the lyrics measure a definite height.
-            .child(match body_clip {
-                Some(well) => {
-                    div().flex_none().px(dp(identity::space::S3)).pb(dp(identity::space::S3)).child(well)
-                }
-                None => div().relative().flex_1().min_h_0().child(
+            .child(
+                div().relative().flex_1().min_h_0().child(
                     div()
                         .absolute()
                         .top_0()
@@ -655,7 +636,7 @@ impl Render for NowPanel {
                         .bottom(dp(identity::space::S3))
                         .child(self.lyrics.clone()),
                 ),
-            });
+            );
 
         // The foot: «Dopo» folded into the queue's entry, one slim line; a click opens *Coda*.
         let after = match self.next.first() {

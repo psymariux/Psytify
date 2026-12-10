@@ -533,7 +533,7 @@ impl Shell {
             stage_moving: false,
             #[cfg(feature = "video")]
             video,
-            // The clip takes the lyrics' place by default (D-027); the person can choose the lyrics.
+            // The clip takes the cover's place by default (D-027); the person can choose the cover.
             video_on: true,
             video_full: false,
             fullscreen: window_mode::Fullscreen::default(),
@@ -649,7 +649,6 @@ impl Shell {
                 StageViewEvent::Close => this.set_focus(false, cx),
                 StageViewEvent::Video(on) => this.set_video_on(*on, cx),
                 StageViewEvent::Full(on) => this.set_video_full(*on, cx),
-                StageViewEvent::Lyrics => this.sync_panels(cx),
             }
         }));
         shell._subscriptions.push(cx.subscribe(
@@ -1628,8 +1627,8 @@ impl Shell {
         }
     }
 
-    /// The playing track has a clip that may take the lyrics' place: the setting «Videoclip al posto del testo» is
-    /// on and the server's video is not known to be something else than a music video of the track (D-027).
+    /// The playing track has a clip that may take the cover's place: the setting «Videoclip al posto della copertina»
+    /// is on and the server's video is not known to be something else than a music video of the track (D-027).
     fn has_video(&self, cx: &App) -> bool {
         let core = self.core.read(cx);
         let snapshot = core.snapshot();
@@ -1690,7 +1689,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Cover / Video switch of a media slot.
+    /// The Cover / Video switch of a media slot (and the stage's clip button).
     fn set_video_on(&mut self, on: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "video")]
         if on && matches!(self.video.read(cx).status(), crate::video::stage::Status::Failed) {
@@ -1739,10 +1738,9 @@ impl Shell {
         });
         #[cfg(feature = "video")]
         {
-            // The stage shows the clip only where it shows the lyrics: with them off the cover is there, and
-            // nothing decodes for it (the full-screen clip excepted).
-            let shown = video_on && (!stage || full || self.stage_view.read(cx).lyrics_wanted());
-            let surface = video_surface(panel, stage, shown);
+            // The clip takes the cover's place wherever the cover is: the deck's slot, the stage's left half (or its
+            // large cover with the lyrics off) and the full-screen clip.
+            let surface = video_surface(panel, stage, video_on);
             self.video.update(cx, |video, cx| video.set_surface(surface, cx));
             self.bar.update(cx, |bar, cx| {
                 bar.set_video_offered(offered, cx);
@@ -2421,6 +2419,16 @@ impl Render for Shell {
                     .child(self.banner.clone().cached(banner_style())),
             );
         }
+        // The clip as the stage's backdrop (D-027): its frames are painted before the stage view, which leaves its own
+        // backdrop clear and goes over them with its scrims, lyrics and buttons. While the stage moves the stage view
+        // has the cover as backdrop and the clip waits.
+        #[cfg(feature = "video")]
+        let clip_backdrop =
+            self.stage_open && !self.video_full && self.video.read(cx).surface() == Some(Surface::Stage);
+        #[cfg(feature = "video")]
+        if clip_backdrop && stage_shown {
+            root = root.child(self.video.clone());
+        }
         root = if stage_shown {
             // The stage takes everything between the title bar and the player bar.
             root.child(div().flex_1().min_h_0().child(self.stage_view.clone().cached(fill())))
@@ -2473,7 +2481,9 @@ impl Render for Shell {
         }
         #[cfg(feature = "video")]
         {
-            root = root.child(self.video.clone());
+            if !clip_backdrop {
+                root = root.child(self.video.clone());
+            }
             // The full-screen clip's controls go over its frame.
             root = root.children(self.stage_view.update(cx, |view, cx| view.full_overlay(window, cx)));
         }

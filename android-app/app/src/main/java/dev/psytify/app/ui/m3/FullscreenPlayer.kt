@@ -70,7 +70,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
 import dev.psytify.app.rust.SettingsAction
-import dev.psytify.app.ui.LyricsOrClip
+import dev.psytify.app.ui.ClipBackdrop
 import dev.psytify.app.ui.clipFailed
 import dev.psytify.app.ui.offersClip
 import dev.psytify.app.core.Playback
@@ -169,7 +169,8 @@ private val FullProperties = DialogProperties(
 
 /**
  * The lyrics on the whole screen (D-023, after the owner's reference): the cover fills the screen, darkened and
- * softened, and the lines are large over it with the current one bright, the past ones dimmed and the coming
+ * softened (with a music video on offer, D-027, the clip fills it instead once its first frame is there, under the
+ * same scrims), and the lines are large over it with the current one bright, the past ones dimmed and the coming
  * ones fainter and softer the further they are. Portrait: a top row (close and the queue on the left, lyrics
  * on or off and the lyric size on the right), the lines, and a compact foot (title, artist, a thin seek line
  * with its times, the transport with the heart). Landscape: the reference's two columns, the top row and the
@@ -226,26 +227,25 @@ internal fun FullscreenLyricsContent(
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showLines by rememberSaveable { mutableStateOf(true) }
     var large by rememberSaveable { mutableStateOf(false) }
-    // The clip takes the lines' place when the track has a suitable one and the person has not chosen the lyrics
-    // (D-027); the choice is the stage's, kept by the core.
+    // The clip takes the cover's place as the background when the track has a suitable one and the person has not
+    // chosen the cover (D-027); the choice is the stage's, kept by the core.
     val video by CoreHub.video.collectAsStateWithLifecycle()
     val chosen by CoreHub.settings.collectAsStateWithLifecycle()
     var clipOn by remember(chosen?.clip) { mutableStateOf(chosen?.clip ?: true) }
-    var framed by remember { mutableStateOf(false) }
-    val clipShown = showLines && clipOn && video.offersClip() && !video.clipFailed() && framed
     Box(
         Modifier
             .fillMaxSize()
             .semantics { paneTitle = "Testo a schermo intero" }
             .background(MaterialTheme.colorScheme.background),
     ) {
-        Backdrop(track?.coverUrl, landscape)
+        Backdrop(track?.coverUrl, landscape) {
+            // Over the cover, under the scrims: the clip fades in once its first frame shows.
+            ClipBackdrop(video, clipOn, playback, core)
+        }
         val lines: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier) {
                 if (showLines) {
-                    LyricsOrClip(video, clipOn, playback, core, Modifier.fillMaxSize(), onClipShown = { framed = it }) {
-                        FullLines(lyrics, cursor, core, large)
-                    }
+                    FullLines(lyrics, cursor, core, large)
                 } else {
                     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Artwork(track?.coverUrl, Modifier.size(minOf(maxWidth, maxHeight)), shape = MoonShapes.Hero, large = true)
@@ -261,14 +261,14 @@ internal fun FullscreenLyricsContent(
                     { showLines = !showLines },
                     on = showLines,
                 )
-                if (showLines && video.offersClip()) {
-                    // The way back to the lyrics, and to the clip again (a clip that did not open is tried again).
+                if (video.offersClip()) {
+                    // The way back to the cover, and to the clip again (a clip that did not open is tried again).
                     val failed = video.clipFailed()
                     FloatButton(
                         SimpIcons.Movie,
                         when {
                             failed -> "Riprova il videoclip"
-                            clipOn -> "Mostra il testo"
+                            clipOn -> "Mostra la copertina"
                             else -> "Mostra il videoclip"
                         },
                         {
@@ -282,7 +282,7 @@ internal fun FullscreenLyricsContent(
                         on = clipOn && !failed,
                     )
                 }
-                if (showLines && !clipShown) {
+                if (showLines) {
                     FloatButton(
                         if (large) SimpIcons.ZoomOut else SimpIcons.ZoomIn,
                         if (large) "Testo più piccolo" else "Testo più grande",
@@ -337,10 +337,11 @@ internal fun FullscreenLyricsContent(
  * The cover on the whole screen, grey and darkened. Portrait: one blurred layer under the lines. Landscape: the
  * sharp cover as a square on the left, melting into the blurred one towards the lines (a horizontal mask), as in
  * the reference. The blur is real on Android 12 and later (`Modifier.blur`); before, it is the small copy of the
- * cover drawn large, which is soft, and the scrims do the rest. No glow, no shadow (D-019).
+ * cover drawn large, which is soft, and the scrims do the rest. [clip] draws the music video over the cover and under
+ * the scrims (D-027). No glow, no shadow (D-019).
  */
 @Composable
-private fun Backdrop(url: String?, landscape: Boolean) {
+private fun Backdrop(url: String?, landscape: Boolean, clip: @Composable () -> Unit = {}) {
     var small by remember(url) { mutableStateOf(url?.let { Covers.cached(it) }) }
     var sharp by remember(url) { mutableStateOf(url?.let { Covers.cachedLarge(it) }) }
     LaunchedEffect(url) {
@@ -389,6 +390,7 @@ private fun Backdrop(url: String?, landscape: Boolean) {
                     ),
             )
         }
+        clip()
         Box(
             Modifier.fillMaxSize().drawBehind {
                 val scrim = { alpha: Float -> floor.copy(alpha = alpha) }

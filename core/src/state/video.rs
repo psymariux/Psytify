@@ -339,7 +339,7 @@ pub(crate) struct Video {
     api: Result<ApiClient, AppError>,
     /// A frontend shows the music video.
     shown: bool,
-    /// The setting «Videoclip al posto del testo» is on: without it nothing is asked, prepared or published.
+    /// The setting «Videoclip al posto della copertina» is on: without it nothing is asked, prepared or published.
     enabled: bool,
     /// The track playing, as far as judging a video of it needs: (id, title, artist, length).
     facts: Option<(Uuid, String, String, Duration)>,
@@ -399,7 +399,7 @@ impl Video {
         }
     }
 
-    /// The setting «Videoclip al posto del testo» (`CoreConfig::video_instead_of_lyrics`). Turned on again, the
+    /// The setting «Videoclip al posto della copertina» (`CoreConfig::video_instead_of_lyrics`). Turned on again, the
     /// tracks coming are prepared again.
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
@@ -878,7 +878,7 @@ mod tests {
             Arc::clone(&self.snapshot.video)
         }
 
-        /// The setting «Videoclip al posto del testo», as the settings domain stores it.
+        /// The setting «Videoclip al posto della copertina», as the settings domain stores it.
         fn setting(&mut self, on: bool) {
             let config = crate::config::CoreConfig { video_instead_of_lyrics: on, ..Default::default() };
             self.feed(Input::Command(Command::Settings(crate::command::SettingsCmd::Store(Box::new(

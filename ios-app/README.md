@@ -40,10 +40,9 @@ either): the app has no `AVPlayer`. It only keeps the audio session in the `play
 ## Build it
 
 The package is built by GitHub Actions, on a macOS runner: the workflow **iOS** (`.github/workflows/ios.yml`).
-It runs on a push to `feat/ios-app` that touches the app or the core, and by hand from the Actions tab
-(*Run workflow*). The optional field *api_url* is the backend the app uses by default; without it the app looks
-for `http://127.0.0.1:8080` and has nothing to show (the Android release gets its backend from a secret, which
-this workflow does not use). The result is the artifact **psytify-ios-unsigned**, one file,
+It runs on a push to `main` or `feat/ios-app` that touches the app or the core, and by hand from the Actions
+tab (*Run workflow*). The app's default backend is the `PSYTIFY_DEFAULT_API_URL` secret, the same one the
+Android and desktop releases use; the optional field *api_url* of a manual run replaces it. The result is the artifact **psytify-ios-unsigned**, one file,
 `Psytify-unsigned.ipa`, kept for 14 days.
 
 On a Mac with Xcode 16 or later, Rust and XcodeGen (`brew install xcodegen`):

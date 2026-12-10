@@ -49,8 +49,8 @@ gpui = { git = "https://github.com/zed-industries/zed", rev = "d31d1074a07b7bbaa
 # errors (headless mode): they must always be set.
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d31d1074a07b7bbaa43a52fef7847a00dd491baf", features = ["wayland", "x11"] }
 # Same semver line as `image` used by GPUI (0.25), so the `Frame`s we pass to `RenderImage` are
-# of the same type; only the `Frame`/`RgbaImage` type is needed, no codec.
-image = { version = "0.25", default-features = false }
+# of the same type. `png` decodes the tray icon (`src/tray`); GPUI already builds that codec, no new crate.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # `RenderImage::new` takes a `SmallVec<[Frame; 1]>`.
 smallvec = "1"
 

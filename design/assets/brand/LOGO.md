@@ -95,3 +95,13 @@ draws `SimpIcons.PsytifyMark` (`PsytifyLogo`) in the text colour.
 
 Below 24 px the closed lid is only a dash, close to a swoosh; the small drawing mitigates it but at 16 px the eye
 and the lashes are suggested, not drawn.
+
+## Desktop app icon and tray
+
+- Windows: `design/assets/icons/psytify.ico` is embedded in the executable as icon resource 1 (`desktop/build.rs`,
+  `desktop/psytify.rc`); GPUI loads it for the window and the taskbar, Explorer shows it for the file.
+- Linux: the desktop entry, the AppImage and the Arch package use `design/assets/psytify.svg` and
+  `design/assets/icons/psytify-256.png`.
+- Tray (Linux and Windows): `design/assets/icons/tray/psytify-{16,20,22,24,32,40,48,64}.png`, rasterised with
+  `design/tools/rasterize.js` from `psytify-icon-small.svg` (below 32 px) and `psytify-icon.svg`.
+

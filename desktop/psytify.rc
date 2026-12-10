@@ -1,0 +1,2 @@
+// The app icon (ID 1: GPUI loads it for the window and the taskbar). No manifest.
+1 ICON "../design/assets/icons/psytify.ico"

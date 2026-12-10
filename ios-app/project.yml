@@ -79,4 +79,3 @@ targets:
           - -framework
           - Foundation
           - -liconv
-          - -lobjc

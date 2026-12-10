@@ -57,20 +57,24 @@ final class CoreStore: ObservableObject {
             .appendingPathComponent("Psytify", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let path = support.path
-        Task.detached(priority: .userInitiated) { [weak self] in
+        Task.detached(priority: .userInitiated) {
             do {
                 let core = try PsytifyCore.start(dataDir: path, downloadsDir: nil, listener: bridge)
-                await MainActor.run {
-                    guard let self else { return }
-                    self.core = core
-                    core.setVisible(visible: self.visible)
-                    core.home(action: .ensure)
-                }
+                await self.started(core)
             } catch {
-                let reason = String(describing: error)
-                await MainActor.run { self?.startError = reason }
+                await self.failedToStart(String(describing: error))
             }
         }
+    }
+
+    private func started(_ core: PsytifyCore) {
+        self.core = core
+        core.setVisible(visible: visible)
+        core.home(action: .ensure)
+    }
+
+    private func failedToStart(_ reason: String) {
+        startError = reason
     }
 
     func setVisible(_ visible: Bool) {

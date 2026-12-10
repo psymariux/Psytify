@@ -1,21 +1,25 @@
-//! IconButton: Material 3 (the reference design), a 40 dp round target with a 24 dp Lucide glyph and a tooltip
-//! (name and shortcut). The "primary" look is the filled disc of the play buttons.
+//! IconButton (D-013, D-017, D-020): a 32 dp round target with an 18 dp Lucide glyph and a tooltip (name and
+//! shortcut). The "primary" look is the filled disc of the Home and page heroes; `pill()` is the transport's
+//! dark pill (D-020); `soft()` gives the circle a faint fill at rest (the Home hero and the stage heart).
 
-use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use psytify_design::identity;
 
 use super::control::{OnClick, Preview, Visual, wire, with_click};
 use super::tooltip::with_tooltip;
-use crate::theme::{dp, md};
+use crate::md::shape::{focus_ring, static_ring};
+use crate::theme::{dp, md, r};
 
-/// Material's standard icon button: a 40 dp target.
-const ICON_BUTTON: f32 = 40.0;
+/// The default target: 32 dp (the player passes 36).
+const ICON_BUTTON: f32 = 32.0;
 
 /// How a lit state is marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnStyle {
-    /// `STATE_ON` icon (lime) plus a lime dot below: shuffle, repeat.
+    /// Accent icon plus a 4 dp accent dot below: shuffle, repeat.
     Lime,
-    /// `ICON_ACTIVE` icon, without lime: the "like" heart (it is not a playback state).
+    /// `text-primary` icon, without the accent: the "like" heart (it is not a playback state).
     Active,
 }
 
@@ -31,6 +35,14 @@ pub struct IconButton {
     loading: bool,
     primary: bool,
     size: f32,
+    /// A faint `text-primary` fill at rest (D-017).
+    soft: bool,
+    /// The glyph in `text-primary` at rest, not only when lit (the heart, D-020).
+    bright: bool,
+    /// The glyph's side, `identity::space::ICON` unless set.
+    glyph: Option<f32>,
+    /// The transport's dark pill (D-020): its width in dp and its fill.
+    pill: Option<(f32, Hsla)>,
     tooltip: Option<(SharedString, Option<SharedString>)>,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -48,6 +60,10 @@ impl IconButton {
             loading: false,
             primary: false,
             size: ICON_BUTTON,
+            soft: false,
+            bright: false,
+            glyph: None,
+            pill: None,
             tooltip: None,
             preview: Preview::Live,
             on_click: None,
@@ -94,6 +110,32 @@ impl IconButton {
         self
     }
 
+    /// The transport's play pill (D-020): `width` dp wide and [`IconButton::size`] tall, filled with `fill` (a
+    /// surface one step above its ground, never `text-primary`), the glyph in `text-primary`. No shadow, no
+    /// halo: it is the one filled control of the transport and reads by its colour step alone.
+    pub fn pill(mut self, width: f32, fill: Hsla) -> Self {
+        self.pill = Some((width, fill));
+        self
+    }
+
+    /// A faint fill at rest, so the circle reads as a button on an open page (D-017).
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
+    }
+
+    /// The glyph in `text-primary` at rest (D-020: the heart, outline or filled, is never grey or pink).
+    pub fn bright(mut self) -> Self {
+        self.bright = true;
+        self
+    }
+
+    /// The glyph's side in dp (18 by default).
+    pub fn glyph_size(mut self, side: f32) -> Self {
+        self.glyph = Some(side);
+        self
+    }
+
     pub fn tooltip(mut self, text: impl Into<SharedString>, shortcut: Option<&str>) -> Self {
         self.tooltip = Some((text.into(), shortcut.map(|s| SharedString::from(s.to_owned()))));
         self
@@ -111,63 +153,118 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    /// Material 3 icon button (the reference design's `IconButton`): a round state layer, the Lucide glyph in
-    /// `onSurfaceVariant` at rest and `onSurface` on hover; lit = `primary` (shuffle, repeat) or `onSurface`
-    /// (the heart); the primary look is a filled `onSurface` disc with a dark glyph (play buttons).
+    /// The identity icon button (D-013, D-017): a 32 dp circle (36 for the player), an 18 dp Lucide glyph
+    /// in `text-secondary` that rises to `text-primary` on hover over a `surface` fill; pressed is
+    /// `surface-elevated`. Lit (shuffle, repeat) is an accent glyph with a 4 dp dot under it, so the state
+    /// is not colour alone; the heart stays `text-primary`. `primary()` is the filled transport disc, the
+    /// one circle of the controls. Keyboard focus is an outset 2 dp ring (a circle around the disc).
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let v = if self.loading { Visual::default() } else { wired.visual };
+        let t = v.hover_t;
         let icon_name = match (self.selected, self.icon_on) {
             (true, Some(on)) => on,
             _ => self.icon,
         };
-        let (fill, tint) = if self.primary {
-            let fill = if inert { md::alpha(scheme.on_surface, 0.12) } else { md::c(scheme.on_surface) };
-            let fill = if v.hovered && !inert { fill.blend(md::alpha(scheme.surface, 0.08)) } else { fill };
-            (Some(fill), if inert { scheme.on_surface_variant } else { scheme.surface })
+        // Every icon button is a circle (D-017); the transport's play is a pill (D-020).
+        let radius = if self.pill.is_some() { identity::shape::PILL } else { identity::shape::ROUND };
+        let lit_accent =
+            self.selected && self.on_style == OnStyle::Lime && !self.primary && self.pill.is_none();
+        let (fill, tint) = if let Some((_, ground)) = self.pill {
+            // Hover and press lift the pill a little towards `text-primary`; it never turns white.
+            let fill = if inert {
+                ground.opacity(0.6)
+            } else if v.pressed {
+                layer_over(ground, md::alpha(scheme.on_surface, 0.10))
+            } else if t > 0.0 {
+                layer_over(ground, md::alpha(scheme.on_surface, 0.06 * t))
+            } else {
+                ground
+            };
+            (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) })
+        } else if self.primary {
+            let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(scheme.on_surface) };
+            let layer = if inert {
+                None
+            } else if v.pressed {
+                Some(md::alpha(scheme.background, 0.12))
+            } else if t > 0.0 {
+                Some(md::alpha(scheme.background, 0.08 * t))
+            } else {
+                None
+            };
+            let fill = layer.map_or(fill, |layer| layer_over(fill, layer));
+            (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.background) })
         } else {
-            let layer = if v.pressed {
-                Some(md::pressed_layer(scheme.on_surface))
-            } else if v.hover_t > 0.0 {
-                Some(md::hover_layer(scheme.on_surface, v.hover_t))
+            let rest = if self.soft { 0.08 } else { 0.0 };
+            let fill = if inert && !self.soft {
+                None
+            } else if v.pressed && !inert {
+                Some(md::c(scheme.surface_container_highest))
+            } else if self.soft {
+                Some(md::alpha(scheme.on_surface, rest + 0.06 * if inert { 0.0 } else { t }))
+            } else if t > 0.0 && !inert {
+                Some(md::alpha(scheme.surface_container_high, t))
             } else {
                 None
             };
             let tint = if self.disabled {
-                scheme.on_surface.with_alpha(97)
-            } else if self.selected {
-                match self.on_style {
-                    OnStyle::Lime => scheme.primary,
-                    OnStyle::Active => scheme.on_surface,
-                }
-            } else if v.hovered || v.pressed {
-                scheme.on_surface
+                md::alpha(scheme.on_surface_variant, 0.38)
+            } else if lit_accent {
+                md::c(scheme.primary)
+            } else if self.selected || self.bright {
+                md::c(scheme.on_surface)
             } else {
-                scheme.on_surface_variant
+                md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, if v.pressed { 1.0 } else { t }))
             };
-            (layer, tint)
+            (fill, tint)
         };
         let side = dp(self.size);
-        let mut content =
-            div().relative().flex_none().size(side).rounded_full().flex().items_center().justify_center();
+        let width = dp(self.pill.map_or(self.size, |(width, _)| width));
+        let mut content = div()
+            .relative()
+            .flex_none()
+            .w(width)
+            .h(side)
+            .rounded(r(radius))
+            .flex()
+            .items_center()
+            .justify_center();
         if let Some(fill) = fill {
             content = content.bg(fill);
         }
         content = if self.loading {
-            content.child(crate::md::progress::Spinner::new().color(md::c(tint)))
+            content.child(crate::md::progress::Spinner::new().side(identity::space::ICON).color(tint))
         } else {
             let glyph = crate::md::icons::for_sprite(icon_name).unwrap_or(crate::md::icons::MUSIC_NOTE);
-            let icon = (self.size * 0.6).clamp(16.0, 24.0);
-            content.child(crate::md::icons::Icon::new(glyph, md::c(tint)).size(icon))
+            content.child(
+                crate::md::icons::Icon::new(glyph, tint).size(self.glyph.unwrap_or(identity::space::ICON)),
+            )
         };
+        if lit_accent && !self.disabled {
+            // The state is also a shape: a 4 dp dot under the glyph.
+            content =
+                content.child(
+                    div().absolute().bottom(dp(3.0)).left_0().w_full().flex().justify_center().child(
+                        div().size(dp(4.0)).rounded(r(identity::shape::ROUND)).bg(md::c(scheme.primary)),
+                    ),
+                );
+        }
+        let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
-        let element = wired.element.flex_none().size(side).rounded_full().child(content);
+        let element = wired.element.relative().flex_none().w(width).h(side).rounded(r(radius));
+        let element = element.child(content).child(ring);
         let element = with_click(element, on_click);
         match self.tooltip {
             Some((text, shortcut)) => with_tooltip(element, text, shortcut),
             None => element,
         }
     }
+}
+
+/// `layer` painted over an opaque `fill`.
+fn layer_over(fill: gpui::Hsla, layer: gpui::Hsla) -> gpui::Hsla {
+    fill.blend(layer)
 }

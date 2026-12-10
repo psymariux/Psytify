@@ -49,6 +49,8 @@ pub struct Slot {
     /// The clip is on (and the track has one).
     pub video: bool,
     pub on_toggle: OnToggle,
+    /// The cover's corner radius in dp (`identity::shape::XS` on the stage, `HERO` on the deck).
+    pub radius: f32,
 }
 
 /// The slot with its switch; with the `video` feature the clip face is the stage's well in `surface`.
@@ -78,7 +80,7 @@ pub fn media_slot(
             stage.read(cx).well(surface, slot.width, height, covered).into_any_element()
         }
         () => {
-            let mut cover = Cover::new(slot.width).url(slot.cover_url.clone());
+            let mut cover = Cover::new(slot.width).url(slot.cover_url.clone()).radius(slot.radius);
             if slot.large {
                 cover = cover.large();
             }

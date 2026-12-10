@@ -5,14 +5,10 @@
 // Changes: the content is the core's library page (filters, «Brani che ti piacciono», downloads,
 // playlists, albums, artists) drawn as the reference design's full-width rows; the action is «Nuova playlist»
 // instead of Listen Together, with «Importa playlist» beside it; the bar's blur is the flat fallback.
-// The tiles on top are from ui/component/LibraryTilingBox.kt (the wide Favorite card, the row of two
-// cards under it), with an icon in place of the fanned artwork.
+// The pinned entries on top were the reference design's tiles (ui/component/LibraryTilingBox.kt); they are
+// Psytify's Moonlit soft rows now (D-017), under a plain title and filter pills.
 package dev.psytify.app.ui.m3
 
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.mutableStateOf
@@ -20,12 +16,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.vector.ImageVector
-import dev.psytify.app.design.PsytifyM3Colors
-import dev.psytify.app.rust.Art
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.ui.icon.Download
-import dev.psytify.app.ui.icon.DownloadForOffline
-import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.PlaylistAdd
 
 import androidx.compose.foundation.background
@@ -43,11 +43,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -57,13 +54,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
 import dev.psytify.app.rust.AccountState
+import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.MenuView
 import dev.psytify.app.rust.PageAction
 import dev.psytify.app.rust.Tap
@@ -94,13 +91,12 @@ fun LibraryScreen(
     }
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     val chips = view?.rows?.firstOrNull() as? PageRow.Chips
-    val pageGlass = rememberPageGlass()
     Box(modifier) {
         M3PageList(
             page,
             onTap,
             onMenu,
-            Modifier.fillMaxSize().pageSource(pageGlass),
+            Modifier.fillMaxSize(),
             state = list,
             chipsInHeader = true,
             hide = { row -> row.isTile() },
@@ -117,60 +113,64 @@ fun LibraryScreen(
                 }
             },
         )
-        OverPage(pageGlass) { Column(
+        Column(
             Modifier
-                .then(if (atTop) Modifier else Modifier.glass(RectangleShape, MaterialTheme.colorScheme.background.copy(alpha = 0.95f), GlassLook.Frosted))
+                .then(if (atTop) Modifier else Modifier.background(MaterialTheme.colorScheme.background.copy(alpha = 0.95f)))
                 .onGloballyPositioned { headerHeightPx = it.size.height },
         ) {
-            TopAppBar(
-                title = { Text("Libreria", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                navigationIcon = {
-                    val avatar = account?.avatarUrl
-                    if (account?.state == AccountState.SIGNED_IN && !avatar.isNullOrEmpty()) {
-                        AccountAvatar(avatar, 26.dp, null, Modifier.padding(horizontal = 12.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(start = PhoneGutter, end = PhoneGutter - 2.dp, top = PsytifyLayout.S4, bottom = PsytifyLayout.S3),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val avatar = account?.avatarUrl
+                if (account?.state == AccountState.SIGNED_IN && !avatar.isNullOrEmpty()) {
+                    AccountAvatar(avatar, 28.dp, null, Modifier.padding(end = PsytifyLayout.S3))
+                }
+                Text(
+                    "Libreria",
+                    style = PsytifyText.PAGE_TITLE,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                var create by remember { mutableStateOf(false) }
+                Box {
+                    RoundIconButton(SimpIcons.Add, "Crea", { create = true })
+                    DropdownMenu(expanded = create, onDismissRequest = { create = false }, shape = MoonShapes.Tile) {
+                        DropdownMenuItem(
+                            text = { Text("Nuova playlist", style = PsytifyText.BODY) },
+                            leadingIcon = { Icon(SimpIcons.PlaylistAdd, contentDescription = null) },
+                            onClick = {
+                                create = false
+                                view?.let { shown -> onTap(page.handle.act(shown.version, PageAction.NEW_PLAYLIST)) }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Importa playlist", style = PsytifyText.BODY) },
+                            leadingIcon = { Icon(SimpIcons.Download, contentDescription = null) },
+                            onClick = {
+                                create = false
+                                onImport()
+                            },
+                        )
                     }
-                },
-                actions = {
-                    var create by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { create = true }) {
-                            Icon(SimpIcons.Add, contentDescription = "Crea", tint = MaterialTheme.colorScheme.onBackground)
-                        }
-                        DropdownMenu(expanded = create, onDismissRequest = { create = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Nuova playlist", style = MaterialTheme.typography.labelSmall) },
-                                leadingIcon = { Icon(SimpIcons.PlaylistAdd, contentDescription = null) },
-                                onClick = {
-                                    create = false
-                                    view?.let { shown -> onTap(page.handle.act(shown.version, PageAction.NEW_PLAYLIST)) }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Importa playlist", style = MaterialTheme.typography.labelSmall) },
-                                leadingIcon = { Icon(SimpIcons.Download, contentDescription = null) },
-                                onClick = {
-                                    create = false
-                                    onImport()
-                                },
-                            )
-                        }
-                    }
-                },
-            )
+                }
+            }
             if (chips != null) {
                 val version = view?.version ?: 0UL
                 LazyRow(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    contentPadding = PaddingValues(horizontal = 15.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.fillMaxWidth().padding(bottom = PsytifyLayout.S2),
+                    contentPadding = PaddingValues(horizontal = PhoneGutter),
+                    horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
                 ) {
                     itemsIndexed(chips.chips) { i, chip ->
                         Chip(isSelected = chip.on, text = chip.label) { page.handle.chip(version, 0u, i.toUInt()) }
                     }
                 }
             }
-        } }
+        }
     }
 }
 
@@ -178,55 +178,31 @@ fun LibraryScreen(
 private fun PageRow.isTile(): Boolean = this is PageRow.Item && (art is Art.Liked || art is Art.Downloads)
 
 /**
- * The reference design's library tiles: «Brani che ti piacciono» as the wide card, then «Scaricati» and «Importa
- * playlist» side by side. A tap opens the entry as its row would.
+ * The pinned entries on top of the library, as soft rows like the others (no cards): «Brani che ti piacciono»,
+ * «Scaricati» and «Importa playlist». A tap opens the entry as its row would.
  */
 @Composable
 private fun LibraryTilingBox(tiles: List<IndexedValue<PageRow>>, onOpen: (Int) -> Unit, onImport: () -> Unit) {
-    val container = MaterialTheme.colorScheme.surfaceContainer
-    val liked = tiles.firstOrNull { (it.value as? PageRow.Item)?.art is Art.Liked }
-    val downloads = tiles.firstOrNull { (it.value as? PageRow.Item)?.art is Art.Downloads }
-    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        liked?.let { (index, row) ->
+    Column(Modifier.fillMaxWidth().padding(top = PsytifyLayout.S2)) {
+        tiles.forEach { (index, row) ->
             val item = row as PageRow.Item
-            Card(
-                onClick = { onOpen(index) },
-                modifier = Modifier.fillMaxWidth().height(132.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = container),
-            ) {
-                Row(Modifier.padding(horizontal = 16.dp).height(132.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 14.dp)) {
-                        Text(item.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                        Text(item.detail.replace(" · ", " • "), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
-                    }
-                    PinnedTile(SimpIcons.Favorite, PsytifyM3Colors.FAVORITE, Modifier.size(88.dp))
-                }
+            PlaylistFullWidthItems(item.title, item.detail, item.art, onClick = { onOpen(index) })
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PsytifyLayout.S3)
+                .clip(MoonShapes.Tile)
+                .clickable(onClick = onImport)
+                .padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PinnedTile(SimpIcons.PlaylistAdd, MaterialTheme.colorScheme.onSurface, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3)) {
+                Text("Importa playlist", style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                Text("Da un link di Spotify, YouTube e altri", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            downloads?.let { (index, row) ->
-                val item = row as PageRow.Item
-                SmallTile(item.title, item.detail.replace(" · ", " • "), SimpIcons.DownloadForOffline, MaterialTheme.colorScheme.primary, Modifier.weight(1f)) { onOpen(index) }
-            }
-            SmallTile("Importa playlist", "Da un link", SimpIcons.PlaylistAdd, MaterialTheme.colorScheme.onSurface, Modifier.weight(1f), onImport)
-        }
-    }
-}
-
-@Composable
-private fun SmallTile(title: String, detail: String, icon: ImageVector, tint: Color, modifier: Modifier, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        modifier = modifier.height(132.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(Modifier.padding(16.dp).fillMaxSize()) {
-            PinnedTile(icon, tint, Modifier.size(48.dp))
-            Spacer(Modifier.weight(1f))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-            Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        }
+        Spacer(Modifier.height(PsytifyLayout.S4))
     }
 }

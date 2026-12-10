@@ -57,7 +57,7 @@ footprint even while it plays.
 
 Psytify follows **Contemporary Japanese Music Design**: a quiet interface that lets the music be expressive,
 built on Japanese editorial minimalism and Swiss grid discipline, with controlled asymmetry and generous
-negative space. The logo is the lava-lamp P ([`design/assets/brand`](design/assets/brand), see
+negative space. The logo is *Kiku*, headphones over a ribbon fringe with a closed, listening eye ([`design/assets/brand`](design/assets/brand), see
 [`LOGO.md`](design/assets/brand/LOGO.md)). Animations stop under *Reduce motion*, which follows the system
 setting by default. The full rules are in the
 [Design Constitution](docs/design/PSYTIFY_DESIGN_CONSTITUTION.md); the other design notes are in

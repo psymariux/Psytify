@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>Psytify</title>
+<defs><linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="128" y2="128"><stop offset="0" stop-color="#1B0B3F"/><stop offset="1" stop-color="#0A0420"/></linearGradient><linearGradient id="lava" gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="120"><stop offset="0" stop-color="#FFB02E"/><stop offset="0.45" stop-color="#FF4F7B"/><stop offset="1" stop-color="#9B3DFF"/></linearGradient></defs>
+<rect width="128" height="128" rx="29" fill="url(#tile)"/><g transform="translate(11.09 15.53) scale(0.74)"><path fill="url(#lava)" fill-rule="evenodd" d="M31 46a35 35 0 1 1 70 0a35 35 0 1 1 -70 0ZM72 33C82 33 88 40 87 49C86 58 78 62 71 59C64 56 60 50 62 43C64 36 67 33 72 33Z"/>
+<path fill="url(#lava)" d="M32.5 56C31.5 74 34 84 32 96C30 106 36 116 47 116C59 116 66 106 63 96C61 88 59 84 60 76L60 56Z"/>
+<path fill="url(#lava)" d="M56 76L56 98L60 98C60 88 64 80.5 74 79.5L74 76Z"/>
+<circle cx="98" cy="100" r="8" fill="url(#lava)"/><circle cx="86" cy="114" r="4.5" fill="url(#lava)"/><circle cx="104" cy="82" r="3.2" fill="url(#lava)"/>
+<path fill="#FFFFFF" fill-opacity="0.3" d="M42 38C42 27 52 20 62 20C54 25 49 31 48 40C47 46 44 48 42 38Z"/>
+<circle cx="38" cy="102" r="3.5" fill="#FFFFFF" fill-opacity="0.3"/></g>
+</svg>

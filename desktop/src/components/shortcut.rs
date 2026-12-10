@@ -6,7 +6,6 @@
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::sprite;
-use psytify_design::tokens::color::PURE_WHITE;
 use psytify_design::tokens::motion::STEP_FRAMES;
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
 use psytify_design::tokens::space::{SPACE_3, SPACE_4};
@@ -19,7 +18,7 @@ use super::playing_spot::PlayingSpot;
 use crate::md::shape::inset_ring;
 use crate::motion::steps;
 use crate::theme::md::{self, MdText};
-use crate::theme::{Ap, col, dp};
+use crate::theme::{Ap, dp};
 
 #[derive(IntoElement)]
 pub struct Shortcut {
@@ -126,7 +125,7 @@ impl RenderOnce for Shortcut {
                 None => Equalizer::new(state).into_any_element(),
             });
         }
-        let row = row.child(inset_ring(col(PURE_WHITE), wired.focus.clone(), v.force_ring));
+        let row = row.child(inset_ring(md::shape::ARTWORK, wired.focus.clone(), v.force_ring));
         with_click(row, self.on_click)
     }
 }

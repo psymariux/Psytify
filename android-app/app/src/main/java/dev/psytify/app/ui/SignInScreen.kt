@@ -2,7 +2,8 @@
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/login/LoginScreen.kt (the centred column
 // under the logo) and ui/component/ChipGroup.kt (the pills that pick the mode).
 // Changes: Psytify's own sign-in through the core (password, email code, GitHub/Google/Discord in the
-// browser) instead of a WebView; Material 3 filled fields, segmented tabs, a brand glow and the confirmation.
+// browser) instead of a WebView; Material 3 filled fields, segmented tabs, the brand on the flat page and the
+// confirmation (no glow, D-019).
 package dev.psytify.app.ui
 
 import androidx.compose.animation.core.Animatable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,10 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
@@ -74,8 +75,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -86,6 +85,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.psytify.app.R
 import dev.psytify.app.design.LocalReduceMotion
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyShape
+import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.ui.m3.PhoneGutter
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.PsytifyCore
@@ -102,11 +105,6 @@ private val FORM_W = 400.dp
 
 /** How long the confirmation stays before the screen is left by itself, as the desktop's `CONFIRM_MS`. */
 private const val CONFIRM_MS = 1600L
-
-/** The brand colours of the logo (`design/assets/brand/LOGO.md`): amber, hot pink, violet. */
-private val GlowAmber = Color(0xFFFFB02E)
-private val GlowPink = Color(0xFFFF4F7B)
-private val GlowViolet = Color(0xFF9B3DFF)
 
 private val SignInProvider.label: String
     get() = when (this) {
@@ -169,7 +167,7 @@ fun rememberSignInDone(account: AccountSnapshot?): SignInDoneState {
 }
 
 /**
- * «Accedi a Psytify»: the logo and the wordmark over a soft brand glow, a line that follows the step; one
+ * «Accedi a Psytify»: the logo and the wordmark on the flat page (no glow), a line that follows the step; one
  * card with the segmented tabs Accedi / Crea un account, filled rounded fields with icons, the large
  * primary button, and GitHub, Google and Discord as tonal buttons; the error inline under the button. The
  * email code and the wait for the browser take the place of the fields.
@@ -216,7 +214,7 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
 
     SignInBackdrop(modifier.imePadding()) {
         Column(
-            Modifier.widthIn(max = FORM_W).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+            Modifier.widthIn(max = FORM_W).fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S5),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val line = when {
@@ -324,7 +322,7 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
 fun SignInSuccess(done: SignInDone, onContinue: () -> Unit, modifier: Modifier = Modifier) {
     SignInBackdrop(modifier) {
         Column(
-            Modifier.widthIn(max = FORM_W).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+            Modifier.widthIn(max = FORM_W).fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S5),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Brand("Benvenuto in Psytify")
@@ -354,25 +352,23 @@ fun SignInSuccess(done: SignInDone, onContinue: () -> Unit, modifier: Modifier =
     }
 }
 
-/** The screen's background: the panel colour with the brand glow (amber, pink, violet fading out) and a scroll. */
+/**
+ * The screen's background: the plain `background` plane (an account screen is Quiet, D-015) and a scroll. The form
+ * sits in the middle of the screen when it fits (a column at least as tall as the viewport, centred), and scrolls
+ * from the top when it does not (a small screen, the keyboard up).
+ */
 @Composable
 private fun SignInBackdrop(modifier: Modifier, content: @Composable () -> Unit) {
-    Box(
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .drawBehind {
-                drawRect(Brush.verticalGradient(listOf(GlowViolet.copy(alpha = 0.30f), Color.Transparent), endY = size.height * 0.55f))
-                drawRect(
-                    Brush.radialGradient(listOf(GlowPink.copy(alpha = 0.26f), Color.Transparent), center = Offset(size.width, 0f), radius = size.width * 0.9f),
-                )
-                drawRect(
-                    Brush.radialGradient(listOf(GlowAmber.copy(alpha = 0.16f), Color.Transparent), center = Offset(0f, 0f), radius = size.width * 0.8f),
-                )
-            }
-            .verticalScroll(rememberScrollState()),
-        contentAlignment = Alignment.TopCenter,
-    ) { content() }
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        val viewport = maxHeight
+        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth().heightIn(min = viewport), contentAlignment = Alignment.Center) { content() }
+        }
+    }
 }
 
 /** The logo, the wordmark and the line under it. */
@@ -382,11 +378,8 @@ private fun Brand(line: String) {
     Spacer(Modifier.height(10.dp))
     Text(
         "Psytify",
-        style = TextStyle(
-            brush = Brush.horizontalGradient(listOf(Color(0xFFFF8A5C), Color(0xFFFF5C8A), Color(0xFFB27BFF))),
-            fontSize = MaterialTheme.typography.headlineMedium.fontSize,
-            fontWeight = FontWeight.Bold,
-        ),
+        style = PsytifyText.PAGE_TITLE,
+        color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.semantics { heading() },
     )
     Spacer(Modifier.height(6.dp))
@@ -397,7 +390,7 @@ private fun Brand(line: String) {
 @Composable
 private fun Card(content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(20.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(PsytifyShape.HERO)).background(MaterialTheme.colorScheme.surfaceContainer).padding(20.dp),
     ) { content() }
 }
 
@@ -457,7 +450,7 @@ private fun AuthField(
         singleLine = true,
         placeholder = { Text(label, style = MaterialTheme.typography.bodyMedium) },
         leadingIcon = { Icon(icon, contentDescription = null) },
-        shape = RoundedCornerShape(28.dp),
+        shape = CircleShape,
         colors = TextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -491,7 +484,7 @@ private fun Submit(label: String, ready: Boolean, account: AccountSnapshot, onCl
     account.error?.let { error ->
         Spacer(Modifier.height(12.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(PsytifyShape.TILE)).background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(ErrorIcon, contentDescription = null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onErrorContainer)

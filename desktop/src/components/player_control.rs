@@ -1,5 +1,6 @@
-//! PlayerControl: the transport group. Shuffle, previous, play/pause (primary, 40 dp or 56 dp on the stage),
-//! next, three-state repeat (off, all, one). Lime only on shuffle and repeat when on, always with the dot.
+//! PlayerControl: the transport group (D-020). Shuffle, previous and next as light outline glyphs, play/pause
+//! as the dark pill (`surface-elevated`, its glyph `text-primary`, 40 dp tall or 56 dp on the stage), three-state
+//! repeat (off, all, one). The accent only on shuffle and repeat when on, always with the dot.
 //! Play and pause swap through one in-between frame (`icon_play_pause`).
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, canvas, div};
@@ -37,6 +38,9 @@ pub fn pulse_grow(elapsed: Option<u32>) -> Option<u32> {
         _ => None,
     }
 }
+
+/// The play pill's width over its height (D-020).
+const PILL_RATIO: f32 = 1.4;
 
 /// How long one pulse frame lasts.
 const PULSE_FRAME_MS: u32 = 50;
@@ -160,8 +164,9 @@ impl RenderOnce for PlayerControl {
         // Playback starting (not stopping, not the first draw) sends a ring out of the button.
         let pulse = crate::motion::since_change(id("pulse"), playing, 3 * PULSE_FRAME_MS, window, cx);
         let ring = if playing { pulse_grow(pulse) } else { None };
+        let fill = crate::theme::md::c(crate::theme::md::scheme().surface_container_highest);
         let mut play = IconButton::new(id("play"), play_icon)
-            .primary()
+            .pill(self.play_size * PILL_RATIO, fill)
             .size(self.play_size)
             .disabled(self.disabled)
             .loading(self.transport == Transport::Loading)
@@ -212,14 +217,14 @@ impl RenderOnce for PlayerControl {
                 self.on_shuffle,
             ))
             .child(wired(
-                IconButton::new(id("prev"), sprite::ICON_PREVIOUS)
+                IconButton::new(id("prev"), crate::md::icons::ICON_PREVIOUS_LINE)
                     .disabled(self.disabled)
                     .tooltip("Precedente", Some("Ctrl ←")),
                 self.on_previous,
             ))
             .child(play)
             .child(wired(
-                IconButton::new(id("next"), sprite::ICON_NEXT)
+                IconButton::new(id("next"), crate::md::icons::ICON_NEXT_LINE)
                     .disabled(self.disabled)
                     .tooltip("Successivo", Some("Ctrl →")),
                 self.on_next,

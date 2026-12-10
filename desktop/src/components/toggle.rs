@@ -3,6 +3,7 @@
 //! `LIME`, knob on the right (the position says the state even without colour).
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use psytify_design::identity;
 use psytify_design::tokens::motion::MOTION_FAST;
 
 use super::control::{OnClick, Preview, wire, with_click};
@@ -85,15 +86,17 @@ impl RenderOnce for Toggle {
         if let Some(border) = border {
             switch = switch.border_2().border_color(border);
         }
-        let switch = switch.child(
-            div()
-                .absolute()
-                .left(dp(left - if self.on { 0.0 } else { 2.0 }))
-                .top(dp((32.0 - knob) / 2.0 - if self.on { 0.0 } else { 2.0 }))
-                .size(dp(knob))
-                .rounded_full()
-                .bg(thumb),
-        );
+        // The keyboard focus ring around the track (a pill), so Tab shows where it is.
+        let switch =
+            switch.child(crate::md::shape::focus_ring(identity::shape::PILL, wired.focus.clone())).child(
+                div()
+                    .absolute()
+                    .left(dp(left - if self.on { 0.0 } else { 2.0 }))
+                    .top(dp((32.0 - knob) / 2.0 - if self.on { 0.0 } else { 2.0 }))
+                    .size(dp(knob))
+                    .rounded_full()
+                    .bg(thumb),
+            );
         let bare = self.label.is_none() && self.description.is_none();
         let mut text = div().flex_1().min_w_0().flex().flex_col();
         if let Some(label) = self.label {

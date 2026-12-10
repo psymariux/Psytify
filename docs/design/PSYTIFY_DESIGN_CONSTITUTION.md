@@ -2,7 +2,7 @@
 
 **Authority.** This is the single source of truth for the visual identity of Psytify. If another document, a component library or a past conversation disagrees with it, this file wins, unless the owner has taken a later explicit decision (recorded in [`design-decisions.md`](design-decisions.md), after which this file is updated).
 
-Creative brief that produced it: [`restyle-directive.md`](restyle-directive.md). Delivery plan: [`restyle-master-plan.md`](restyle-master-plan.md). Operational reminder for Claude Code: [`.claude/skills/psytify-design/SKILL.md`](../../.claude/skills/psytify-design/SKILL.md).
+Creative brief that produced it: [`restyle-directive.md`](restyle-directive.md). Delivery plan: [`restyle-master-plan.md`](restyle-master-plan.md). Operational reminder for the coding agent: [`.claude/skills/psytify-design/SKILL.md`](../../.claude/skills/psytify-design/SKILL.md).
 
 ## 1. Identity
 
@@ -47,7 +47,7 @@ Canonical tokens (approved starting palette; contrast tested in `identity::palet
 - Black is structural, not an effect. Surfaces differ subtly and intentionally.
 - The warm accent is restrained: selection, focus, quiet emphasis. Not everywhere.
 - Status colours (error, success, warning) are independent of the palette.
-- Album artwork colours never recolour the whole interface. Artwork-derived colour is allowed only inside artwork-presenting regions (expanded player, album and artist headers).
+- Album artwork colours never recolour the whole interface. Artwork-derived colour is allowed only inside artwork-presenting regions (expanded player, album and artist headers). Since D-017 the playing cover may also cast a soft, low-opacity light around the desktop player stage that spills faintly behind the Home; never behind Settings, forms or dialogs, and text keeps AA contrast.
 - Gradients need a purpose. No excessive glow. No unnecessary glass.
 - Code uses semantic tokens, never scattered hex values. New colours are documented with purpose and relation to the palette.
 - Dark first. A light theme and user-configurable accents are supported through tokens later; the default accent is `accent-warm`.

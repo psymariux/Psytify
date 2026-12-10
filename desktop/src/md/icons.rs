@@ -106,7 +106,9 @@ glyphs! {
     SHARE => "share",
     SHUFFLE => "shuffle",
     SKIP_NEXT => "skip_next",
+    SKIP_NEXT_OUTLINE => "skip_next_outline",
     SKIP_PREVIOUS => "skip_previous",
+    SKIP_PREVIOUS_OUTLINE => "skip_previous_outline",
     SORT => "sort",
     SPEAKER => "speaker",
     STAR => "star",
@@ -117,7 +119,17 @@ glyphs! {
     VOLUME_DOWN => "volume_down",
     VOLUME_OFF => "volume_off",
     VOLUME_UP => "volume_up",
+    ZOOM_IN => "zoom_in",
+    ZOOM_OUT => "zoom_out",
 }
+
+/// The lighter previous and next of the transport (D-020): the outline drawings of the skip glyphs. They have
+/// no pixel sprite; [`for_sprite`] knows these names so an `IconButton` can carry them.
+pub const ICON_NEXT_LINE: &str = "icon_next_line";
+pub const ICON_PREVIOUS_LINE: &str = "icon_previous_line";
+/// The full-screen stage's lyric size (D-023): larger, and back.
+pub const ICON_ZOOM_IN: &str = "icon_zoom_in";
+pub const ICON_ZOOM_OUT: &str = "icon_zoom_out";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -127,6 +139,10 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         "icon_pause" => PAUSE,
         "icon_next" => SKIP_NEXT,
         "icon_previous" => SKIP_PREVIOUS,
+        ICON_NEXT_LINE => SKIP_NEXT_OUTLINE,
+        ICON_PREVIOUS_LINE => SKIP_PREVIOUS_OUTLINE,
+        ICON_ZOOM_IN => ZOOM_IN,
+        ICON_ZOOM_OUT => ZOOM_OUT,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,
@@ -236,5 +252,7 @@ mod tests {
         for name in psytify_design::sprite::ALL_NAMES.iter().filter(|n| n.starts_with("icon_")) {
             assert!(for_sprite(name).is_some(), "{name}");
         }
+        assert_eq!(for_sprite(ICON_NEXT_LINE), Some(SKIP_NEXT_OUTLINE));
+        assert_eq!(for_sprite(ICON_PREVIOUS_LINE), Some(SKIP_PREVIOUS_OUTLINE));
     }
 }

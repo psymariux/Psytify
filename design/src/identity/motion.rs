@@ -41,6 +41,13 @@ pub const PANEL: Timing = Timing::new("panel", 240, 320, 280);
 pub const PAGE: Timing = Timing::new("page", 280, 380, 330);
 pub const ARTWORK: Timing = Timing::new("artwork", 350, 500, 420);
 
+/// How far a Balanced page section rises when it enters, dp (Quiet pages fade only).
+pub const ENTER_RISE: f32 = 6.0;
+/// Delay between two staggered sections, ms.
+pub const STAGGER_MS: u32 = 40;
+/// The one easing curve, `FAST_OUT_SLOW_IN` as a cubic bezier `(x1, y1, x2, y2)`. No springs, no bounce.
+pub const FAST_OUT_SLOW_IN: [f32; 4] = [0.4, 0.0, 0.2, 1.0];
+
 pub const ALL: [Timing; 6] = [MICRO, HOVER, COMPONENT, PANEL, PAGE, ARTWORK];
 
 #[cfg(test)]

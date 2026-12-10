@@ -78,7 +78,9 @@ import androidx.compose.ui.unit.dp
 import dev.psytify.app.design.ArtworkShape
 import dev.psytify.app.design.LocalForceDarkText
 import dev.psytify.app.design.PsytifyM3Colors
-import dev.psytify.app.design.PsytifySchemes
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyPalette
+import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.rust.Art
 import dev.psytify.app.rust.DownloadMark
 import dev.psytify.app.rust.RepeatMode
@@ -92,16 +94,14 @@ import dev.psytify.app.ui.icon.History
 import dev.psytify.app.ui.icon.PushPin
 import dev.psytify.app.ui.icon.MoreVert
 import dev.psytify.app.ui.icon.Pause
-import dev.psytify.app.ui.icon.PauseCircle
 import dev.psytify.app.ui.icon.PlayArrow
-import dev.psytify.app.ui.icon.PlayCircle
 import dev.psytify.app.ui.icon.QueueMusic
 import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
-import dev.psytify.app.ui.icon.SkipNext
-import dev.psytify.app.ui.icon.SkipPrevious
+import dev.psytify.app.ui.icon.SkipNextOutline
+import dev.psytify.app.ui.icon.SkipPreviousOutline
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import dev.psytify.app.rust.Row as PageRow
@@ -270,8 +270,8 @@ fun SongFullWidthItems(
     modifier: Modifier = Modifier,
 ) {
     val forceDark = LocalForceDarkText.current
-    val contentColor = if (forceDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (forceDark) Color(0xC4FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
     val maxOffset = 360f
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -283,7 +283,7 @@ fun SongFullWidthItems(
         Crossfade(offsetX.value >= maxOffset / 2, label = "queue") { reveal ->
             if (reveal) {
                 Box(
-                    Modifier.height(heightDp).aspectRatio(1f).padding(start = 15.dp).align(Alignment.CenterStart),
+                    Modifier.height(heightDp).aspectRatio(1f).padding(start = PhoneGutter).align(Alignment.CenterStart),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(SimpIcons.QueueMusic, contentDescription = null, tint = contentColor)
@@ -293,6 +293,8 @@ fun SongFullWidthItems(
         Box(
             Modifier
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .padding(horizontal = PsytifyLayout.S3)
+                .clip(MoonShapes.Tile)
                 .background(if (current) contentColor.copy(alpha = 0.06f) else Color.Transparent)
                 .combinedClickable(
                     enabled = !busy,
@@ -325,30 +327,29 @@ fun SongFullWidthItems(
                 .onGloballyPositioned { heightDp = with(density) { it.size.height.toDp() } },
         ) {
             Row(
-                Modifier.padding(vertical = 6.dp, horizontal = 15.dp).fillMaxWidth().alpha(if (busy) 0.6f else 1f),
+                Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth().alpha(if (busy) 0.6f else 1f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(if (row.art == null && row.number != null) PsytifyLayout.S6 else 52.dp), contentAlignment = Alignment.CenterStart) {
                     Crossfade(row.state == RowState.PLAYING, label = "playing") { playing ->
                         val number = row.number
                         when {
                             playing -> AudioPlayingIndicator(Modifier.fillMaxSize())
                             row.art != null -> ArtThumb(row.art, Modifier.fillMaxSize())
-                            number != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(number.toString(), color = contentColor, style = MaterialTheme.typography.titleMedium)
+                            number != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                                Text(number.toString().padStart(2, '0'), color = subtitleColor, style = PsytifyText.NUMERIC)
                             }
                             else -> Holder(Modifier.fillMaxSize().clip(ArtworkShape))
                         }
                     }
                 }
                 Column(
-                    Modifier.weight(1f).padding(start = 12.dp, end = 10.dp).align(Alignment.CenterVertically),
+                    Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2).align(Alignment.CenterVertically),
                     verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     Text(
                         text = row.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = PsytifyText.TRACK_TITLE,
                         maxLines = 1,
                         color = contentColor,
                         modifier = Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.CenterVertically).titleMarquee(),
@@ -357,12 +358,15 @@ fun SongFullWidthItems(
                         DownloadMarkIcon(row.download, contentColor)
                         Text(
                             text = if (busy) "Apro… · ${row.subtitle}" else row.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = PsytifyText.SECONDARY_BODY,
                             maxLines = 1,
                             color = subtitleColor,
                             modifier = Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.CenterVertically).titleMarquee(),
                         )
                     }
+                }
+                if (row.duration.isNotEmpty() && !busy) {
+                    Text(row.duration, style = PsytifyText.NUMERIC, color = subtitleColor, maxLines = 1)
                 }
                 if (busy) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = contentColor, strokeWidth = 2.dp)
@@ -401,7 +405,7 @@ fun ArtThumb(art: Art, modifier: Modifier) {
     when (art) {
         is Art.Cover -> Artwork(art.url, modifier)
         is Art.Round -> Artwork(art.url, modifier, shape = CircleShape)
-        is Art.Liked -> PinnedTile(SimpIcons.Favorite, PsytifyM3Colors.FAVORITE, modifier)
+        is Art.Liked -> PinnedTile(SimpIcons.Favorite, MaterialTheme.colorScheme.onSurface, modifier)
         is Art.Downloads -> PinnedTile(SimpIcons.DownloadForOffline, MaterialTheme.colorScheme.primary, modifier)
         is Art.Search -> PinnedTile(SimpIcons.History, MaterialTheme.colorScheme.onSurfaceVariant, modifier)
     }
@@ -430,19 +434,18 @@ fun PlaylistFullWidthItems(
     rightView: (@Composable () -> Unit)? = null,
 ) {
     val forceDark = LocalForceDarkText.current
-    val contentColor = if (forceDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (forceDark) Color(0xC4FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(modifier.clickable(onClick = onClick)) {
+    val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(modifier.padding(horizontal = PsytifyLayout.S3).clip(MoonShapes.Tile).clickable(onClick = onClick)) {
         Row(
-            Modifier.padding(vertical = 10.dp, horizontal = 15.dp).fillMaxWidth(),
+            Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.width(8.dp))
-            ArtThumb(art, Modifier.size(48.dp))
-            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp).align(Alignment.CenterVertically)) {
+            ArtThumb(art, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2).align(Alignment.CenterVertically)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = PsytifyText.TRACK_TITLE,
                     maxLines = 1,
                     color = contentColor,
                     modifier = Modifier.fillMaxWidth().titleMarquee(),
@@ -452,13 +455,13 @@ fun PlaylistFullWidthItems(
                         Image(
                             imageVector = SimpIcons.PushPin,
                             contentDescription = null,
-                            colorFilter = ColorFilter.tint(if (forceDark) Color.Cyan else MaterialTheme.colorScheme.primary),
+                            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.size(16.dp).rotate(30f),
                         )
                     }
                     Text(
-                        text = detail.replace(" · ", " • "),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = detail,
+                        style = PsytifyText.SECONDARY_BODY,
                         maxLines = 1,
                         color = subtitleColor,
                         modifier = Modifier.fillMaxWidth().titleMarquee(),
@@ -480,18 +483,17 @@ fun ArtistFullWidthItems(
     modifier: Modifier = Modifier,
 ) {
     val forceDark = LocalForceDarkText.current
-    val contentColor = if (forceDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (forceDark) Color(0xC4FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(modifier.clickable(onClick = onClick)) {
+    val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(modifier.padding(horizontal = PsytifyLayout.S3).clip(MoonShapes.Tile).clickable(onClick = onClick)) {
         Row(
-            Modifier.padding(vertical = 10.dp, horizontal = 15.dp).fillMaxWidth(),
+            Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.width(8.dp))
-            ArtThumb(art, Modifier.size(48.dp))
-            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp).align(Alignment.CenterVertically)) {
-                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, color = contentColor, modifier = Modifier.fillMaxWidth().titleMarquee())
-                Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = subtitleColor, modifier = Modifier.fillMaxWidth())
+            ArtThumb(art, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2).align(Alignment.CenterVertically)) {
+                Text(name, style = PsytifyText.TRACK_TITLE, maxLines = 1, color = contentColor, modifier = Modifier.fillMaxWidth().titleMarquee())
+                Text(detail, style = PsytifyText.SECONDARY_BODY, maxLines = 1, color = subtitleColor, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -522,7 +524,7 @@ fun PlayPauseButton(isPlaying: Boolean, modifier: Modifier = Modifier, tint: Col
     )
 }
 
-/** The heart: the outline in [tint], or the filled heart in the favourite pink. */
+/** The heart: the outline in [tint], or the filled heart in the same colour (never a pink). */
 @Composable
 fun HeartCheckBox(size: Int = 24, checked: Boolean, tint: Color = Color.White, onStateChange: (() -> Unit)? = null) {
     Box(
@@ -539,7 +541,7 @@ fun HeartCheckBox(size: Int = 24, checked: Boolean, tint: Color = Color.White, o
                 Image(
                     imageVector = SimpIcons.Favorite,
                     contentDescription = null,
-                    colorFilter = ColorFilter.tint(PsytifyM3Colors.FAVORITE),
+                    colorFilter = ColorFilter.tint(tint),
                     modifier = Modifier.fillMaxSize().padding(4.dp),
                 )
             } else {
@@ -566,22 +568,21 @@ data class ControlState(
 enum class ControlEvent { Shuffle, Previous, PlayPause, Next, Repeat }
 
 /**
- * Shuffle, previous, the big play/pause disc, next, repeat; the active shuffle and repeat in the seed
- * blue, as the reference design draws them.
+ * Shuffle, previous, the play pill, next, repeat (D-020): previous and next as light outline glyphs, the pill
+ * the one filled control, every glyph one size; the active shuffle and repeat in [activeColor].
  */
 @Composable
 fun PlayerControlLayout(
     controllerState: ControlState,
     isSmallSize: Boolean = false,
     horizontalPadding: Dp = 20.dp,
-    activeColor: Color = PsytifySchemes.SEED,
-    contentColor: Color = Color.White,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onUIEvent: (ControlEvent) -> Unit,
 ) {
     val height = if (isSmallSize) 48.dp else 96.dp
-    val smallIcon = if (isSmallSize) 20.dp to 28.dp else 32.dp to 42.dp
-    val mediumIcon = if (isSmallSize) 28.dp to 38.dp else 42.dp to 52.dp
-    val bigIcon = if (isSmallSize) 38.dp to 48.dp else 72.dp to 96.dp
+    val smallIcon = if (isSmallSize) 22.dp to 48.dp else 26.dp to 48.dp
+    val mediumIcon = if (isSmallSize) 22.dp to 48.dp else 26.dp to 52.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -592,32 +593,34 @@ fun PlayerControlLayout(
                 Icon(SimpIcons.Shuffle, tint = if (on) activeColor else contentColor, contentDescription = null, modifier = Modifier.size(smallIcon.first))
             }
         }
+        // Previous and next are the light outline glyphs, the play pill the one filled control (D-020).
+        val light = MaterialTheme.colorScheme.onSurfaceVariant
         ControlCell(mediumIcon, "Precedente", null, {
             if (controllerState.isPreviousAvailable) onUIEvent(ControlEvent.Previous)
         }) {
             Icon(
-                SimpIcons.SkipPrevious,
-                tint = if (controllerState.isPreviousAvailable) contentColor else contentColor.copy(alpha = 0.4f),
+                SimpIcons.SkipPreviousOutline,
+                tint = if (controllerState.isPreviousAvailable) light else light.copy(alpha = 0.4f),
                 contentDescription = null,
                 modifier = Modifier.size(mediumIcon.first),
             )
         }
-        ControlCell(bigIcon, if (controllerState.isPlaying) "Pausa" else "Riproduci", null, { onUIEvent(ControlEvent.PlayPause) }) {
-            Crossfade(targetState = controllerState.isPlaying, label = "play") { playing ->
-                Icon(
-                    if (playing) SimpIcons.PauseCircle else SimpIcons.PlayCircle,
-                    tint = contentColor,
-                    contentDescription = null,
-                    modifier = Modifier.size(bigIcon.first),
-                )
-            }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            PlayPill(
+                playing = controllerState.isPlaying,
+                loading = false,
+                container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                onClick = { onUIEvent(ControlEvent.PlayPause) },
+                size = if (isSmallSize) PlayPillSmall else PlayPillLarge,
+                iconSize = if (isSmallSize) 22.dp else 28.dp,
+            )
         }
         ControlCell(mediumIcon, "Successivo", null, {
             if (controllerState.isNextAvailable) onUIEvent(ControlEvent.Next)
         }) {
             Icon(
-                SimpIcons.SkipNext,
-                tint = if (controllerState.isNextAvailable) contentColor else contentColor.copy(alpha = 0.4f),
+                SimpIcons.SkipNextOutline,
+                tint = if (controllerState.isNextAvailable) light else light.copy(alpha = 0.4f),
                 contentDescription = null,
                 modifier = Modifier.size(mediumIcon.first),
             )

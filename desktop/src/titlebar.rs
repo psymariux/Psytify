@@ -22,7 +22,7 @@ use crate::components::search_field::SearchField;
 use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
-use crate::theme::md::{self, MdText};
+use crate::theme::md;
 use crate::theme::{TypeStyle, col, dp};
 
 /// Thickness in dp of the resize band along the edges.
@@ -191,17 +191,17 @@ pub fn title_bar(state: TitleBarState, window: &mut Window, cx: &mut App) -> Any
         .into_any_element()
 }
 
-/// Height of the title bar: the black window strip above the panels.
+/// Height of the title bar: the background strip above the planes.
 pub const TITLE_H: f32 = 36.0;
 
-/// A small window or history button of the title bar (28 dp, 18 dp glyph).
+/// A small window or history button of the title bar (28 dp).
 fn bar_button(id: &'static str, icon: &'static str, tip: &'static str, keys: Option<&str>) -> IconButton {
-    IconButton::new(id, icon).size(30.0).tooltip(tip, keys)
+    IconButton::new(id, icon).size(28.0).tooltip(tip, keys)
 }
 
-/// The title bar's row, [`TITLE_H`] high: the black strip of the reference design's desktop window (the macOS title bar
-/// it draws over: the app name centred), with the Psytify mark and the history at the start and the window
-/// controls at the end. `Shell` keeps it in a cached view.
+/// The title bar's row, [`TITLE_H`] high, flat on the background (D-013): the 16 dp Psytify mark and the
+/// history at the start, the window controls at the end, no centred name (the OS title keeps it). `Shell`
+/// keeps it in a cached view.
 pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div {
     let on_close = state.on_close;
     let history = |id, icon, label, keys, handler: Option<OnClose>| {
@@ -253,21 +253,9 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .flex()
         .items_center()
         .gap(dp(4.0))
-        .px(dp(12.0))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .md(md::type_::TITLE_SMALL)
-                .text_color(md::c(md::scheme().on_surface))
-                .child("Psytify"),
-        )
-        .child(div().flex_none().mr(dp(8.0)).child(crate::md::brand::mark_small(24.0)))
+        .pl(dp(20.0))
+        .pr(dp(12.0))
+        .child(div().flex_none().mr(dp(8.0)).child(crate::md::brand::mark_small(16.0)))
         .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
         .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
         .child(drag)

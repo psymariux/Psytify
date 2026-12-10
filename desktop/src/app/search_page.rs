@@ -51,7 +51,7 @@ use crate::components::indicators::{LoadingIndicator, PlayState};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{note_at, section_heading_at};
+use crate::components::section::{Note, note_at, plain_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
@@ -775,7 +775,8 @@ impl SearchPage {
     fn row(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let row = self.row_at(ix, cx)?;
         // A fixed height: the uniform list measures only the first row.
-        let row = div().h(dp(crate::md::ROW_H)).w_full().child(row).into_any_element();
+        let row =
+            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(row).into_any_element();
         let row = self.frame.wrap(row, self.sections.get(ix).copied().unwrap_or(0), window);
         Some(self.frame.fade(row, ix))
     }
@@ -784,20 +785,15 @@ impl SearchPage {
         let margin = self.frame.margin();
         Some(match self.rows.get(ix)? {
             Row::Heading(section, _) => {
-                section_heading_at(section.title().into(), self.labels.get(ix)?.clone(), margin)
+                plain_heading_at(section.title().into(), self.labels.get(ix)?.clone(), margin)
                     .into_any_element()
             }
             Row::Waiting(section) => {
                 note_at(LoadingIndicator::new().caption(section.waiting()), margin).into_any_element()
             }
-            Row::Problem(section, text) => note_at(
-                div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_ERROR))
-                    .child(format!("{}: {text}", section.title())),
-                margin,
-            )
-            .into_any_element(),
+            Row::Problem(section, text) => {
+                note_at(Note::error(format!("{}: {text}", section.title())), margin).into_any_element()
+            }
             Row::PlayVideo => {
                 let url = self.pasted_video.clone()?;
                 self.frame.row(
@@ -806,6 +802,7 @@ impl SearchPage {
                         RowArt::Sprite(sprite::ICON_PLAY),
                         "Riproduci da YouTube",
                     )
+                    .soft()
                     .detail("Il video del link diventa un brano del catalogo e parte subito")
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::PlayVideoLink(url.clone()))
@@ -820,6 +817,7 @@ impl SearchPage {
                         RowArt::Sprite(sprite::ICON_LIST),
                         "Importa questa playlist",
                     )
+                    .soft()
                     .detail(format!(
                         "Playlist di {service} · i brani trovati nel catalogo entrano in una nuova playlist"
                     ))
@@ -886,6 +884,7 @@ impl SearchPage {
                 let download_track = track.clone();
                 let menu_track = track.clone();
                 let mut row = TrackRow::new(("search-row", position), data)
+                    .soft()
                     .show_album(false)
                     .on_more(cx.listener(move |_, event: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
@@ -935,6 +934,7 @@ impl SearchPage {
                 return Some(
                     ListRow::new(("search-card", ix), art, card.title.clone())
                         .inset(SPACE_3)
+                        .soft()
                         .detail(card.detail.clone())
                         .on_click(move |_, _, cx| core.read(cx).catalog(CatalogCmd::OpenMetaArtist(id)))
                         .into_any_element(),
@@ -957,6 +957,7 @@ impl SearchPage {
         Some(
             ListRow::new(("search-card", ix), art, card.title.clone())
                 .inset(SPACE_3)
+                .soft()
                 .detail(card.detail.clone())
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event.clone())))
                 .into_any_element(),
@@ -1033,6 +1034,7 @@ impl Render for SearchPage {
                 let chips = Kind::ALL.iter().map(|kind| {
                     let kind = *kind;
                     crate::md::chip::Chip::new(("search-kind", kind as usize), kind.label())
+                        .pill()
                         .selected(self.kind == kind)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if this.kind != kind {
@@ -1047,7 +1049,17 @@ impl Render for SearchPage {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(div().flex_none().flex().gap(dp(8.0)).px(dp(15.0)).pb(dp(8.0)).children(chips))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_wrap()
+                            .gap(dp(SPACE_3 - 4.0))
+                            .px(dp(self.frame.margin()))
+                            .pt(dp(SPACE_3))
+                            .pb(dp(SPACE_3))
+                            .children(chips),
+                    )
                     .child(list)
                     .into_any_element()
             }
@@ -1055,7 +1067,7 @@ impl Render for SearchPage {
         div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::panel())
+            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(content)
     }

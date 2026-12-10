@@ -1,6 +1,6 @@
 //! «Jam» (`Page::Jam`): listening together, and the
-//! art direction («Jam: the code in `TYPE_NUMERIC_PIXEL` with a copy button, members as avatars in a row,
-//! live badge `LIVE` while connected»). A sidebar page between Scaricati and Amici.
+//! art direction («Jam: the code large with a copy button, members as avatars in a row, live badge `LIVE` while
+//! connected»; the code is Geist Mono at the page-title size since the Moonlit polish). A sidebar page between Scaricati and Amici.
 //!
 //! Without a jam: the friends' invitations (Entra, Ignora), then the «Ascolta insieme» card with the name to
 //! show in the room, «Crea una jam» and joining with a code (six letters or digits, filtered and upper-cased
@@ -8,8 +8,8 @@
 //! the card says so in `TEXT_ERROR` under the buttons, with «Riprova». The core has no «reconnecting» state:
 //! a lost link closes the jam (`JamEvent::Closed`) and the page comes back here.
 //!
-//! Connecting: the loader and «Connessione in corso…», with «Esci dalla jam». In the room: the code in the
-//! pixel face with the copy button and the `LIVE` badge, who is there as avatars in a row, then the people
+//! Connecting: the loader and «Connessione in corso…», with «Esci dalla jam». In the room: the code in Geist
+//! Mono with the copy button and the `LIVE` badge, who is there as avatars in a row, then the people
 //! (`PersonRow`, «Tu» marks you) and the friends to invite (Scegli / Scelto, «Invia l'invito»). Everything
 //! sits at the frame margins and enters with the page-enter move.
 //!
@@ -24,16 +24,16 @@ use gpui::{
 use psytify_core::command::{JamCmd, SocialCmd};
 use psytify_core::jam::{self, CODE_LEN, MAX_MEMBERS, MAX_NAME_CHARS};
 use psytify_core::snapshot::{Account, JamEvent, JamPhase, JamView, SocialEvent, SocialView};
-use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_META};
+use psytify_design::{identity, sprite};
 
 use super::PageEvent;
 use super::page_frame::PageFrame;
 use super::people::{line_chars, status};
-use crate::components::badge::{Badge, BadgeKind};
+use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
 use crate::components::frame::Frame;
@@ -41,12 +41,12 @@ use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::search_field::SearchField;
-use crate::components::section::{PageTitle, note_at, section_heading_at};
+use crate::components::section::{PageTitle, note_at, title_meta_at};
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::notices::Notice;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{IdText, TypeStyle, col, dp};
 
 /// The code filter while typing: ASCII letters and digits, in upper case. The
 /// field keeps at most [`CODE_LEN`] of them.
@@ -617,13 +617,13 @@ impl JamPage {
         let margin = self.frame.margin();
         match row {
             Row::InvitesHeading(count) => {
-                section_heading_at("Inviti".into(), count.to_string().into(), margin).into_any_element()
+                title_meta_at("Inviti".into(), count.to_string().into(), margin).into_any_element()
             }
             Row::Invite(ix) => self.invite_row(ix, cx),
             Row::Start => self.start_card(cx),
             Row::Room => self.room_card(window, cx),
             Row::MembersHeading => {
-                section_heading_at("Persone".into(), self.model.count.clone(), margin).into_any_element()
+                title_meta_at("Persone".into(), self.model.count.clone(), margin).into_any_element()
             }
             Row::Member(ix) => match self.model.members.get(ix) {
                 Some(member) => {
@@ -637,7 +637,7 @@ impl JamPage {
                 None => div().into_any_element(),
             },
             Row::InviteHeading => {
-                section_heading_at("Invita amici".into(), chosen_label(self.chosen.len()), margin)
+                title_meta_at("Invita amici".into(), chosen_label(self.chosen.len()), margin)
                     .into_any_element()
             }
             Row::Friend(ix) => self.friend_row(ix, cx),
@@ -707,8 +707,9 @@ impl JamPage {
                  dispositivo: la jam condivide solo il brano e la posizione."
                 )))
                 .child(self.name.clone())
+                // The pill keeps its own width: a full-width bar would shout in a Quiet form.
                 .child(
-                    div().child(Button::new("jam-create", "Crea una jam").primary().on_click(
+                    div().flex().child(Button::new("jam-create", "Crea una jam").primary().large().on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Create, cx)),
                     )),
                 )
@@ -747,15 +748,15 @@ impl JamPage {
             }
             body = body.child(line);
         }
-        padded(Card::new().child(body), self.frame.margin()).into_any_element()
+        padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
     }
 
-    /// The room card: «Codice» with the `LIVE` badge, the code in the pixel face and «Copia», the line, the
+    /// The room card: «Codice» with the `LIVE` badge, the code in Geist Mono and «Copia», the line, the
     /// avatars in a row. While connecting: the loader and «Connessione in corso…».
     fn room_card(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.model.stage == Stage::Connecting {
             return padded(
-                Card::new().child(
+                Card::new().soft().child(
                     div().flex().items_center().gap(dp(SPACE_4)).child(LoadingIndicator::new()).child(
                         div()
                             .type_role(TYPE_BODY)
@@ -781,20 +782,21 @@ impl JamPage {
             .flex()
             .flex_col()
             .gap(dp(SPACE_4))
+            .child(div().flex().items_center().gap(dp(SPACE_3)).child(live_kicker("Codice · live", true)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(dp(SPACE_3))
-                    .child(div().type_role(TYPE_META).text_color(col(TEXT_SECONDARY)).child("Codice"))
-                    .child(Badge::new("LIVE", BadgeKind::Live)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(div().text_color(col(TEXT_PRIMARY)).pixel_type(true).child(code))
+                    .child(
+                        // A code to read out and type: Geist Mono (tabular) at the page-title size.
+                        div()
+                            .id_type(identity::typography::NUMERIC)
+                            .text_size(dp(identity::typography::PAGE_TITLE.size))
+                            .line_height(dp(identity::typography::PAGE_TITLE.line))
+                            .text_color(col(TEXT_PRIMARY))
+                            .child(code),
+                    )
                     .child(
                         IconButton::new("jam-copy", sprite::ICON_COPY)
                             .tooltip("Copia il codice", None)
@@ -817,13 +819,13 @@ impl JamPage {
                         .child(self.model.count.clone()),
                 ),
             );
-        padded(Card::new().child(body), self.frame.margin()).into_any_element()
+        padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
     }
 }
 
 /// A card of the page at the frame margin (the page's own column limits its width).
 fn padded(card: Card, margin: f32) -> gpui::Div {
-    div().w_full().px(dp(margin)).py(dp(SPACE_3)).child(card)
+    div().w_full().px(dp(margin)).pt(dp(SPACE_5)).pb(dp(SPACE_5)).child(card)
 }
 
 impl Render for JamPage {
@@ -834,7 +836,7 @@ impl Render for JamPage {
             Stage::Connecting => "Connessione in corso…",
             Stage::Open => "Collegato alla stanza",
         };
-        let mut title = PageTitle::screen("Jam").margin(self.frame.margin()).meta(meta);
+        let mut title = PageTitle::screen("Jam").plain().margin(self.frame.margin()).meta(meta);
         if self.model.stage != Stage::Idle {
             title =
                 title.action(Button::new("jam-leave", "Esci dalla jam").secondary().on_click(
@@ -880,7 +882,7 @@ impl Render for JamPage {
         // Title and cards share one centred column: a room opens up to two columns, the other stages stay
         // as wide as a form.
         let max_w = if self.model.stage == Stage::Open { WIDE_COLUMN } else { FORM_COLUMN };
-        div().size_full().flex().justify_center().bg(crate::theme::md::panel()).child(
+        div().size_full().flex().justify_center().bg(crate::theme::md::window()).child(
             div()
                 .relative()
                 .h_full()

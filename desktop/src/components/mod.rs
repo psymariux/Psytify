@@ -8,7 +8,6 @@
 
 pub mod auth_kit;
 pub mod badge;
-pub mod banner;
 pub mod button;
 pub mod card;
 pub mod control;

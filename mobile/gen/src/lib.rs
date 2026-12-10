@@ -2,10 +2,12 @@
 //! `psytify-design` as Kotlin constants: the values always come from the Rust constants, so the
 //! app never copies a colour or a size by hand. `tests/tokens.rs` fails when the committed file
 //! is stale; `cargo run -p psytify-mobile-gen --bin kotlin-tokens` rewrites it, the Material 3 tokens
-//! ([`m3::kotlin_m3`], `PsytifyM3.kt`) and the sign-in providers' marks ([`brand_vectors`]) with it.
+//! ([`m3::kotlin_m3`], `PsytifyM3.kt`), the identity tokens ([`identity::kotlin_identity`],
+//! `PsytifyIdentity.kt`) and the sign-in providers' marks ([`brand_vectors`]) with it.
 
 use std::fmt::Write;
 
+pub mod identity;
 pub mod m3;
 
 use psytify_design::sprite::{SpriteKind, SpriteSheet};

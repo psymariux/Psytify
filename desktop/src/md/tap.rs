@@ -1,5 +1,6 @@
 //! A bare Material icon action (`IconButton` without a container, as the reference design's player uses them): the glyph
-//! at `icon` dp in a round `size` dp target with the 8 % state layer.
+//! at `icon` dp in a round `size` dp target (D-017: icon buttons are circles) with the state layer, and the
+//! outset keyboard focus ring.
 
 use gpui::{App, ClickEvent, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, Styled, Window};
 
@@ -69,15 +70,19 @@ impl RenderOnce for Tap {
             (content.b * 255.0) as u8,
         );
         let color = if self.disabled { self.color.opacity(0.38) } else { self.color };
+        let radius = psytify_design::identity::shape::ROUND;
+        let ring = crate::md::shape::focus_ring(radius, wired.focus.clone());
         let mut target = wired
             .element
+            .relative()
             .flex_none()
             .size(dp(self.size))
-            .rounded_full()
+            .rounded(crate::theme::r(radius))
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(self.glyph, color).size(self.icon));
+            .child(Icon::new(self.glyph, color).size(self.icon))
+            .child(ring);
         if v.pressed {
             target = target.bg(md::pressed_layer(content));
         } else if v.hover_t > 0.0 {

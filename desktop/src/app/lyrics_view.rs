@@ -1,7 +1,10 @@
 //! The playing track's lyrics: one engine for three places. `Look::Panel` is the side panel's *Testo* tab (a
 //! 64 dp header with the 56 dp cover, title and artist, the lyrics at `LYRIC_PANEL`), `Look::Stage` the right
-//! column of the stage (`LYRIC_STAGE`), `Look::Excerpt` the live excerpt of *In riproduzione* (the current line
-//! and the next four; a click asks for *Testo*, `LyricsEvent::Open`).
+//! half of the full-screen stage (D-023: `LYRIC_FULL`, or `LYRIC_STAGE` with «Testo più grande»; the current
+//! line `text-primary`, the past ones dimmed, the coming ones fainter and softer the further they are, see
+//! [`depth`]), `Look::Card` the lyrics card of *In riproduzione* (D-022: the synced
+//! lines at the Body size in the card's height, the current one `text-primary`, the others `text-secondary`;
+//! the card owns the click, which enlarges the lyrics, so its verses do not seek).
 //!
 //! Look (the reference design's synced lyrics): the current line in full white, the others dimmed; formerly a cursor (lime while playing, `STONE`
 //! paused), the coming lines `TEXT_SECONDARY`, the past ones `TEXT_TERTIARY`; no growing line, no word
@@ -16,7 +19,7 @@
 //! Timers: one **while visible and playing**, which sleeps until the next change (the next verse or the next
 //! pause dot, from `clock.at(now)`) and redraws only if the line or the dots changed. Paused, hidden or without
 //! synced lyrics there is no timer. The glide has its own 42 ms timer that lives only for the 280 ms of the
-//! move (never in the excerpt, which cuts).
+//! move (a cut with reduced motion).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -24,9 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TextRun,
-    Window, canvas, div,
+    AnyElement, ClickEvent, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TextRun, Window, canvas, div,
 };
 use psytify_core::command::PlaybackCmd;
 use psytify_core::player::PlaybackState;
@@ -36,15 +38,15 @@ use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::motion::{EASE_OUT_BEZIER, MOTION_LYRICS};
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
-use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
+use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{
-    TYPE_ARTIST, TYPE_BODY, TYPE_LYRIC_FOCUS, TYPE_LYRIC_PANEL, TYPE_META, TYPE_TRACK_TITLE, TypeRole,
+    TYPE_ARTIST, TYPE_BODY, TYPE_LYRIC_FOCUS, TYPE_LYRIC_FULL, TYPE_LYRIC_PANEL, TYPE_META, TYPE_TRACK_TITLE,
+    TypeRole,
 };
 
 use crate::components::button::Button;
 use crate::components::indicators::Skeleton;
 use crate::components::overlay::EmptyState;
-use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::theme::{Ap, TypeStyle, col, dp, to_dp};
@@ -54,19 +56,21 @@ use crate::theme::{Ap, TypeStyle, col, dp, to_dp};
 pub enum Look {
     /// The side panel's *Testo* tab.
     Panel,
-    /// The live excerpt in *In riproduzione*.
-    Excerpt,
+    /// The lyrics card of *In riproduzione* (D-022).
+    Card,
     /// The stage's right column.
     Stage,
 }
 
 impl Look {
-    /// The lyric pair: 20 / 28 in the panel, 32 / 40 on the stage; the excerpt reads at the Body size.
-    fn role(self) -> TypeRole {
+    /// The lyric size: 20 / 28 in the panel, 26 / 34 on the stage (32 / 40 when `large`); the card reads at
+    /// the Body size.
+    fn role(self, large: bool) -> TypeRole {
         match self {
             Look::Panel => TYPE_LYRIC_PANEL,
-            Look::Excerpt => TYPE_TRACK_TITLE,
-            Look::Stage => TYPE_LYRIC_FOCUS,
+            Look::Card => TYPE_TRACK_TITLE,
+            Look::Stage if large => TYPE_LYRIC_FOCUS,
+            Look::Stage => TYPE_LYRIC_FULL,
         }
     }
 
@@ -74,37 +78,46 @@ impl Look {
     fn gap(self) -> f32 {
         match self {
             Look::Panel => SPACE_4,
-            Look::Excerpt => SPACE_2,
+            Look::Card => SPACE_3,
             Look::Stage => SPACE_5,
         }
     }
 
     /// Where the current line sits, from the top, as a fraction of the height: the upper third in the
-    /// panel, 40 % on the stage.
+    /// panel, 40 % on the stage (the upper middle, D-023).
     fn anchor(self) -> f32 {
         match self {
             Look::Stage => 0.4,
-            Look::Panel | Look::Excerpt => 1.0 / 3.0,
+            Look::Panel | Look::Card => 1.0 / 3.0,
         }
+    }
+
+    /// The colour of a verse that is not the current one: `text-secondary` in the card (D-022), white at 40 %
+    /// elsewhere.
+    fn dim(self) -> Hsla {
+        match self {
+            Look::Card => crate::theme::md::on_surface_variant(),
+            Look::Panel | Look::Stage => dim_line(),
+        }
+    }
+
+    /// A click on a verse seeks there, except in the card, whose click enlarges the lyrics.
+    fn seeks(self) -> bool {
+        self != Look::Card
     }
 }
 
-/// Lines in the excerpt: the current one and the next four.
-pub const EXCERPT_LINES: usize = 5;
-
-/// What the view asks of its owner.
-pub enum LyricsEvent {
-    /// The excerpt was clicked: open *Testo*.
-    Open,
-}
-
-impl EventEmitter<LyricsEvent> for LyricsView {}
-
-/// The lines of the excerpt for the current line `current` out of `count`: from the current line (the first
-/// before it starts), at most `EXCERPT_LINES`. Pure.
-pub fn excerpt(current: Option<usize>, count: usize) -> std::ops::Range<usize> {
-    let start = current.unwrap_or(0).min(count);
-    start..(start + EXCERPT_LINES).min(count)
+/// How a verse `distance` lines from the current one reads on the full-screen stage (D-023), as a depth of
+/// field: its opacity, and how far its soft copies spread (dp, 0 = sharp). The current line is whole and sharp;
+/// the past ones dim evenly and fade towards the top; the coming ones are a little brighter than the past
+/// next to the current line and then fade and soften with every line further away. GPUI has no per-element
+/// blur, so the softness is the verse drawn again, faintly, a fraction of a dp to each side. Pure.
+pub fn depth(distance: i32) -> (f32, f32) {
+    match distance {
+        0 => (1.0, 0.0),
+        d if d < 0 => ((0.45 - 0.06 * (-d - 1) as f32).max(0.2), 0.0),
+        d => ((0.55 - 0.09 * (d - 1) as f32).max(0.14), ((d - 1) as f32 * 0.8).min(3.0)),
+    }
 }
 
 /// One frame of the glide: 24 per second at most.
@@ -261,6 +274,8 @@ impl Shown {
 struct Layout {
     text: Arc<Text>,
     width: f32,
+    /// Measured at the stage's larger size.
+    large: bool,
     heights: Vec<f32>,
     tops: Vec<f32>,
 }
@@ -268,6 +283,8 @@ struct Layout {
 pub struct LyricsView {
     core: Entity<CoreModel>,
     look: Look,
+    /// The stage's «Testo più grande» (D-023): 32 / 40 instead of 26 / 34.
+    large: bool,
     /// The view is on screen.
     visible: bool,
     view: Arc<PlaybackView>,
@@ -303,6 +320,7 @@ impl LyricsView {
         let mut this = Self {
             core,
             look,
+            large: false,
             visible: false,
             view: Arc::default(),
             shown: Shown::NoTrack,
@@ -319,6 +337,19 @@ impl LyricsView {
         };
         this.playback_changed(view, cx);
         this
+    }
+
+    /// The stage's lyric size (D-023): the verses are measured again at the new size.
+    pub fn set_large(&mut self, large: bool, cx: &mut Context<Self>) {
+        if self.large != large {
+            self.large = large;
+            self.layout = None;
+            cx.notify();
+        }
+    }
+
+    fn role(&self) -> TypeRole {
+        self.look.role(self.large)
     }
 
     /// The window says whether the view is on screen: only then it has a timer.
@@ -397,7 +428,7 @@ impl LyricsView {
         let target = line.map_or(-1.0, |ix| ix as f32);
         if moved || (!animate && self.scroll.to != target) {
             let reduce = crate::motion::reduced(cx);
-            let glide = animate && self.visible && self.look != Look::Excerpt;
+            let glide = animate && self.visible;
             let ms = if glide { MOTION_LYRICS.effective_ms(reduce) } else { 0 };
             self.scroll.retarget(target, now, ms);
             if ms > 0 {
@@ -471,10 +502,11 @@ impl LyricsView {
         if let Some(layout) = &self.layout
             && Arc::ptr_eq(&layout.text, text)
             && (layout.width - width).abs() < 0.5
+            && layout.large == self.large
         {
             return;
         }
-        let role = self.look.role();
+        let role = self.role();
         // The face `type_role` draws with, so a verse measures the rows it will wrap into.
         let family = psytify_design::m3::type_::Family::Geist.name();
         let font = gpui::Font {
@@ -505,7 +537,8 @@ impl LyricsView {
                 rows as f32 * role.line_height + self.look.gap()
             })
             .collect();
-        self.layout = Some(Layout { text: Arc::clone(text), width, tops: tops(&heights), heights });
+        let large = self.large;
+        self.layout = Some(Layout { text: Arc::clone(text), width, large, tops: tops(&heights), heights });
     }
 
     /// Synced lyrics in the measured frame.
@@ -520,7 +553,7 @@ impl LyricsView {
         let Some(layout) = &self.layout else { return div().into_any_element() };
         let ap = Ap::of(window);
         let scale = ap.effective();
-        let role = self.look.role();
+        let role = self.role();
         let now = Instant::now();
         // Before the first verse the text starts at the anchor too.
         let offset = anchor_offset(
@@ -537,30 +570,48 @@ impl LyricsView {
         for ix in range {
             let (Some(line), Some(verse)) = (text.lines.get(ix), self.verses.get(ix)) else { continue };
             let is_current = self.line == Some(ix);
-            // The reference design's synced lyrics: the current line in full white, the others dimmed.
-            let color = if is_current { crate::theme::md::on_surface() } else { dim_line() };
+            // The current line in full white, the others dimmed; on the stage by their distance (D-023).
+            let (alpha, soft) = if self.look == Look::Stage {
+                let current = self.line.map_or(-1, |line| line as i64);
+                depth(i32::try_from(ix as i64 - current).unwrap_or(i32::MAX))
+            } else {
+                (1.0, 0.0)
+            };
+            let color = if is_current {
+                crate::theme::md::on_surface()
+            } else if self.look == Look::Stage {
+                crate::theme::md::on_surface().opacity(alpha)
+            } else {
+                self.look.dim()
+            };
             let top = layout.tops[ix] - offset;
             let cursor = is_current.then(|| cursor(role, ap, playing));
+            let group = SharedString::from(format!("lyric-{ix}"));
             let words = if is_pause(line) {
                 dots(role, ap, if is_current { self.dots } else { 0 })
+            } else if soft > 0.0 {
+                soft_words(verse.clone(), role, color, text_width, soft, group.clone())
             } else {
-                words(verse.clone(), role, color, text_width)
+                words(verse.clone(), role, color, text_width, self.look.seeks())
             };
             let at = line.at;
-            verses.push(
-                div()
-                    .id(("lyric", ix))
-                    .absolute()
-                    .left_0()
-                    .top(dp(top))
-                    .w(dp(width))
-                    .h(dp(layout.heights[ix]))
-                    .pl(dp(GUTTER))
+            let verse = div()
+                .id(("lyric", ix))
+                .absolute()
+                .left_0()
+                .top(dp(top))
+                .w(dp(width))
+                .h(dp(layout.heights[ix]))
+                .pl(dp(GUTTER))
+                .group(group);
+            let verse = if self.look.seeks() {
+                verse
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.seek(at, cx)))
-                    .children(cursor)
-                    .child(words),
-            );
+            } else {
+                verse
+            };
+            verses.push(verse.children(cursor).child(words));
         }
         div().size_full().children(verses).into_any_element()
     }
@@ -568,7 +619,7 @@ impl LyricsView {
     /// Grey verses the size of real ones while the text loads.
     fn loading(&self) -> AnyElement {
         let (width, _) = self.viewport.get();
-        let role = self.look.role();
+        let role = self.role();
         div()
             .pl(dp(GUTTER))
             .flex()
@@ -592,6 +643,8 @@ impl LyricsView {
         match self.shown.clone() {
             Shown::NoTrack => Self::note("Scegli un brano per leggere il testo.").into_any_element(),
             Shown::Loading => self.loading(),
+            // In the card a sentence alone: its click enlarges the lyrics, so it holds no button.
+            Shown::Failed(message) if self.look == Look::Card => Self::note(message).into_any_element(),
             Shown::Failed(message) => {
                 let core = self.core.clone();
                 Self::note(message)
@@ -607,7 +660,7 @@ impl LyricsView {
             }
             Shown::Missing => match self.look {
                 // In the panel the sentence alone; on the stage Nastro listening too.
-                Look::Panel | Look::Excerpt => Self::note("Nessun testo per questo brano").into_any_element(),
+                Look::Panel | Look::Card => Self::note("Nessun testo per questo brano").into_any_element(),
                 Look::Stage => div()
                     .size_full()
                     .flex()
@@ -629,7 +682,7 @@ impl LyricsView {
                     div()
                         .pl(dp(GUTTER))
                         .pb(dp(SPACE_6))
-                        .type_role(self.look.role())
+                        .type_role(self.role())
                         .text_color(col(TEXT_SECONDARY))
                         .child(plain),
                 )
@@ -662,14 +715,16 @@ impl LyricsView {
     /// The *Testo* header: 64 dp with the 56 dp cover, title and artist.
     fn header(&self) -> gpui::Div {
         let (title, artist, cover) = self.header.clone().unwrap_or_default();
+        // The Moonlit head (D-017): the cover at `SOFT` corners and space under it instead of a rule.
         div()
             .flex_none()
             .h(dp(64.0))
+            .mb(dp(SPACE_3))
             .px(dp(SPACE_5))
             .flex()
             .items_center()
             .gap(dp(SPACE_4))
-            .child(Cover::new(ART_SHORTCUT).url(cover))
+            .child(Cover::new(ART_SHORTCUT).url(cover).radius(psytify_design::identity::shape::SOFT))
             .child(
                 div()
                     .flex_1()
@@ -687,80 +742,6 @@ impl LyricsView {
                         div().type_role(TYPE_ARTIST).text_color(col(TEXT_SECONDARY)).truncate().child(artist),
                     ),
             )
-    }
-
-    /// The excerpt: the current line and the next four, in flow; a click opens *Testo*.
-    fn excerpt(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let role = self.look.role();
-        let ap = Ap::of(window);
-        let playing = self.view.is_playing();
-        let body: AnyElement = match &self.shown {
-            Shown::NoTrack => return div().into_any_element(),
-            Shown::Loading => div()
-                .pl(dp(GUTTER))
-                .flex()
-                .flex_col()
-                .gap(dp(role.line_height - role.size * 0.8 + self.look.gap()))
-                .children(
-                    SKELETON
-                        .iter()
-                        .take(EXCERPT_LINES)
-                        .map(|share| Skeleton::new(240.0 * share, role.size * 0.8)),
-                )
-                .into_any_element(),
-            Shown::Failed(_) | Shown::Missing => {
-                Self::note("Nessun testo per questo brano").into_any_element()
-            }
-            Shown::Plain(plain) => div()
-                .pl(dp(GUTTER))
-                .type_role(role)
-                .text_color(col(TEXT_SECONDARY))
-                .children(
-                    plain
-                        .lines()
-                        .filter(|line| !line.trim().is_empty())
-                        .take(EXCERPT_LINES)
-                        .map(|line| div().truncate().child(SharedString::from(line.to_owned()))),
-                )
-                .into_any_element(),
-            Shown::Synced(text) => {
-                let range = excerpt(self.line, text.lines.len());
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(dp(self.look.gap()))
-                    .children(range.filter_map(|ix| {
-                        let line = text.lines.get(ix)?;
-                        let verse = self.verses.get(ix)?;
-                        let is_current = self.line == Some(ix);
-                        let color = if is_current { crate::theme::md::on_surface() } else { dim_line() };
-                        let words = if is_pause(line) {
-                            dots(role, ap, if is_current { self.dots } else { 0 })
-                        } else {
-                            div()
-                                .type_role(role)
-                                .text_color(color)
-                                .line_clamp(2)
-                                .child(verse.clone())
-                                .into_any_element()
-                        };
-                        Some(
-                            div()
-                                .relative()
-                                .pl(dp(GUTTER))
-                                .children(is_current.then(|| cursor(role, ap, playing)))
-                                .child(words),
-                        )
-                    }))
-                    .into_any_element()
-            }
-        };
-        div()
-            .id("lyrics-excerpt")
-            .cursor_pointer()
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LyricsEvent::Open)))
-            .child(body)
-            .into_any_element()
     }
 }
 
@@ -792,28 +773,71 @@ fn dots(role: TypeRole, ap: Ap, lit: u32) -> AnyElement {
         .into_any_element()
 }
 
-/// A verse's words at `width` dp.
-fn words(verse: SharedString, role: TypeRole, color: gpui::Hsla, width: f32) -> AnyElement {
+/// A verse out of focus on the stage (D-023): the words fainter, with eight faint copies `spread` dp around
+/// them (four along the axes, four on the diagonals), so the verse reads soft rather than sharp. Same colour, no glow: the copies stay inside the
+/// verse's own shape. Under the pointer (the verse `group`) the copies go and the words light up, as a verse
+/// that seeks does.
+fn soft_words(
+    verse: SharedString,
+    role: TypeRole,
+    color: gpui::Hsla,
+    width: f32,
+    spread: f32,
+    group: SharedString,
+) -> AnyElement {
+    let copy = |dx: f32, dy: f32| {
+        div()
+            .absolute()
+            .left(dp(dx))
+            .top(dp(dy))
+            .w(dp(width))
+            .type_role(role)
+            .text_color(color.opacity(0.12))
+            .group_hover(group.clone(), |style| style.text_color(gpui::transparent_black()))
+            .child(verse.clone())
+    };
+    let diagonal = spread * std::f32::consts::FRAC_1_SQRT_2;
     div()
+        .relative()
         .w(dp(width))
-        .type_role(role)
-        .text_color(color)
-        .hover(|style| style.text_color(crate::theme::md::on_surface()))
-        .child(verse)
+        .child(copy(-spread, 0.0))
+        .child(copy(spread, 0.0))
+        .child(copy(0.0, -spread))
+        .child(copy(0.0, spread))
+        .child(copy(-diagonal, -diagonal))
+        .child(copy(diagonal, -diagonal))
+        .child(copy(-diagonal, diagonal))
+        .child(copy(diagonal, diagonal))
+        .child(
+            div()
+                .relative()
+                .w(dp(width))
+                .type_role(role)
+                .text_color(color.opacity(0.45))
+                .group_hover(group.clone(), |style| style.text_color(crate::theme::md::on_surface()))
+                .child(verse.clone()),
+        )
         .into_any_element()
+}
+
+/// A verse's words at `width` dp; one that seeks lights up under the pointer.
+fn words(verse: SharedString, role: TypeRole, color: gpui::Hsla, width: f32, seeks: bool) -> AnyElement {
+    let words = div().w(dp(width)).type_role(role).text_color(color);
+    let words =
+        if seeks { words.hover(|style| style.text_color(crate::theme::md::on_surface())) } else { words };
+    words.child(verse).into_any_element()
 }
 
 impl Render for LyricsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.look {
             Look::Stage => div().size_full().child(self.frame(window, cx)),
-            Look::Excerpt => div().w_full().child(self.excerpt(window, cx)),
+            Look::Card => div().size_full().child(self.frame(window, cx)),
             Look::Panel => div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .child(self.header())
-                .child(Separator::horizontal())
                 .child(div().flex_1().min_h_0().mr(dp(SPACE_5)).ml(dp(SPACE_4)).child(self.frame(window, cx)))
                 .child(
                     div()
@@ -837,11 +861,29 @@ mod tests {
     }
 
     #[test]
-    fn the_excerpt_is_the_current_line_and_the_next_four() {
-        assert_eq!(excerpt(None, 20), 0..5, "before the first verse: the first five");
-        assert_eq!(excerpt(Some(7), 20), 7..12);
-        assert_eq!(excerpt(Some(18), 20), 18..20, "near the end: what is left");
-        assert_eq!(excerpt(Some(3), 0), 0..0);
+    fn the_card_leaves_its_click_to_the_card_and_reads_smaller_than_the_tab() {
+        assert!(!Look::Card.seeks(), "a click in the card enlarges the lyrics");
+        assert!(Look::Panel.seeks() && Look::Stage.seeks());
+        assert!(Look::Card.role(false).size < Look::Panel.role(false).size);
+        assert!(Look::Panel.role(false).size < Look::Stage.role(false).size);
+        assert!(Look::Stage.role(false).size < Look::Stage.role(true).size, "«Testo più grande» is larger");
+        assert_eq!(Look::Panel.role(true), Look::Panel.role(false), "only the stage has the larger size");
+    }
+
+    #[test]
+    fn the_stage_fades_and_softens_with_the_distance_from_the_current_line() {
+        assert_eq!(depth(0), (1.0, 0.0), "the current line is whole and sharp");
+        let (past, past_soft) = depth(-1);
+        let (next, next_soft) = depth(1);
+        assert!(next > past && past < 1.0, "the next line a little brighter than the last one");
+        assert_eq!((past_soft, next_soft), (0.0, 0.0), "the neighbours stay sharp");
+        for d in 1..12 {
+            let (near, near_soft) = depth(d);
+            let (far, far_soft) = depth(d + 1);
+            assert!(far <= near && far_soft >= near_soft, "{d}");
+            assert!(far >= 0.14 && far_soft <= 3.0, "{d}: never gone, never smeared");
+            assert!(depth(-d - 1).0 <= depth(-d).0 && depth(-d).0 >= 0.2, "{d}");
+        }
     }
 
     #[test]

@@ -3,34 +3,21 @@
 // artwork glow behind the first shelf, the Spotify header with HomeAccountButton / AccountAvatar and the
 // chip strip, pull to refresh, the shimmer; QuickPicks) and ui/component/HomeItem.kt (a cover shelf).
 // Changes: the shelves are the core's `HomeSnapshot` (a tap goes back as version, shelf, tile); the
-// «Ascoltati» shelf is the Quick picks grid, the rest are cover shelves; the chips jump to a shelf
-// (Psytify has no moods); the header's blur is the reference design's flat fallback; the account menu opens
-// Psytify's profile and settings.
+// Moonlit layout of D-017 (a hero release, «Riprendi» tiles from the listens, plain shelves) replaces the
+// glow, the chips and the Quick picks grid; the account menu opens Psytify's profile and settings.
 package dev.psytify.app.ui.m3
 
-import androidx.compose.ui.graphics.RectangleShape
-import dev.psytify.app.design.LocalUiStyle
-import dev.psytify.app.rust.StyleChoice
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.snapping.SnapPosition
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,13 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,7 +45,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,35 +53,48 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
-import dev.psytify.app.design.LocalIsDarkTheme
-import dev.psytify.app.design.argbColor
-import dev.psytify.app.design.artworkTintsApp
-import dev.psytify.app.design.rememberArtworkTheme
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyShape
+import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.design.PsytifyTiming
 import dev.psytify.app.rust.AccountState
 import dev.psytify.app.rust.HomeSnapshot
 import dev.psytify.app.rust.HomeStatus
 import dev.psytify.app.rust.Shelf
 import dev.psytify.app.rust.ShelfKind
+import dev.psytify.app.rust.Tile
+import dev.psytify.app.ui.icon.ArrowForwardIos
 import dev.psytify.app.ui.icon.Person
+import dev.psytify.app.ui.icon.PlayArrow
+import dev.psytify.app.ui.icon.PsytifyMark
 import dev.psytify.app.ui.icon.Settings
 import dev.psytify.app.ui.icon.SimpIcons
 import java.time.LocalTime
 import kotlinx.coroutines.launch
 
-/** How far the first shelf's glow runs on below it. */
-private val HomeGlowOverflow = 140.dp
+/** The side of the hero cover on a phone (D-017: big, never the whole width). */
+private val HeroCover = 264.dp
+
+/** The side of a «Riprendi» tile and of a shelf tile. */
+private val ResumeTile = 168.dp
+private val ShelfTile = 144.dp
 
 /**
- * The Home: the core's shelves under the glow of the first cover, the avatar and chips on top. A tap
- * goes back to the core as (Home version, shelf, tile): what it plays or opens is its decision.
+ * The Home (Balanced; the Moonlit direction of D-017), airy and open on the background: the mark and the
+ * account on top, the newest release as a hero (a big cover with its own soft light, the display title, the
+ * artist and a mono line, the pill «Ascolta» and a round button), «Riprendi» as large tiles from the last
+ * listens, then every other shelf under a plain title. No chips, no numbered headings, no grid of rows.
+ * A tap goes back to the core as (Home version, shelf, tile): what it plays or opens is its decision.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,10 +110,8 @@ fun HomeScreen(
 ) {
     val scrollState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    var topAppBarHeightPx by remember { mutableIntStateOf(0) }
-    val atTop by remember { derivedStateOf { scrollState.firstVisibleItemIndex == 0 && scrollState.firstVisibleItemScrollOffset == 0 } }
     val isScrollingUp by scrollState.isScrollingUp()
+    val atTop by remember { derivedStateOf { scrollState.firstVisibleItemIndex == 0 && scrollState.firstVisibleItemScrollOffset < 24 } }
     LaunchedEffect(scrollState) {
         snapshotFlow { scrollState.firstVisibleItemIndex }.collect {
             onScrolling(if (it <= 1) true else isScrollingUp)
@@ -126,111 +120,222 @@ fun HomeScreen(
     val status = home?.status ?: HomeStatus.Loading
     val shelves = home?.shelves.orEmpty()
     val version = home?.version ?: 0UL
-    val pageBackground = MaterialTheme.colorScheme.background
-    val dark = LocalIsDarkTheme.current
-    val firstCover = shelves.firstOrNull()?.tiles?.firstOrNull()?.coverUrl
-    val theme = rememberArtworkTheme(firstCover)
-    // The core computes the reference design's glow (dominant colour, darkened or whitened) once per cover.
-    val amoled = LocalUiStyle.current == StyleChoice.AMOLED
-    val glow = theme?.takeIf { !amoled }?.let { if (dark) it.glowDark else it.glowLight }?.let(::argbColor)
-        ?: if (!amoled && !artworkTintsApp()) MaterialTheme.colorScheme.primaryContainer else pageBackground
-    val animatedColor by animateColorAsState(glow, tween(500), label = "homeGlow")
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(home?.version, status) { if (status != HomeStatus.Loading) refreshing = false }
+    // The hero is the newest release (the first tile of the first shelf that is not the listens).
+    val heroShelf = shelves.indexOfFirst { it.kind != ShelfKind.LISTENED && it.tiles.isNotEmpty() }
+    val resumeShelf = shelves.indexOfFirst { it.kind == ShelfKind.LISTENED && it.tiles.isNotEmpty() }
+    val others = shelves.indices.filter { it != resumeShelf }
 
-    val pageGlass = rememberPageGlass()
-    Box(modifier) {
+    Box(modifier.background(MaterialTheme.colorScheme.background)) {
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
                 refreshing = true
                 onRetry()
             },
-            modifier = Modifier.fillMaxSize().pageSource(pageGlass),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            when {
-                status is HomeStatus.Failed && shelves.isEmpty() -> Column(Modifier.fillMaxSize().padding(top = with(density) { topAppBarHeightPx.toDp() })) {
-                    EmptyState(status.message, button = "Riprova", onButton = onRetry)
+            LazyColumn(
+                state = scrollState,
+                contentPadding = PaddingValues(bottom = BottomBarClearance),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                item(key = "top-space") { Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(HomeTopBarHeight)) }
+                when {
+                    status is HomeStatus.Failed && shelves.isEmpty() -> item(key = "failed") {
+                        EmptyState(status.message, button = "Riprova", onButton = onRetry)
+                    }
+                    status is HomeStatus.Empty && shelves.isEmpty() -> item(key = "empty") { EmptyState(status.message) }
+                    shelves.isEmpty() -> item(key = "loading") { HomeShimmer() }
                 }
-                status is HomeStatus.Empty && shelves.isEmpty() -> Column(Modifier.fillMaxSize().padding(top = with(density) { topAppBarHeightPx.toDp() })) {
-                    EmptyState(status.message)
+                if (heroShelf >= 0) {
+                    val shelf = shelves[heroShelf]
+                    item(key = "hero") {
+                        HomeHero(
+                            kicker = if (shelf.kind == ShelfKind.RELEASES) "Nuova uscita" else shelf.title,
+                            tile = shelf.tiles[0],
+                            onOpen = { onTile(version, heroShelf, 0) },
+                            onMore = if (shelf.tiles.size > 1) {
+                                { scope.launch { scrollState.animateScrollToItem(shelfItem(others, heroShelf, resumeShelf >= 0)) } }
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
-                shelves.isEmpty() -> Column(Modifier.fillMaxSize().padding(top = with(density) { topAppBarHeightPx.toDp() } + 8.dp)) {
-                    HomeShimmer()
+                if (resumeShelf >= 0) {
+                    val shelf = shelves[resumeShelf]
+                    item(key = "resume") {
+                        Resume(shelf, playingTitle) { tile -> onTile(version, resumeShelf, tile) }
+                    }
                 }
-                else -> LazyColumn(
-                    state = scrollState,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = BottomBarClearance),
-                ) {
-                    itemsIndexed(shelves, key = { _, shelf -> shelf.kind.name }) { index, shelf ->
-                        Box {
-                            if (index == 0) {
-                                Box(
-                                    Modifier
-                                        .matchParentSize()
-                                        .layout { measurable, constraints ->
-                                            val height = constraints.maxHeight + HomeGlowOverflow.roundToPx()
-                                            val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-                                            layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, 0) }
-                                        }
-                                        .angledGradientBackground(listOf(animatedColor, pageBackground), 25f),
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .fillMaxHeight(0.6f)
-                                            .align(Alignment.BottomCenter)
-                                            .background(artworkScrimBrush(pageBackground)),
-                                    )
-                                }
-                            }
-                            Column(Modifier.padding(horizontal = 15.dp)) {
-                                if (index == 0) Spacer(Modifier.height(with(density) { topAppBarHeightPx.toDp() } + 8.dp))
-                                if (shelf.kind == ShelfKind.LISTENED) {
-                                    QuickPicks(shelf, playingTitle) { tile -> onTile(version, index, tile) }
-                                } else {
-                                    HomeItem(shelf) { tile -> onTile(version, index, tile) }
-                                }
-                            }
+                others.forEach { index ->
+                    val shelf = shelves[index]
+                    // The hero's shelf goes on from its second release.
+                    val skip = if (index == heroShelf) 1 else 0
+                    if (shelf.tiles.size > skip) {
+                        item(key = "shelf:${shelf.kind.name}") {
+                            HomeShelf(shelf, skip) { tile -> onTile(version, index, tile) }
                         }
                     }
                 }
             }
         }
-        // The avatar and the chips on one row. On the glow at the top; once the page scrolls under
-        // it, the page colour fades in behind it (the reference design blurs there; this is its flat fallback).
-        AnimatedContent(
-            targetState = atTop,
-            transitionSpec = { fadeIn(tween(300)).togetherWith(fadeOut(tween(300))) },
-            label = "homeHeader",
-        ) { top ->
-            OverPage(pageGlass) { Column(
-                Modifier
-                    .then(if (top) Modifier else Modifier.glass(RectangleShape, pageBackground.copy(alpha = 0.95f), GlassLook.Frosted))
-                    .onGloballyPositioned { topAppBarHeightPx = it.size.height },
+        // The top row: the mark and the account. On the background at the top; once the page scrolls under
+        // it, a soft fade of the background keeps it readable (no bar, no rule).
+        val page = MaterialTheme.colorScheme.background
+        val scrim by animateColorAsState(if (atTop) page.copy(alpha = 0f) else page.copy(alpha = 0.92f), tween(PsytifyTiming.COMPONENT_MS), label = "homeTop")
+        Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(0.7f to scrim, 1f to scrim.copy(alpha = 0f)))) {
+            Spacer(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars))
+            Row(
+                Modifier.fillMaxWidth().height(HomeTopBarHeight).padding(start = PhoneGutter, end = PhoneGutter - 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars))
-                Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.padding(start = 16.dp, end = 8.dp)) {
-                        HomeAccountButton(onProfile, onSettings)
-                    }
-                    LazyRow(
-                        Modifier.weight(1f).fillMaxHeight(),
-                        contentPadding = PaddingValues(end = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        item(key = "all") {
-                            Chip(isSelected = true, text = "Tutto") { scope.launch { scrollState.animateScrollToItem(0) } }
-                        }
-                        itemsIndexed(shelves, key = { _, shelf -> "chip:${shelf.kind.name}" }) { index, shelf ->
-                            Chip(isSelected = false, text = shelf.title) { scope.launch { scrollState.animateScrollToItem(index) } }
-                        }
-                    }
-                }
-            } }
+                Icon(SimpIcons.PsytifyMark, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(PsytifyLayout.S2))
+                Text("Psytify", style = PsytifyText.SECTION_TITLE, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                HomeAccountButton(onProfile, onSettings)
+            }
         }
+    }
+}
+
+/** The top row's height. */
+private val HomeTopBarHeight = 64.dp
+
+/** The list item of shelf [index] among [others], after the top space, the hero and «Riprendi». */
+private fun shelfItem(others: List<Int>, index: Int, resume: Boolean): Int = 2 + (if (resume) 1 else 0) + others.indexOf(index)
+
+/**
+ * The hero: the cover at `HERO`, flat (no light or shadow around it, D-019), the mono kicker,
+ * the display title, the artist and the kind, the pill and a round button.
+ */
+@Composable
+private fun HomeHero(kicker: String, tile: Tile, onOpen: () -> Unit, onMore: (() -> Unit)?) {
+    val colors = MaterialTheme.colorScheme
+    // «Album · Marea Kuroi»: the kind and the artist.
+    val parts = tile.subtitle.split(" · ", limit = 2)
+    val kind = if (parts.size == 2) parts[0] else null
+    val artist = parts.last()
+    Column(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter).padding(top = PsytifyLayout.S2, bottom = PsytifyLayout.S6)) {
+        Box(Modifier.size(HeroCover)) {
+            Artwork(
+                tile.coverUrl,
+                Modifier.fillMaxSize().clip(MoonShapes.Hero).clickable(onClickLabel = "Apri", onClick = onOpen),
+                shape = MoonShapes.Hero,
+                large = true,
+                contentDescription = tile.title,
+            )
+        }
+        Spacer(Modifier.height(PsytifyLayout.S5))
+        MonoMeta(kicker, color = colors.primary)
+        Spacer(Modifier.height(PsytifyLayout.S2))
+        Text(
+            tile.title,
+            style = PsytifyText.DISPLAY,
+            color = colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() },
+        )
+        Spacer(Modifier.height(PsytifyLayout.S2))
+        Text(artist, style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Medium), color = colors.onSurface, maxLines = 1)
+        if (kind != null) {
+            Spacer(Modifier.height(PsytifyLayout.S1))
+            MonoMeta(kind)
+        }
+        Spacer(Modifier.height(PsytifyLayout.S5))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S3)) {
+            PillButton("Ascolta", onClick = onOpen, icon = SimpIcons.PlayArrow)
+            if (onMore != null) RoundIconButton(SimpIcons.ArrowForwardIos, "Altre uscite", onMore, iconSize = PsytifyLayout.ICON_SMALL)
+        }
+    }
+}
+
+/** «Riprendi»: the last listens as large tiles at `TILE`, the title and a mono line under each. */
+@Composable
+private fun Resume(shelf: Shelf, playingTitle: String?, onTile: (Int) -> Unit) {
+    Column(Modifier.padding(bottom = PsytifyLayout.S6)) {
+        SectionTitle("Riprendi", Modifier.padding(horizontal = PhoneGutter))
+        Spacer(Modifier.height(PsytifyLayout.S3))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = PhoneGutter),
+            horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S4),
+        ) {
+            itemsIndexed(shelf.tiles, key = { _, tile -> tile.key }) { index, tile ->
+                CoverTile(
+                    title = tile.title,
+                    meta = tile.subtitle,
+                    coverUrl = tile.coverUrl,
+                    side = ResumeTile,
+                    playing = playingTitle != null && playingTitle == tile.title,
+                    onClick = { onTile(index) },
+                )
+            }
+        }
+    }
+}
+
+/** A shelf: its plain title, then its tiles in a row (from [skip]). */
+@Composable
+private fun HomeShelf(shelf: Shelf, skip: Int, onTile: (Int) -> Unit) {
+    Column(Modifier.padding(bottom = PsytifyLayout.S6)) {
+        SectionTitle(shelf.title, Modifier.padding(horizontal = PhoneGutter))
+        Spacer(Modifier.height(PsytifyLayout.S3))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = PhoneGutter),
+            horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S4),
+        ) {
+            itemsIndexed(shelf.tiles.drop(skip), key = { _, tile -> tile.key }) { index, tile ->
+                CoverTile(
+                    title = tile.title,
+                    meta = tile.subtitle,
+                    coverUrl = tile.coverUrl,
+                    side = ShelfTile,
+                    onClick = { onTile(index + skip) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A tile: the square cover at `TILE` (round for a person), the title (`track-title`) and a mono line; the
+ * playing one has the bars over its cover.
+ */
+@Composable
+fun CoverTile(
+    title: String,
+    meta: String,
+    coverUrl: String?,
+    side: Dp,
+    onClick: () -> Unit,
+    round: Boolean = false,
+    playing: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .width(side)
+            // The touch area's lower corners stay small and clear of the text, so no letter is clipped.
+            .clip(RoundedCornerShape(PsytifyShape.TILE, PsytifyShape.TILE, PsytifyShape.S, PsytifyShape.S))
+            .clickable(onClick = onClick)
+            .padding(bottom = PsytifyLayout.S2)
+            .semantics(mergeDescendants = true) { if (playing) stateDescription = "in riproduzione" },
+    ) {
+        Box(Modifier.size(side)) {
+            Artwork(coverUrl, Modifier.fillMaxSize(), shape = if (round) CircleShape else MoonShapes.Tile)
+            if (playing) {
+                Box(Modifier.fillMaxSize().background(colors.scrim.copy(alpha = 0.45f), MoonShapes.Tile), contentAlignment = Alignment.Center) {
+                    AudioPlayingIndicator(Modifier.size(side / 3))
+                }
+            }
+        }
+        Spacer(Modifier.height(PsytifyLayout.S2))
+        Text(title, style = PsytifyText.TRACK_TITLE, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(2.dp))
+        MonoMeta(meta)
     }
 }
 
@@ -317,66 +422,6 @@ fun AccountAvatar(avatarUrl: String?, size: Dp, contentDescription: String?, mod
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(size * 0.6f),
             )
-        }
-    }
-}
-
-/** The four-row grid of tracks, snapping a column at a time, under its kicker and title. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun QuickPicks(shelf: Shelf, playingTitle: String?, onTile: (Int) -> Unit) {
-    val gridState = rememberLazyGridState()
-    val fling = rememberSnapFlingBehavior(gridState, SnapPosition.Start)
-    BoxWithConstraints {
-        val width = maxWidth
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Ripartiamo da qui", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        shelf.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            LazyHorizontalGrid(
-                rows = GridCells.Fixed(4),
-                modifier = Modifier.height(224.dp),
-                state = gridState,
-                flingBehavior = fling,
-            ) {
-                itemsIndexed(shelf.tiles, key = { _, tile -> tile.key }) { index, tile ->
-                    QuickPicksItem(
-                        title = tile.title,
-                        artist = tile.subtitle,
-                        coverUrl = tile.coverUrl,
-                        width = width,
-                        playing = playingTitle != null && playingTitle == tile.title,
-                        onClick = { onTile(index) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** A cover shelf: the section header, then the cards in a row. */
-@Composable
-private fun HomeItem(shelf: Shelf, onTile: (Int) -> Unit) {
-    Column {
-        HomeSectionHeader(title = shelf.title)
-        LazyRow(Modifier.padding(top = 4.dp)) {
-            itemsIndexed(shelf.tiles, key = { _, tile -> tile.key }) { index, tile ->
-                HomeItemContentPlaylist(
-                    title = tile.title,
-                    subtitle = tile.subtitle,
-                    coverUrl = tile.coverUrl,
-                    onClick = { onTile(index) },
-                )
-            }
         }
     }
 }

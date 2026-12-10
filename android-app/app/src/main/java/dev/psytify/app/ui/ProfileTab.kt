@@ -132,8 +132,8 @@ private fun Ways(marks: SocialMarks, onOpen: (Route) -> Unit) {
         contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        item { Chip(isSelected = requests > 0, text = if (requests > 0) "Amici • $requests" else "Amici", glass = false) { onOpen(Route.Friends) } }
-        item { Chip(isSelected = marks.live || invites > 0, text = jam, glass = false) { onOpen(Route.Jam) } }
+        item { Chip(isSelected = requests > 0, text = if (requests > 0) "Amici • $requests" else "Amici") { onOpen(Route.Friends) } }
+        item { Chip(isSelected = marks.live || invites > 0, text = jam) { onOpen(Route.Jam) } }
     }
 }
 

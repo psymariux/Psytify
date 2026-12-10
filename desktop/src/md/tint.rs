@@ -2,11 +2,15 @@
 //! over `tween(500)`). A [`Tinted`] asks the core once per cover for its `ArtworkTheme` (palette, schemes and a
 //! pre-blurred 96 px backdrop, computed off the UI thread and cached by the core), turns the backdrop into a
 //! texture once, and gives the colours of the moment: frames are asked only while a fade runs.
+//!
+//! The artwork's colour is for the stage alone (D-015, amended by D-017 and D-019): the expanded stage's
+//! blurred-cover backdrop and the seek wave's start on the desktop's player deck. There are no glows, halos
+//! or light pools (D-019). The lists, the headers, forms and Settings never take a cover's colour.
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{AppContext, BorrowAppContext, Context, Entity, RenderImage, Window};
+use gpui::{AppContext, Context, Entity, RenderImage, Window};
 use psytify_core::artwork::ArtworkTheme;
 use psytify_design::m3;
 use psytify_design::tokens::color::Rgba;
@@ -25,6 +29,8 @@ pub struct Tint {
     pub glow: Rgba,
     /// The cover scheme's primary (dark), for accents on immersive screens.
     pub primary: Rgba,
+    /// The cover's bright colour (light vibrant, else vibrant, else the glow): the seek wave's start (D-017).
+    pub light: Rgba,
 }
 
 impl Tint {
@@ -36,26 +42,37 @@ impl Tint {
             immersive: m3::color::PLAYER_BACKDROP,
             glow: scheme.surface_container,
             primary: scheme.primary,
+            light: scheme.surface_container_highest,
         }
     }
 
-    /// A fixed accent colours the app: the same everywhere, whatever plays (computed from the cached scheme).
-    fn fixed() -> Self {
+    /// The accent's colours: the same everywhere, whatever plays (computed from the cached scheme).
+    pub fn accent() -> Self {
         let scheme = md::scheme();
         Self {
             player: md::lerp(scheme.primary_container, scheme.primary, 0.4),
             immersive: scheme.primary_container,
             glow: scheme.primary_container,
             primary: scheme.primary,
+            light: scheme.primary,
         }
     }
 
     fn of(theme: &ArtworkTheme) -> Self {
+        let swatch = |swatch: Option<&psytify_core::artwork::palette::Swatch>| {
+            swatch.map(|swatch| Rgba::rgb(swatch.rgb[0], swatch.rgb[1], swatch.rgb[2]))
+        };
+        let palette = &theme.palette;
+        let glow = theme.glow_dark().unwrap_or_else(|| md::scheme().surface_container);
         Self {
             player: theme.player,
             immersive: theme.immersive,
-            glow: theme.glow_dark().unwrap_or_else(|| md::scheme().surface_container),
+            glow,
             primary: theme.dark.primary,
+            light: swatch(palette.light_vibrant.as_ref())
+                .or_else(|| swatch(palette.vibrant.as_ref()))
+                .or(theme.glow)
+                .unwrap_or(theme.dark.primary),
         }
     }
 
@@ -65,6 +82,7 @@ impl Tint {
             immersive: md::lerp(self.immersive, to.immersive, t),
             glow: md::lerp(self.glow, to.glow, t),
             primary: md::lerp(self.primary, to.primary, t),
+            light: md::lerp(self.light, to.light, t),
         }
     }
 }
@@ -172,13 +190,6 @@ impl Tinted {
 
     /// The colours to draw now; while the fade runs it asks the window for the next frame.
     pub fn tint(&mut self, window: &mut Window) -> Tint {
-        // A fixed accent: the cover tints nothing, no fade.
-        if crate::accent::fixed().is_some() {
-            for image in self.retired.drain(..) {
-                let _ = window.drop_image(image);
-            }
-            return Tint::fixed();
-        }
         let now = Instant::now();
         if let Some(since) = self.since {
             if now.saturating_duration_since(since).as_millis() >= u128::from(m3::motion::COLOR_FADE_MS) {
@@ -195,102 +206,8 @@ impl Tinted {
 
     /// The blurred cover, once it has arrived.
     pub fn backdrop(&self) -> Option<Arc<RenderImage>> {
-        // A fixed accent: no cover shows through.
-        if crate::accent::fixed().is_some() {
-            return None;
-        }
         self.backdrop.clone()
     }
-}
-
-/// Covers whose colours are kept for the object pages' headers.
-const CACHE_LEN: usize = 48;
-
-enum Slot {
-    Pending,
-    Ready(Option<Tint>),
-}
-
-/// The colours of the covers that headers show (album, playlist, artist, profile), asked from the core once
-/// per cover and kept for the last [`CACHE_LEN`] covers (LRU). A header reads it while drawing: an unknown
-/// cover starts the request and the windows redraw when it arrives.
-pub struct ThemeCache {
-    core: Entity<CoreModel>,
-    slots: Vec<(String, Slot)>,
-}
-
-impl gpui::Global for ThemeCache {}
-
-impl ThemeCache {
-    pub fn install(cx: &mut gpui::App, core: Entity<CoreModel>) {
-        cx.set_global(Self { core, slots: Vec::new() });
-    }
-
-    /// The colours of `url`, once known (`None` while asking or for a cover without a theme).
-    pub fn lookup(url: &str, cx: &mut gpui::App) -> Option<Tint> {
-        if !cx.has_global::<Self>() {
-            return None;
-        }
-        let core = cx.update_global(|cache: &mut Self, _| {
-            if let Some(ix) = cache.slots.iter().position(|(key, _)| key == url) {
-                let entry = cache.slots.remove(ix);
-                let found = match &entry.1 {
-                    Slot::Ready(tint) => Some(*tint),
-                    Slot::Pending => Some(None),
-                };
-                cache.slots.push(entry);
-                return Err(found.flatten());
-            }
-            if cache.slots.len() >= CACHE_LEN {
-                // The oldest finished entry goes; a pending one stays until it lands.
-                if let Some(ix) = cache.slots.iter().position(|(_, slot)| matches!(slot, Slot::Ready(_))) {
-                    cache.slots.remove(ix);
-                }
-            }
-            cache.slots.push((url.to_owned(), Slot::Pending));
-            Ok(cache.core.clone())
-        });
-        let core = match core {
-            Ok(core) => core,
-            Err(found) => return found,
-        };
-        let answer = core.read(cx).artwork_theme(url.to_owned())?;
-        let url = url.to_owned();
-        cx.spawn(async move |cx| {
-            let theme = answer.await.ok().flatten();
-            cx.update(|cx| {
-                cx.update_global(|cache: &mut Self, _| {
-                    if let Some((_, slot)) = cache.slots.iter_mut().find(|(key, _)| *key == url) {
-                        *slot = Slot::Ready(theme.as_deref().map(Tint::of));
-                    }
-                });
-                cx.refresh_windows();
-            });
-        })
-        .detach();
-        None
-    }
-}
-
-/// The colour of a header for `url`, faded in over 500 ms from the page colour when it arrives (`id` keeps
-/// the fade's clock). `None` before it is known.
-pub fn header_tint(
-    id: impl Into<gpui::ElementId>,
-    url: Option<&str>,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) -> Option<(Rgba, f32)> {
-    // A fixed accent colours every header the same.
-    if crate::accent::fixed().is_some() && md::artwork_glow() {
-        return Some((Tint::fixed().immersive, 1.0));
-    }
-    // AMOLED: no colour from the artwork.
-    let url = url.filter(|_| md::artwork_glow());
-    let tint = url.and_then(|url| ThemeCache::lookup(url, cx));
-    let elapsed = crate::motion::since_change(id, tint.is_some(), m3::motion::COLOR_FADE_MS, window, cx);
-    let tint = tint?;
-    let t = elapsed.map_or(1.0, |ms| ease(ms as f32 / m3::motion::COLOR_FADE_MS as f32));
-    Some((tint.immersive, t))
 }
 
 #[cfg(test)]

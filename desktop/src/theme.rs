@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use gpui::{App, FontFeatures, FontWeight, Hsla, Pixels, SharedString, Styled, Window, px};
+use psytify_design::identity;
 use psytify_design::m3::type_ as m3_type;
 use psytify_design::scale::art_px;
 use psytify_design::tokens::color::Rgba;
@@ -37,8 +38,7 @@ pub fn raw(token: Rgba) -> Hsla {
 }
 
 /// The Material role that stands for a palette token; any other colour passes as it is. The token's
-/// alpha multiplies the role's: the glass containers are translucent by design, and a palette token is
-/// almost always opaque, so keeping the token's alpha alone would make them solid white.
+/// alpha multiplies the role's, so a translucent palette token stays translucent.
 pub fn material(token: Rgba) -> Rgba {
     use psytify_design::tokens::color as p;
     let scheme = md::scheme();
@@ -92,6 +92,24 @@ pub fn set_zoom(zoom: f32) -> bool {
 /// A token length in dp, times the zoom (a GPUI `Pixels` is a logical pixel).
 pub fn dp(value: f32) -> Pixels {
     px(value * zoom())
+}
+
+/// A shape token (`identity::shape`) in logical pixels: `r(shape::S)`. Like [`dp`], times the zoom.
+pub fn r(token: f32) -> Pixels {
+    dp(token)
+}
+
+/// The hairline (`identity::shape::HAIRLINE`): a whole number of device pixels, at least one, so a divider is
+/// crisp at every scale (at scale 1 it is one pixel, not the two of an art pixel).
+pub fn hairline(window: &Window) -> Pixels {
+    hairline_at(window.scale_factor())
+}
+
+/// [`hairline`] for a scale factor (an invalid factor is 1).
+pub fn hairline_at(scale: f32) -> Pixels {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let device = (identity::shape::HAIRLINE * scale).round().max(1.0);
+    px(device / scale)
 }
 
 /// A logical length back in dp (bounds measured by GPUI, compared with the tokens).
@@ -215,6 +233,22 @@ pub trait TypeStyle: Styled + Sized {
 
 impl<T: Styled + Sized> TypeStyle for T {}
 
+/// Applies an identity type role (`identity::typography`, D-013): family, size, line height, weight, and
+/// tabular figures for the two mono roles. The method is not called `id` because `Div::id` already is.
+pub trait IdText: Styled + Sized {
+    fn id_type(self, role: identity::typography::Role) -> Self {
+        use identity::typography::Family;
+        let styled = self
+            .font_family(SharedString::new_static(role.family.name()))
+            .text_size(dp(role.size))
+            .line_height(dp(role.line))
+            .font_weight(geist_weight(role.weight));
+        if role.family == Family::GeistMono { styled.font_features(tabular_features()) } else { styled }
+    }
+}
+
+impl<T: Styled + Sized> IdText for T {}
+
 /// The text as the role asks (`Upper` and `Sentence` are copy choices; only upper case is applied here).
 pub fn cased(text: &str, role: TypeRole) -> SharedString {
     // The reference design writes labels as they are (sentence case): the old upper-case roles no longer shout.
@@ -238,7 +272,7 @@ pub mod md {
     }
 
     /// The app scheme in effect: the dark TonalSpot scheme from the reference design's seed (the desktop is dark
-    /// first), its glass variant (translucent containers) or the AMOLED one, after the style (`crate::style`).
+    /// first) or the AMOLED one, after the style (`crate::style`).
     pub fn scheme() -> &'static Scheme {
         crate::accent::scheme(current())
     }
@@ -246,29 +280,14 @@ pub mod md {
     /// An opaque panel colour, for what must stay solid in every style (text on light fills, shadows).
     pub fn solid_panel() -> Rgba {
         match current() {
-            Style::Material => m3::color::DESKTOP_PANEL_DARK,
-            Style::Glass => m3::glass::WINDOW,
+            Style::Moonlit => m3::color::DESKTOP_PANEL_DARK,
             Style::Amoled => m3::color::DESKTOP_WINDOW_DARK,
         }
     }
 
-    /// A corner radius token (`md::shape`) in the style: glass rounds panels, menus, cards and artwork more.
+    /// A corner radius token (`md::shape`): the same in every style.
     pub fn round(token: f32) -> f32 {
-        if current() != Style::Glass {
-            return token;
-        }
-        match token {
-            t if t == shape::PANEL => m3::glass::RADIUS_PANEL,
-            t if t == shape::MENU => m3::glass::RADIUS_MENU,
-            t if t == shape::CARD => m3::glass::RADIUS_CARD,
-            t if t == shape::ARTWORK => m3::glass::RADIUS_ARTWORK,
-            t => t,
-        }
-    }
-
-    /// The artwork glow (Home, the Now panel's cover colour, the object headers) is drawn: not in AMOLED.
-    pub fn artwork_glow() -> bool {
-        current() != Style::Amoled
+        token
     }
 
     /// A scheme role as `Hsla` (`md::c(scheme().primary)`).
@@ -303,29 +322,15 @@ pub mod md {
         col(scheme().primary)
     }
 
-    /// The black desktop window behind the panels; in glass it is clear, the backdrop shows through (the
-    /// window itself paints [`window_base`] and the backdrop).
+    /// The black desktop window behind the panels.
     pub fn window() -> Hsla {
-        match current() {
-            Style::Glass => gpui::transparent_black(),
-            _ => col(m3::color::DESKTOP_WINDOW_DARK),
-        }
+        col(m3::color::DESKTOP_WINDOW_DARK)
     }
 
-    /// The window's own fill, under everything (glass: under the backdrop).
-    pub fn window_base() -> Hsla {
-        match current() {
-            Style::Glass => col(m3::glass::WINDOW),
-            _ => col(m3::color::DESKTOP_WINDOW_DARK),
-        }
-    }
-
-    /// The background a page paints (sidebar, content, Now Playing): the panel colour, black in AMOLED, clear
-    /// in glass (the panel's glass is drawn by the window around the page).
+    /// The background a page paints (sidebar, content, Now Playing): the panel colour, black in AMOLED.
     pub fn panel() -> Hsla {
         match current() {
-            Style::Material => col(m3::color::DESKTOP_PANEL_DARK),
-            Style::Glass => gpui::transparent_black(),
+            Style::Moonlit => col(m3::color::DESKTOP_PANEL_DARK),
             Style::Amoled => col(m3::color::DESKTOP_WINDOW_DARK),
         }
     }
@@ -437,6 +442,18 @@ mod tests {
         assert_eq!(md::lerp(a, b, 0.0), a);
         assert_eq!(md::lerp(a, b, 1.0), b);
         assert_eq!(md::lerp(a, b, 0.5), Rgba::rgb(100, 50, 25));
+    }
+
+    #[test]
+    fn the_hairline_is_a_whole_number_of_device_pixels_never_two_at_scale_one() {
+        for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0, f32::NAN] {
+            let s = if scale.is_finite() { scale } else { 1.0 };
+            let device = f32::from(hairline_at(scale)) * s;
+            assert!((device - device.round()).abs() < 1e-3 && device >= 1.0, "scale {scale}");
+        }
+        assert!((f32::from(hairline_at(1.0)) - 1.0).abs() < 1e-6);
+        assert!((f32::from(hairline_at(2.0)) - 1.0).abs() < 1e-6, "scale 2: two device pixels, one dp");
+        assert!((f32::from(hairline_at(1.25)) - 0.8).abs() < 1e-6, "scale 1.25: one device pixel");
     }
 
     #[test]

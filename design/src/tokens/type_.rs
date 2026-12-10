@@ -3,8 +3,8 @@
 //! and line heights in dp, tracking in px (may be negative).
 //!
 //! Five sizes do the visible work ([`DISPLAY`], [`TITLE`], [`BODY`], [`META`], [`CAPTION`]) plus the lyric
-//! pair ([`LYRIC_PANEL`], [`LYRIC_STAGE`]). Every `TYPE_*` role below is one of them, named by its use; a role
-//! may change weight, case or figures, never the size.
+//! sizes ([`LYRIC_PANEL`], [`LYRIC_FULL`], [`LYRIC_STAGE`]). Every `TYPE_*` role below is one of them, named by
+//! its use; a role may change weight, case or figures, never the size.
 
 /// Running text (Inter 4.1: 400, 500, 600).
 pub const FAMILY_UI: &str = "Inter";
@@ -103,7 +103,9 @@ pub const META: TypeRole = inter(13.0, 18.0, 400, 0.0, false, TextCase::AsWritte
 pub const CAPTION: TypeRole = pixel(11.0, 14.0, true, false, TextCase::Upper);
 /// Synced lyrics in the side panel: Inter 600 20 / 28.
 pub const LYRIC_PANEL: TypeRole = inter(20.0, 28.0, 600, -0.2, false, TextCase::AsWritten);
-/// Synced lyrics on the stage: Inter 600 32 / 40.
+/// Synced lyrics on the full-screen stage (D-023): Inter 600 26 / 34.
+pub const LYRIC_FULL: TypeRole = inter(26.0, 34.0, 600, -0.26, false, TextCase::AsWritten);
+/// Synced lyrics on the stage, enlarged (D-023: the stage's «Testo più grande»): Inter 600 32 / 40.
 pub const LYRIC_STAGE: TypeRole = inter(32.0, 40.0, 600, -0.32, false, TextCase::AsWritten);
 
 /// The ramp, largest first (for tests and the gallery).
@@ -139,13 +141,15 @@ pub const TYPE_NUMERIC: TypeRole = META.tabular();
 /// Title size).
 pub const TYPE_NUMERIC_PIXEL: TypeRole =
     pixel(TITLE.size, TITLE.line_height, true, true, TextCase::AsWritten);
-/// Synced lyrics on the stage (focus view).
+/// Synced lyrics on the full-screen stage (D-023).
+pub const TYPE_LYRIC_FULL: TypeRole = LYRIC_FULL;
+/// Synced lyrics on the stage, enlarged.
 pub const TYPE_LYRIC_FOCUS: TypeRole = LYRIC_STAGE;
 /// Synced lyrics in the side panel.
 pub const TYPE_LYRIC_PANEL: TypeRole = LYRIC_PANEL;
 
 /// Named roles (for the tests).
-pub const ALL: [(&str, TypeRole); 15] = [
+pub const ALL: [(&str, TypeRole); 16] = [
     ("TYPE_DISPLAY", TYPE_DISPLAY),
     ("TYPE_PAGE_TITLE", TYPE_PAGE_TITLE),
     ("TYPE_WORDMARK", TYPE_WORDMARK),
@@ -159,6 +163,7 @@ pub const ALL: [(&str, TypeRole); 15] = [
     ("TYPE_LABEL", TYPE_LABEL),
     ("TYPE_NUMERIC", TYPE_NUMERIC),
     ("TYPE_NUMERIC_PIXEL", TYPE_NUMERIC_PIXEL),
+    ("TYPE_LYRIC_FULL", TYPE_LYRIC_FULL),
     ("TYPE_LYRIC_FOCUS", TYPE_LYRIC_FOCUS),
     ("TYPE_LYRIC_PANEL", TYPE_LYRIC_PANEL),
 ];

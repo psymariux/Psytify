@@ -1,7 +1,7 @@
 //! The fixed accent colours of «Impostazioni › Aspetto › Colore»: a seed each, from which the whole app
 //! scheme is generated (`Scheme::from_seed`, TonalSpot) instead of the cover's. Both frontends read the
 //! table from here. «Psytify» (the default) is the exception: its scheme is the fixed identity scheme
-//! ([`crate::identity::scheme::SCHEME`]), not a generated one. «Dalla copertina» and Android's «Dal
+//! ([`crate::identity::scheme::SCHEME`]), not a generated one. Android's «Dal
 //! sistema» are not seeds and live in the frontends' preference values.
 
 use super::scheme::{Brightness, SEED, Scheme, Variant};

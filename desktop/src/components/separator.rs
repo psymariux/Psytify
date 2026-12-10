@@ -1,10 +1,11 @@
-//! Separator: 1 AP of `LINE_SUBTLE` (strong: `LINE_STRONG`, only at the edges of floating layers).
-//! Never thinner, never faded, never indented.
+//! Separator: the one hairline of the identity (`identity::shape::HAIRLINE`, D-013): a whole number of device
+//! pixels (one at scale 1), in `border` (`outline_variant`). Strong is kept for the edges of floating layers
+//! and draws the lighter `outline`. Never faded, never indented.
 
 use gpui::{App, IntoElement, RenderOnce, Styled, Window, div};
-use psytify_design::tokens::color::{LINE_STRONG, LINE_SUBTLE};
 
-use crate::theme::{Ap, col};
+use crate::theme::hairline;
+use crate::theme::md;
 
 #[derive(IntoElement)]
 pub struct Separator {
@@ -29,9 +30,10 @@ impl Separator {
 
 impl RenderOnce for Separator {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
-        let color = col(if self.strong { LINE_STRONG } else { LINE_SUBTLE });
+        let scheme = md::scheme();
+        let color = md::c(if self.strong { scheme.outline } else { scheme.outline_variant });
         let line = div().flex_none().bg(color);
-        if self.vertical { line.w(ap.one()).h_full() } else { line.h(ap.one()).w_full() }
+        let width = hairline(window);
+        if self.vertical { line.w(width).h_full() } else { line.h(width).w_full() }
     }
 }

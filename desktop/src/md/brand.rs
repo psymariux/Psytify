@@ -1,7 +1,7 @@
-//! The Psytify logo (the lava-lamp P, `design/assets/brand/`) where the reference design shows its own. In the app the
-//! mark is the mono drawing (`psytify-mark-mono*.svg`, one colour, allowed on themed surfaces by `LOGO.md`) painted as a
-//! mask like an icon, in the scheme's text colour: the interface keeps one colour family and the gradient mark stays on
-//! the launcher icon and the store assets. The wordmark below is still the coloured one; nothing draws it yet.
+//! The Psytify logo (R3 Kiku, `design/assets/brand/`): headphones over a ribbon fringe, a closed listening eye. In the
+//! app the mark is the mono drawing (`psytify-mark-mono*.svg`, one colour, allowed on themed surfaces by `LOGO.md`)
+//! painted as a mask like an icon, in the scheme's text colour. The wordmark below is the one for dark backgrounds
+//! (light mark and letters, the warm accent on the tittle); nothing draws it yet.
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,7 +20,7 @@ const MARK_SMALL: Glyph = Glyph::from_static(
 );
 const WORDMARK: &str = include_str!("../../../design/assets/brand/psytify-wordmark-on-dark.svg");
 
-/// Raster height of the wordmark (its width follows the 531.98 x 167.08 view box).
+/// Raster height of the wordmark (its width follows the 762.3 x 240 view box).
 const WORDMARK_H: u32 = 160;
 
 /// `svg` with an explicit raster size, put on its root element.
@@ -39,7 +39,7 @@ pub fn mark_small(side: f32) -> Icon {
 }
 
 /// The coloured wordmark for dark backgrounds; width over height.
-pub const WORDMARK_RATIO: f32 = 531.98 / 167.08;
+pub const WORDMARK_RATIO: f32 = 762.3 / 240.0;
 
 pub fn wordmark() -> Arc<Image> {
     static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
@@ -58,6 +58,15 @@ mod tests {
         let svg = String::from_utf8(super::sized(super::WORDMARK, 10, 20)).unwrap_or_default();
         assert!(svg.starts_with("<svg width=\"10\" height=\"20\" xmlns"), "{}", &svg[..60.min(svg.len())]);
         assert_eq!(svg.matches("<svg ").count(), 1);
+    }
+
+    #[test]
+    fn the_wordmark_ratio_follows_its_view_box() {
+        let svg = super::WORDMARK;
+        let view = svg.split("viewBox=\"").nth(1).and_then(|v| v.split('"').next()).unwrap_or_default();
+        let n: Vec<f32> = view.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        assert_eq!(n.len(), 4, "{view}");
+        assert!((n[2] / n[3] - super::WORDMARK_RATIO).abs() < 1e-3, "{view}");
     }
 
     #[test]

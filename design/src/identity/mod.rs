@@ -9,6 +9,8 @@
 //! - [`intensity`]: the three permanent visual intensity levels and which surface uses which.
 //! - [`typography`]: the semantic type roles (Geist Sans, Geist Mono, Noto Sans JP fallback).
 //! - [`motion`]: the timing tokens.
+//! - [`shape`]: corner radii, the hairline and the focus ring (D-013).
+//! - [`space`]: the spacing scale, the grid and control and row sizes (D-013).
 //! - [`scheme`]: the fixed dark Psytify scheme, every Material role, the default accent's scheme.
 //!
 //! Status: the palette reaches the frontends through [`scheme::SCHEME`] (the default accent «Psytify» in
@@ -19,6 +21,8 @@ pub mod intensity;
 pub mod motion;
 pub mod palette;
 pub mod scheme;
+pub mod shape;
+pub mod space;
 pub mod typography;
 
 pub use intensity::{Intensity, Surface};

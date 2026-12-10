@@ -53,6 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import dev.psytify.app.design.PsytifyLayout
+import dev.psytify.app.design.PsytifyText
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -130,14 +134,13 @@ fun SearchScreen(
                                     focus.clearFocus()
                                     onPlayVideo(query.trim())
                                 }
-                                .padding(vertical = 10.dp, horizontal = 15.dp),
+                                .padding(vertical = PsytifyLayout.S2, horizontal = PhoneGutter),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Spacer(Modifier.width(8.dp))
-                            PinnedTile(SimpIcons.PlayArrow, MaterialTheme.colorScheme.primary, Modifier.size(48.dp))
-                            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
-                                Text("Riproduci da YouTube", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                                Text("Il video del link parte subito", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            PinnedTile(SimpIcons.PlayArrow, MaterialTheme.colorScheme.primary, Modifier.size(52.dp))
+                            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2)) {
+                                Text("Riproduci da YouTube", style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text("Il video del link parte subito", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
                         }
                     }
@@ -152,38 +155,23 @@ fun SearchScreen(
                                     focus.clearFocus()
                                     onImport(query.trim())
                                 }
-                                .padding(vertical = 10.dp, horizontal = 15.dp),
+                                .padding(vertical = PsytifyLayout.S2, horizontal = PhoneGutter),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Spacer(Modifier.width(8.dp))
-                            PinnedTile(SimpIcons.PlaylistAdd, MaterialTheme.colorScheme.primary, Modifier.size(48.dp))
-                            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
-                                Text("Importa questa playlist", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                                Text("Playlist di $service • diventa una tua playlist", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            PinnedTile(SimpIcons.PlaylistAdd, MaterialTheme.colorScheme.primary, Modifier.size(52.dp))
+                            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2)) {
+                                Text("Importa questa playlist", style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text("Playlist di $service • diventa una tua playlist", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
                         }
                     }
                 }
                 if (query.isEmpty()) {
                     item(key = "search-intro") {
-                        Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 36.dp, bottom = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                "Tutto quello che ti serve",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "Cerca brani, artisti, album e playlist",
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        Column(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter).padding(top = PsytifyLayout.S6, bottom = PsytifyLayout.S5)) {
+                            Text("Tutto quello che ti serve", style = PsytifyText.SECTION_TITLE, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.height(PsytifyLayout.S1))
+                            Text("Cerca brani, artisti, album e playlist", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -199,7 +187,13 @@ fun SearchScreen(
             ) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.95f)))
             }
-            Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(vertical = 10.dp)) {
+            Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(top = PsytifyLayout.S4, bottom = PsytifyLayout.S2)) {
+                Text(
+                    "Cerca",
+                    style = PsytifyText.PAGE_TITLE,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = PhoneGutter).padding(bottom = PsytifyLayout.S3).semantics { heading() },
+                )
                 SearchBar(
                     inputField = {
                         SearchBarDefaults.InputField(
@@ -220,7 +214,7 @@ fun SearchScreen(
                                     },
                                     label = "placeholder_animation",
                                 ) { index ->
-                                    Text(PLACEHOLDERS[index], style = MaterialTheme.typography.labelMedium)
+                                    Text(PLACEHOLDERS[index], style = PsytifyText.BODY, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             },
                             leadingIcon = {
@@ -252,8 +246,9 @@ fun SearchScreen(
                     },
                     expanded = false,
                     onExpandedChange = {},
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).padding(horizontal = PhoneGutter),
+                    shape = MoonShapes.Pill,
+                    colors = SearchBarDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                     windowInsets = WindowInsets(0),
                     content = {},
                 )

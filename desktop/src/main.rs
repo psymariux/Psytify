@@ -64,7 +64,10 @@ const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--ly
                      jam-guest, jam-error, update-offered, update-downloading, update-ready, update-error,\n\
                      update-check-failed; with the `video` feature also video-loading, video-ready (the file\n\
                      in PSYTIFY_VIDEO_FIXTURE) and video-failed); social, jam, update and clip commands\n\
-                     do not run\n\n\
+                     do not run. `catalog` fills Home, Library, album, artist, playlist, search, the\n\
+                     player (queue, lyrics) and an empty Scaricati with an invented catalogue and covers\n\
+                     drawn in code; it combines\n\
+                     with --page, --search, --now, --queue and --lyrics, and nothing is fetched or played\n\n\
     PSYTIFY_API_URL changes the backend; PSYTIFY_REDUCE_MOTION=1 reduces motion (still sprites, no\n\
     scrolling), like the settings switch, which does not turn it off.";
 
@@ -163,6 +166,10 @@ fn main() {
                     .detach();
                 }
                 #[cfg(feature = "fixtures")]
+                if let Some(stage) = launch.fixture.as_deref().and_then(fixtures::catalog) {
+                    core.update(cx, |model, cx| model.set_catalog_fixture(stage, cx));
+                }
+                #[cfg(feature = "fixtures")]
                 if let Some(view) = launch.fixture.as_deref().and_then(fixtures::jam) {
                     core.update(cx, |model, _| model.set_jam_fixture(view));
                 }
@@ -180,10 +187,9 @@ fn main() {
                     }
                 }
                 covers::Covers::install(cx, core.clone());
-                md::tint::ThemeCache::install(cx, core.clone());
-                // The interface style (Material, Liquid Glass, AMOLED), before the first draw and then live.
+                // The interface style (Material, AMOLED), before the first draw and then live.
                 style::follow_style(&core, cx);
-                // The accent colour (the cover or a fixed one), likewise.
+                // The accent colour, likewise.
                 accent::follow_accent(&core, cx);
                 // The settings' «Riduci il movimento», before the first draw, and then live when
                 // what the system asks changes.

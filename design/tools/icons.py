@@ -6,15 +6,15 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 `npm pack lucide-static@1.89.0 && tar -xzf lucide-static-1.89.0.tgz` gives `package/`.
 
 Writes
-  design/assets/icons/lucide/<key>.svg                                the 80 desktop icons, painted as an alpha mask
+  design/assets/icons/lucide/<key>.svg                                the 82 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
-  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 117 Android `SimpIcons.<Name>` icons;
+  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 119 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
 
 Every public name stays; only the drawing changes. All icons use one stroke (1.75, round caps and joins, 24 grid).
 Style "fill" is the filled state of the same shape (heart, star, transport controls, thumbs).
 
-Usage: python3 design/tools/icons.py [path/to/lucide/package]      Python 3 standard library only. Idempotent.
+Usage: python3 design/tools/icons.py [path/to/lucide/package | --mark-only]      Python 3 standard library only. Idempotent.
 """
 import json
 import os
@@ -44,6 +44,9 @@ MAP = {
     "pause": ("pause", F),
     "skip_next": ("skip-forward", F),
     "skip_previous": ("skip-back", F),
+    # the outline drawings of the same shapes: the lighter previous and next of the transport (D-020)
+    "skip_next_outline": ("skip-forward", S),
+    "skip_previous_outline": ("skip-back", S),
     "play_circle": ("circle-play", S),
     "pause_circle": ("circle-pause", S),
     "shuffle": ("shuffle", S),
@@ -92,6 +95,9 @@ MAP = {
     "fullscreen": ("maximize", S),
     "fullscreen_exit": ("minimize", S),
     "open_in_full": ("maximize-2", S),
+    # the full-screen stage's lyric size (D-023)
+    "zoom_in": ("zoom-in", S),
+    "zoom_out": ("zoom-out", S),
     "open_in_new": ("external-link", S),
     "picture_in_picture_alt": ("picture-in-picture-2", S),
     "unfold_less": ("arrows-to-axis-dashed-horizontal", S),
@@ -184,7 +190,7 @@ ANDROID_ONLY = {
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 80, 117
+EXPECT_DESKTOP, EXPECT_ANDROID = 84, 121
 
 
 def pascal(key):
@@ -296,7 +302,7 @@ def android_kt(name, nodes, style, version):
 
 
 def mark_kt(version):
-    """The mono brand mark (`psytify-mark-mono.svg`: one `<g transform>` of fill-only paths and circles)."""
+    """The mono brand mark (`psytify-mark-mono.svg`: fill-only paths, optionally inside one `<g transform>`)."""
     root = ET.parse(MARK_SVG).getroot()
     ns = "{http://www.w3.org/2000/svg}"
     group = root.find(f"{ns}g")
@@ -309,7 +315,8 @@ def mark_kt(version):
         m = re.search(r"scale\(\s*(-?[\d.]+)\s*\)", group.get("transform"))
         if m:
             scale = float(m.group(1))
-    shapes = list(group) if group is not None else []
+    # Either one <g transform> of shapes, or the shapes straight under the root (R3 Kiku: one <path>, after a <title>).
+    shapes = list(group) if group is not None else [el for el in root if el.tag != f"{ns}title"]
     view = [float(v) for v in root.get("viewBox").split()]
     assert view[:2] == [0, 0] and view[2] == view[3], "the mark is expected on a square 0 0 N N view box"
     size = num(view[2])
@@ -366,9 +373,16 @@ def write(path, text):
 
 
 def main():
+    if sys.argv[1:] == ["--mark-only"]:
+        # Rewrite only PsytifyMark.kt (no Lucide package needed): keep the Lucide version of the generated header.
+        target = ANDROID_DIR / "PsytifyMark.kt"
+        m = re.search(r"from Lucide ([\d.]+)", target.read_text(encoding="utf-8"))
+        write(target, mark_kt(m.group(1) if m else "unknown"))
+        print("PsytifyMark.kt")
+        return
     pkg_arg = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("LUCIDE_PKG", "")
     if not pkg_arg:
-        raise SystemExit("usage: icons.py <lucide-static package dir> (or set LUCIDE_PKG); see the module docs")
+        raise SystemExit("usage: icons.py <lucide-static package dir> | --mark-only (or set LUCIDE_PKG); see the module docs")
     pkg = Path(pkg_arg)
     nodes = json.loads((pkg / "icon-nodes.json").read_text(encoding="utf-8"))
     version = json.loads((pkg / "package.json").read_text(encoding="utf-8"))["version"]

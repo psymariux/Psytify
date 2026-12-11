@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -668,11 +669,20 @@ private fun androidx.compose.foundation.layout.RowScope.ControlCell(
 }
 
 /**
+ * How much of the bottom of a tab's screen is covered, as the shell measured it last: the mini player, the bar and
+ * the system's gesture area under it, and the card of a core that did not restart. Not the bar's fade (the page
+ * dissolves into it and a tap there reaches the page) nor a passing notice. Zero where no shell is around (a screen
+ * drawn alone). A screen whose last control must be reachable keeps at least this much room under it.
+ */
+val LocalBottomOverlay = compositionLocalOf { 0.dp }
+
+/**
  * Space for the floating bottom bar and mini player under a scrolling page, plus the system navigation
- * inset: the bar already pads itself for the inset, so the content must clear both.
+ * inset: the bar already pads itself for the inset, so the content must clear both. Never less than what the
+ * shell measured ([LocalBottomOverlay]): with the core's problem card up, the overlay is taller.
  */
 val BottomBarClearance: Dp
-    @Composable get() = 150.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    @Composable get() = maxOf(150.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(), LocalBottomOverlay.current)
 
 @Composable
 fun FillerHeight(height: Dp) = Spacer(Modifier.fillMaxWidth().height(height))

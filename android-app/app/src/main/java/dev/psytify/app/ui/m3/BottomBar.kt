@@ -32,6 +32,9 @@ import dev.psytify.app.ui.icon.SimpIcons
 internal val MiniPlayerHeight = 64.dp
 private val MiniPlayerInset = PsytifyLayout.S3
 
+/** The fade above the bar, where the page dissolves into the bar's black: content may lie under it. */
+internal val BottomBarFade = PsytifyLayout.S6
+
 /** The bar's places, in the order the bar shows them. */
 enum class BarTab(val label: String, val icon: ImageVector) {
     HOME("Home", SimpIcons.Home),
@@ -61,7 +64,7 @@ fun PsytifyBottomBar(
         Spacer(
             Modifier
                 .fillMaxWidth()
-                .height(PsytifyLayout.S6)
+                .height(BottomBarFade)
                 .background(Brush.verticalGradient(0f to page.copy(alpha = 0f), 1f to page.copy(alpha = 0.94f))),
         )
         Column(

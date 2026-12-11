@@ -7,7 +7,6 @@ package dev.psytify.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -87,11 +87,12 @@ fun ProfileTab(
             val rest = Modifier.weight(1f)
             when {
                 confirmed.done != null -> SignInSuccess(confirmed.done, confirmed.dismiss, rest)
-                now == null -> Loading(rest)
+                now == null -> Loading("Un momento…", rest)
                 now.state == AccountState.UNAVAILABLE -> Message("L'accesso non è configurato in questa versione dell'app.", rest)
                 now.state == AccountState.SIGNED_IN -> ChooseHandle(core, now, rest)
                 signingIn(now) -> SignInScreen(core, now, rest)
-                else -> Loading(rest)
+                // Working, with nothing sent from the form: the saved session being resumed at start.
+                else -> Loading("Riprendo l'accesso…", rest)
             }
         }
     }
@@ -143,10 +144,13 @@ private fun signingIn(account: AccountSnapshot): Boolean =
         account.busy ||
         account.step !is SignInStep.Form
 
+/** A wait that only the core ends (its first publication, the resumed session): the ring and what it waits for. */
 @Composable
-private fun Loading(modifier: Modifier) {
-    Box(modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.TopCenter) {
+private fun Loading(text: String, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator()
+        Spacer(Modifier.height(16.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -162,17 +166,19 @@ private fun Message(text: String, modifier: Modifier) {
 private fun ChooseHandle(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier) {
     var handle by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
-    Column(modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Text("Scegli il nome con cui gli amici ti trovano.", style = MaterialTheme.typography.bodyMedium)
-        FormLine(handle, { handle = handleChars(it) }, "Nome utente", ime = androidx.compose.ui.text.input.ImeAction.Next)
-        FormLine(name, { name = it.filter { c -> !c.isISOControl() } }, "Nome visibile")
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { core.saveProfile(handle, name.ifBlank { handle }) },
-            enabled = handle.length >= 3 && !account.saving,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (account.saving) "Un momento…" else "Salva", style = MaterialTheme.typography.labelSmall, color = androidx.compose.material3.LocalContentColor.current) }
-        OutlinedButton(onClick = core::signOut, modifier = Modifier.fillMaxWidth()) { Text("Esci", style = MaterialTheme.typography.bodyMedium) }
+    // In the sign-in's scroll, above the mini player, the bar and the keyboard: «Salva» stays reachable.
+    SignInBackdrop(modifier) {
+        Column(Modifier.widthIn(max = FORM_W).fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Scegli il nome con cui gli amici ti trovano.", style = MaterialTheme.typography.bodyMedium)
+            FormLine(handle, { handle = handleChars(it) }, "Nome utente", ime = androidx.compose.ui.text.input.ImeAction.Next)
+            FormLine(name, { name = it.filter { c -> !c.isISOControl() } }, "Nome visibile")
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { core.saveProfile(handle, name.ifBlank { handle }) },
+                enabled = handle.length >= 3 && !account.saving,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (account.saving) "Un momento…" else "Salva", style = MaterialTheme.typography.labelSmall, color = androidx.compose.material3.LocalContentColor.current) }
+            OutlinedButton(onClick = core::signOut, modifier = Modifier.fillMaxWidth()) { Text("Esci", style = MaterialTheme.typography.bodyMedium) }
+        }
     }
 }

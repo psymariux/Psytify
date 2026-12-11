@@ -23,7 +23,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,6 +84,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -90,6 +99,8 @@ import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyShape
 import dev.psytify.app.design.PsytifyText
+import dev.psytify.app.ui.m3.BottomBarFade
+import dev.psytify.app.ui.m3.LocalBottomOverlay
 import dev.psytify.app.ui.m3.PhoneGutter
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.AccountState
@@ -103,7 +114,7 @@ import dev.psytify.app.rust.handleChars
 import kotlinx.coroutines.delay
 
 /** The card's width, as the desktop's `CARD_W`. */
-private val FORM_W = 400.dp
+internal val FORM_W = 400.dp
 
 /**
  * A button that cannot be pressed yet: Material's own disabled look (38 % of the text colour on a 12 % wash) falls to
@@ -258,7 +269,7 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
         }
     }
 
-    SignInBackdrop(modifier.imePadding()) {
+    SignInBackdrop(modifier) {
         Column(
             Modifier.widthIn(max = FORM_W).fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S5),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -326,29 +337,9 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                             Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
                         }
                         Spacer(Modifier.height(16.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(SignInProvider.GIT_HUB, SignInProvider.GOOGLE, SignInProvider.DISCORD).forEach { provider ->
-                                FilledTonalButton(
-                                    onClick = { attempted = true; core.signInWith(provider) },
-                                    enabled = !account.busy,
-                                    modifier = Modifier.weight(1f).height(48.dp),
-                                    contentPadding = PaddingValues(horizontal = 6.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        disabledContentColor = offColors(MaterialTheme.colorScheme).content,
-                                    ),
-                                ) {
-                                    Image(
-                                        painterResource(provider.mark),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        colorFilter = ColorFilter.tint(LocalContentColor.current),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(provider.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, color = LocalContentColor.current)
-                                }
-                            }
+                        Providers(enabled = !account.busy) { provider ->
+                            attempted = true
+                            core.signInWith(provider)
                         }
                     }
                 }
@@ -406,17 +397,34 @@ fun SignInSuccess(done: SignInDone, onContinue: () -> Unit, modifier: Modifier =
  * The screen's background: the plain `background` plane (an account screen is Quiet, D-015) and a scroll. The form
  * sits in the middle of the screen when it fits (a column at least as tall as the viewport, centred), and scrolls
  * from the top when it does not (a small screen, the keyboard up).
+ *
+ * The viewport ends above whichever is taller: what covers the bottom of the shell (the mini player, the bar and the
+ * gesture area, [LocalBottomOverlay]) or the keyboard. Both reach the screen's bottom edge, so the larger one is the
+ * room to leave (the keyboard covers the bar while it is up). Without it the last controls («Accedi», GitHub, Google,
+ * Discord) sat under the mini player and the bar, where a tap reached the player instead and no scroll could lift
+ * them. A smaller viewport also lets the scroll keep the focused field in view as the keyboard rises.
+ *
+ * The viewport's last stretch lies under the bar's fade, so the form dissolves into the bar as every other page does
+ * (no cut edge, no empty band); the column keeps that much room at its end, so scrolled to the end the last control
+ * rests above the fade.
  */
 @Composable
-private fun SignInBackdrop(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun SignInBackdrop(modifier: Modifier, content: @Composable () -> Unit) {
+    val covered = LocalBottomOverlay.current
+    val overlay = WindowInsets(bottom = covered)
+    val fadeRoom = if (covered > 0.dp) BottomBarFade else 0.dp
     BoxWithConstraints(
         modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.ime.union(overlay).only(WindowInsetsSides.Bottom)),
     ) {
         val viewport = maxHeight
         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Box(Modifier.fillMaxWidth().heightIn(min = viewport), contentAlignment = Alignment.Center) { content() }
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = viewport).padding(bottom = fadeRoom),
+                contentAlignment = Alignment.Center,
+            ) { content() }
         }
     }
 }
@@ -456,8 +464,16 @@ private fun Badge(content: @Composable () -> Unit) {
 /** Tabs as one pill: the selected one a `secondaryContainer` capsule in a `surfaceContainerHigh` track. */
 @Composable
 private fun Segmented(labels: List<String>, selected: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
+    // At least 48 dp, taller when a label needs a second line (large text): a label is never cut.
     Row(
-        Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(4.dp).selectableGroup(),
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .height(IntrinsicSize.Min)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp)
+            .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         labels.forEachIndexed { ix, label ->
@@ -465,7 +481,7 @@ private fun Segmented(labels: List<String>, selected: Int, enabled: Boolean, onS
             Box(
                 Modifier
                     .weight(1f)
-                    .fillMaxSize()
+                    .fillMaxHeight()
                     .clip(CircleShape)
                     .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                     .selectable(selected = on, enabled = enabled, role = Role.Tab, onClick = { onSelect(ix) }),
@@ -475,7 +491,8 @@ private fun Segmented(labels: List<String>, selected: Int, enabled: Boolean, onS
                     label,
                     style = MaterialTheme.typography.labelLarge,
                     color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = PsytifyLayout.S2, vertical = PsytifyLayout.S1),
                 )
             }
         }
@@ -555,6 +572,76 @@ private fun Submit(label: String, ready: Boolean, account: AccountSnapshot, hint
             Icon(ErrorIcon, contentDescription = null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onErrorContainer)
             Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
         }
+    }
+}
+
+/** The providers' buttons: their mark, a gap, and the padding at each side. */
+private val MARK = 18.dp
+private val MARK_GAP = 6.dp
+private val PROVIDER_PAD = 6.dp
+private val PROVIDER_GAP = 8.dp
+
+/**
+ * GitHub, Google and Discord. In one row when the three full names fit (measured at the font size in use); otherwise
+ * one under the other at full width, «Continua con GitHub» and so on. A name is never cut.
+ */
+@Composable
+private fun Providers(enabled: Boolean, onChoose: (SignInProvider) -> Unit) {
+    val providers = listOf(SignInProvider.GIT_HUB, SignInProvider.GOOGLE, SignInProvider.DISCORD)
+    val style = MaterialTheme.typography.labelMedium
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val each = (maxWidth - PROVIDER_GAP * 2) / 3
+        val fits = providers.all { provider ->
+            val label = with(density) { measurer.measure(provider.label, style, softWrap = false, maxLines = 1).size.width.toDp() }
+            // A dp of slack: the measure is rounded to pixels.
+            PROVIDER_PAD * 2 + MARK + MARK_GAP + label + 1.dp <= each
+        }
+        if (fits) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PROVIDER_GAP)) {
+                providers.forEach { provider ->
+                    ProviderButton(provider, provider.label, enabled, Modifier.weight(1f).height(48.dp), PaddingValues(horizontal = PROVIDER_PAD)) { onChoose(provider) }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PROVIDER_GAP)) {
+                providers.forEach { provider ->
+                    ProviderButton(
+                        provider,
+                        "Continua con ${provider.label}",
+                        enabled,
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        PaddingValues(horizontal = PsytifyLayout.S4, vertical = PsytifyLayout.S2),
+                    ) { onChoose(provider) }
+                }
+            }
+        }
+    }
+}
+
+/** One provider's tonal pill: its mark on the left of its name. */
+@Composable
+private fun ProviderButton(provider: SignInProvider, label: String, enabled: Boolean, modifier: Modifier, padding: PaddingValues, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        contentPadding = padding,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            disabledContentColor = offColors(MaterialTheme.colorScheme).content,
+        ),
+    ) {
+        Image(
+            painterResource(provider.mark),
+            contentDescription = null,
+            modifier = Modifier.size(MARK),
+            colorFilter = ColorFilter.tint(LocalContentColor.current),
+        )
+        Spacer(Modifier.width(MARK_GAP))
+        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, color = LocalContentColor.current)
     }
 }
 

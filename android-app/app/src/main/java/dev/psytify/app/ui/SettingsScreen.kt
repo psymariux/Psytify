@@ -134,8 +134,8 @@ internal enum class Category(val title: String, val icon: ImageVector) {
 }
 
 /**
- * «Impostazioni», from the Profilo tab: a list of categories, each opening a sub-screen of the reference design's
- * grouped cards (back, system back too, returns to the list). Every value comes from the core's snapshot and
+ * «Impostazioni», over the tab in use (the Home's menu, the Profilo tab's gear): a list of categories, each
+ * opening a sub-screen of the reference design's grouped cards (back, system back too, returns to the list). Every value comes from the core's snapshot and
  * every change goes back as a `SettingsAction`; nothing is kept here but the open category, a band while it
  * is dragged and the open dialog. [startIn] opens a category first (the screenshot test of «Aspetto»).
  */

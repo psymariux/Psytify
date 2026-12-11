@@ -14,7 +14,9 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
 import dev.psytify.app.rust.PlayerState
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import dev.psytify.app.ui.m3.LocalBottomOverlay
+import dev.psytify.app.ui.m3.BottomBarFade
 import androidx.compose.ui.platform.LocalDensity
 import dev.psytify.app.design.PsytifyM3Motion
 import dev.psytify.app.ui.m3.BarTab
@@ -81,6 +83,9 @@ private const val MAX_STACK = 50
 /** The settings screen in a back stack: not a page of the core, so not a `routeKey`. */
 private const val SETTINGS_KEY = "settings-screen"
 
+/** A place of the navigation: the tab, how deep its stack is and the key on top (none at the tab's first screen). */
+private fun placeKey(tab: Tab, depth: Int, top: String?): String = "${tab.name}/$depth/${top.orEmpty()}"
+
 /** Separates the tab from the route key when the stacks are saved. */
 private const val STACK_SEP = '\u001e'
 
@@ -115,8 +120,9 @@ fun PsytifyApp() {
     CompositionLocalProvider(LocalReduceMotion provides still) { IntroHost(ready) { Shell() } }
 }
 
+/** The shell without the opening animation: internal for the navigation tests, which drive it with a fake core. */
 @Composable
-private fun Shell() {
+internal fun Shell() {
     val core = CoreHub.core
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (core == null) {
@@ -151,13 +157,41 @@ private fun Shell() {
         }
         val saved = rememberSaveableStateHolder()
         val stack = stacks[tab].orEmpty()
+        // Every change of a back stack goes through here: a screen that leaves the stack leaves its saved state too
+        // (the open settings category, a scroll), so opening it again starts at its top, as on Android's own nav.
+        fun setStack(of: Tab, keys: List<String>) {
+            val before = stacks[of].orEmpty()
+            before.forEachIndexed { ix, key ->
+                if (keys.getOrNull(ix) != key) saved.removeState(placeKey(of, ix + 1, key))
+            }
+            stacks[of] = keys
+        }
         fun open(route: Route) {
             playerOpen = false
-            stacks[tab] = (stacks[tab].orEmpty() + routeKey(route)).takeLast(MAX_STACK)
+            setStack(tab, (stacks[tab].orEmpty() + routeKey(route)).takeLast(MAX_STACK))
         }
         fun select(chosen: Tab) {
             // The tab that is already open goes back to its first screen.
-            if (chosen == tab) stacks[tab] = emptyList() else tab = chosen
+            if (chosen == tab) {
+                setStack(tab, emptyList())
+                return
+            }
+            // «Impostazioni» stays with the moment it was opened: the tab that is left closes it, so coming back to
+            // that tab shows the tab's own screen (on Profilo, the sign-in form), never the settings left open.
+            val left = stacks[tab].orEmpty()
+            if (SETTINGS_KEY in left) setStack(tab, left.filter { it != SETTINGS_KEY })
+            tab = chosen
+        }
+        // «Impostazioni» opens on the tab in use, over what is shown: back returns there.
+        fun openSettings() {
+            val keys = stacks[tab].orEmpty()
+            if (keys.lastOrNull() != SETTINGS_KEY) setStack(tab, (keys + SETTINGS_KEY).takeLast(MAX_STACK))
+        }
+        // «Profilo» and «Accedi a Psytify» of the Home's menu: the Profilo tab at its first screen, the
+        // profile or the sign-in form, whatever was open on it before.
+        fun openProfile() {
+            if (tab != Tab.PROFILE) select(Tab.PROFILE)
+            setStack(Tab.PROFILE, emptyList())
         }
         var menu by remember { mutableStateOf<MenuView?>(null) }
         var dialog by remember { mutableStateOf<DialogView?>(null) }
@@ -173,7 +207,7 @@ private fun Shell() {
                 is Tap.Dialog -> dialog = tap.dialog
                 is Tap.Leave -> {
                     val gone = routeKey(tap.route)
-                    Tab.entries.forEach { each -> stacks[each]?.let { keys -> stacks[each] = keys.filter { it != gone } } }
+                    Tab.entries.forEach { each -> stacks[each]?.let { keys -> setStack(each, keys.filter { it != gone }) } }
                 }
                 is Tap.Nothing -> {}
             }
@@ -190,7 +224,7 @@ private fun Shell() {
         val current = playback?.takeIf { it.snapshot.track != null }
         val showPlayer = playerOpen && current != null
 
-        BackHandler(enabled = !showPlayer && stack.isNotEmpty()) { stacks[tab] = stack.dropLast(1) }
+        BackHandler(enabled = !showPlayer && stack.isNotEmpty()) { setStack(tab, stack.dropLast(1)) }
         BackHandler(enabled = !showPlayer && stack.isEmpty() && tab != Tab.HOME) { select(Tab.HOME) }
         // With Home at its root no handler is on: Android plays its own back-to-home animation.
 
@@ -199,79 +233,88 @@ private fun Shell() {
         val hidden = Modifier.clearAndSetSemantics {}
         val still = LocalReduceMotion.current
 
+        // What covers the bottom of the screens, as last measured: the bar with the mini player (less its fade, which
+        // the page dissolves into) and the card of a core that did not restart. A screen keeps its last control above
+        // it (a form's button would otherwise sit under the mini player). A notice passes over the page, as a snackbar.
+        var barPx by remember { mutableIntStateOf(0) }
+        var problemPx by remember { mutableIntStateOf(0) }
+        val overlay = with(LocalDensity.current) {
+            val problem = if (failure != null) problemPx.toDp() else 0.dp
+            if (barPx == 0) 0.dp else if (problem > 0.dp) problem + barPx.toDp() else barPx.toDp() - BottomBarFade
+        }
+
         Box(Modifier.fillMaxSize().then(if (covered) hidden else Modifier)) {
             val top = stack.lastOrNull()
-            val place = "${tab.name}/${stack.size}/${top.orEmpty()}"
-            AnimatedContent(
-                targetState = place,
-                modifier = Modifier.fillMaxSize(),
-                transitionSpec = {
-                    if (still) {
-                        fadeIn(tween(PsytifyM3Motion.SHORT_MS)) togetherWith fadeOut(tween(PsytifyM3Motion.SHORT_MS))
-                    } else {
-                        (fadeIn(tween(PsytifyM3Motion.NAV_MS)) + slideInHorizontally(tween(PsytifyM3Motion.NAV_MS)) { -it / 4 })
-                            .togetherWith(fadeOut(tween(PsytifyM3Motion.NAV_MS)) + slideOutHorizontally(tween(PsytifyM3Motion.NAV_MS)) { it / 4 })
-                    }
-                },
-                label = "navigation",
-            ) { shownPlace ->
-                val parts = shownPlace.split('/', limit = 3)
-                val shownTab = Tab.entries.find { it.name == parts[0] } ?: Tab.HOME
-                val shownTop = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
-                val route = shownTop?.let(::routeOfKey)
-                val screen = Modifier.fillMaxSize()
-                // Each place keeps its scroll while another is on top of it.
-                saved.SaveableStateProvider(shownPlace) {
-                    val back = { stacks[shownTab] = stacks[shownTab].orEmpty().dropLast(1) }
-                    when {
-                        shownTop == SETTINGS_KEY -> SettingsScreen(core, onBack = back, modifier = screen)
-                        route is Route.Friends -> FriendsScreen(core, rememberPage(core, route), ::onTap, back, ::showMenu, screen)
-                        route is Route.Jam -> JamScreen(core, rememberPage(core, route), ::onTap, back, ::showMenu, screen)
-                        route != null -> PageScreen(rememberPage(core, route), ::onTap, screen, onBack = back, onMenu = ::showMenu)
-                        shownTab == Tab.HOME -> M3HomeScreen(
-                            home = home,
-                            playingTitle = current?.snapshot?.takeIf { it.state is PlayerState.Playing }?.track?.title,
-                            onTile = { version, shelf, tile -> onTap(core.activateHome(version, shelf.toUInt(), tile.toUInt())) },
-                            onRetry = { core.home(HomeAction.RETRY) },
-                            onProfile = { select(Tab.PROFILE) },
-                            onSettings = {
-                                tab = Tab.PROFILE
-                                stacks[Tab.PROFILE] = (stacks[Tab.PROFILE].orEmpty() + SETTINGS_KEY).takeLast(MAX_STACK)
-                            },
-                            onScrolling = {},
-                            modifier = screen,
-                        )
-                        shownTab == Tab.SEARCH -> M3SearchScreen(
-                            rememberPage(core, Route.Search),
-                            query,
-                            onQuery = { text ->
-                                query = text
-                                core.searchInput(text)
-                            },
-                            onTap = ::onTap,
-                            onMenu = ::showMenu,
-                            onImport = { link -> importing = link },
-                            onPlayVideo = { link -> core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false) },
-                            onClose = { select(Tab.HOME) },
-                            modifier = screen,
-                        )
-                        shownTab == Tab.LIBRARY -> LibraryScreen(
-                            rememberPage(core, Route.Library),
-                            ::onTap,
-                            ::showMenu,
-                            onImport = { importing = "" },
-                            onScrolling = {},
-                            modifier = screen,
-                        )
-                        shownTab == Tab.PROFILE -> ProfileTab(
-                            core,
-                            ::onTap,
-                            ::showMenu,
-                            onOpen = ::open,
-                            onSettings = { stacks[Tab.PROFILE] = (stacks[Tab.PROFILE].orEmpty() + SETTINGS_KEY).takeLast(MAX_STACK) },
-                            modifier = screen,
-                        )
-                        else -> EmptyState("Questa schermata arriva presto.")
+            val place = placeKey(tab, stack.size, top)
+            CompositionLocalProvider(LocalBottomOverlay provides overlay) {
+                AnimatedContent(
+                    targetState = place,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        if (still) {
+                            fadeIn(tween(PsytifyM3Motion.SHORT_MS)) togetherWith fadeOut(tween(PsytifyM3Motion.SHORT_MS))
+                        } else {
+                            (fadeIn(tween(PsytifyM3Motion.NAV_MS)) + slideInHorizontally(tween(PsytifyM3Motion.NAV_MS)) { -it / 4 })
+                                .togetherWith(fadeOut(tween(PsytifyM3Motion.NAV_MS)) + slideOutHorizontally(tween(PsytifyM3Motion.NAV_MS)) { it / 4 })
+                        }
+                    },
+                    label = "navigation",
+                ) { shownPlace ->
+                    val parts = shownPlace.split('/', limit = 3)
+                    val shownTab = Tab.entries.find { it.name == parts[0] } ?: Tab.HOME
+                    val shownTop = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                    val route = shownTop?.let(::routeOfKey)
+                    val screen = Modifier.fillMaxSize()
+                    // Each place keeps its scroll while another is on top of it.
+                    saved.SaveableStateProvider(shownPlace) {
+                        val back = { setStack(shownTab, stacks[shownTab].orEmpty().dropLast(1)) }
+                        when {
+                            shownTop == SETTINGS_KEY -> SettingsScreen(core, onBack = back, modifier = screen)
+                            route is Route.Friends -> FriendsScreen(core, rememberPage(core, route), ::onTap, back, ::showMenu, screen)
+                            route is Route.Jam -> JamScreen(core, rememberPage(core, route), ::onTap, back, ::showMenu, screen)
+                            route != null -> PageScreen(rememberPage(core, route), ::onTap, screen, onBack = back, onMenu = ::showMenu)
+                            shownTab == Tab.HOME -> M3HomeScreen(
+                                home = home,
+                                playingTitle = current?.snapshot?.takeIf { it.state is PlayerState.Playing }?.track?.title,
+                                onTile = { version, shelf, tile -> onTap(core.activateHome(version, shelf.toUInt(), tile.toUInt())) },
+                                onRetry = { core.home(HomeAction.RETRY) },
+                                onProfile = ::openProfile,
+                                onSettings = ::openSettings,
+                                onScrolling = {},
+                                modifier = screen,
+                            )
+                            shownTab == Tab.SEARCH -> M3SearchScreen(
+                                rememberPage(core, Route.Search),
+                                query,
+                                onQuery = { text ->
+                                    query = text
+                                    core.searchInput(text)
+                                },
+                                onTap = ::onTap,
+                                onMenu = ::showMenu,
+                                onImport = { link -> importing = link },
+                                onPlayVideo = { link -> core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false) },
+                                onClose = { select(Tab.HOME) },
+                                modifier = screen,
+                            )
+                            shownTab == Tab.LIBRARY -> LibraryScreen(
+                                rememberPage(core, Route.Library),
+                                ::onTap,
+                                ::showMenu,
+                                onImport = { importing = "" },
+                                onScrolling = {},
+                                modifier = screen,
+                            )
+                            shownTab == Tab.PROFILE -> ProfileTab(
+                                core,
+                                ::onTap,
+                                ::showMenu,
+                                onOpen = ::open,
+                                onSettings = ::openSettings,
+                                modifier = screen,
+                            )
+                            else -> EmptyState("Questa schermata arriva presto.")
+                        }
                     }
                 }
             }
@@ -281,8 +324,9 @@ private fun Shell() {
                     .fillMaxWidth(),
             ) {
                 Notices()
-                failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }) }
+                failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }, modifier = Modifier.onSizeChanged { problemPx = it.height }) }
                 PsytifyBottomBar(
+                    modifier = Modifier.onSizeChanged { barPx = it.height },
                     selected = when (tab) {
                         Tab.SEARCH -> BarTab.SEARCH
                         Tab.LIBRARY -> BarTab.LIBRARY
@@ -308,11 +352,12 @@ private fun Shell() {
                                 onLike = { core.toggleLike() },
                                 onOpen = { playerOpen = true },
                                 onJam = {
-                                    // The jam lives in the Profilo tab, as its way in.
+                                    // The jam lives in the Profilo tab, as its way in. Not `select` once there: on the
+                                    // open tab it would empty the stack, the jam just put on it included.
+                                    if (tab != Tab.PROFILE) select(Tab.PROFILE)
                                     val jam = routeKey(Route.Jam)
                                     val profile = stacks[Tab.PROFILE].orEmpty()
-                                    if (profile.lastOrNull() != jam) stacks[Tab.PROFILE] = (profile + jam).takeLast(MAX_STACK)
-                                    select(Tab.PROFILE)
+                                    if (profile.lastOrNull() != jam) setStack(Tab.PROFILE, (profile + jam).takeLast(MAX_STACK))
                                 },
                                 modifier = modifier,
                             )

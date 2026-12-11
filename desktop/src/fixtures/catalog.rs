@@ -17,7 +17,7 @@ use psytify_core::api::models::{
     Album, AlbumRef, AlbumSummary, ArtistAlbum, ArtistPage, ArtistRef, ArtistSummary, Licence, MetaArtist,
     SearchResults, TopHit, TopKind, Track,
 };
-use psytify_core::api::{DownloadQuality, Sort};
+use psytify_core::api::{DownloadQuality, NewRelease, NewReleases, RecordType, Sort};
 use psytify_core::catalog::{Load, clean_query};
 use psytify_core::command::{CatalogCmd, LibraryCmd, PlaybackCmd, Resource, SocialCmd};
 use psytify_core::config::{FollowedArtist, PlayStat, Playlist, SavedAlbum};
@@ -68,6 +68,48 @@ const ARTISTS: [&str; 6] =
 
 const PLAYLISTS: [&str; 3] = ["Sera ai Navigli", "Treno delle sei", "Studio e pioggia"];
 
+/// A release the backend's `GET /v1/releases/new` lists.
+struct Listed {
+    artist: usize,
+    title: &'static str,
+    tracks: &'static [&'static str],
+    kind: RecordType,
+    released: &'static str,
+    fans: u64,
+}
+
+/// What the backend's `GET /v1/releases/new` answers. The first two are catalogue albums not among the recent
+/// tracks; the third is an old classic the list must not carry, and the core's novelty gate leaves out.
+const LISTED: [Listed; 3] = [
+    // A single by a followed artist, out this week.
+    Listed {
+        artist: 3,
+        title: "Lucciole sul Po",
+        tracks: &["Lucciole sul Po"],
+        kind: RecordType::Single,
+        released: "2026-12-10",
+        fans: 48_000,
+    },
+    // An album by an artist nobody follows, with many fans.
+    Listed {
+        artist: 2,
+        title: "Stelle di Kyoto",
+        tracks: &["Kyoto alle tre", "Stelle", "Gion d'inverno", "Ultimo bus", "Alba"],
+        kind: RecordType::Album,
+        released: "2026-12-03",
+        fans: 2_400_000,
+    },
+    // Old music: never «Nuova uscita», never on the Home.
+    Listed {
+        artist: 4,
+        title: "Concerto per la Neve",
+        tracks: &["Primo movimento", "Secondo movimento"],
+        kind: RecordType::Album,
+        released: "1984-02-10",
+        fans: 310_000,
+    },
+];
+
 /// The lyrics of every track: invented lines, synced (LRC), long enough for a few minutes.
 const LYRICS: &str = "\
 [00:06.00]Luci sull'acqua, il tram passa piano
@@ -94,6 +136,9 @@ const START_AT: Duration = Duration::from_secs(72);
 pub struct Data {
     pub artists: Vec<ArtistPage>,
     pub albums: Vec<Album>,
+    /// The albums the backend lists as new releases ([`LISTED`]): in the catalogue, not among the recent
+    /// tracks. They open and play like the others.
+    pub listed: Vec<Album>,
     /// Every track, the newest first.
     pub tracks: Vec<Track>,
     pub playlists: Vec<Playlist>,
@@ -113,7 +158,7 @@ impl Data {
         let artist_refs: Vec<ArtistRef> = ARTISTS
             .iter()
             .enumerate()
-            .map(|(ix, name)| ArtistRef { id: id(0x1000, ix), name: (*name).to_owned() })
+            .map(|(ix, name)| ArtistRef::new(id(0x1000, ix), (*name).to_owned()))
             .collect();
         let mut albums = Vec::new();
         let mut tracks = Vec::new();
@@ -171,6 +216,43 @@ impl Data {
             });
             tracks.extend(album_tracks);
         }
+        let mut listed = Vec::new();
+        for (ix, spec) in LISTED.iter().enumerate() {
+            let Some(artist) = artist_refs.get(spec.artist) else { continue };
+            let album_ref = AlbumRef { id: id(0x2000, 20 + ix), title: spec.title.to_owned() };
+            let cover = art::url(13 + ix as u32);
+            let album_tracks: Vec<Track> = spec
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(n, name)| Track {
+                    id: id(0x3000, 100 + 10 * ix + n),
+                    title: (*name).to_owned(),
+                    track_no: u32::try_from(n + 1).ok(),
+                    duration_ms: 182_000 + ((ix * 41 + n * 29) % 120) as u64 * 1_000,
+                    audio_format: "flac".to_owned(),
+                    downloadable: true,
+                    has_video: false,
+                    video_ready: false,
+                    artist: artist.clone(),
+                    album: Some(album_ref.clone()),
+                    licence: Licence { kind: "cc-by".to_owned(), attribution: artist.name.clone() },
+                    cover_url: Some(cover.clone()),
+                    created_at: "2026-09-01T10:00:00Z".to_owned(),
+                    released_on: Some(spec.released.to_owned()),
+                    original_released_on: None,
+                    popularity: None,
+                })
+                .collect();
+            listed.push(Album {
+                id: album_ref.id,
+                title: album_ref.title,
+                released_on: Some(spec.released.to_owned()),
+                artist: artist.clone(),
+                cover_url: Some(cover),
+                tracks: album_tracks,
+            });
+        }
         let artists = artist_refs
             .iter()
             .enumerate()
@@ -178,8 +260,9 @@ impl Data {
                 id: artist.id,
                 name: artist.name.clone(),
                 image_url: Some(art::url(100 + ix as u32)),
-                albums: albums
+                albums: listed
                     .iter()
+                    .chain(&albums)
                     .filter(|album| album.artist.id == artist.id)
                     .map(|album| ArtistAlbum {
                         id: album.id,
@@ -208,7 +291,32 @@ impl Data {
                 cover: None,
             })
             .collect();
-        Self { artists, albums, tracks, playlists }
+        Self { artists, albums, listed, tracks, playlists }
+    }
+
+    /// An album of the catalogue, listed as new or not.
+    fn album(&self, id: Uuid) -> Option<&Album> {
+        self.albums.iter().chain(&self.listed).find(|album| album.id == id)
+    }
+
+    /// The backend's answer to `GET /v1/releases/new` ([`LISTED`]), as the core reads it.
+    pub fn new_releases(&self) -> NewReleases {
+        let items = LISTED
+            .iter()
+            .zip(&self.listed)
+            .map(|(spec, album)| NewRelease {
+                id: album.id,
+                title: album.title.clone(),
+                artist: ArtistRef { fans: Some(spec.fans), ..album.artist.clone() },
+                cover_url: album.cover_url.clone(),
+                released_on: album.released_on.clone(),
+                original_released_on: None,
+                record_type: spec.kind,
+                popularity: None,
+                track_count: u32::try_from(album.tracks.len()).ok(),
+            })
+            .collect();
+        NewReleases { from: Some("2026-10-16".to_owned()), to: Some("2026-12-11".to_owned()), items }
     }
 
     fn tracks_at(&self, indices: Vec<usize>) -> Vec<Track> {
@@ -319,6 +427,7 @@ impl Stage {
         let data = Data::new();
         let now = Instant::now();
         let home_recent: Vec<Track> = data.tracks.iter().take(18).cloned().collect();
+        let new_releases = data.new_releases();
         let mut alphabetical = data.tracks.clone();
         alphabetical.sort_by_key(|track| track.title.to_lowercase());
         let followed: Vec<FollowedArtist> = [0, 3, 5]
@@ -356,7 +465,7 @@ impl Stage {
             // piacciono» has more than four different covers to choose from.
             liked: data.tracks_at(pick(data.tracks.len(), 0, 3, 24)).into(),
             recent: data.tracks_at(pick(data.tracks.len(), 5, 13, 10)).into(),
-            feed: Arc::new(Feed::build(&home_recent, &followed, &stats, 7)),
+            feed: Arc::new(Feed::merged(&home_recent, Some(&new_releases), &followed, &stats, 7)),
             followed: followed.into(),
             saved_albums: saved_albums.into(),
             stats: stats.into(),
@@ -365,6 +474,7 @@ impl Stage {
             unread_news: 2,
             search_history: Shared::from(vec!["mare".to_owned(), "lanterne".to_owned(), "kaze".to_owned()]),
             feed_source: None,
+            new_releases: Some(Arc::new(new_releases)),
         };
         let catalog = CatalogView {
             home: psytify_core::snapshot::HomeView {
@@ -507,7 +617,7 @@ impl Stage {
                     {
                         return Changed::default();
                     }
-                    let found = self.data.albums.iter().find(|a| a.id == album).cloned();
+                    let found = self.data.album(album).cloned();
                     view.album = Some((
                         album,
                         found.map_or(Load::Failed(AppError::Network), |a| Load::Ready(Arc::new(a))),
@@ -573,7 +683,7 @@ impl Stage {
                 start_current(&mut view, now);
             }
             PlaybackCmd::PlayAlbum(album) => {
-                let Some(album) = self.data.albums.iter().find(|a| a.id == album) else {
+                let Some(album) = self.data.album(album) else {
                     return Changed::default();
                 };
                 queue.replace(album.tracks.clone(), 0, 7);
@@ -766,6 +876,35 @@ mod tests {
         assert!(unknown.is_new() && day(unknown) > day(feature), "newer, but nobody follows it");
         let classic = feed.releases.iter().find(|r| r.title == "Piccole Lanterne").expect("the old one");
         assert!(!classic.is_new(), "old music with a fresh catalogue date");
+    }
+
+    #[test]
+    fn the_listed_new_releases_reach_the_home_open_and_play_and_the_old_classic_never_shows() {
+        let mut stage = Stage::new();
+        let feed = Arc::clone(&stage.views().library.feed);
+        let titles: Vec<&str> = feed.releases.iter().map(|r| r.title.as_str()).collect();
+        let single =
+            feed.releases.iter().find(|r| r.title == "Lucciole sul Po").expect("the followed single");
+        assert!(single.is_new() && single.is_album && single.kind_label() == "Singolo", "{titles:?}");
+        let album = feed.releases.iter().find(|r| r.title == "Stelle di Kyoto").expect("the popular album");
+        assert!(album.is_new() && album.fans() == Some(2_400_000));
+        assert!(!titles.contains(&"Concerto per la Neve"), "the old classic is left out: {titles:?}");
+        assert!(feed.news.iter().any(|r| r.id == single.id), "a followed artist's release is news");
+        assert!(feed.hero.iter().any(|r| r.id == single.id), "it has a cover, so it can be in the hero");
+        let (id, tracks) = (single.id, single.track_count());
+        assert_eq!(tracks, Some(1));
+        assert!(stage.handle(Command::Catalog(CatalogCmd::Ensure(Resource::Album(id)))).catalog);
+        assert!(
+            stage
+                .views()
+                .catalog
+                .album
+                .as_ref()
+                .is_some_and(|(open, load)| *open == id && load.ready().is_some())
+        );
+        assert!(stage.handle(Command::Playback(PlaybackCmd::PlayAlbum(id))).playback);
+        let playing = stage.views().playback.queue.current().and_then(|t| t.album.as_ref().map(|a| a.id));
+        assert_eq!(playing, Some(id));
     }
 
     #[test]

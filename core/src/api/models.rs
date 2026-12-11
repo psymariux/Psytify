@@ -7,6 +7,39 @@ use uuid::Uuid;
 pub struct ArtistRef {
     pub id: Uuid,
     pub name: String,
+    /// How many fans the artist has across the service (the official catalogue's count): larger is more
+    /// popular. Optional and read leniently: absent, `null` or not a count means unknown, never an error.
+    /// It only orders the new releases on the Home (`feed::rank`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_count")]
+    pub fans: Option<u64>,
+}
+
+impl ArtistRef {
+    /// An artist with no fan count.
+    pub fn new(id: Uuid, name: impl Into<String>) -> Self {
+        Self { id, name: name.into(), fans: None }
+    }
+}
+
+/// A count the backend may send as a number, a numeric string or `null`. Anything else (a negative or
+/// broken value) is read as unknown, so one odd field never fails the whole list it is in.
+pub(crate) fn lenient_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.as_ref().and_then(count_of))
+}
+
+/// A non-negative whole count from a JSON value: `12`, `12.0` or `"12"`.
+pub(crate) fn count_of(value: &serde_json::Value) -> Option<u64> {
+    match value {
+        serde_json::Value::Number(number) => number.as_u64().or_else(|| {
+            number.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64)
+        }),
+        serde_json::Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +115,7 @@ pub struct Track {
     /// How popular the track is across the service (for example its listeners in the last weeks): larger is
     /// more popular, comparable only between tracks of the same response. Optional: absent when the backend
     /// does not compute it, and then ignored. It only orders the new releases on the Home (`feed::rank`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_count")]
     pub popularity: Option<u64>,
 }
 
@@ -746,7 +779,7 @@ pub mod fixtures {
             downloadable: false,
             has_video: false,
             video_ready: false,
-            artist: ArtistRef { id: Uuid::from_u128(1000 + n % 3), name: format!("Artista {}", n % 3) },
+            artist: ArtistRef::new(Uuid::from_u128(1000 + n % 3), format!("Artista {}", n % 3)),
             album: n
                 .is_multiple_of(2)
                 .then(|| AlbumRef { id: Uuid::from_u128(2000 + n % 4), title: format!("Album {}", n % 4) }),

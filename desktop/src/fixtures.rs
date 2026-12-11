@@ -92,7 +92,7 @@ fn track(n: u128, title: &str, artist: &str) -> Track {
         downloadable: false,
         has_video: false,
         video_ready: false,
-        artist: ArtistRef { id: Uuid::from_u128(0xF1C5_1000 + n % 4), name: artist.to_owned() },
+        artist: ArtistRef::new(Uuid::from_u128(0xF1C5_1000 + n % 4), artist.to_owned()),
         album: Some(AlbumRef {
             id: Uuid::from_u128(0xF1C5_2000 + n % 3),
             title: "Banchi di sabbia".to_owned(),

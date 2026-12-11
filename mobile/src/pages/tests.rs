@@ -152,7 +152,7 @@ fn past_searches_are_rows_that_search_again() {
 fn album_track(n: u128, album: u128) -> Track {
     let mut track = track(n);
     track.album = Some(AlbumRef { id: Uuid::from_u128(album), title: "Album".into() });
-    track.artist = ArtistRef { id: Uuid::from_u128(500), name: "Artist".into() };
+    track.artist = ArtistRef::new(Uuid::from_u128(500), "Artist");
     track
 }
 
@@ -161,7 +161,7 @@ fn album(id: u128) -> Album {
         id: Uuid::from_u128(id),
         title: "Album".into(),
         released_on: Some("2024-01-01".into()),
-        artist: ArtistRef { id: Uuid::from_u128(500), name: "Artist".into() },
+        artist: ArtistRef::new(Uuid::from_u128(500), "Artist"),
         cover_url: None,
         tracks: vec![album_track(1, id), album_track(2, id)],
     }

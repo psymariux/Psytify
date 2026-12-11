@@ -24,6 +24,7 @@ use super::models::{
     SourcePlaylistPage, Track,
 };
 use super::models::{MetaArtistPageDto, MetaListPageDto, MetaSearchDto, OpenedArtist};
+use super::releases::{self, NewReleases};
 use crate::error::AppError;
 use crate::player::stream::{Next, PREFETCH_BYTES, StreamBuffer};
 
@@ -247,6 +248,21 @@ impl ApiClient {
             params.push(("q", q));
         }
         self.get_json("/v1/catalog/tracks", &params).await
+    }
+
+    /// The backend's new releases (`GET /v1/releases/new`), with `artists` (the followed ones, the most
+    /// relevant first) put first by the server. At most [`releases::MAX_ARTISTS`] are sent; none, no
+    /// parameter. The body is read defensively ([`NewReleases::parse`]). An older server answers 404: the
+    /// caller falls back to the recent tracks alone.
+    pub async fn new_releases(&self, artists: &[Uuid], limit: u32) -> Result<NewReleases, AppError> {
+        let mut params = vec![("limit", limit.to_string())];
+        if !artists.is_empty() {
+            let ids: Vec<String> =
+                artists.iter().take(releases::MAX_ARTISTS).map(|id| id.to_string()).collect();
+            params.push(("artists", ids.join(",")));
+        }
+        let body: serde_json::Value = self.get_json("/v1/releases/new", &params).await?;
+        NewReleases::parse(&body)
     }
 
     /// Search in the catalog: main result, tracks, artists and albums.
@@ -1129,6 +1145,40 @@ mod tests {
             request
         });
         (url, task)
+    }
+
+    #[tokio::test]
+    async fn new_releases_send_the_followed_artists_and_read_the_list() {
+        let body = r#"{"from":"2026-10-16","to":"2026-12-11","items":[{"id":"00000000-0000-4000-8000-000000000007","title":"Lucciole","record_type":"single","artist":{"id":"00000000-0000-4000-8000-000000000001","name":"Marea","fans":12},"released_on":"2026-12-08"},{"id":"broken"}]}"#;
+        let reply: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (url, request) = serve_once(reply).await;
+        let artists: Vec<Uuid> = (1..=45).map(Uuid::from_u128).collect();
+        let list = ApiClient::new(&url).unwrap().new_releases(&artists, 50).await.unwrap();
+        assert_eq!(list.items.len(), 1, "the broken item is skipped alone");
+        assert_eq!(list.items[0].title, "Lucciole");
+        let text = String::from_utf8_lossy(&request.await.unwrap()).into_owned();
+        let line = text.lines().next().unwrap_or_default();
+        assert!(line.starts_with("GET /v1/releases/new?limit=50&artists="), "{line}");
+        let sent = line.split("artists=").nth(1).and_then(|rest| rest.split(' ').next()).unwrap_or_default();
+        let ids: Vec<&str> = sent.split("%2C").collect();
+        assert_eq!(ids.len(), releases::MAX_ARTISTS, "at most 40 artists: {sent}");
+        assert_eq!(ids[0], Uuid::from_u128(1).to_string(), "the most relevant first");
+    }
+
+    #[tokio::test]
+    async fn new_releases_on_an_older_server_are_a_404_and_no_artists_send_no_parameter() {
+        let reply = "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 21\r\nconnection: close\r\n\r\n{\"error\":\"not_found\"}";
+        let (url, request) = serve_once(reply).await;
+        let error = ApiClient::new(&url).unwrap().new_releases(&[], 50).await.unwrap_err();
+        assert!(error.is_not_found(), "{error:?}");
+        let text = String::from_utf8_lossy(&request.await.unwrap()).into_owned();
+        assert!(text.starts_with("GET /v1/releases/new?limit=50 HTTP/1.1"), "{text}");
     }
 
     #[tokio::test]

@@ -98,7 +98,8 @@ pub(crate) enum HomeTap {
 /// What a tile plays.
 #[derive(Debug, Clone)]
 enum Target {
-    Release(Release),
+    /// Boxed: a release (with what the backend's list says of it) is much larger than the other targets.
+    Release(Box<Release>),
     Album(Uuid),
     Mix(usize),
     Listened(usize),
@@ -241,7 +242,7 @@ fn releases<'a>(releases: impl Iterator<Item = &'a Release>, limit: usize) -> Ve
                 cover_url: release.cover_url.clone(),
                 badge: release.new_on().map(|date| format!("Nuova uscita · {}", date.dotted())),
             };
-            (tile, Target::Release(release.clone()))
+            (tile, Target::Release(Box::new(release.clone())))
         })
         .collect()
 }
@@ -295,7 +296,7 @@ mod tests {
             id: Uuid::from_u128(n),
             title: format!("Album {n}"),
             released_on: None,
-            artist: ArtistRef { id: Uuid::from_u128(1), name: "Artist".into() },
+            artist: ArtistRef::new(Uuid::from_u128(1), "Artist"),
             track_count: 3,
             cover_url: None,
         }
@@ -411,6 +412,88 @@ mod tests {
         let (home, _) = build(&with_recent(vec![old]));
         let tiles = &home.shelves[0].tiles;
         assert_eq!(tiles[0].badge.as_deref(), Some("Scelto per te"));
+    }
+
+    /// The backend's new releases reach the phone Home through the core's feed: a followed artist's single
+    /// known only from the list leads with its badge and opens on its album page; an old classic in the list
+    /// never shows; without the list (an older server's 404) the shelf is the recent tracks alone.
+    #[test]
+    fn the_backends_new_releases_lead_the_phone_home_and_open_their_album() {
+        use psytify_core::api::{NewRelease, NewReleases, RecordType};
+        use psytify_core::command::LibraryCmd;
+        use psytify_core::config::FollowedArtist;
+        use psytify_core::testing::PendingJob;
+
+        let today = psytify_core::novelty::ReleaseDate::today();
+        let followed = ArtistRef::new(Uuid::from_u128(77), "Seguita");
+        let item = |album: u128, title: &str, released: String| NewRelease {
+            id: Uuid::from_u128(album),
+            title: title.into(),
+            artist: followed.clone(),
+            cover_url: None,
+            released_on: Some(released),
+            original_released_on: None,
+            record_type: RecordType::Single,
+            popularity: None,
+            track_count: Some(1),
+        };
+        let mut core = LocalCore::new(Config::default(), 1);
+        let artist = FollowedArtist { id: followed.id, name: followed.name.clone(), cover_url: None };
+        core.send(Command::library(LibraryCmd::ToggleFollow(artist)));
+        core.send(Command::Catalog(CatalogCmd::Ensure(Resource::Home)));
+        let ticket = core
+            .take_jobs()
+            .into_iter()
+            .find_map(|job| match job {
+                PendingJob::HomeReleases { ticket, artists } => {
+                    assert_eq!(artists, [followed.id], "the followed artist is sent");
+                    Some(ticket)
+                }
+                _ => None,
+            })
+            .expect("the new releases are asked with the Home");
+        core.home_loaded(Section::Recent, Ok(page(vec![album_track(1, 50), track(3)])));
+        let list = NewReleases {
+            from: None,
+            to: None,
+            items: vec![
+                item(90, "Lucciole", today.plus_days(-1).iso()),
+                item(91, "Vecchio classico", "1984-02-10".into()),
+            ],
+        };
+        core.releases_loaded(ticket, Ok(list));
+        let (home, model) = build(&core);
+        let tiles = &home.shelves[0].tiles;
+        assert_eq!(tiles[0].title, "Lucciole");
+        assert_eq!(tiles[0].subtitle, "Singolo · Seguita");
+        let want = format!("Nuova uscita · {}", today.plus_days(-1).dotted());
+        assert_eq!(tiles[0].badge.as_deref(), Some(want.as_str()));
+        assert!(tiles.iter().all(|tile| tile.title != "Vecchio classico"), "{tiles:?}");
+        let news = home.shelves.iter().find(|shelf| shelf.kind == ShelfKind::News).expect("Dai tuoi artisti");
+        assert_eq!(news.tiles[0].title, "Lucciole");
+        let opened = model.activate(1, 0, 0, &PlaybackView::default());
+        assert!(
+            matches!(opened, Some(HomeTap::Open(route)) if route == Route::album(Uuid::from_u128(90))),
+            "it opens on its album page, where it plays"
+        );
+
+        // An older server: a 404, and the shelf is the recent tracks alone.
+        let mut core = LocalCore::new(Config::default(), 1);
+        core.send(Command::Catalog(CatalogCmd::Ensure(Resource::Home)));
+        let ticket = core
+            .take_jobs()
+            .into_iter()
+            .find_map(|job| match job {
+                PendingJob::HomeReleases { ticket, .. } => Some(ticket),
+                _ => None,
+            })
+            .unwrap();
+        core.home_loaded(Section::Recent, Ok(page(vec![album_track(1, 50), track(3)])));
+        let not_found = AppError::Api { status: 404, code: "not_found".into(), message: String::new() };
+        core.releases_loaded(ticket, Err(not_found));
+        let (home, _) = build(&core);
+        assert_eq!(home.status, HomeStatus::Ready, "nothing on screen says the list is missing");
+        assert_eq!(home.shelves[0].tiles.len(), 2);
     }
 
     fn played(tap: Option<HomeTap>) -> Option<PlaybackCmd> {

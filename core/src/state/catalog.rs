@@ -24,13 +24,14 @@ use uuid::Uuid;
 
 use crate::api::{
     self, Album, AlbumSummary, ApiClient, ArtistPage, DiscoverItem, DiscoverLibrary, DiscoverPage,
-    LibraryPage, MetaArtist, MetaSearch, Page, SearchResults, Sort, SourceItem, SourcePlaylist, Track,
-    TrackQuery,
+    LibraryPage, MetaArtist, MetaSearch, NewReleases, Page, SearchResults, Sort, SourceItem, SourcePlaylist,
+    Track, TrackQuery,
 };
 use crate::catalog::{Load, clean_query, portrait_url};
-use crate::config;
+use crate::config::{self, FollowedArtist, PlayStat};
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
+use crate::feed;
 use crate::shared::Shared;
 use crate::state::library::{LibraryCmd, LibraryView};
 use crate::state::playback::PlaybackCmd;
@@ -43,6 +44,8 @@ const HOME_SECTION_SIZE: u32 = 12;
 const HOME_RELEASES: u32 = 100;
 /// Recent albums shown on the Home.
 const HOME_ALBUMS: u32 = 24;
+/// After how long the backend's new releases are asked again, at the next visit to the Home.
+pub const RELEASES_STALE: Duration = Duration::from_secs(30 * 60);
 /// Tracks per page of the library list.
 const LIBRARY_PAGE: u32 = 50;
 /// Albums shown in the library (a single page, from A to Z).
@@ -251,6 +254,12 @@ pub(crate) enum Job {
         api: Result<ApiClient, AppError>,
         epoch: u64,
     },
+    /// `GET /v1/releases/new` with the followed artists, the most relevant first.
+    HomeReleases {
+        api: Result<ApiClient, AppError>,
+        ticket: u64,
+        artists: Vec<Uuid>,
+    },
     Search {
         api: Result<ApiClient, AppError>,
         ticket: u64,
@@ -314,6 +323,7 @@ pub(crate) enum Job {
 pub(crate) enum Done {
     Home { epoch: u64, section: Section, result: Result<Page<Track>, AppError> },
     HomeAlbums { epoch: u64, result: Result<Page<AlbumSummary>, AppError> },
+    HomeReleases { ticket: u64, result: Result<NewReleases, AppError> },
     Search { ticket: u64, result: Result<Box<SearchResults>, AppError> },
     Discover { ticket: u64, result: Result<Box<DiscoverPage>, AppError> },
     Meta { ticket: u64, result: Result<Box<MetaSearch>, AppError> },
@@ -414,6 +424,13 @@ pub(crate) struct Catalog {
     startup: bool,
     /// The Home's artists must be loaded in advance, as soon as the library has their feed.
     prefetch_home: bool,
+    /// The library's followed artists and plays as of the last passing (shared lists, not copies): who is
+    /// sent to `GET /v1/releases/new`.
+    taste: (Shared<FollowedArtist>, Shared<PlayStat>),
+    /// The number of the last request for new releases: only its answer counts.
+    releases_ticket: u64,
+    /// When the new releases were last asked for, and for which artists.
+    releases_asked: Option<(Instant, Vec<Uuid>)>,
     /// The searched text has changed and the settings do not have it yet (`take_query`).
     query: Option<String>,
     /// What the domain asks of the library and of playback, waiting for the passing.
@@ -446,6 +463,9 @@ impl Catalog {
             last_started: 0,
             startup: false,
             prefetch_home: false,
+            taste: Default::default(),
+            releases_ticket: 0,
+            releases_asked: None,
             query: None,
             library: Vec::new(),
             playback: Vec::new(),
@@ -501,7 +521,7 @@ impl Catalog {
     /// The backend chosen in the settings has changed: the HTTP client is made again, the pages in memory
     /// belong to another server and are thrown away, the library list and the open pages are
     /// reloaded at the next visit, and the Home reloads at once.
-    pub(crate) fn set_server(&mut self, server: &Option<String>, effects: &mut Vec<Effect>) {
+    pub(crate) fn set_server(&mut self, server: &Option<String>, now: Instant, effects: &mut Vec<Effect>) {
         if self.server == *server {
             return;
         }
@@ -515,7 +535,9 @@ impl Catalog {
         view.library = LibraryListing { sort: view.library.sort, ..LibraryListing::default() };
         view.album = None;
         view.artist = None;
-        self.load_home(effects);
+        // The other backend's new releases are not this one's.
+        self.library.push(LibraryCmd::HomeReleases(None));
+        self.load_home(now, effects);
     }
 
     /// A track no longer exists on the server: it is searched for in the official catalog.
@@ -539,6 +561,9 @@ impl Catalog {
     /// The library has published what the domain had asked of it: now the things that
     /// depend on its state can be done (the Home's artists, the tracks without a cover).
     pub(crate) fn after_library(&mut self, library: &LibraryView, effects: &mut Vec<Effect>) {
+        if !(library.followed.same(&self.taste.0) && library.stats.same(&self.taste.1)) {
+            self.taste = (library.followed.clone(), library.stats.clone());
+        }
         if std::mem::take(&mut self.startup) {
             let saved = library
                 .liked
@@ -573,13 +598,21 @@ impl Catalog {
             CatalogCmd::Ensure(Resource::Home) => {
                 let home = &self.view.home;
                 if home.recent.needs_load() || home.alphabetical.needs_load() || home.albums.needs_load() {
-                    self.load_home(effects);
+                    self.load_home(now, effects);
                 } else {
                     // The plays have changed since last time: the mixes and the artists are made again.
                     self.library.push(LibraryCmd::RefreshFeed);
+                    // The new releases are asked again when the followed artists changed or they are old.
+                    let artists = self.release_artists();
+                    let fresh = self.releases_asked.as_ref().is_some_and(|(at, asked)| {
+                        *asked == artists && now.saturating_duration_since(*at) <= RELEASES_STALE
+                    });
+                    if !fresh {
+                        self.load_releases(artists, now, effects);
+                    }
                 }
             }
-            CatalogCmd::Retry(Resource::Home) => self.load_home(effects),
+            CatalogCmd::Retry(Resource::Home) => self.load_home(now, effects),
             CatalogCmd::Ensure(Resource::Library) => {
                 let listing = &self.view.library;
                 let (tracks, albums) = (listing.tracks.needs_load(), listing.albums.needs_load());
@@ -662,7 +695,7 @@ impl Catalog {
 
     // ---------- Home and library ----------
 
-    fn load_home(&mut self, effects: &mut Vec<Effect>) {
+    fn load_home(&mut self, now: Instant, effects: &mut Vec<Effect>) {
         let home = &self.view.home;
         if !(home.recent.is_loading() && home.alphabetical.is_loading() && home.albums.is_loading()) {
             self.view_mut().home =
@@ -673,6 +706,21 @@ impl Catalog {
             Self::run(effects, Job::Home { api: self.api(), epoch, section });
         }
         Self::run(effects, Job::HomeAlbums { api: self.api(), epoch });
+        let artists = self.release_artists();
+        self.load_releases(artists, now, effects);
+    }
+
+    /// The followed artists to send for the new releases, the most relevant first (`feed::release_artists`).
+    fn release_artists(&self) -> Vec<Uuid> {
+        feed::release_artists(&self.taste.0, &self.taste.1)
+    }
+
+    /// Asks the backend's new releases. They are not part of the Home's state: an error or an older server
+    /// says nothing on screen, the library keeps the recent tracks alone.
+    fn load_releases(&mut self, artists: Vec<Uuid>, now: Instant, effects: &mut Vec<Effect>) {
+        self.releases_ticket += 1;
+        self.releases_asked = Some((now, artists.clone()));
+        Self::run(effects, Job::HomeReleases { api: self.api(), ticket: self.releases_ticket, artists });
     }
 
     fn load_library_tracks(&mut self, offset: u32, append: bool, effects: &mut Vec<Effect>) {
@@ -696,6 +744,9 @@ impl Catalog {
     fn changed(&mut self) {
         self.home_epoch += 1;
         self.library_epoch += 1;
+        // An answer on the way is for the earlier catalogue: the next Home asks again.
+        self.releases_ticket += 1;
+        self.releases_asked = None;
         let view = &self.view;
         let untouched = is_idle(&view.home.recent)
             && is_idle(&view.home.alphabetical)
@@ -886,6 +937,12 @@ impl Catalog {
             Done::HomeAlbums { epoch, result } => {
                 if epoch == self.home_epoch {
                     self.view_mut().home.albums = Load::of(result.map(|page| Arc::from(page.items)));
+                }
+            }
+            Done::HomeReleases { ticket, result } => {
+                if ticket == self.releases_ticket {
+                    // A 404 (an older server) or any other error: silently, the recent tracks alone.
+                    self.library.push(LibraryCmd::HomeReleases(result.ok().map(Arc::new)));
                 }
             }
             Done::Search { ticket, result } => {
@@ -1085,6 +1142,13 @@ impl Job {
                 };
                 Done::HomeAlbums { epoch, result }
             }
+            Self::HomeReleases { api, ticket, artists } => {
+                let result = match api {
+                    Ok(api) => api.new_releases(&artists, api::releases::LIMIT).await,
+                    Err(err) => Err(err),
+                };
+                Done::HomeReleases { ticket, result }
+            }
             Self::Search { api, ticket, query } => {
                 let result = match api {
                     Ok(api) => api.search(&query).await.map(Box::new),
@@ -1174,6 +1238,7 @@ impl Job {
                 Done::Home { epoch: *epoch, section: *section, result: lost() }
             }
             Self::HomeAlbums { epoch, .. } => Done::HomeAlbums { epoch: *epoch, result: lost() },
+            Self::HomeReleases { ticket, .. } => Done::HomeReleases { ticket: *ticket, result: lost() },
             Self::Search { ticket, .. } => Done::Search { ticket: *ticket, result: lost() },
             Self::Discover { ticket, .. } => Done::Discover { ticket: *ticket, result: lost() },
             Self::Meta { ticket, .. } => Done::Meta { ticket: *ticket, result: lost() },
@@ -1221,7 +1286,7 @@ mod tests {
             id: id(n),
             title: format!("Album {n}"),
             released_on: None,
-            artist: crate::api::models::ArtistRef { id: id(1000), name: "Artista".into() },
+            artist: crate::api::models::ArtistRef::new(id(1000), "Artista"),
             cover_url: Some(format!("cover-{n}")),
             tracks: vec![track(n * 10), track(n * 10 + 1)],
         }
@@ -1624,7 +1689,8 @@ mod tests {
     fn the_home_loads_three_shelves_and_hands_the_recent_tracks_to_the_library() {
         let mut rig = Rig::new();
         let started = jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)));
-        assert_eq!(started.len(), 3);
+        assert_eq!(started.len(), 4, "three shelves and the new releases");
+        assert!(started.iter().any(|job| matches!(job, Job::HomeReleases { .. })));
         let view = rig.view();
         assert!(
             view.home.recent.is_loading()
@@ -1652,7 +1718,64 @@ mod tests {
         assert!(matches!(rig.catalog.take_library().as_slice(), [LibraryCmd::RefreshFeed]));
         // An error is retried.
         rig.done(Done::HomeAlbums { epoch, result: Err(network()) });
-        assert!(jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home))).len() == 3);
+        assert!(jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home))).len() == 4);
+    }
+
+    fn releases_job(jobs: &[Job]) -> Option<(u64, Vec<Uuid>)> {
+        jobs.iter().find_map(|job| match job {
+            Job::HomeReleases { ticket, artists, .. } => Some((*ticket, artists.clone())),
+            _ => None,
+        })
+    }
+
+    /// The new releases go with the Home, for the followed artists (the most played first); their answer
+    /// reaches the library, a failure (an older server's 404) silently gives it nothing, and they are asked
+    /// again only when the followed artists change or the list is old, never on every visit.
+    #[test]
+    fn the_new_releases_follow_the_home_and_a_404_falls_back_silently() {
+        let mut rig = Rig::new();
+        let followed = |ids: &[u128]| LibraryView {
+            followed: ids
+                .iter()
+                .map(|&n| FollowedArtist { id: id(n), name: format!("A{n}"), cover_url: None })
+                .collect(),
+            ..LibraryView::default()
+        };
+        rig.catalog.after_library(&followed(&[1, 2]), &mut Vec::new());
+        let started = jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)));
+        let (ticket, artists) = releases_job(&started).expect("the new releases are asked with the Home");
+        assert_eq!(artists, [id(1), id(2)]);
+        rig.catalog.take_library();
+
+        let before = rig.view();
+        let list = NewReleases::default();
+        rig.done(Done::HomeReleases { ticket, result: Ok(list.clone()) });
+        assert!(
+            matches!(rig.catalog.take_library().as_slice(), [LibraryCmd::HomeReleases(Some(got))] if **got == list)
+        );
+        assert!(Arc::ptr_eq(&before, &rig.view()), "not part of the Home's state: nothing to show");
+
+        // Coming back soon with the same artists: not asked again.
+        let epoch = rig.catalog.home_epoch();
+        home_answers(&mut rig, epoch);
+        rig.catalog.take_library();
+        assert!(releases_job(&jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)))).is_none());
+        // A newly followed artist: asked again, and only that.
+        rig.catalog.after_library(&followed(&[3, 1, 2]), &mut Vec::new());
+        let again = jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)));
+        assert_eq!(again.len(), 1);
+        let (second, artists) = releases_job(&again).unwrap();
+        assert_eq!(artists, [id(3), id(1), id(2)]);
+        // A late answer of the first request is dropped; the second is a 404: the library gets nothing.
+        rig.catalog.take_library();
+        rig.done(Done::HomeReleases { ticket, result: Ok(NewReleases::default()) });
+        assert!(rig.catalog.take_library().is_empty());
+        let not_found = AppError::Api { status: 404, code: "not_found".into(), message: String::new() };
+        rig.done(Done::HomeReleases { ticket: second, result: Err(not_found) });
+        assert!(matches!(rig.catalog.take_library().as_slice(), [LibraryCmd::HomeReleases(None)]));
+        // Old: asked again at the next visit.
+        rig.wait(RELEASES_STALE + Duration::from_secs(1));
+        assert!(releases_job(&jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)))).is_some());
     }
 
     #[test]
@@ -1688,10 +1811,15 @@ mod tests {
         rig.cmd(CatalogCmd::Ensure(Resource::Artist(id(1))));
         rig.done(Done::Artist { id: id(1), fetch: Fetch::Open, result: Ok(Box::new(artist(1))) });
         let mut effects = Vec::new();
-        rig.catalog.set_server(&None, &mut effects);
+        rig.catalog.set_server(&None, rig.now, &mut effects);
         assert!(effects.is_empty(), "the same server: nothing");
-        rig.catalog.set_server(&Some("http://127.0.0.1:9".into()), &mut effects);
-        assert_eq!(jobs(effects).len(), 3, "the home loads again");
+        rig.catalog.set_server(&Some("http://127.0.0.1:9".into()), rig.now, &mut effects);
+        assert_eq!(jobs(effects).len(), 4, "the home loads again, with the new releases");
+        let library = rig.catalog.take_library();
+        assert!(
+            matches!(library.last(), Some(LibraryCmd::HomeReleases(None))),
+            "the other server's releases are dropped: {library:?}"
+        );
         assert!(!rig.catalog.artists.contains(id(1)));
         assert!(rig.view().artist.is_none());
     }

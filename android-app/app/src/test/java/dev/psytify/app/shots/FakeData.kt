@@ -81,10 +81,14 @@ object FakeData {
             Shelf(
                 ShelfKind.RELEASES,
                 "Uscite recenti",
+                // As the bridge builds it from the core's feed, the recent tracks merged with the backend's new
+                // releases (`GET /v1/releases/new`, the desktop `catalog` fixture's list): a followed artist's new
+                // single leads, then the other really new releases with their original date, then the rest.
                 listOf(
-                    Tile("r1", "Yoru no Naviglio", "Album · Marea Kuroi", FakeArt.SEIGAIHA),
+                    Tile("n1", "Lucciole sul Po", "Singolo · Yuki Brandolini", FakeArt.CANAL, "Nuova uscita · 10.12.2026"),
+                    Tile("r1", "Yoru no Naviglio", "Album · Marea Kuroi", FakeArt.SEIGAIHA, "Nuova uscita · 05.12.2026"),
+                    Tile("n2", "Stelle di Kyoto", "Album · Notturno Haru", FakeArt.FOG, "Nuova uscita · 03.12.2026"),
                     Tile("r2", "Piccole Lanterne", "Album · Aoi Gatti", FakeArt.LANTERNS),
-                    Tile("r3", "Nebbia sul Lago", "EP · Rin Moretti", FakeArt.FOG),
                     Tile("r4", "Mizu e Mattoni", "Album · Yuki Brandolini", FakeArt.MIZU),
                 ),
             ),

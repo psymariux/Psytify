@@ -395,8 +395,13 @@ impl Feature {
             None => "SCELTO PER TE".to_owned(),
         };
         let ms: u64 = release.tracks.iter().map(|track| track.duration_ms).sum();
-        let mut meta = format!("{} · {}", release.kind_label(), format::tracks(release.tracks.len().max(1)));
-        if ms > 0 {
+        let count = release.track_count();
+        let mut meta = release.kind_label().to_owned();
+        // A release from the backend's list may not say how many tracks; the length only when all are known.
+        if let Some(count) = count {
+            meta.push_str(&format!(" · {}", format::tracks(count)));
+        }
+        if ms > 0 && count == Some(release.tracks.len()) {
             meta.push_str(&format!(" · {}", format::total(ms)));
         }
         Self {

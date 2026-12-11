@@ -124,16 +124,17 @@ struct Item {
 impl Item {
     fn of(release: &Release) -> Self {
         // The release date, only if the backend gave one: the catalogue's `created_at` is not a release date.
-        let when = release.released().map(|date| format!("{} · ", date.dotted())).unwrap_or_default();
+        let mut detail = format!("{} · {}", release.kind_label(), release.artist.name);
+        if let Some(date) = release.released() {
+            detail.push_str(&format!(" · {}", date.dotted()));
+        }
+        // How many tracks, when known: a release from the backend's list may not say.
+        if let Some(count) = release.track_count() {
+            detail.push_str(&format!(" · {}", format::tracks(count)));
+        }
         Self {
             title: release.title.clone().into(),
-            detail: format!(
-                "{} · {} · {when}{}",
-                release.kind_label(),
-                release.artist.name,
-                format::tracks(release.tracks.len().max(1))
-            )
-            .into(),
+            detail: detail.into(),
             cover: release.cover_url.clone().map(SharedString::from),
             release: release.clone(),
         }
@@ -260,7 +261,7 @@ impl NewsPage {
                 .followed
                 .iter()
                 .map(|a| ArtistCard {
-                    artist: psytify_core::api::models::ArtistRef { id: a.id, name: a.name.clone() },
+                    artist: psytify_core::api::models::ArtistRef::new(a.id, a.name.clone()),
                     cover_url: a.cover_url.clone(),
                     tracks: 0,
                 })

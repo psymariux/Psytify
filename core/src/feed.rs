@@ -1,20 +1,26 @@
 //! The «uscite» (releases): the catalog's recent tracks grouped as the listener sees them (an album, or a
-//! single). The backend has no list of new releases nor of followed artists, so the feed is derived here
-//! from the tracks. A track's `created_at` is when it entered the catalogue: it orders «Aggiunti di
+//! single), merged with the backend's own list of new releases (`GET /v1/releases/new`, [`NewReleases`])
+//! when the backend has it. A track's `created_at` is when it entered the catalogue: it orders «Aggiunti di
 //! recente» but never says a release is new. That is decided by [`crate::novelty`] from the original
-//! release date (`Track::released_on`, `Track::original_released_on`).
+//! release date (`Track::released_on`, `Track::original_released_on`, and the list's own dates).
+//!
+//! The list is a second source, not an authority: each of its items passes the same gate again, and one
+//! that fails it (an old classic, a reissue) is left out. An item that is also among the recent tracks
+//! becomes one release with them (same album, or same artist and title). Without the list (an older
+//! server, an error) the feed is the recent tracks alone, as before.
 //!
 //! Among the releases that pass that gate, [`rank`] puts first what the listener most likely wants: the
-//! artists they follow, then the artists they play most, then what the server says is popular
-//! (`Track::popularity`, ignored when absent), then the newest. When nothing passes the gate the Home's
-//! feature ([`Feed::feature`]) is the best other release for the listener, shown without «Nuova uscita».
+//! artists they follow, then the artists they play most, then what the server says is popular (the
+//! artist's fans, then `Track::popularity`; ignored when absent), then the newest. When nothing passes the
+//! gate the Home's feature ([`Feed::feature`]) is the best other release for the listener, shown without
+//! «Nuova uscita».
 
 use std::cmp::{Ordering, Reverse};
 
 use uuid::Uuid;
 
 use crate::api::models::ArtistRef;
-use crate::api::{AlbumSummary, Track};
+use crate::api::{AlbumSummary, NewRelease, NewReleases, RecordType, Track};
 use crate::config::taste::{self, ArtistTaste, Mix};
 use crate::config::{FollowedArtist, PlayStat};
 use crate::novelty::{self, Assessment, Facts, ReleaseDate};
@@ -64,7 +70,31 @@ impl Feed {
         stats: &[PlayStat],
         seed: u64,
     ) -> Self {
-        let mut releases = releases(tracks, today);
+        Self::merged_on(today, tracks, None, followed, stats, seed)
+    }
+
+    /// [`Feed::build`] with the backend's new releases merged in (`None`: the recent tracks alone).
+    pub fn merged(
+        tracks: &[Track],
+        listed: Option<&NewReleases>,
+        followed: &[FollowedArtist],
+        stats: &[PlayStat],
+        seed: u64,
+    ) -> Self {
+        Self::merged_on(ReleaseDate::today(), tracks, listed, followed, stats, seed)
+    }
+
+    /// [`Feed::merged`] as of `today`.
+    pub fn merged_on(
+        today: ReleaseDate,
+        tracks: &[Track],
+        listed: Option<&NewReleases>,
+        followed: &[FollowedArtist],
+        stats: &[PlayStat],
+        seed: u64,
+    ) -> Self {
+        let listed = listed.map_or(&[][..], |list| list.items.as_slice());
+        let mut releases = merge(tracks, listed, today);
         let taste = Taste::of(followed, stats);
         rank(&mut releases, &taste);
         let feature = feature(&releases, &taste).cloned();
@@ -75,7 +105,7 @@ impl Feed {
         let mut cards: Vec<ArtistCard> = followed
             .iter()
             .map(|a| ArtistCard {
-                artist: ArtistRef { id: a.id, name: a.name.clone() },
+                artist: ArtistRef::new(a.id, a.name.clone()),
                 cover_url: a.cover_url.clone(),
                 tracks: 0,
             })
@@ -109,15 +139,24 @@ impl Feed {
 /// An album or a single, with the tracks the feed knows of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
-    /// The album's identifier, or the track's if it is a single.
+    /// The album's identifier, or the track's if it is a single without an album. A release from the
+    /// backend's list is always an album (a single or an EP too): it opens on its album page.
     pub id: Uuid,
+    /// `id` is an album: the release opens on its page and plays with `PlayAlbum`.
     pub is_album: bool,
+    /// Album, single or EP, for the label: the list's `record_type` when it has the release.
+    pub kind: RecordType,
     pub title: String,
+    /// The artist, with their fans when the backend sends them.
     pub artist: ArtistRef,
     pub cover_url: Option<String>,
-    /// The most recent day a track entered the catalogue. It orders the feed; it is not a release date.
+    /// The most recent day a track entered the catalogue. It orders the feed; it is not a release date. A
+    /// release known only from the list has no track: its original release date stands in.
     pub created_at: String,
+    /// The tracks among the recent ones; empty for a release known only from the list.
     pub tracks: Vec<Track>,
+    /// What `GET /v1/releases/new` said of the release, when it is in that list.
+    pub listed: Option<NewRelease>,
     /// Whether the release is really new, and its original release date, as of the day the feed was built.
     pub assessment: Assessment,
 }
@@ -143,15 +182,31 @@ impl Release {
         self.is_new() && self.created_at.as_str() > seen
     }
 
-    /// How popular the server says the release is: the highest [`Track::popularity`] of its tracks. `None`
-    /// when the server sent none.
+    /// How popular the server says the release is: the highest [`Track::popularity`] of its tracks, else the
+    /// list's own value. `None` when the server sent none.
     pub fn popularity(&self) -> Option<u64> {
-        self.tracks.iter().filter_map(|t| t.popularity).max()
+        self.tracks
+            .iter()
+            .filter_map(|t| t.popularity)
+            .max()
+            .or_else(|| self.listed.as_ref().and_then(|item| item.popularity))
     }
 
-    /// «Album» or «Singolo», for the text under the title.
+    /// How many fans the artist has, when the server says (the list's artist, or a track's).
+    pub fn fans(&self) -> Option<u64> {
+        self.artist.fans.or_else(|| self.tracks.iter().filter_map(|t| t.artist.fans).max())
+    }
+
+    /// How many tracks the release has, as far as known: the list's count, or the tracks among the recent
+    /// ones. `None` when nothing says.
+    pub fn track_count(&self) -> Option<usize> {
+        let listed = self.listed.as_ref().and_then(|item| item.track_count).map(|n| n as usize);
+        listed.into_iter().chain([self.tracks.len()]).max().filter(|count| *count > 0)
+    }
+
+    /// «Album», «Singolo» or «EP», for the text under the title.
     pub fn kind_label(&self) -> &'static str {
-        if self.is_album { "Album" } else { "Singolo" }
+        self.kind.label()
     }
 }
 
@@ -159,6 +214,15 @@ impl Release {
 /// The tracks of one album become a single release; the order is that of `created_at` (ISO 8601 text,
 /// which sorts like time).
 pub fn releases(tracks: &[Track], today: ReleaseDate) -> Vec<Release> {
+    merge(tracks, &[], today)
+}
+
+/// [`releases`] with the backend's list of new releases merged in. An item of the list joins the release of
+/// the recent tracks with its album id, or with its artist and title (then the release keeps its own id,
+/// which plays its tracks); otherwise it is a release of its own, kept only if it passes the novelty gate
+/// (the second check: the list is never trusted alone). The list's dates join the tracks' in the
+/// assessment, so a disagreement makes the release ambiguous, never new.
+pub fn merge(tracks: &[Track], listed: &[NewRelease], today: ReleaseDate) -> Vec<Release> {
     let mut found: Vec<Release> = Vec::new();
     for track in tracks {
         let (id, is_album, title) = match &track.album {
@@ -178,11 +242,49 @@ pub fn releases(tracks: &[Track], today: ReleaseDate) -> Vec<Release> {
             None => found.push(Release {
                 id,
                 is_album,
+                kind: if is_album { RecordType::Album } else { RecordType::Single },
                 title,
                 artist: track.artist.clone(),
                 cover_url: track.cover_url.clone(),
                 created_at: track.created_at.clone(),
                 tracks: vec![track.clone()],
+                listed: None,
+                assessment: Assessment::UNKNOWN,
+            }),
+        }
+    }
+    let from_tracks = found.len();
+    for item in listed {
+        let known = found.iter().position(|r| r.id == item.id).or_else(|| {
+            let title = compact(&item.title);
+            found.iter().position(|r| r.artist.id == item.artist.id && compact(&r.title) == title)
+        });
+        match known {
+            Some(at) if at < from_tracks => {
+                let release = &mut found[at];
+                if release.listed.is_none() {
+                    release.kind = item.record_type;
+                    if release.cover_url.is_none() {
+                        release.cover_url.clone_from(&item.cover_url);
+                    }
+                    if release.artist.fans.is_none() {
+                        release.artist.fans = item.artist.fans;
+                    }
+                    release.listed = Some(item.clone());
+                }
+            }
+            // The list names the same release twice (another id, same artist and title): the first stays.
+            Some(_) => {}
+            None => found.push(Release {
+                id: item.id,
+                is_album: true,
+                kind: item.record_type,
+                title: item.title.clone(),
+                artist: item.artist.clone(),
+                cover_url: item.cover_url.clone(),
+                created_at: String::new(),
+                tracks: Vec::new(),
+                listed: Some(item.clone()),
                 assessment: Assessment::UNKNOWN,
             }),
         }
@@ -191,6 +293,22 @@ pub fn releases(tracks: &[Track], today: ReleaseDate) -> Vec<Release> {
         release.tracks.sort_by_key(|t| (t.track_no.unwrap_or(u32::MAX), t.created_at.clone()));
         release.assessment = assess(release, today);
     }
+    // The list's own releases: only those the gate calls new, dated by their original release day.
+    let mut index = 0;
+    found.retain_mut(|release| {
+        let own = index >= from_tracks;
+        index += 1;
+        if !own {
+            return true;
+        }
+        match release.new_on() {
+            Some(date) => {
+                release.created_at = date.iso();
+                true
+            }
+            None => false,
+        }
+    });
     found.sort_by(|a, b| {
         b.is_new()
             .cmp(&a.is_new())
@@ -200,11 +318,26 @@ pub fn releases(tracks: &[Track], today: ReleaseDate) -> Vec<Release> {
     found
 }
 
-/// Whether `release` is new, from what its tracks say about when the music came out.
+/// A title or a name without case, spaces or punctuation, to tell the same release under two ids.
+fn compact(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Whether `release` is new, from what its tracks and the list say about when the music came out.
 fn assess(release: &Release, today: ReleaseDate) -> Assessment {
-    let released: Vec<&str> = release.tracks.iter().filter_map(|t| t.released_on.as_deref()).collect();
-    let original: Vec<&str> =
-        release.tracks.iter().filter_map(|t| t.original_released_on.as_deref()).collect();
+    let listed = release.listed.as_ref();
+    let released: Vec<&str> = release
+        .tracks
+        .iter()
+        .filter_map(|t| t.released_on.as_deref())
+        .chain(listed.and_then(|item| item.released_on.as_deref()))
+        .collect();
+    let original: Vec<&str> = release
+        .tracks
+        .iter()
+        .filter_map(|t| t.original_released_on.as_deref())
+        .chain(listed.and_then(|item| item.original_released_on.as_deref()))
+        .collect();
     let titles: Vec<&str> = release.tracks.iter().map(|t| t.title.as_str()).collect();
     // A single is its own track: its title is the release's, and the track title carries no extra mark.
     let track_titles: &[&str] = if release.is_album { &titles } else { &[] };
@@ -245,17 +378,23 @@ impl Taste {
     }
 
     /// The listener's interest in `release`, highest first when sorted descending: followed, then plays,
-    /// then the server's popularity (absent counts as nothing).
-    fn interest(&self, release: &Release) -> (bool, u64, u64) {
+    /// then what the server says is popular, the artist's fans and then the release's popularity (absent
+    /// counts as nothing).
+    fn interest(&self, release: &Release) -> (bool, u64, u64, u64) {
         let artist = release.artist.id;
-        (self.follows(artist), self.plays(artist), release.popularity().unwrap_or(0))
+        (
+            self.follows(artist),
+            self.plays(artist),
+            release.fans().unwrap_or(0),
+            release.popularity().unwrap_or(0),
+        )
     }
 }
 
 /// Orders the releases for the Home and its shelves. Pure. The gate comes first and is never crossed: every
 /// new release ([`Release::is_new`]) before every other. Among the new ones: artists the listener follows,
-/// then the artists they play most, then the most popular (when the server says), then the newest original
-/// release date, then the most recently added. The others keep the catalogue's order: the most recently
+/// then the artists they play most, then the most popular (when the server says: the artist's fans, then
+/// the release's popularity), then the newest original release date, then the most recently added. The others keep the catalogue's order: the most recently
 /// added first.
 pub fn rank(releases: &mut [Release], taste: &Taste) {
     releases.sort_by(|a, b| {
@@ -284,6 +423,25 @@ pub fn feature<'a>(releases: &'a [Release], taste: &Taste) -> Option<&'a Release
             .min_by_key(|(position, release)| (Reverse(taste.interest(release)), *position))
             .map(|(_, release)| release),
     }
+}
+
+/// The followed artists to send to `GET /v1/releases/new`, the most relevant first: the most played (local
+/// plays), then in the order of the list (the most recently followed first). At most
+/// [`crate::api::releases::MAX_ARTISTS`]. Pure.
+pub fn release_artists(followed: &[FollowedArtist], stats: &[PlayStat]) -> Vec<Uuid> {
+    let plays = taste::top_artists(stats);
+    let played = |id: Uuid| plays.iter().find(|a| a.artist.id == id).map_or(0, |a| a.plays);
+    let mut ranked: Vec<(u32, Uuid)> = followed.iter().map(|artist| (played(artist.id), artist.id)).collect();
+    // A stable sort: equal plays keep the followed list's order.
+    ranked.sort_by_key(|(plays, _)| Reverse(*plays));
+    let mut ids: Vec<Uuid> = Vec::new();
+    for (_, id) in ranked {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.truncate(crate::api::releases::MAX_ARTISTS);
+    ids
 }
 
 /// The releases of the followed artists, from the most recent.
@@ -432,7 +590,7 @@ mod tests {
     #[test]
     fn only_followed_artists_make_the_news() {
         let mut other = single(2, "2026-02-01");
-        other.artist = ArtistRef { id: Uuid::from_u128(900), name: "Sale".into() };
+        other.artist = ArtistRef::new(Uuid::from_u128(900), "Sale");
         let tracks = [single(1, "2026-01-01"), other];
         let all = releases(&tracks, today());
         let followed = [FollowedArtist { id: tracks[1].artist.id, name: "Sale".into(), cover_url: None }];
@@ -458,8 +616,8 @@ mod tests {
     fn albums_and_tracks_give_each_artist_once() {
         let mut a = single(1, "2026-01-01");
         let mut b = single(2, "2026-01-01");
-        a.artist = ArtistRef { id: Uuid::from_u128(1), name: "Uno".into() };
-        b.artist = ArtistRef { id: Uuid::from_u128(2), name: "Due".into() };
+        a.artist = ArtistRef::new(Uuid::from_u128(1), "Uno");
+        b.artist = ArtistRef::new(Uuid::from_u128(2), "Due");
         let album = AlbumSummary {
             id: Uuid::from_u128(9),
             title: "Banchi".into(),
@@ -504,8 +662,8 @@ mod tests {
     fn the_news_are_the_releases_of_followed_artists() {
         let mut a = dated(1, "2026-01-01", true);
         let mut b = dated(2, "2026-02-01", true);
-        a.artist = ArtistRef { id: Uuid::from_u128(11), name: "Uno".into() };
-        b.artist = ArtistRef { id: Uuid::from_u128(22), name: "Due".into() };
+        a.artist = ArtistRef::new(Uuid::from_u128(11), "Uno");
+        b.artist = ArtistRef::new(Uuid::from_u128(22), "Due");
         let followed = [FollowedArtist { id: b.artist.id, name: "Due".into(), cover_url: None }];
         let feed = Feed::build(&[a, b], &followed, &[], 1);
         assert_eq!(feed.news.len(), 1);
@@ -516,8 +674,8 @@ mod tests {
     fn followed_artists_come_first_in_the_artist_row() {
         let mut a = dated(1, "2026-01-01", true);
         let mut b = dated(2, "2026-02-01", true);
-        a.artist = ArtistRef { id: Uuid::from_u128(11), name: "Uno".into() };
-        b.artist = ArtistRef { id: Uuid::from_u128(22), name: "Due".into() };
+        a.artist = ArtistRef::new(Uuid::from_u128(11), "Uno");
+        b.artist = ArtistRef::new(Uuid::from_u128(22), "Due");
         let followed = [FollowedArtist { id: a.artist.id, name: "Uno".into(), cover_url: None }];
         let feed = Feed::build(&[b, a], &followed, &[], 1);
         assert!(feed.artists_are_yours);
@@ -549,8 +707,8 @@ mod tests {
         let mut a = single(1, "2026-01-01");
         let mut b = single(2, "2026-01-01");
         let mut c = single(3, "2026-01-01");
-        a.artist = ArtistRef { id: Uuid::from_u128(1), name: "Uno".into() };
-        b.artist = ArtistRef { id: Uuid::from_u128(2), name: "Due".into() };
+        a.artist = ArtistRef::new(Uuid::from_u128(1), "Uno");
+        b.artist = ArtistRef::new(Uuid::from_u128(2), "Due");
         c.artist = b.artist.clone();
         let found = artists(&[a, b, c]);
         assert_eq!(found[0].artist.name, "Due");
@@ -608,7 +766,7 @@ mod tests {
     #[test]
     fn only_new_releases_count_as_unread() {
         let mut fresh = released(1, 10, "Nuovo", "2026-12-08", Some("2026-12-05"));
-        fresh.artist = ArtistRef { id: Uuid::from_u128(11), name: "Uno".into() };
+        fresh.artist = ArtistRef::new(Uuid::from_u128(11), "Uno");
         let mut old = released(2, 20, "Vecchio", "2026-12-09", Some("1997-05-21"));
         old.artist = fresh.artist.clone();
         let followed = [FollowedArtist { id: fresh.artist.id, name: "Uno".into(), cover_url: None }];
@@ -633,7 +791,7 @@ mod tests {
     /// A release of `album` by artist `artist`, added on `created`, released on `released`.
     fn by(n: u128, album: u128, artist: u128, created: &str, released: &str) -> Track {
         let mut t = self::released(n, album, &format!("Album {album}"), created, Some(released));
-        t.artist = ArtistRef { id: Uuid::from_u128(artist), name: format!("Artista {artist}") };
+        t.artist = ArtistRef::new(Uuid::from_u128(artist), format!("Artista {artist}"));
         t
     }
 
@@ -643,7 +801,7 @@ mod tests {
 
     fn plays(n: u128, artist: u128, plays: u32) -> PlayStat {
         let mut t = track(n);
-        t.artist = ArtistRef { id: Uuid::from_u128(artist), name: format!("Artista {artist}") };
+        t.artist = ArtistRef::new(Uuid::from_u128(artist), format!("Artista {artist}"));
         PlayStat { track: t, plays, last_played: 0 }
     }
 
@@ -705,5 +863,164 @@ mod tests {
         assert!(!feature.is_new() && feature.new_on().is_none());
         assert_eq!(ids(&feed), [10, 20, 30], "the shelf keeps the catalogue order for the others");
         assert!(Feed::build_on(today(), &[], &[], &[], 1).feature.is_none());
+    }
+
+    /// An item of `GET /v1/releases/new`: album `album` by artist `artist`, released on `released`.
+    fn listed(album: u128, artist: u128, title: &str, released: &str) -> NewRelease {
+        NewRelease {
+            id: Uuid::from_u128(album),
+            title: title.into(),
+            artist: ArtistRef::new(Uuid::from_u128(artist), format!("Artista {artist}")),
+            cover_url: Some(format!("https://example.org/{album}.jpg")),
+            released_on: Some(released.into()),
+            original_released_on: None,
+            record_type: RecordType::Album,
+            popularity: None,
+            track_count: None,
+        }
+    }
+
+    fn list(items: Vec<NewRelease>) -> NewReleases {
+        NewReleases { from: None, to: None, items }
+    }
+
+    #[test]
+    fn a_listed_release_joins_its_recent_tracks_by_album_or_by_artist_and_title() {
+        let tracks = [
+            by(1, 10, 100, "2026-12-01", "2026-11-28"),
+            by(2, 10, 100, "2026-12-01", "2026-11-28"),
+            // A single without an album among the recent tracks.
+            {
+                let mut t = single(3, "2026-12-02");
+                t.title = "Lucciole (Radio Edit)".into();
+                t.artist = ArtistRef::new(Uuid::from_u128(300), "Artista 300");
+                t.released_on = Some("2026-12-02".into());
+                t
+            },
+        ];
+        let mut same_album = listed(10, 100, "Album 10", "2026-11-28");
+        same_album.record_type = RecordType::Ep;
+        same_album.track_count = Some(5);
+        same_album.artist.fans = Some(70_000);
+        let mut same_single = listed(77, 300, "Lucciole - radio edit", "2026-12-02");
+        same_single.record_type = RecordType::Single;
+        let only_listed = listed(40, 400, "Solo nella lista", "2026-12-05");
+        let feed = Feed::merged_on(
+            today(),
+            &tracks,
+            Some(&list(vec![same_album, same_single, only_listed])),
+            &[],
+            &[],
+            1,
+        );
+        assert_eq!(feed.releases.len(), 3, "one release each, no duplicates: {:?}", ids(&feed));
+        let album = feed.releases.iter().find(|r| r.id.as_u128() == 10).unwrap();
+        assert_eq!(album.tracks.len(), 2, "the recent tracks stay with it");
+        assert_eq!((album.kind_label(), album.track_count(), album.fans()), ("EP", Some(5), Some(70_000)));
+        let single = feed.releases.iter().find(|r| r.artist.id.as_u128() == 300).unwrap();
+        assert_eq!(single.id, track(3).id, "joined by artist and title, it keeps its playable track");
+        assert!(!single.is_album && single.listed.is_some() && single.kind_label() == "Singolo");
+        let own = feed.releases.iter().find(|r| r.id.as_u128() == 40).unwrap();
+        assert!(own.is_album && own.tracks.is_empty() && own.is_new(), "opens on its album page");
+        assert_eq!(own.created_at, "2026-12-05", "dated by its release day");
+        assert_eq!(own.track_count(), None, "nothing says how many tracks");
+    }
+
+    #[test]
+    fn the_list_is_checked_again_and_an_old_classic_or_a_reissue_never_enters() {
+        let classic = listed(50, 500, "OK Computer", "1997-05-21");
+        let mut reissue = listed(51, 501, "Rumours (Remastered)", "2026-12-04");
+        reissue.original_released_on = Some("1977-02-04".into());
+        let future = listed(52, 502, "Annunciato", "2027-03-01");
+        let undated = NewRelease { released_on: None, ..listed(53, 503, "Senza data", "") };
+        let good = listed(54, 504, "Nuovo davvero", "2026-12-03");
+        let feed = Feed::merged_on(
+            today(),
+            &[],
+            Some(&list(vec![classic, reissue, future, undated, good])),
+            &[],
+            &[],
+            1,
+        );
+        assert_eq!(ids(&feed), [54], "only the release the novelty gate calls new");
+    }
+
+    #[test]
+    fn a_listed_date_that_disagrees_with_the_tracks_makes_the_release_not_new() {
+        // The recent tracks say 1997; the list says this month: the sources disagree, so it is ambiguous.
+        let tracks = [by(1, 10, 100, "2026-12-09", "1997-05-21")];
+        let feed = Feed::merged_on(
+            today(),
+            &tracks,
+            Some(&list(vec![listed(10, 100, "Album 10", "2026-12-01")])),
+            &[],
+            &[],
+            1,
+        );
+        assert_eq!(feed.releases.len(), 1);
+        assert!(!feed.releases[0].is_new());
+        assert_eq!(feed.releases[0].assessment.status, novelty::Status::NotNew(novelty::Reason::Ambiguous));
+    }
+
+    #[test]
+    fn a_followed_artists_listed_single_wins_the_hero_over_a_popular_album_and_the_recent_tracks() {
+        let tracks = [
+            // An old classic indexed yesterday and a new release from the recent tracks.
+            by(1, 10, 100, "2026-12-09T10:00:00Z", "1997-05-21"),
+            by(2, 20, 200, "2026-12-08T10:00:00Z", "2026-12-08"),
+        ];
+        let mut popular = listed(30, 300, "Grande album", "2026-12-09");
+        popular.artist.fans = Some(9_000_000);
+        let mut followed_single = listed(40, 400, "Lucciole", "2026-11-20");
+        followed_single.record_type = RecordType::Single;
+        followed_single.artist.fans = Some(800);
+        let feed = Feed::merged_on(
+            today(),
+            &tracks,
+            Some(&list(vec![popular, followed_single])),
+            &[follow(400)],
+            &[],
+            1,
+        );
+        let feature = feed.feature.as_ref().unwrap();
+        assert_eq!(feature.id.as_u128(), 40, "the followed artist's single leads");
+        assert!(feature.is_new() && feature.kind_label() == "Singolo");
+        assert_eq!(feed.hero[0].id.as_u128(), 40);
+        assert_eq!(ids(&feed), [40, 30, 20, 10], "then the artist with more fans, then the rest");
+        assert_eq!(feed.news.len(), 1);
+        assert_eq!(feed.news[0].id.as_u128(), 40);
+    }
+
+    #[test]
+    fn without_the_list_the_feed_is_the_recent_tracks_alone() {
+        let tracks = [by(1, 10, 100, "2026-12-09", "2026-12-01"), by(2, 20, 200, "2026-12-08", "1991-09-24")];
+        let alone = Feed::build_on(today(), &tracks, &[follow(100)], &[], 1);
+        assert_eq!(Feed::merged_on(today(), &tracks, None, &[follow(100)], &[], 1), alone);
+        assert_eq!(Feed::merged_on(today(), &tracks, Some(&list(Vec::new())), &[follow(100)], &[], 1), alone);
+    }
+
+    #[test]
+    fn the_artists_sent_for_new_releases_are_the_most_played_followed_ones_at_most_forty() {
+        let followed: Vec<FollowedArtist> = (1..=45).map(follow).collect();
+        let stats = [plays(1, 30, 2), plays(2, 7, 9), plays(3, 999, 50)];
+        let ids = release_artists(&followed, &stats);
+        assert_eq!(ids.len(), crate::api::releases::MAX_ARTISTS);
+        let first: Vec<u128> = ids.iter().take(4).map(|id| id.as_u128()).collect();
+        assert_eq!(
+            first,
+            [7, 30, 1, 2],
+            "played first (an unfollowed artist is not sent), then the list's order"
+        );
+        assert!(release_artists(&[], &stats).is_empty());
+    }
+
+    #[test]
+    fn fans_rank_before_the_tracks_popularity_among_new_releases() {
+        let mut loud = by(1, 10, 100, "2026-12-01", "2026-11-01");
+        loud.popularity = Some(900_000);
+        let mut famous = by(2, 20, 200, "2026-12-01", "2026-11-01");
+        famous.artist.fans = Some(4_000_000);
+        let feed = Feed::build_on(today(), &[loud, famous], &[], &[], 1);
+        assert_eq!(ids(&feed), [20, 10]);
     }
 }

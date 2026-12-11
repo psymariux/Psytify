@@ -88,6 +88,11 @@ pub enum PendingJob {
     Home(Section),
     /// The Home's albums.
     HomeAlbums,
+    /// The backend's new releases, for these followed artists; `ticket` goes back with the reply.
+    HomeReleases {
+        ticket: u64,
+        artists: Vec<Uuid>,
+    },
     /// The three searches of the text `query`, each with its request number.
     Search {
         ticket: u64,
@@ -606,6 +611,9 @@ impl LocalCore {
                 effect::Job::Catalog(job) => Some(match job {
                     catalog::Job::Home { section, .. } => PendingJob::Home(*section),
                     catalog::Job::HomeAlbums { .. } => PendingJob::HomeAlbums,
+                    catalog::Job::HomeReleases { ticket, artists, .. } => {
+                        PendingJob::HomeReleases { ticket: *ticket, artists: artists.clone() }
+                    }
                     catalog::Job::Search { ticket, query, .. } => {
                         PendingJob::Search { ticket: *ticket, query: query.clone() }
                     }
@@ -705,6 +713,15 @@ impl LocalCore {
     ) -> Option<Arc<Snapshot>> {
         let epoch = self.state.catalog.home_epoch();
         self.catalog_done(catalog::Done::HomeAlbums { epoch, result })
+    }
+
+    /// The backend has answered the request for new releases number `ticket` (an older server: a 404).
+    pub fn releases_loaded(
+        &mut self,
+        ticket: u64,
+        result: Result<crate::api::NewReleases, AppError>,
+    ) -> Option<Arc<Snapshot>> {
+        self.catalog_done(catalog::Done::HomeReleases { ticket, result })
     }
 
     /// The search number `ticket` has answered from the catalog.

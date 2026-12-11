@@ -10,7 +10,7 @@ All notable changes are documented here. The format follows
 
 ### Added
 
-- iPhone app (first version): a native SwiftUI app on the same Rust core, in the Moonlit look, with Home, Cerca, Libreria (album, artist and playlist pages), Profilo sign-in, a mini player over the system tab bar, a full player sheet and lock-screen controls. GitHub builds it as an unsigned IPA to sideload with AltStore or Sideloadly (`ios-app/README.md`).
+- iPhone app (first version): a native SwiftUI app on the same Rust core, in the Moonlit look, with Home, Cerca, Libreria (album, artist and playlist pages), Profilo sign-in, a mini player over the system tab bar, a full player sheet and lock-screen controls. Each release now carries it among its downloads as an unsigned IPA (`psytify-vX.Y.Z-ios-unsigned.ipa`) to sideload with AltStore or Sideloadly (`ios-app/README.md`).
 - Custom playlist covers on desktop and Android: pick any common image (PNG, JPEG, WebP, GIF and more), see a preview, then set, replace or remove it from the playlist page. The server checks the real file type, converts it to WebP and resizes it; the cover shows in the sidebar, the library and the playlist page. Without one, the playlist keeps its collage.
 
 ### Changed

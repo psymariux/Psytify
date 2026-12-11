@@ -47,7 +47,8 @@ The package is built by GitHub Actions, on a macOS runner: the workflow **iOS** 
 It runs on a push to `main` or `feat/ios-app` that touches the app or the core, and by hand from the Actions
 tab (*Run workflow*). The app's default backend is the `PSYTIFY_DEFAULT_API_URL` secret, the same one the
 Android and desktop releases use; the optional field *api_url* of a manual run replaces it. The result is the artifact **psytify-ios-unsigned**, one file,
-`Psytify-unsigned.ipa`, kept for 14 days.
+`Psytify-unsigned.ipa`, kept for 14 days. For a `vX.Y.Z` tag the **Release** workflow runs it too and attaches
+the package to the release as `psytify-vX.Y.Z-ios-unsigned.ipa`, next to the APK and the desktop builds.
 
 On a Mac with Xcode 16 or later, Rust and XcodeGen (`brew install xcodegen`):
 
@@ -64,8 +65,8 @@ It does not install by itself; AltStore or Sideloadly sign it first.
 
 You need a free Apple ID: no paid developer account.
 
-1. Download the artifact **psytify-ios-unsigned** from the run in the Actions tab and unzip it: inside is
-   `Psytify-unsigned.ipa`.
+1. Download `psytify-vX.Y.Z-ios-unsigned.ipa` from the latest release, or, for a build between releases, the
+   artifact **psytify-ios-unsigned** from a run in the Actions tab (unzip it: inside is `Psytify-unsigned.ipa`).
 2. **Sideloadly**: connect the iPhone by cable, open Sideloadly, drag the `.ipa` in, type your Apple ID and press
    *Start*. The first time, on the phone: *Settings, General, VPN & Device Management*, trust your Apple ID.
    iOS 16 or later also needs *Developer Mode* (*Settings, Privacy & Security*).

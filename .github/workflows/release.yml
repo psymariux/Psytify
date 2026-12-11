@@ -1,6 +1,7 @@
 name: Release
 
-# Triggered by a `vX.Y.Z` tag: builds Linux, Windows, the Arch package and the APK, then publishes the release.
+# Triggered by a `vX.Y.Z` tag: builds Linux, Windows, the Arch package, the APK and the unsigned iPhone IPA,
+# then publishes the release.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -125,9 +126,14 @@ jobs:
       release: true
     secrets: inherit
 
+  ios:
+    name: iPhone IPA (unsigned)
+    uses: ./.github/workflows/ios.yml
+    secrets: inherit
+
   publish:
     name: Publish release
-    needs: [linux, windows, arch, android]
+    needs: [linux, windows, arch, android, ios]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -139,10 +145,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Name the APK after the release and write checksums
+      - name: Name the APK and the IPA after the release and write checksums
         run: |
           cd dist
           mv psytify.apk "psytify-${GITHUB_REF_NAME}-android.apk"
+          mv Psytify-unsigned.ipa "psytify-${GITHUB_REF_NAME}-ios-unsigned.ipa"
           sha256sum * > SHA256SUMS
           ls -la
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

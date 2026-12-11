@@ -6,17 +6,29 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- iPhone app (first version): a native SwiftUI app on the same Rust core, in the Moonlit look, with Home, Cerca, Libreria (album, artist and playlist pages), Profilo sign-in, a mini player over the system tab bar, a full player sheet and lock-screen controls. Each release now carries it among its downloads as an unsigned IPA (`psytify-vX.Y.Z-ios-unsigned.ipa`) to sideload with AltStore or Sideloadly (`ios-app/README.md`).
+- Custom playlist covers on desktop and Android: pick any common image (PNG, JPEG, WebP, GIF and more), see a preview, then set, replace or remove it from the playlist page. The server checks the real file type, converts it to WebP and resizes it; the cover shows in the sidebar, the library and the playlist page. Without one, the playlist keeps its collage.
+
 ### Changed
 
 - Music video in the cover's place, on desktop and Android: when the track has an official music video (or a concert video, or another relevant music video) the video plays where the cover is, and the lyrics stay where they are. In the player the clip takes the cover's slot, whole in its square with round corners, and a small Cover / Video switch sits on it; on the full-screen lyrics the clip plays full-bleed behind the lyrics, under the same darkening as the cover. Until its first frame the cover shows, and on an error or an unsuitable video the cover stays. Lyric videos, visualizers and audio uploads are never shown; official first, then live, then other music videos. The new setting «Videoclip al posto della copertina» (Settings, Riproduzione, on by default) turns it off, and then no video is searched, loaded or decoded at all. The clip is always muted and follows the track's own audio (D-027).
 - Desktop: the bottom player bar is back and always on screen, restyled: cover, title and heart on the left; shuffle, previous, a dark play pill, next and repeat over the wave seek line with its times in the centre; lyrics, queue, stage and a volume icon (which mutes) with its line on the right. It sits under the sidebar, the page, the right panel and the stage, and gives way gracefully in narrow windows. The Now deck and the stage no longer repeat its transport and volume.
 - The progress line moves with the audio instead of in quarter-second steps, eases away the small jumps when the player re-syncs, stays on the target of a seek until the player answers, and stops when playback pauses. «Completo» is now the default for «Riduci il movimento» on desktop and Android; saved choices are kept.
 - New opening animation on desktop and Android, built on the Kiku mark: on desktop the mark draws in (headphones, fringe, then the closed eye) with the wordmark under it, then glides into the title bar while the interface lifts in behind it; on the phone the system splash hands off to the same mark, which lifts as the wordmark wipes in, then glides into the top bar. It plays only at start, never waits for the library, ends at a tap or a key, and under reduced motion is a short fade of the mark.
+- New releases come from the server's list of real new releases (`/v1/releases/new`), merged with the recent tracks and shown once: the artists you follow first, then the ones you play most, then the most popular, then the newest. Releases known only to the official catalogue open on its album page and play from the Home. With nothing new, the Home hero reads «Scelto per te».
+- Android: the navigation bar is the standard one, without the crescent, and stays put while scrolling; the full-screen lyrics foot (play, heart and the rest) is aligned on every width.
 
 ### Fixed
 
 - «Nuova uscita» is now decided from the album's original release date, never from the day it entered the catalogue: a record from the 80s or 90s that was just indexed, a remaster, a deluxe edition or an anniversary reissue is no longer called new. A release is new only with a valid release date, precise to the day, from the last eight weeks (two days ahead at most); with a missing, malformed, coarse or conflicting date there is no label. The date next to the label is the original release date. «Novità» counts only releases that are really new. The backend contract (`released_on`, `original_released_on` on tracks) is in `docs/BACKEND.md`.
 - Downloads: an HTML or empty page served in place of a song is refused instead of saved as a broken file; song titles keep their own alphabet in the file name (Japanese and accented titles no longer all become «track»), and names Windows reserves (`Aux`, `Nul`, `Com1`…) are made safe; temporary files left by a killed download are swept on the next run; a download waiting for a prepared version honours `retry_after_secs` in the reply body. An end-to-end test now downloads a song, an album and a playlist with duplicates and failures against a local server.
+- Android sign-in: «Accedi a Psytify» and the Profile tab always show the sign-in form (they used to land on Settings › Suono after Settings had been opened from the Home); Settings open on the current tab and Back returns there. The form scrolls clear of the mini player, the bar and the keyboard, so «Accedi» and the GitHub, Google and Discord buttons can always be tapped; their labels are never cut, and errors are shown in Italian.
+- Home: the hero title no longer runs over the cover, and long titles step down in size; the «Brani che ti piacciono» collage stays inside its tile.
+- The app icon: the Windows executable now carries the Kiku icon (window, taskbar and Explorer), and the tray icon on Linux and Windows is the Kiku drawing instead of the old one.
 
 ## [0.6.0] - 2026-12-10
 

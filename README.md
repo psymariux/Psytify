@@ -101,8 +101,9 @@ browser or file manager). Or build it yourself: see [docs/ANDROID.md](docs/ANDRO
 
 ### iPhone (experimental)
 
-A first, minimal SwiftUI app builds an unsigned `.ipa` in GitHub Actions (the **iOS** workflow); you sign it
-on the phone with your own free Apple ID, using AltStore or Sideloadly. See [ios-app/README.md](ios-app/README.md).
+A first, minimal SwiftUI app. Each release has an unsigned `psytify-vX.Y.Z-ios-unsigned.ipa` among its
+downloads; you sign it on the phone with your own free Apple ID, using AltStore or Sideloadly. See
+[ios-app/README.md](ios-app/README.md).
 
 ### Build from source
 

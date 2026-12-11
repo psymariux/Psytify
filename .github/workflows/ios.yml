@@ -5,6 +5,8 @@ name: iOS
 # (free) Apple ID. The default backend comes from the same `PSYTIFY_DEFAULT_API_URL` secret as the Android and
 # desktop releases (the address is already readable in those public builds). See ios-app/README.md.
 on:
+  # The Release workflow calls this one for a `vX.Y.Z` tag and attaches the IPA to the release.
+  workflow_call:
   workflow_dispatch:
     inputs:
       api_url:

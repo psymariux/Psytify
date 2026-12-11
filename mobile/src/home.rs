@@ -43,7 +43,8 @@ pub struct Tile {
     pub subtitle: String,
     pub cover_url: Option<String>,
     /// «Nuova uscita · 04.12.2026»: only for a release that is really new, with its original release date.
-    /// `None` for everything else, including old music added to the catalogue recently.
+    /// The first tile of «Aggiunti di recente» (the phone's hero, the feed's feature) says «Scelto per te»
+    /// when it is not new. `None` for everything else, including old music added to the catalogue recently.
     #[uniffi(default = None)]
     pub badge: Option<String>,
 }
@@ -128,8 +129,15 @@ impl HomeModel {
             model.shelves.push(targets);
         };
 
-        push(ShelfKind::Releases, "Aggiunti di recente", releases(&feed.releases, RELEASES));
-        push(ShelfKind::News, "Dai tuoi artisti", releases(&feed.news, NEWS));
+        // The phone's hero is the first tile of this shelf: the feed's feature leads it, with its kicker.
+        let lead = feed.feature.as_ref();
+        let rest = feed.releases.iter().filter(|release| lead.is_none_or(|lead| lead.id != release.id));
+        let mut shelf = releases(lead.into_iter().chain(rest), RELEASES);
+        if let (Some(lead), Some((tile, _))) = (lead, shelf.first_mut()) {
+            tile.badge = Some(feature_kicker(lead));
+        }
+        push(ShelfKind::Releases, "Aggiunti di recente", shelf);
+        push(ShelfKind::News, "Dai tuoi artisti", releases(feed.news.iter(), NEWS));
         let mixes = feed.mixes.iter().enumerate().map(|(index, mix)| {
             let tile = Tile {
                 key: format!("mix:{index}"),
@@ -213,9 +221,17 @@ fn play_in(list: Arc<[Track]>, start: usize, current: Option<&Track>) -> Option<
     Some(PlaybackCmd::Play { tracks: list, start })
 }
 
-fn releases(releases: &[Release], limit: usize) -> Vec<(Tile, Target)> {
+/// The kicker over the Home's feature: «Nuova uscita» with its original date only for a really new release
+/// (`novelty`); otherwise a neutral «Scelto per te», never «new». Pure.
+pub(crate) fn feature_kicker(release: &Release) -> String {
+    match release.new_on() {
+        Some(date) => format!("Nuova uscita · {}", date.dotted()),
+        None => "Scelto per te".to_owned(),
+    }
+}
+
+fn releases<'a>(releases: impl Iterator<Item = &'a Release>, limit: usize) -> Vec<(Tile, Target)> {
     releases
-        .iter()
         .take(limit)
         .map(|release| {
             let tile = Tile {
@@ -384,6 +400,17 @@ mod tests {
             "the new one leads, with the date it came out"
         );
         assert!(tiles[1..].iter().all(|tile| tile.badge.is_none()), "{tiles:?}");
+    }
+
+    #[test]
+    fn with_nothing_new_the_hero_tile_is_chosen_for_you_and_never_called_new() {
+        let today = psytify_core::novelty::ReleaseDate::today();
+        let mut old = album_track(1, 50);
+        old.released_on = Some("1997-05-21".into());
+        old.created_at = format!("{}T10:00:00Z", today.plus_days(-1).iso());
+        let (home, _) = build(&with_recent(vec![old]));
+        let tiles = &home.shelves[0].tiles;
+        assert_eq!(tiles[0].badge.as_deref(), Some("Scelto per te"));
     }
 
     fn played(tap: Option<HomeTap>) -> Option<PlaybackCmd> {

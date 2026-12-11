@@ -343,6 +343,7 @@ impl AlbumPage {
         )
         .margin(self.frame.margin())
         .hero()
+        .room(self.frame.frame.inner)
         .link(
             "album-artist",
             album.artist.name.clone(),

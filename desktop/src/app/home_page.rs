@@ -2,9 +2,11 @@
 //! hairlines, no numbered headings: plain section titles and space.
 //!
 //! 1. The top row: a soft search pill and a quiet mono line of counts.
-//! 2. The hero: the newest release. A big cover with round corners and a deep soft shadow; the display title
-//!    over the cover's edge, the mono kicker and meta, the pill «Riproduci» and round buttons (save or like,
-//!    open the album or the track's menu).
+//! 2. The hero: the feed's feature (`Feed::feature`): the new release that matters most to the listener, or,
+//!    when nothing is new, the release chosen for them under a neutral kicker. A big cover with round corners;
+//!    beside it, on one left edge, the mono kicker, the display title (smaller steps for a long title, at most
+//!    three lines), the artist and the mono meta, the pill «Riproduci» and round buttons (save or like, open
+//!    the album or the track's menu).
 //! 3. *Riprendi*: liked tracks, the first playlists and the last listens as large tiles, each with a mono meta
 //!    line and, for a set, a thin line of how much of it you have heard.
 //! 4. The shelves below the fold: *Uscite recenti*, news of your artists, the artists, mixes, your most played
@@ -41,7 +43,7 @@ use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
 use uuid::Uuid;
 
-use self::parts::{figures, split_title};
+use self::parts::figures;
 use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
@@ -71,11 +73,10 @@ const SHORTCUT_PLAYLISTS: usize = 3;
 const NEWS: usize = 12;
 /// Rows of «Più ascoltati da te».
 const TOP: usize = 10;
-/// The hero's cover: at most this side, and how far the title reaches back over it.
+/// The hero's cover: at most this side.
 const FEATURE_COVER_MAX: f32 = 300.0;
 const FEATURE_SPLIT_MIN: f32 = 640.0;
-const FEATURE_OVERLAP: f32 = 36.0;
-/// The hero text's indent from the cover's edge (the second title line, the kicker, the buttons).
+/// The gap between the hero's cover and its text, whose every line starts on this one edge.
 const FEATURE_INDENT: f32 = 32.0;
 /// The gap between the *Riprendi* tiles and their largest side.
 const RESUME_GAP: f32 = 32.0;
@@ -292,20 +293,15 @@ fn feature_cover(inner: f32) -> (f32, bool) {
     ((inner * 0.42).clamp(220.0, FEATURE_COVER_MAX), true)
 }
 
-/// The hero title's size and line height (D-017): the concept's large display (`moonlit::HERO_TITLE`) when
-/// the content is wide and the longest line fits beside the cover with room to spare; otherwise the `display`
-/// role's size. `longest` is the longest line in characters (a generous width per character keeps it from
-/// clipping). Pure.
-fn feature_title_size(inner: f32, side: f32, split: bool, longest: usize) -> (f32, f32) {
-    use crate::md::moonlit::{HERO_TITLE, HERO_TITLE_FROM, HERO_TITLE_LINE};
-    #[allow(clippy::cast_precision_loss)]
-    let wide = HERO_TITLE * 0.62 * longest as f32;
+/// The hero title's size and line height (D-017): the largest step of `moonlit::TITLE_STEPS` at which the
+/// whole title fits in the text's width in two lines (else three): the concept's large display
+/// (`moonlit::HERO_TITLE`) only on a wide page, the `display` role's top size on a narrow one, smaller steps
+/// for a long title. The width is beside the cover, or the whole content when the cover stacks above. Pure.
+fn feature_title_size(inner: f32, side: f32, split: bool, title: &str) -> (f32, f32) {
+    use crate::md::moonlit::{HERO_TITLE_FROM, TITLE_STEPS, title_step};
     let room = if split { inner - side - FEATURE_INDENT } else { inner };
-    if split && inner >= HERO_TITLE_FROM && wide <= room {
-        (HERO_TITLE, HERO_TITLE_LINE)
-    } else {
-        (DISPLAY.max_size, DISPLAY.line)
-    }
+    let steps = if split && inner >= HERO_TITLE_FROM { &TITLE_STEPS[..] } else { &TITLE_STEPS[2..] };
+    title_step(title, room, steps)
 }
 
 /// How many *Riprendi* tiles fit across `inner` dp: tiles of at least 120 dp with `RESUME_GAP` between,
@@ -379,11 +375,11 @@ impl ReleaseText {
     }
 }
 
-/// The hero, ready: the newest release and its texts (the title cut in two lines).
+/// The hero, ready: the feed's feature and its texts.
 struct Feature {
     release: Release,
     kicker: SharedString,
-    title: (SharedString, Option<SharedString>),
+    title: SharedString,
     artist: SharedString,
     meta: SharedString,
     cover: Option<SharedString>,
@@ -395,18 +391,18 @@ impl Feature {
         // entered the catalogue says nothing about when the music came out.
         let kicker = match release.new_on() {
             Some(date) => format!("NUOVA USCITA · {}", date.dotted()),
-            None => "AGGIUNTO DI RECENTE".to_owned(),
+            // Not new (nothing passed the gate): the release chosen for the listener, never called new.
+            None => "SCELTO PER TE".to_owned(),
         };
         let ms: u64 = release.tracks.iter().map(|track| track.duration_ms).sum();
         let mut meta = format!("{} · {}", release.kind_label(), format::tracks(release.tracks.len().max(1)));
         if ms > 0 {
             meta.push_str(&format!(" · {}", format::total(ms)));
         }
-        let (first, second) = split_title(&release.title);
         Self {
             release: release.clone(),
             kicker: kicker.into(),
-            title: (first.into(), second.map(SharedString::from)),
+            title: release.title.trim().to_owned().into(),
             artist: release.artist.name.clone().into(),
             meta: meta.to_uppercase().into(),
             cover: release.cover_url.clone().map(SharedString::from),
@@ -619,7 +615,7 @@ impl HomePage {
         let feed = Arc::clone(&library.feed);
         let ready = matches!(self.recent, Load::Ready(_));
         self.meta = masthead_meta(ready, feed.releases.len(), library.unread_news).into();
-        self.feature = feed.releases.first().filter(|_| ready).map(Feature::of);
+        self.feature = feed.feature.as_ref().filter(|_| ready).map(Feature::of);
         self.shortcuts = self.shortcut_items(&library);
         let seen = library.news_seen.as_str();
         self.releases = feed
@@ -968,9 +964,10 @@ impl HomePage {
         })
     }
 
-    /// The hero (D-017): the newest release. The cover with `HERO` corners and a deep soft shadow; the display
-    /// title reaching back over the cover's edge (its second line indented), the mono kicker over it, the
-    /// artist and the mono meta; the pill «Riproduci» and round buttons. Stacked when narrow.
+    /// The hero (D-017): the feed's feature. The cover with `HERO` corners; beside it, every line on one left
+    /// edge `FEATURE_INDENT` from the cover: the mono kicker, the display title (wrapped, a smaller step when
+    /// long, three lines at most), the artist and the mono meta; the pill «Riproduci» and round buttons.
+    /// Stacked when narrow.
     fn feature(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let feature = self.feature.as_ref()?;
         let scheme = md::scheme();
@@ -1047,35 +1044,27 @@ impl HomePage {
         let mono = |text: SharedString, color: gpui::Hsla| {
             div().id_type(METADATA).text_color(color).whitespace_nowrap().truncate().child(text)
         };
-        let (first, second) = feature.title.clone();
-        let longest = first.chars().count().max(second.as_ref().map_or(0, |line| line.chars().count()));
-        let (title_size, title_line_h) = feature_title_size(self.frame.inner, side, split, longest);
-        // The title over the cover's edge (flat: no shadow behind it).
-        let title_line = |text: SharedString| {
-            div().flex().child(
-                div()
-                    .id_type(DISPLAY)
-                    .text_size(dp(title_size))
-                    .line_height(dp(title_line_h))
-                    .text_color(md::c(scheme.on_surface))
-                    .whitespace_nowrap()
-                    .child(text),
-            )
-        };
-        let indent = if split { FEATURE_OVERLAP + FEATURE_INDENT } else { 0.0 };
-        let mut title = div().flex().flex_col().pt(dp(S3)).child(title_line(first));
-        if let Some(second) = second {
-            title = title.child(div().pl(dp(indent)).child(title_line(second)));
-        }
+        let (title_size, title_line_h) = feature_title_size(self.frame.inner, side, split, &feature.title);
+        // The title wraps on the text's own edge: it never reaches over the cover.
+        let title = div()
+            .w_full()
+            .pt(dp(S3))
+            .id_type(DISPLAY)
+            .text_size(dp(title_size))
+            .line_height(dp(title_line_h))
+            .text_color(md::c(scheme.on_surface))
+            .line_clamp(crate::md::moonlit::TITLE_MAX_LINES)
+            .text_ellipsis()
+            .child(feature.title.clone());
         let text = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(div().pl(dp(indent)).child(mono(feature.kicker.clone(), md::c(scheme.primary))))
+            .child(mono(feature.kicker.clone(), md::c(scheme.primary)))
             .child(title)
             .child(
-                div().flex().pl(dp(indent)).pt(dp(S4)).child(
+                div().flex().pt(dp(S4)).child(
                     div()
                         .id("home-feature-artist")
                         .id_type(TRACK_TITLE)
@@ -1089,13 +1078,8 @@ impl HomePage {
                         .child(feature.artist.clone()),
                 ),
             )
-            .child(
-                div()
-                    .pl(dp(indent))
-                    .pt(dp(S2))
-                    .child(mono(feature.meta.clone(), md::c(scheme.on_surface_variant))),
-            )
-            .child(div().pl(dp(indent)).pt(dp(S5 + 4.0)).child(buttons));
+            .child(div().pt(dp(S2)).child(mono(feature.meta.clone(), md::c(scheme.on_surface_variant))))
+            .child(div().pt(dp(S5 + 4.0)).child(buttons));
         let cover = {
             let open = release.clone();
             div()
@@ -1107,8 +1091,7 @@ impl HomePage {
                 .child(Cover::new(side).url(feature.cover.clone()).radius(identity::shape::HERO))
         };
         let body = if split {
-            // The text column starts `FEATURE_OVERLAP` back over the cover and paints over it.
-            div().flex().items_start().child(cover).child(text.ml(dp(-FEATURE_OVERLAP)).pt(dp(S5)))
+            div().flex().items_start().child(cover).child(text.ml(dp(FEATURE_INDENT)).pt(dp(S5)))
         } else {
             div().flex().flex_col().gap(dp(S5)).child(cover).child(text)
         };
@@ -1668,12 +1651,16 @@ mod tests {
     }
 
     #[test]
-    fn the_hero_title_is_large_only_when_wide_and_it_fits() {
-        let (side, split) = feature_cover(696.0);
-        assert_eq!(feature_title_size(696.0, side, split, 8).0, crate::md::moonlit::HERO_TITLE);
-        assert_eq!(feature_title_size(696.0, side, split, 30).0, DISPLAY.max_size, "a long line stays 40");
+    fn the_hero_title_is_large_only_when_wide_and_steps_down_when_long() {
+        use crate::md::moonlit::{HERO_TITLE, title_lines};
+        let (side, split) = feature_cover(1000.0);
+        assert_eq!(feature_title_size(1000.0, side, split, "Mizu").0, HERO_TITLE);
+        let long = "Yoru no Naviglio (Notte Lunga)";
+        let (size, _) = feature_title_size(696.0, feature_cover(696.0).0, true, long);
+        assert!(size < HERO_TITLE, "{size}");
+        assert!(title_lines(long, size, 696.0 - feature_cover(696.0).0 - FEATURE_INDENT) <= 2);
         let (side, split) = feature_cover(560.0);
-        assert_eq!(feature_title_size(560.0, side, split, 8).0, DISPLAY.max_size, "narrow stays 40");
+        assert_eq!(feature_title_size(560.0, side, split, "Mizu").0, DISPLAY.max_size, "narrow: at most 40");
     }
 
     #[test]

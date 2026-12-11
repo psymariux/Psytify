@@ -21,5 +21,6 @@ pub(crate) fn track(n: u128) -> Track {
         created_at: format!("2026-11-{:02}T00:00:00Z", 1 + n % 28),
         released_on: None,
         original_released_on: None,
+        popularity: None,
     }
 }

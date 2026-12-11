@@ -10,6 +10,7 @@ pub mod auth_kit;
 pub mod badge;
 pub mod button;
 pub mod card;
+pub mod collage;
 pub mod control;
 pub mod frame;
 pub mod icon_button;

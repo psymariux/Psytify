@@ -116,6 +116,7 @@ fn track(n: u128, title: &str, artist: &str) -> Track {
         created_at: "2026-11-20T10:00:00Z".to_owned(),
         released_on: None,
         original_released_on: None,
+        popularity: None,
     }
 }
 

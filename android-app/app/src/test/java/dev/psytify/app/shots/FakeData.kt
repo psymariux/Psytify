@@ -100,6 +100,27 @@ object FakeData {
         ),
     )
 
+    /** The Home whose hero is a new release with a long title (a regression shot: it wraps on one edge). */
+    val homeLongTitle = home.copy(
+        shelves = home.shelves.map { shelf ->
+            if (shelf.kind != ShelfKind.RELEASES) {
+                shelf
+            } else {
+                shelf.copy(
+                    tiles = listOf(
+                        Tile(
+                            "r0",
+                            "Yoru no Naviglio (Notte Lunga sul Canale)",
+                            "Album · Marea Kuroi",
+                            FakeArt.SEIGAIHA,
+                            "Nuova uscita · 05.12.2026",
+                        ),
+                    ) + shelf.tiles,
+                )
+            }
+        },
+    )
+
     private fun albumTrack(n: Int, title: String, time: String, state: RowState = RowState.IDLE, download: DownloadMark = DownloadMark.NONE) =
         PageRow.Track("a$n", n.toUInt(), null, title, "Marea Kuroi", time, state, true, download)
 

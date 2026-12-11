@@ -21,6 +21,7 @@ use psytify_design::tokens::size::cover::{ART_HEADER, AVATAR_L};
 
 use super::badge::{Badge, BadgeKind};
 use super::button::Button;
+use super::collage::Collage;
 use super::control::OnClick;
 use super::indicators::Skeleton;
 use super::separator::Separator;
@@ -78,18 +79,7 @@ fn art(art: HeaderArt) -> AnyElement {
         HeaderArt::Round(url) | HeaderArt::Avatar(url) => {
             Cover::new(side).url(url).circle().into_any_element()
         }
-        HeaderArt::Mosaic(urls) if urls.len() >= 4 => {
-            let half = side / 2.0;
-            let tile = |url: &SharedString| Cover::new(half).url(Some(url.clone()));
-            div()
-                .flex_none()
-                .size(dp(side))
-                .flex()
-                .flex_wrap()
-                .children(urls.iter().take(4).map(tile))
-                .into_any_element()
-        }
-        HeaderArt::Mosaic(urls) => Cover::new(side).url(urls.first().cloned()).into_any_element(),
+        HeaderArt::Mosaic(urls) => Collage::new(side, urls).into_any_element(),
         HeaderArt::Sprite(name) => div()
             .flex_none()
             .size(dp(side))
@@ -125,6 +115,9 @@ pub struct PageHeader {
     hero: bool,
     /// The art is a button too (a playlist's own image, D-026): its id, its label and what it does.
     art_action: Option<(ElementId, SharedString, OnClick)>,
+    /// The page's content width in dp (between the margins), for the hero title's size; see
+    /// [`PageHeader::room`].
+    room: Option<f32>,
 }
 
 impl PageHeader {
@@ -141,6 +134,7 @@ impl PageHeader {
             margin: FRAME_MARGIN,
             hero: false,
             art_action: None,
+            room: None,
         }
     }
 
@@ -163,6 +157,13 @@ impl PageHeader {
     /// it. The text wraps under the art on a narrow page.
     pub fn hero(mut self) -> Self {
         self.hero = true;
+        self
+    }
+
+    /// The page's content width in dp (`Frame::inner`): the hero title takes the largest size at which it fits
+    /// beside the art (or under it, on a narrow page) in two lines, else three, and never runs over the art.
+    pub fn room(mut self, inner: f32) -> Self {
+        self.room = Some(inner);
         self
     }
 
@@ -295,10 +296,23 @@ pub fn hero_button(id: impl Into<ElementId>, icon: &'static str) -> super::icon_
         .glyph_size(20.0)
 }
 
+/// The content width assumed for the hero title when the page does not give its own ([`PageHeader::room`]).
+const DEFAULT_ROOM: f32 = 760.0;
+
 /// The cover's side in the hero head (D-017).
 pub const HERO_COVER: f32 = 248.0;
 /// The artist's portrait in the hero head: a circle a little smaller than a cover.
 pub const HERO_PHOTO: f32 = 220.0;
+
+/// The least width of the hero's text beside the art; under it the text wraps below the art.
+const HERO_TEXT_MIN: f32 = 300.0;
+
+/// The width the hero's title has on a page `inner` dp wide with art `art` dp wide: beside the art when the
+/// text fits there, else the whole width under it. Pure.
+fn hero_title_room(inner: f32, art: f32) -> f32 {
+    let beside = inner - art - identity::space::S7;
+    if beside >= HERO_TEXT_MIN { beside } else { inner }
+}
 
 /// The hero's split: the art, then the text centred beside it, airy; under about 600 dp the text wraps
 /// below the art.
@@ -313,10 +327,10 @@ fn hero_split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
         .pt(dp(identity::space::S7))
         .pb(dp(identity::space::S7))
         .child(div().flex_none().child(art))
-        .child(div().flex_1().min_w(dp(300.0)).child(text))
+        .child(div().flex_1().min_w(dp(HERO_TEXT_MIN)).child(text))
 }
 
-/// The hero's art: `HERO` corners (a mosaic rounds its outer corners), a portrait round, flat.
+/// The hero's art: `HERO` corners (a collage rounds its outer corners), a portrait round, flat.
 fn hero_art(art: HeaderArt) -> AnyElement {
     use identity::shape::HERO;
     let side = HERO_COVER;
@@ -328,25 +342,9 @@ fn hero_art(art: HeaderArt) -> AnyElement {
         HeaderArt::Round(url) | HeaderArt::Avatar(url) => holder(crate::theme::r(identity::shape::ROUND))
             .child(Cover::new(HERO_PHOTO).url(url).circle())
             .into_any_element(),
-        HeaderArt::Mosaic(urls) if urls.len() >= 4 => {
-            let half = side / 2.0;
-            let corners =
-                [[HERO, 0.0, 0.0, 0.0], [0.0, HERO, 0.0, 0.0], [0.0, 0.0, 0.0, HERO], [0.0, 0.0, HERO, 0.0]];
-            holder(crate::theme::r(HERO))
-                .size(dp(side))
-                .flex()
-                .flex_wrap()
-                .children(
-                    urls.iter()
-                        .take(4)
-                        .zip(corners)
-                        .map(|(url, corners)| Cover::new(half).url(Some(url.clone())).corners(corners)),
-                )
-                .into_any_element()
+        HeaderArt::Mosaic(urls) => {
+            holder(crate::theme::r(HERO)).child(Collage::new(side, urls).radius(HERO)).into_any_element()
         }
-        HeaderArt::Mosaic(urls) => holder(crate::theme::r(HERO))
-            .child(Cover::new(side).url(urls.first().cloned()).radius(HERO))
-            .into_any_element(),
         HeaderArt::Sprite(name) => holder(crate::theme::r(HERO))
             .size(dp(side))
             .bg(md::c(md::scheme().surface_container_highest))
@@ -434,6 +432,15 @@ impl PageHeader {
                 .truncate()
                 .child(SharedString::from(text.to_uppercase()))
         };
+        // Every line of the text starts on one left edge, beside the art and never over it; a long title
+        // takes a smaller size so that it stays within two lines, or three at most.
+        let art_side = match self.art {
+            HeaderArt::Round(_) | HeaderArt::Avatar(_) => HERO_PHOTO,
+            _ => HERO_COVER,
+        };
+        let room = hero_title_room(self.room.unwrap_or(DEFAULT_ROOM), art_side);
+        let (title_size, title_line) =
+            crate::md::moonlit::title_step(&self.title, room, crate::md::moonlit::OBJECT_STEPS);
         let mut text = div().w_full().flex().flex_col().min_w_0();
         if !self.kicker.is_empty() {
             text = text.child(mono(&self.kicker, md::c(scheme.primary)));
@@ -443,10 +450,10 @@ impl PageHeader {
                 .w_full()
                 .pt(dp(identity::space::S2))
                 .id_type(identity::typography::DISPLAY)
-                .text_size(dp(crate::md::moonlit::OBJECT_TITLE))
-                .line_height(dp(crate::md::moonlit::OBJECT_TITLE_LINE))
+                .text_size(dp(title_size))
+                .line_height(dp(title_line))
                 .text_color(md::c(scheme.on_surface))
-                .line_clamp(2)
+                .line_clamp(crate::md::moonlit::TITLE_MAX_LINES)
                 .text_ellipsis()
                 .child(self.title),
         );
@@ -603,6 +610,12 @@ mod tests {
         assert_eq!(found, ["a", "b", "c", "d"]);
         assert_eq!(mosaic_urls([Some("a"), Some("a")]).len(), 1);
         assert!(mosaic_urls([None, None]).is_empty());
+    }
+
+    #[test]
+    fn the_hero_title_has_the_room_beside_the_art_or_the_whole_width_under_it() {
+        assert_eq!(hero_title_room(900.0, HERO_COVER), 900.0 - HERO_COVER - identity::space::S7);
+        assert_eq!(hero_title_room(500.0, HERO_COVER), 500.0, "the text wraps under the art");
     }
 
     #[test]

@@ -79,6 +79,11 @@ pub struct Track {
     /// reissue). Absent when the backend does not know it, or when the edition is the original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_released_on: Option<String>,
+    /// How popular the track is across the service (for example its listeners in the last weeks): larger is
+    /// more popular, comparable only between tracks of the same response. Optional: absent when the backend
+    /// does not compute it, and then ignored. It only orders the new releases on the Home (`feed::rank`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popularity: Option<u64>,
 }
 
 impl Track {
@@ -750,6 +755,7 @@ pub mod fixtures {
             created_at: "2026-10-01T09:30:00Z".into(),
             released_on: None,
             original_released_on: None,
+            popularity: None,
         }
     }
 }

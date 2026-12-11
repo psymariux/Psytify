@@ -13,6 +13,7 @@ use gpui::{
 use psytify_design::identity;
 
 use super::badge::{Badge, BadgeKind};
+use super::collage::Collage;
 use super::control::{OnClick, Preview, wire, with_click};
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
@@ -172,26 +173,6 @@ impl RenderOnce for Cover {
     }
 }
 
-/// A mix's 2 x 2 mosaic: four half-side covers, flush, only the outer corners rounded by `radius`.
-fn mosaic(side: f32, urls: &[SharedString], disabled: bool, radius: f32) -> AnyElement {
-    let half = side / 2.0;
-    let corners = |ix: usize| match ix {
-        0 => [radius, 0.0, 0.0, 0.0],
-        1 => [0.0, radius, 0.0, 0.0],
-        2 => [0.0, 0.0, 0.0, radius],
-        _ => [0.0, 0.0, radius, 0.0],
-    };
-    div()
-        .flex_none()
-        .size(dp(side))
-        .flex()
-        .flex_wrap()
-        .children(urls.iter().take(4).enumerate().map(|(ix, url)| {
-            Cover::new(half).url(Some(url.clone())).unavailable(disabled).corners(corners(ix))
-        }))
-        .into_any_element()
-}
-
 /// Album or artist tile: cover, title, subtitle. Hover: the cover rises 1 AP over a 2 AP hard ledge, the
 /// 40 dp play button steps in at the bottom right (only with [`AlbumTile::on_play`]) and the title brightens;
 /// pressed: down 1 AP without the ledge; selected: `WARM_WHITE` frame;
@@ -212,7 +193,7 @@ pub struct AlbumTile {
     spot: Option<PlayingSpot>,
     /// A label on the corner of the cover («Nuovo»).
     badge: Option<SharedString>,
-    /// A mix's 2 x 2 mosaic: up to four different covers in place of one.
+    /// The covers of a set (liked songs, a mix): a [`Collage`] in place of one cover.
     mosaic: Vec<SharedString>,
     meta: Option<SharedString>,
     /// The subtitle in the mono metadata role, upper case («PLAYLIST · 4 DI 11»).
@@ -322,7 +303,7 @@ impl AlbumTile {
         self
     }
 
-    /// A mix's mosaic: with four different covers a 2 x 2, otherwise the first.
+    /// The covers of a set, drawn as a [`Collage`]: with four different covers a 2 x 2, otherwise the first.
     pub fn mosaic(mut self, urls: Vec<SharedString>) -> Self {
         self.mosaic = urls;
         self
@@ -353,10 +334,13 @@ impl RenderOnce for AlbumTile {
         let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
-        let art = if self.mosaic.len() >= 4 {
-            mosaic(self.side, &self.mosaic, self.disabled, identity::shape::TILE)
+        let art = if !self.mosaic.is_empty() {
+            Collage::new(self.side, self.mosaic.clone())
+                .radius(identity::shape::TILE)
+                .disabled(self.disabled)
+                .into_any_element()
         } else {
-            let url = self.mosaic.first().cloned().or_else(|| self.cover_url.clone());
+            let url = self.cover_url.clone();
             let mut art =
                 Cover::new(self.side).url(url).unavailable(self.disabled).radius(identity::shape::TILE);
             if self.round {

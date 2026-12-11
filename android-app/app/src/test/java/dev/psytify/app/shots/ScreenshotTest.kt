@@ -167,6 +167,12 @@ class ScreenshotTest {
     }
 
     @Test
+    fun homeLongTitle() = shot("home_long_title") {
+        HomeScreen(FakeData.homeLongTitle, playingTitle = null, onTile = { _, _, _ -> }, onRetry = {}, onProfile = {}, onSettings = {}, onScrolling = {})
+        Bar(BarTab.HOME, mini = false, Modifier.align(Alignment.BottomCenter))
+    }
+
+    @Test
     fun homeWithMiniPlayer() = shot("home_mini") {
         Home()
         Bar(BarTab.HOME, mini = true, Modifier.align(Alignment.BottomCenter))

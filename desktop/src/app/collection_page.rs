@@ -452,6 +452,7 @@ impl CollectionPage {
         let mut title = PageHeader::new(art, kicker, found.name.clone())
             .margin(self.frame.margin())
             .hero()
+            .room(self.frame.frame.inner)
             .meta(self.meta.clone());
         if let Some((handle, name)) = found.owner.clone() {
             title = title.link(

@@ -281,6 +281,7 @@ impl SourcePage {
         )
         .margin(self.frame.margin())
         .hero()
+        .room(self.frame.frame.inner)
         .meta(self.meta.clone());
         if self.body == Body::Items {
             header = header

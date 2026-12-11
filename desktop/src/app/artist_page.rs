@@ -615,6 +615,7 @@ impl ArtistPage {
             PageHeader::new(HeaderArt::Round(self.portrait.clone()), "Artista", artist.name.clone())
                 .margin(self.frame.margin())
                 .hero()
+                .room(self.frame.frame.inner)
                 .meta(self.meta.clone());
         let can_play =
             self.extras.as_ref().is_some_and(|extras| !extras.top.is_empty()) || !self.tracks.is_empty();

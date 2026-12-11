@@ -388,6 +388,7 @@ impl ProfilePage {
             PageHeader::new(HeaderArt::Avatar(self.texts.avatar.clone()), "Profilo", self.texts.name.clone())
                 .margin(self.frame.margin())
                 .hero()
+                .room(self.frame.frame.inner)
                 .meta(self.texts.meta.clone());
         let relation = open.page.relation;
         match relation_action(relation) {

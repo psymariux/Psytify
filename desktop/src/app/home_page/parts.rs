@@ -1,6 +1,5 @@
-//! The Home's own pieces, drawn only here: the hero title cut in two lines and
-//! the figures of *Il tuo ascolto*. Pure where they can be: the strings arrive ready, the view only lays them
-//! out (D-017, Balanced).
+//! The Home's own pieces, drawn only here: the figures of *Il tuo ascolto*. The strings arrive ready, the
+//! view only lays them out (D-017, Balanced).
 
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
 use psytify_design::identity::space::{S1, S2, S4, S5, S6};
@@ -16,23 +15,6 @@ fn mono(text: impl Into<SharedString>) -> gpui::Div {
         .text_color(md::c(md::scheme().on_surface_variant))
         .whitespace_nowrap()
         .child(SharedString::from(text.into().to_uppercase()))
-}
-
-/// The hero title in two lines: cut at the space nearest the middle (by characters), so «Yoru no Naviglio»
-/// becomes «Yoru no» over «Naviglio». One word stays one line. Pure.
-pub fn split_title(title: &str) -> (String, Option<String>) {
-    let title = title.trim();
-    let middle = title.chars().count() / 2;
-    let cut = title
-        .char_indices()
-        .filter(|(_, c)| *c == ' ')
-        .map(|(at, _)| (at, title[..at].chars().count().abs_diff(middle)))
-        .min_by_key(|(_, distance)| *distance)
-        .map(|(at, _)| at);
-    match cut {
-        Some(at) => (title[..at].trim_end().to_owned(), Some(title[at..].trim_start().to_owned())),
-        None => (title.to_owned(), None),
-    }
 }
 
 /// *Il tuo ascolto*: three figures side by side, each a value over a mono label, with air between them (no
@@ -65,16 +47,4 @@ pub fn figures(stats: [(SharedString, SharedString); 3], note: &'static str, mar
         .child(row)
         .child(div().id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(note))
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_hero_title_is_cut_near_its_middle() {
-        assert_eq!(split_title("Yoru no Naviglio"), ("Yoru no".to_owned(), Some("Naviglio".to_owned())));
-        assert_eq!(split_title("Mizu"), ("Mizu".to_owned(), None));
-        assert_eq!(split_title("Sera ai Navigli"), ("Sera ai".to_owned(), Some("Navigli".to_owned())));
-    }
 }

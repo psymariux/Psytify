@@ -64,7 +64,8 @@ The server is not part of this repository.
   "cover_url": "https://example.org/cover.jpg",
   "created_at": "2026-10-01T09:30:00Z",
   "released_on": "2026-09-26",
-  "original_released_on": null
+  "original_released_on": null,
+  "popularity": 18250
 }
 ```
 
@@ -93,8 +94,27 @@ The client labels a release «Nuova uscita» only from an **original release dat
 - Anything else is not new: a missing, malformed, future or coarse date, a date that is only `created_at`, two
   dates that disagree (the earliest is kept as the original and the release is called ambiguous).
 - A backend that sends neither field gets no «Nuova uscita» label and no «Novità» unread count at all, on
-  purpose: the client degrades to «Aggiunto di recente» rather than guess. The album endpoints already carry
-  `released_on`; the recent-tracks list (`GET /v1/tracks`) must carry it per track to light the label up.
+  purpose: the client degrades to a neutral kicker («Scelto per te») rather than guess. The album endpoints
+  already carry `released_on`; the recent-tracks list (`GET /v1/tracks`) must carry it per track to light the
+  label up.
+
+### Which new release leads the Home
+
+Only releases that pass the rule above are ranked as new (`core/src/feed.rs`, `rank`; the desktop and the phone
+share it). Among them the Home's feature and the release shelves put first:
+
+1. releases by artists the signed-in person follows;
+2. then the artists the person plays most (the play counts the client keeps locally);
+3. then the most popular, from the optional `popularity` field;
+4. then the newest original release date, then the most recently added.
+
+- `popularity` (optional, a non-negative integer): how popular the track is across the service, for example its
+  distinct listeners over the last four weeks. Larger is more popular; the client only compares values from the
+  same response and takes a release's highest track value. Omit it (or send `null`) when the backend does not
+  compute it: the client then ranks by the other steps and never treats a missing value as a signal. The
+  recent-tracks list (`GET /v1/tracks`) is where it matters.
+- When no release is new, the Home shows the release of most interest to the person (followed, then played,
+  then popular, then the most recently added) under «Scelto per te», never «Nuova uscita».
 
 ## Signed links
 

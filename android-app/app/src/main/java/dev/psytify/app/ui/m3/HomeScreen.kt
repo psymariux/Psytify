@@ -87,6 +87,9 @@ import kotlinx.coroutines.launch
 /** The side of the hero cover on a phone (D-017: big, never the whole width). */
 private val HeroCover = 264.dp
 
+/** Past this many characters the hero title steps down from display to the page-title size. */
+private const val LONG_TITLE = 28
+
 /** The side of a «Riprendi» tile and of a shelf tile. */
 private val ResumeTile = 168.dp
 private val ShelfTile = 144.dp
@@ -234,11 +237,13 @@ private fun HomeHero(kicker: String, tile: Tile, onOpen: () -> Unit, onMore: (()
         Spacer(Modifier.height(PsytifyLayout.S5))
         MonoMeta(kicker, color = colors.primary)
         Spacer(Modifier.height(PsytifyLayout.S2))
+        // Under the cover, on the gutter as the kicker and the artist; a long title takes the page-title step
+        // (as the page heroes do) so that it stays within three lines instead of being cut at two.
         Text(
             tile.title,
-            style = PsytifyText.DISPLAY,
+            style = if (tile.title.length > LONG_TITLE) PsytifyText.PAGE_TITLE else PsytifyText.DISPLAY,
             color = colors.onSurface,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() },
         )

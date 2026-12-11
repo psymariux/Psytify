@@ -45,7 +45,8 @@ const ALBUMS: [(usize, AlbumSpec); 12] = [
     (
         0,
         (
-            "Yoru no Naviglio",
+            // A long title with parentheses: the Home hero must wrap it on one left edge, never over the cover.
+            "Yoru no Naviglio (Notte Lunga)",
             &["Luci sull'acqua", "Tram di mezzanotte", "Ocha e caffè", "Ritorno a Porta Genova"],
         ),
     ),
@@ -119,12 +120,24 @@ impl Data {
         for (ix, (artist_ix, (title, names))) in ALBUMS.iter().enumerate() {
             let Some(artist) = artist_refs.get(*artist_ix) else { continue };
             let album_ref = AlbumRef { id: id(0x2000, ix), title: (*title).to_owned() };
-            let cover = art::url(ix as u32 + 1);
+            // Some covers are not square (wide or tall pictures, as many real ones): the core crops them.
+            let seed = ix as u32 + 1;
+            let cover = match ix % 4 {
+                2 => art::wide_url(seed),
+                3 => art::tall_url(seed),
+                _ => art::url(seed),
+            };
             // Newer albums have later dates: month 12 for the first, then back a month at a time.
             let month = 12 - ix;
             // The second album is a catalogue entry of old music added recently (its `created_at` is
             // fresh, its release date is not): it must never be called new.
-            let released = if ix == 1 { "1997-05-21".to_owned() } else { format!("2026-{month:02}-05") };
+            // The third (by an artist nobody follows) came out after the first (by a followed artist): both are
+            // new, and the followed artist's must still lead the Home.
+            let released = match ix {
+                1 => "1997-05-21".to_owned(),
+                2 => "2026-12-09".to_owned(),
+                _ => format!("2026-{month:02}-05"),
+            };
             let album_tracks: Vec<Track> = names
                 .iter()
                 .enumerate()
@@ -145,6 +158,7 @@ impl Data {
                     created_at: format!("2026-{month:02}-{:02}T10:00:00Z", 7 - n),
                     released_on: Some(released.clone()),
                     original_released_on: None,
+                    popularity: None,
                 })
                 .collect();
             albums.push(Album {
@@ -338,7 +352,9 @@ impl Stage {
             .collect();
         let library = LibraryView {
             playlists: data.playlists.clone().into(),
-            liked: data.tracks_at(pick(data.tracks.len(), 0, 9, 9)).into(),
+            // Many liked tracks from many albums (square and non-square covers): the collage of «Brani che ti
+            // piacciono» has more than four different covers to choose from.
+            liked: data.tracks_at(pick(data.tracks.len(), 0, 3, 24)).into(),
             recent: data.tracks_at(pick(data.tracks.len(), 5, 13, 10)).into(),
             feed: Arc::new(Feed::build(&home_recent, &followed, &stats, 7)),
             followed: followed.into(),
@@ -730,6 +746,26 @@ mod tests {
         assert_eq!(ids.len(), 40);
         assert!(data.tracks.iter().all(|track| track.duration_ms >= 168_000 && track.cover_url.is_some()));
         assert!(data.playlists.iter().all(|playlist| playlist.tracks.len() >= 9));
+    }
+
+    #[test]
+    fn the_followed_artists_new_release_leads_and_the_old_classic_is_never_new() {
+        let data = Data::new();
+        let today = psytify_core::novelty::ReleaseDate::ymd(2026, 12, 11).expect("a date");
+        let followed: Vec<FollowedArtist> = [0, 3, 5]
+            .iter()
+            .filter_map(|&ix| data.artists.get(ix))
+            .map(|a| FollowedArtist { id: a.id, name: a.name.clone(), cover_url: None })
+            .collect();
+        let feed = Feed::build_on(today, &data.tracks, &followed, &[], 7);
+        let feature = feed.feature.as_ref().expect("a feature");
+        assert_eq!(feature.title, "Yoru no Naviglio (Notte Lunga)", "a followed artist's new release");
+        assert!(feature.is_new());
+        let unknown = feed.releases.iter().find(|r| r.title == "Haru Senza Fretta").expect("the third album");
+        let day = |r: &psytify_core::feed::Release| r.new_on().map(|d| d.to_days());
+        assert!(unknown.is_new() && day(unknown) > day(feature), "newer, but nobody follows it");
+        let classic = feed.releases.iter().find(|r| r.title == "Piccole Lanterne").expect("the old one");
+        assert!(!classic.is_new(), "old music with a fresh catalogue date");
     }
 
     #[test]

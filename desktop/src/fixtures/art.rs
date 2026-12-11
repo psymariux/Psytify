@@ -47,11 +47,52 @@ fn seed_of(url: &str) -> Option<u32> {
     url.strip_prefix(PREFIX)?.parse().ok()
 }
 
+/// The address scheme of a test cover that is not square: a wide (3:2) or a tall (2:3) picture, as many real
+/// covers and photos are. Its pixels go through the core's real decoder, which crops the central square.
+const WIDE_PREFIX: &str = "fixture://wide/";
+const TALL_PREFIX: &str = "fixture://tall/";
+
+/// The address of the wide (3:2) picture drawn from `seed`.
+pub fn wide_url(seed: u32) -> String {
+    format!("{WIDE_PREFIX}{seed}")
+}
+
+/// The address of the tall (2:3) picture drawn from `seed`.
+pub fn tall_url(seed: u32) -> String {
+    format!("{TALL_PREFIX}{seed}")
+}
+
+/// The seed and the shape (width, height in pixels) of a non-square address.
+fn framed_of(url: &str) -> Option<(u32, u32, u32)> {
+    if let Some(seed) = url.strip_prefix(WIDE_PREFIX) {
+        return Some((seed.parse().ok()?, 600, 400));
+    }
+    let seed = url.strip_prefix(TALL_PREFIX)?;
+    Some((seed.parse().ok()?, 400, 600))
+}
+
+/// A non-square picture encoded as a PNG file, then decoded as the core decodes a downloaded cover.
+fn framed_pixels(url: &str, side: u32) -> Option<CoverPixels> {
+    let (seed, width, height) = framed_of(url)?;
+    let image = image::RgbaImage::from_raw(width, height, draw(seed, width, height))?;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+    psytify_core::artwork::decode_square_max(bytes.get_ref(), side)
+}
+
+/// The pixels of any of our addresses, at most `side` wide.
+fn any_pixels(url: &str, side: u32) -> Option<CoverPixels> {
+    seed_of(url)
+        .map(|seed| cover(seed, side))
+        .or_else(|| framed_pixels(url, side))
+        .or_else(|| own_pixels(url, side))
+}
+
 /// The pixels for `url`, at most `side` wide, ready as a core's answer. `None` (a drawn placeholder) if the
 /// address is not one of ours.
 pub fn pixels_answer(url: &str, side: u32) -> oneshot::Receiver<Option<CoverPixels>> {
     let (done, answer) = oneshot::channel();
-    let _ = done.send(seed_of(url).map(|seed| cover(seed, side)).or_else(|| own_pixels(url, side)));
+    let _ = done.send(any_pixels(url, side));
     answer
 }
 
@@ -59,7 +100,7 @@ pub fn pixels_answer(url: &str, side: u32) -> oneshot::Receiver<Option<CoverPixe
 /// picture: the backdrop is blurred anyway.
 pub fn theme_answer(url: &str) -> oneshot::Receiver<Option<Arc<ArtworkTheme>>> {
     let (done, answer) = oneshot::channel();
-    let pixels = seed_of(url).map(|seed| cover(seed, THEME_SIDE)).or_else(|| own_pixels(url, THEME_SIDE));
+    let pixels = any_pixels(url, THEME_SIDE);
     let _ = done.send(pixels.map(|pixels| Arc::new(theme_of(&pixels))));
     answer
 }
@@ -127,16 +168,29 @@ fn grain(x: u32, y: u32, seed: u32) -> f32 {
 /// The picture for `seed` as a square of `side` pixels (at most [`COVER_SIDE_MAX`]), opaque RGBA.
 pub fn cover(seed: u32, side: u32) -> CoverPixels {
     let side = side.clamp(8, COVER_SIDE_MAX);
+    let rgba = draw(seed, side, side);
+    let mut sum = [0u64; 3];
+    for pixel in rgba.as_chunks::<4>().0 {
+        for (total, channel) in sum.iter_mut().zip(pixel) {
+            *total += u64::from(*channel);
+        }
+    }
+    let count = u64::from(side) * u64::from(side);
+    let tint = sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX));
+    CoverPixels { side, rgba: rgba.into(), tint }
+}
+
+/// The picture for `seed` over `width` x `height` pixels, opaque RGBA (stretched when it is not square).
+fn draw(seed: u32, width: u32, height: u32) -> Vec<u8> {
     let palette = Palette::of(seed);
     // Neighbouring seeds change motif, and every fourth seed shifts the cycle.
     let motif = (seed + seed / 4) % 4;
-    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
-    let mut sum = [0u64; 3];
-    for y in 0..side {
-        for x in 0..side {
-            let u = (x as f32 + 0.5) / side as f32;
-            let v = (y as f32 + 0.5) / side as f32;
-            let aa = 1.5 / side as f32;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let u = (x as f32 + 0.5) / width as f32;
+            let v = (y as f32 + 0.5) / height as f32;
+            let aa = 1.5 / width.min(height) as f32;
             let base = match motif {
                 0 => sun_over_sea(&palette, seed, u, v, aa),
                 1 => waves(&palette, u, v, aa),
@@ -145,15 +199,10 @@ pub fn cover(seed: u32, side: u32) -> CoverPixels {
             };
             let noise = grain(x, y, seed) * 0.035;
             let pixel = base.map(|c| ((c + noise).clamp(0.0, 1.0) * 255.0).round() as u8);
-            for (total, channel) in sum.iter_mut().zip(pixel) {
-                *total += u64::from(channel);
-            }
             rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
         }
     }
-    let count = u64::from(side) * u64::from(side);
-    let tint = sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX));
-    CoverPixels { side, rgba: rgba.into(), tint }
+    rgba
 }
 
 /// A low sun over a sea of horizontal strokes.
@@ -261,5 +310,15 @@ mod tests {
         assert_eq!(seed_of("https://example.com/a.jpg"), None);
         assert_eq!(seed_of("fixture://cover/x"), None);
         assert!(cover(1, 10_000).side <= COVER_SIDE_MAX);
+    }
+
+    #[test]
+    fn wide_and_tall_pictures_come_back_square_through_the_core_decoder() {
+        for url in [wide_url(5), tall_url(9)] {
+            let pixels = any_pixels(&url, 128).expect("a decoded picture");
+            assert_eq!(pixels.side, 128);
+            assert_eq!(pixels.rgba.len(), 128 * 128 * 4);
+        }
+        assert!(framed_of("fixture://wide/x").is_none() && framed_of(&url(3)).is_none());
     }
 }

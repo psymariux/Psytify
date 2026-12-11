@@ -3,6 +3,13 @@
 //! from the tracks. A track's `created_at` is when it entered the catalogue: it orders «Aggiunti di
 //! recente» but never says a release is new. That is decided by [`crate::novelty`] from the original
 //! release date (`Track::released_on`, `Track::original_released_on`).
+//!
+//! Among the releases that pass that gate, [`rank`] puts first what the listener most likely wants: the
+//! artists they follow, then the artists they play most, then what the server says is popular
+//! (`Track::popularity`, ignored when absent), then the newest. When nothing passes the gate the Home's
+//! feature ([`Feed::feature`]) is the best other release for the listener, shown without «Nuova uscita».
+
+use std::cmp::{Ordering, Reverse};
 
 use uuid::Uuid;
 
@@ -23,8 +30,13 @@ const ARTIST_COUNT: usize = 20;
 /// rebuilds it when the recent tracks, the followed artists or the plays change.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Feed {
-    /// All known releases: the really new ones first, then by the day they entered the catalogue.
+    /// All known releases: the really new ones first, in the order of [`rank`], then by the day they entered
+    /// the catalogue.
     pub releases: Vec<Release>,
+    /// What the Home shows large: the first new release, or, when none is new, the release the listener
+    /// most likely wants (followed or most played artist, popular, recently added). Only a new one may be
+    /// labelled «Nuova uscita» ([`Release::is_new`]).
+    pub feature: Option<Release>,
     /// The most recent ones with a cover to show large: the carousel.
     pub hero: Vec<Release>,
     /// The releases of the followed artists.
@@ -52,7 +64,10 @@ impl Feed {
         stats: &[PlayStat],
         seed: u64,
     ) -> Self {
-        let releases = releases(tracks, today);
+        let mut releases = releases(tracks, today);
+        let taste = Taste::of(followed, stats);
+        rank(&mut releases, &taste);
+        let feature = feature(&releases, &taste).cloned();
         let mut hero: Vec<Release> = releases.iter().filter(|r| r.cover_url.is_some()).cloned().collect();
         hero.truncate(HERO_COUNT);
         let news: Vec<Release> = from_followed(&releases, followed).into_iter().cloned().collect();
@@ -82,6 +97,7 @@ impl Feed {
             mixes: taste::mixes(stats, tracks, MIX_COUNT, seed),
             top: taste::top_tracks(stats, 10).into_iter().cloned().collect(),
             releases,
+            feature,
             hero,
             news,
             artists: cards,
@@ -125,6 +141,12 @@ impl Release {
     /// New, and arrived after the last visit to «Novità» (`seen`, a `created_at`).
     pub fn is_unseen(&self, seen: &str) -> bool {
         self.is_new() && self.created_at.as_str() > seen
+    }
+
+    /// How popular the server says the release is: the highest [`Track::popularity`] of its tracks. `None`
+    /// when the server sent none.
+    pub fn popularity(&self) -> Option<u64> {
+        self.tracks.iter().filter_map(|t| t.popularity).max()
     }
 
     /// «Album» or «Singolo», for the text under the title.
@@ -197,6 +219,71 @@ fn assess(release: &Release, today: ReleaseDate) -> Assessment {
         },
         today,
     )
+}
+
+/// What the listener's own data says about an artist: followed, and how often played (local plays).
+#[derive(Debug, Default, Clone)]
+pub struct Taste {
+    followed: Vec<Uuid>,
+    plays: Vec<(Uuid, u64)>,
+}
+
+impl Taste {
+    /// From the followed artists and the local play counts.
+    pub fn of(followed: &[FollowedArtist], stats: &[PlayStat]) -> Self {
+        let plays =
+            taste::top_artists(stats).into_iter().map(|a| (a.artist.id, u64::from(a.plays))).collect();
+        Self { followed: followed.iter().map(|f| f.id).collect(), plays }
+    }
+
+    fn follows(&self, artist: Uuid) -> bool {
+        self.followed.contains(&artist)
+    }
+
+    fn plays(&self, artist: Uuid) -> u64 {
+        self.plays.iter().find(|(id, _)| *id == artist).map_or(0, |(_, plays)| *plays)
+    }
+
+    /// The listener's interest in `release`, highest first when sorted descending: followed, then plays,
+    /// then the server's popularity (absent counts as nothing).
+    fn interest(&self, release: &Release) -> (bool, u64, u64) {
+        let artist = release.artist.id;
+        (self.follows(artist), self.plays(artist), release.popularity().unwrap_or(0))
+    }
+}
+
+/// Orders the releases for the Home and its shelves. Pure. The gate comes first and is never crossed: every
+/// new release ([`Release::is_new`]) before every other. Among the new ones: artists the listener follows,
+/// then the artists they play most, then the most popular (when the server says), then the newest original
+/// release date, then the most recently added. The others keep the catalogue's order: the most recently
+/// added first.
+pub fn rank(releases: &mut [Release], taste: &Taste) {
+    releases.sort_by(|a, b| {
+        b.is_new().cmp(&a.is_new()).then_with(|| {
+            let interest = if a.is_new() {
+                taste.interest(b).cmp(&taste.interest(a)).then_with(|| {
+                    let day = |r: &Release| r.released().map(|date| date.to_days());
+                    day(b).cmp(&day(a))
+                })
+            } else {
+                Ordering::Equal
+            };
+            interest.then_with(|| b.created_at.cmp(&a.created_at)).then_with(|| a.title.cmp(&b.title))
+        })
+    });
+}
+
+/// The Home's feature among ranked `releases`: the first if it is new; otherwise the release of most
+/// interest to the listener (followed, played, popular), the most recently added on a tie. Pure.
+pub fn feature<'a>(releases: &'a [Release], taste: &Taste) -> Option<&'a Release> {
+    match releases.first() {
+        Some(first) if first.is_new() => Some(first),
+        _ => releases
+            .iter()
+            .enumerate()
+            .min_by_key(|(position, release)| (Reverse(taste.interest(release)), *position))
+            .map(|(_, release)| release),
+    }
 }
 
 /// The releases of the followed artists, from the most recent.
@@ -541,5 +628,82 @@ mod tests {
         let feed = Feed::build_on(today(), &[old, new], &[], &[], 1);
         assert_eq!(feed.hero[0].id, track(2).id);
         assert!(feed.hero[0].is_new() && !feed.hero[1].is_new());
+    }
+
+    /// A release of `album` by artist `artist`, added on `created`, released on `released`.
+    fn by(n: u128, album: u128, artist: u128, created: &str, released: &str) -> Track {
+        let mut t = self::released(n, album, &format!("Album {album}"), created, Some(released));
+        t.artist = ArtistRef { id: Uuid::from_u128(artist), name: format!("Artista {artist}") };
+        t
+    }
+
+    fn follow(artist: u128) -> FollowedArtist {
+        FollowedArtist { id: Uuid::from_u128(artist), name: format!("Artista {artist}"), cover_url: None }
+    }
+
+    fn plays(n: u128, artist: u128, plays: u32) -> PlayStat {
+        let mut t = track(n);
+        t.artist = ArtistRef { id: Uuid::from_u128(artist), name: format!("Artista {artist}") };
+        PlayStat { track: t, plays, last_played: 0 }
+    }
+
+    fn ids(feed: &Feed) -> Vec<u128> {
+        feed.releases.iter().map(|r| r.id.as_u128()).collect()
+    }
+
+    #[test]
+    fn a_followed_artists_new_release_wins_over_a_newer_one_and_an_old_classic_never_leads() {
+        let tracks = [
+            // An old classic indexed yesterday: the freshest catalogue date, but not new.
+            by(1, 10, 100, "2026-12-09T10:00:00Z", "1997-05-21"),
+            // A new release from an artist nobody follows, the newest of all.
+            by(2, 20, 200, "2026-12-08T10:00:00Z", "2026-12-08"),
+            // A new release from a followed artist, a little older.
+            by(3, 30, 300, "2026-11-20T10:00:00Z", "2026-11-20"),
+        ];
+        let feed = Feed::build_on(today(), &tracks, &[follow(300)], &[], 1);
+        assert_eq!(ids(&feed), [30, 20, 10]);
+        let feature = feed.feature.as_ref().unwrap();
+        assert_eq!(feature.id.as_u128(), 30);
+        assert!(feature.is_new());
+        assert_eq!(feed.news[0].id.as_u128(), 30);
+    }
+
+    #[test]
+    fn among_new_releases_plays_then_popularity_then_the_newest_date_decide() {
+        let mut popular = by(1, 10, 100, "2026-12-01", "2026-11-01");
+        popular.popularity = Some(9_000);
+        let played = by(2, 20, 200, "2026-12-01", "2026-11-02");
+        let newest = by(3, 30, 300, "2026-12-01", "2026-12-05");
+        let older = by(4, 40, 400, "2026-12-09", "2026-11-25");
+        let tracks = [popular, played, newest, older];
+        let feed = Feed::build_on(today(), &tracks, &[], &[plays(9, 200, 12)], 1);
+        assert_eq!(ids(&feed), [20, 10, 30, 40], "plays, popularity, then the newest original date");
+    }
+
+    #[test]
+    fn without_popularity_and_taste_the_newest_new_release_leads() {
+        let tracks = [by(1, 10, 100, "2026-12-09", "2026-11-01"), by(2, 20, 200, "2026-11-01", "2026-12-01")];
+        let feed = Feed::build_on(today(), &tracks, &[], &[], 1);
+        assert_eq!(ids(&feed), [20, 10]);
+    }
+
+    #[test]
+    fn when_nothing_is_new_the_feature_is_the_listeners_best_but_never_new() {
+        let tracks = [
+            by(1, 10, 100, "2026-12-09", "1997-05-21"),
+            by(2, 20, 200, "2026-12-01", "1991-09-24"),
+            by(3, 30, 300, "2026-11-01", "2001-01-01"),
+        ];
+        let feed = Feed::build_on(today(), &tracks, &[], &[], 1);
+        assert_eq!(feed.feature.as_ref().unwrap().id.as_u128(), 10, "no taste: the most recently added");
+        let feed = Feed::build_on(today(), &tracks, &[], &[plays(9, 300, 4)], 1);
+        assert_eq!(feed.feature.as_ref().unwrap().id.as_u128(), 30, "the artist the listener plays");
+        let feed = Feed::build_on(today(), &tracks, &[follow(200)], &[plays(9, 300, 4)], 1);
+        let feature = feed.feature.as_ref().unwrap();
+        assert_eq!(feature.id.as_u128(), 20, "a followed artist first");
+        assert!(!feature.is_new() && feature.new_on().is_none());
+        assert_eq!(ids(&feed), [10, 20, 30], "the shelf keeps the catalogue order for the others");
+        assert!(Feed::build_on(today(), &[], &[], &[], 1).feature.is_none());
     }
 }

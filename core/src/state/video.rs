@@ -14,6 +14,15 @@
 //! alongside and replaces the other without stopping. The timer is armed only with a clip shown
 //! and not yet complete: an idle core, a track without video or a hidden video arm nothing.
 //!
+//! **Which video is a music video.** The listener wants the video in place of the lyrics (setting
+//! `video_instead_of_lyrics`), so a lyric video, an audio upload, a cover, a sped-up version is no good. When the
+//! server describes the video it serves ([`SignedUrl::video`]) the core judges it ([`clip_pick::judge`]) against the
+//! track playing, and a video that is not a music video of it is not published ([`ClipState::Unsuitable`]): the
+//! frontends keep the lyrics. A server that says nothing is trusted.
+//!
+//! **The setting off.** The core asks for no address, prepares nothing and publishes no clip: nothing for
+//! a frontend to open or decode.
+//!
 //! **When it does not open.** The frontend says [`VideoCmd::Failed`] if the address does not open or the stream
 //! drops: the core retries once with a new address (it may have expired) and then stops the
 //! music video of that track (`ClipState::Failed`) until the track changes or [`VideoCmd::Retry`]
@@ -39,6 +48,7 @@ use uuid::Uuid;
 
 use crate::api::{ApiClient, SignedUrl};
 use crate::auth::Secret;
+use crate::clip_pick::{self, Candidate, Wanted};
 use crate::config;
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
@@ -228,6 +238,9 @@ pub enum ClipState {
     Loading,
     /// The address to open; with a new `seq`, a better version to put alongside and replace.
     Ready(Clip),
+    /// The server's video for this track is not a music video of it (a lyric video, an audio upload...) or is
+    /// not wanted: the frontend shows the lyrics and does not offer the video.
+    Unsuitable,
     /// It did not open, not even at the second attempt (or the server did not give it): the frontend
     /// shows "Riprova" and sends [`VideoCmd::Retry`].
     Failed(AppError),
@@ -291,13 +304,20 @@ enum Stage {
         track: Uuid,
         error: AppError,
     },
+    /// The video served is not a music video of the track.
+    Unsuitable {
+        track: Uuid,
+    },
 }
 
 impl Stage {
     fn track(&self) -> Option<Uuid> {
         match self {
             Self::Idle => None,
-            Self::Loading { track } | Self::Ready { track, .. } | Self::Failed { track, .. } => Some(*track),
+            Self::Loading { track }
+            | Self::Ready { track, .. }
+            | Self::Failed { track, .. }
+            | Self::Unsuitable { track } => Some(*track),
         }
     }
 }
@@ -319,6 +339,10 @@ pub(crate) struct Video {
     api: Result<ApiClient, AppError>,
     /// A frontend shows the music video.
     shown: bool,
+    /// The setting «Videoclip al posto della copertina» is on: without it nothing is asked, prepared or published.
+    enabled: bool,
+    /// The track playing, as far as judging a video of it needs: (id, title, artist, length).
+    facts: Option<(Uuid, String, String, Duration)>,
     /// The listener wants music videos: the incoming ones are prepared.
     ahead: bool,
     /// `PrepareAhead(true)` has just arrived: it is prepared at the next passing.
@@ -357,6 +381,8 @@ impl Video {
             api: ApiClient::new(&config::api_url(server.as_deref())),
             server,
             shown: false,
+            enabled: true,
+            facts: None,
             ahead: false,
             just_enabled: false,
             started: 0,
@@ -370,6 +396,15 @@ impl Video {
             armed: false,
             failures: 0,
             prepared: VecDeque::new(),
+        }
+    }
+
+    /// The setting «Videoclip al posto della copertina» (`CoreConfig::video_instead_of_lyrics`). Turned on again, the
+    /// tracks coming are prepared again.
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled != enabled {
+            self.enabled = enabled;
+            self.just_enabled = enabled && self.ahead;
         }
     }
 
@@ -439,7 +474,12 @@ impl Video {
     /// After each input: the music video the track playing needs, and what the server must
     /// prepare. Without news it compares and that is all: an idle core arms nothing and publishes nothing.
     pub(crate) fn settle(&mut self, playback: &PlaybackView, effects: &mut Vec<Effect>) {
-        let current = playback.queue.current().filter(|track| track.has_video).map(|track| track.id);
+        self.facts = playback
+            .queue
+            .current()
+            .map(|track| (track.id, track.title.clone(), track.artist.name.clone(), track.duration()));
+        let current =
+            playback.queue.current().filter(|track| track.has_video && self.enabled).map(|track| track.id);
         self.settle_clip(current, effects);
         self.settle_ahead(playback, effects);
         self.show();
@@ -494,6 +534,7 @@ impl Video {
     fn opened(&mut self, result: Result<SignedUrl, AppError>, effects: &mut Vec<Effect>) {
         let Stage::Loading { track } = self.stage else { return };
         match result {
+            Ok(signed) if !self.suitable(track, &signed) => self.set(Stage::Unsuitable { track }),
             Ok(signed) => {
                 let clip = self.clip(signed);
                 self.set(Stage::Ready { track, clip, replaced: None });
@@ -515,6 +556,7 @@ impl Video {
         };
         if let Ok(signed) = result
             && better(&signed)
+            && self.suitable(track, &signed)
         {
             let replaced = match std::mem::take(&mut self.stage) {
                 Stage::Ready { clip, .. } => Some(clip),
@@ -524,6 +566,24 @@ impl Video {
             self.set(Stage::Ready { track, clip, replaced });
         }
         self.arm(effects);
+    }
+
+    /// The video served is a music video of `track` (or the server does not say what it is).
+    fn suitable(&self, track: Uuid, signed: &SignedUrl) -> bool {
+        let (Some(video), Some((id, title, artist, length))) = (&signed.video, &self.facts) else {
+            return true;
+        };
+        if *id != track {
+            return true;
+        }
+        let candidate = Candidate {
+            id: video.title.clone(),
+            title: video.title.clone(),
+            channel: video.channel.clone(),
+            duration: video.duration_ms.map(Duration::from_millis),
+            still_image: video.still_image,
+        };
+        clip_pick::judge(&Wanted { title, artist, duration: *length }, &candidate).accepted()
     }
 
     fn clip(&mut self, signed: SignedUrl) -> Clip {
@@ -589,6 +649,7 @@ impl Video {
             Stage::Loading { track } => (Some(*track), ClipState::Loading),
             Stage::Ready { track, clip, .. } => (Some(*track), ClipState::Ready(clip.clone())),
             Stage::Failed { track, error } => (Some(*track), ClipState::Failed(error.clone())),
+            Stage::Unsuitable { track } => (Some(*track), ClipState::Unsuitable),
         };
         if self.view.track != track || self.view.state != state || self.view.failures != self.failures {
             let view = Arc::make_mut(&mut self.view);
@@ -605,7 +666,7 @@ impl Video {
     fn settle_ahead(&mut self, playback: &PlaybackView, effects: &mut Vec<Effect>) {
         let begun = std::mem::replace(&mut self.started, playback.started) != playback.started;
         let enabled = std::mem::take(&mut self.just_enabled);
-        if !self.ahead || playback.started == 0 || !(begun || enabled) {
+        if !self.ahead || !self.enabled || playback.started == 0 || !(begun || enabled) {
             return;
         }
         let queue = &playback.queue;
@@ -695,6 +756,7 @@ mod tests {
             height,
             format: None,
             quality: None,
+            video: None,
         }
     }
 
@@ -816,6 +878,14 @@ mod tests {
             Arc::clone(&self.snapshot.video)
         }
 
+        /// The setting «Videoclip al posto della copertina», as the settings domain stores it.
+        fn setting(&mut self, on: bool) {
+            let config = crate::config::CoreConfig { video_instead_of_lyrics: on, ..Default::default() };
+            self.feed(Input::Command(Command::Settings(crate::command::SettingsCmd::Store(Box::new(
+                config,
+            )))));
+        }
+
         fn state(&self) -> ClipState {
             self.view().state.clone()
         }
@@ -839,6 +909,87 @@ mod tests {
             rig.answer_last(Ok(signed(Some(360))));
             rig
         }
+    }
+
+    // ---------- The setting, and which video ----------
+
+    fn described(title: &str, channel: &str, seconds: u64) -> SignedUrl {
+        SignedUrl {
+            video: Some(Box::new(crate::api::VideoSource {
+                title: title.into(),
+                channel: channel.into(),
+                duration_ms: Some(seconds * 1000),
+                still_image: false,
+            })),
+            ..signed(Some(720))
+        }
+    }
+
+    #[test]
+    fn with_the_setting_off_nothing_is_asked_prepared_or_published() {
+        let mut rig = Rig::new();
+        rig.setting(false);
+        rig.video(VideoCmd::PrepareAhead(true));
+        rig.play(vec![clip_track(1), clip_track(2), clip_track(3)]);
+        rig.video(VideoCmd::Show(true));
+        rig.next();
+        assert!(rig.urls.is_empty(), "no address asked");
+        assert!(rig.prepares.is_empty(), "nothing prepared");
+        assert_eq!((rig.view().track, rig.view().state.clone()), (None, ClipState::Idle));
+        assert_eq!((rig.published(), rig.arms), (0, 0));
+    }
+
+    #[test]
+    fn turning_the_setting_off_drops_the_clip_and_on_asks_for_it_again() {
+        let mut rig = Rig::showing_360();
+        assert!(matches!(rig.state(), ClipState::Ready(_)));
+        rig.setting(false);
+        assert_eq!(rig.state(), ClipState::Idle);
+        assert!(!rig.upgrade, "the upgrade timer goes with it");
+        rig.urls.clear();
+        rig.answer(1, Ok(signed(Some(360))));
+        assert_eq!(rig.state(), ClipState::Idle, "a late reply is ignored");
+        rig.setting(true);
+        assert_eq!(rig.urls.len(), 1, "asked again");
+        assert_eq!(rig.state(), ClipState::Loading);
+    }
+
+    #[test]
+    fn a_video_the_server_describes_as_lyrics_is_not_published() {
+        let mut rig = Rig::new();
+        let track = Track { title: "Creep".into(), ..clip_track(1) };
+        let track = Track {
+            artist: crate::api::models::ArtistRef { name: "Radiohead".into(), ..track.artist },
+            ..track
+        };
+        rig.play(vec![track]);
+        rig.video(VideoCmd::Show(true));
+        rig.answer_last(Ok(described("Radiohead - Creep (Lyrics)", "Lyrics Channel", 180)));
+        assert_eq!(rig.state(), ClipState::Unsuitable);
+        assert!(!rig.upgrade, "nothing to upgrade");
+        assert_eq!(rig.view().failures, 0, "it is not a failure");
+        // It stays so, without asking again, until the track changes.
+        rig.video(VideoCmd::Show(true));
+        assert_eq!(rig.urls.len(), 1);
+    }
+
+    #[test]
+    fn an_official_video_or_a_server_that_says_nothing_is_published() {
+        let mut rig = Rig::new();
+        let track = Track { title: "Creep".into(), duration_ms: 238_000, ..clip_track(1) };
+        let track = Track {
+            artist: crate::api::models::ArtistRef { name: "Radiohead".into(), ..track.artist },
+            ..track
+        };
+        rig.play(vec![track.clone()]);
+        rig.video(VideoCmd::Show(true));
+        rig.answer_last(Ok(described("Radiohead - Creep (Official Video)", "Radiohead", 238)));
+        assert!(matches!(rig.state(), ClipState::Ready(_)));
+        let mut silent = Rig::new();
+        silent.play(vec![track]);
+        silent.video(VideoCmd::Show(true));
+        silent.answer_last(Ok(signed(Some(360))));
+        assert!(matches!(silent.state(), ClipState::Ready(_)), "no description: trusted");
     }
 
     // ---------- Which music video ----------

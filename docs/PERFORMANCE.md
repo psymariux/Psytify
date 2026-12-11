@@ -1099,6 +1099,15 @@ FLAC), `android-quick` builds without the profile feature, runs alternated befor
   (its painted width, `ProgressBar::width_out`) changes. Nothing on screen changes: the skipped ticks would
   have painted the same pixels.
 
+**Update (10 December 2026, D-024)**: `ProgressTick` is gone. The progress line of the persistent player bar, the deck's
+wave and the full-screen clip's controls are now drawn at frame rate while the track plays and the view shows
+(`components::progress::PositionTrack` plus `keep_running`), because a 4 Hz line moves in visible steps; paused,
+stopped or hidden they ask for no frame. Measured once in the same kind of environment (private Xvfb 1440 x 900,
+software rendering, a *debug* build, the catalog fixture, Home with the deck): playing 586 ticks of CPU in 10 s
+(about 5.9 cores, almost all the software renderer filling the window, about 30 frames per second), paused 10 ticks
+in 10 s. These numbers are for a debug build under llvmpipe and are not comparable with the release figures above;
+no release or GPU measurement of the new behaviour was made, and no before figure was taken for the same build.
+
 #### Interface styles: Material against Liquid Glass (1 December 2026)
 
 Same harness (private Xvfb 2560 x 1600, `GPUI_X11_SCALE_FACTOR=1.5`, lavapipe, mock catalogue, Home, silent

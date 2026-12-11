@@ -48,6 +48,8 @@ use crate::config;
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::player::PlaybackState;
+use crate::playlist_cover::{self, CoverEntry, CoverImage, CoverReceipt};
+use crate::state::library::LibraryCmd;
 use crate::state::library::LibraryView;
 use crate::state::playback::PlaybackView;
 
@@ -103,6 +105,18 @@ pub enum SocialCmd {
     InviteToJam(Vec<String>),
     /// Removes a jam invitation, at once from the view and from the server.
     DismissInvite(String),
+    /// Gives the playlist its own image: the bytes the person chose. They are checked here for comfort
+    /// (size, signature), sent to the server, and only when it has accepted them the library keeps the
+    /// address it answered with. One image at a time.
+    SetPlaylistCover { id: Uuid, image: CoverImage },
+    /// Takes the playlist's own image away: the playlist draws its tracks' cover again.
+    RemovePlaylistCover(Uuid),
+    /// Asks the server which playlists of the account have an image (private ones included) and lets the
+    /// library take those it does not know yet. It happens at every sign-in; this is for a frontend that
+    /// wants it again (the Library page opened).
+    RefreshPlaylistCovers,
+    /// Removes the error of the last image change (the dialog closes, or the person tries again).
+    DismissCoverError,
     /// Tests only: the sign-in is already done, as if the last step had just finished.
     #[cfg(any(test, feature = "test-support"))]
     Adopt { session: Session, me: Me },
@@ -241,8 +255,25 @@ pub struct SocialView {
     pub jam_invites: Arc<[JamInvite]>,
     /// The invitations to friends have been sent and have not answered yet.
     pub inviting: bool,
+    /// The change of a playlist's image in progress or that has just failed. `None` when nothing is going on.
+    pub cover: Option<CoverWork>,
     /// The latest events, from the oldest: a frontend shows those with a new `seq`, in order.
     pub events: Arc<VecDeque<SocialRaised>>,
+}
+
+/// A playlist image being sent or removed, or the reason it was not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoverWork {
+    pub playlist: Uuid,
+    pub phase: CoverPhase,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoverPhase {
+    Uploading,
+    Removing,
+    /// It stays until the frontend removes it (`DismissCoverError`) or another change starts.
+    Failed(AppError),
 }
 
 /// The domain's timers.
@@ -390,6 +421,26 @@ pub(crate) enum Job {
         session: Session,
         id: Uuid,
     },
+    /// The images of the account's playlists.
+    Covers {
+        api: Result<ApiClient, AppError>,
+        session: Session,
+    },
+    PutCover {
+        api: Result<ApiClient, AppError>,
+        session: Session,
+        id: Uuid,
+        kind: playlist_cover::ImageKind,
+        image: CoverImage,
+    },
+    /// `report`: the person asked, so the outcome is shown; otherwise it is the quiet clean-up of a
+    /// playlist that no longer exists.
+    DeleteCover {
+        api: Result<ApiClient, AppError>,
+        session: Session,
+        id: Uuid,
+        report: bool,
+    },
 }
 
 /// The outcome of a [`Job`], which goes back to the domain.
@@ -437,6 +488,15 @@ pub(crate) enum Done {
     PlaylistLoaded {
         ticket: u64,
         result: Result<Arc<PublicPlaylist>, AppError>,
+    },
+    CoverSet {
+        id: Uuid,
+        result: Result<CoverReceipt, AppError>,
+    },
+    Covers(Result<Vec<CoverEntry>, AppError>),
+    CoverRemoved {
+        id: Uuid,
+        result: Result<(), AppError>,
     },
     /// A send to the server that shows nothing (track being listened to, plays, playlist, invitation removed):
     /// only the expired session counts.
@@ -507,6 +567,10 @@ pub(crate) struct Social {
     published: HashMap<Uuid, u64>,
     /// The playlist list seen last: while it is the same nothing is recalculated.
     seen_playlists: Option<crate::shared::Shared<config::Playlist>>,
+    /// Playlists seen with an image of their own: when one disappears from the library the server is told.
+    covered: HashSet<Uuid>,
+    /// What this domain asks of the library (an image the server has accepted), taken by the passing.
+    library_out: Vec<LibraryCmd>,
     /// The timers armed.
     polling: bool,
     presence_timer: bool,
@@ -543,6 +607,8 @@ impl Social {
             sent: None,
             published: HashMap::new(),
             seen_playlists: None,
+            covered: HashSet::new(),
+            library_out: Vec::new(),
             polling: false,
             presence_timer: false,
             events: 0,
@@ -717,6 +783,14 @@ impl Social {
             SocialCmd::OpenFriendPlaylist { handle, id } => self.open_friend_playlist(handle, id, effects),
             SocialCmd::InviteToJam(handles) => self.invite_to_jam(handles, effects),
             SocialCmd::DismissInvite(code) => self.dismiss_invite(code, effects),
+            SocialCmd::SetPlaylistCover { id, image } => self.set_cover(id, image, effects),
+            SocialCmd::RemovePlaylistCover(id) => self.remove_cover(id, effects),
+            SocialCmd::RefreshPlaylistCovers => self.load_covers(effects),
+            SocialCmd::DismissCoverError => {
+                if matches!(&self.view.cover, Some(CoverWork { phase: CoverPhase::Failed(_), .. })) {
+                    self.view_mut().cover = None;
+                }
+            }
             #[cfg(any(test, feature = "test-support"))]
             SocialCmd::Adopt { session, me } => {
                 self.entered(true, Ok(Box::new((session, ClerkUser::default(), me))), effects);
@@ -844,6 +918,7 @@ impl Social {
                 view.account = Account::SignedIn(me);
                 view.auth = AuthView::default();
                 self.load_friends(effects);
+                self.load_covers(effects);
             }
             Err(err) => {
                 self.session = None;
@@ -878,6 +953,7 @@ impl Social {
         self.clerk_user = None;
         self.sent = None;
         self.published.clear();
+        self.covered.clear();
         self.seen_playlists = None;
         self.announced.clear();
         // The replies in flight belong to whoever has signed out.
@@ -1013,6 +1089,85 @@ impl Social {
         }
         self.view_mut().inviting = true;
         Self::run(effects, Job::InviteToJam { api: self.api(), session, code, handles });
+    }
+
+    /// Whether an image is being sent or removed: a second change waits for the first.
+    fn cover_busy(&self) -> bool {
+        matches!(
+            &self.view.cover,
+            Some(CoverWork { phase: CoverPhase::Uploading | CoverPhase::Removing, .. })
+        )
+    }
+
+    fn cover_failed(&mut self, playlist: Uuid, error: AppError) {
+        self.view_mut().cover = Some(CoverWork { playlist, phase: CoverPhase::Failed(error) });
+    }
+
+    fn set_cover(&mut self, id: Uuid, image: CoverImage, effects: &mut Vec<Effect>) {
+        if self.cover_busy() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.cover_failed(id, AppError::SignInRequired);
+            return;
+        };
+        let kind = match playlist_cover::check(image.bytes()) {
+            Ok(kind) => kind,
+            Err(error) => {
+                self.cover_failed(id, error);
+                return;
+            }
+        };
+        self.view_mut().cover = Some(CoverWork { playlist: id, phase: CoverPhase::Uploading });
+        Self::run(effects, Job::PutCover { api: self.api(), session, id, kind, image });
+    }
+
+    fn remove_cover(&mut self, id: Uuid, effects: &mut Vec<Effect>) {
+        if self.cover_busy() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.cover_failed(id, AppError::SignInRequired);
+            return;
+        };
+        self.view_mut().cover = Some(CoverWork { playlist: id, phase: CoverPhase::Removing });
+        Self::run(effects, Job::DeleteCover { api: self.api(), session, id, report: true });
+    }
+
+    fn load_covers(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(session) = self.session.clone() {
+            Self::run(effects, Job::Covers { api: self.api(), session });
+        }
+    }
+
+    /// What this domain asks of the library, once: the passing between domains applies it.
+    pub(crate) fn take_library(&mut self) -> Vec<LibraryCmd> {
+        std::mem::take(&mut self.library_out)
+    }
+
+    fn cover_done(
+        &mut self,
+        id: Uuid,
+        result: Result<Option<CoverReceipt>, AppError>,
+        effects: &mut Vec<Effect>,
+    ) {
+        // The answer of a change that is no longer the one shown (the person signed out meanwhile) is dropped.
+        let waiting = |work: &CoverWork| work.playlist == id && !matches!(work.phase, CoverPhase::Failed(_));
+        if !self.view.cover.as_ref().is_some_and(waiting) {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                self.view_mut().cover = None;
+                self.library_out.push(LibraryCmd::SetPlaylistCover { id, cover: receipt.map(Into::into) });
+            }
+            Err(error) => {
+                if error == AppError::AuthExpired {
+                    self.fail(AppError::AuthExpired, effects);
+                }
+                self.cover_failed(id, error);
+            }
+        }
     }
 
     fn dismiss_invite(&mut self, code: String, effects: &mut Vec<Effect>) {
@@ -1207,6 +1362,16 @@ impl Social {
                 },
             );
         }
+        // A playlist with an image of its own that left the library: the server drops the image too.
+        let covered: HashSet<Uuid> =
+            library.playlists.iter().filter(|p| p.cover.is_some()).map(|p| p.id).collect();
+        for id in self.covered.difference(&covered) {
+            if !library.playlists.iter().any(|p| p.id == *id) {
+                let (api, session) = (self.api(), session.clone());
+                Self::run(effects, Job::DeleteCover { api, session, id: *id, report: false });
+            }
+        }
+        self.covered = covered;
         // Gone private again, or removed: it disappears from the profile too.
         let gone: Vec<Uuid> = self.published.keys().filter(|id| !public.contains(id)).copied().collect();
         for id in gone {
@@ -1282,6 +1447,17 @@ impl Social {
                 }
             }
             Done::ProfileSaved(result) => self.profile_saved(result, effects),
+            Done::Covers(result) => match result {
+                // The library keeps what is newer than its own; a failed read changes nothing and says nothing.
+                Ok(entries) if !entries.is_empty() => {
+                    let covers = entries.into_iter().map(|entry| (entry.playlist_id, entry.into())).collect();
+                    self.library_out.push(LibraryCmd::MergePlaylistCovers(covers));
+                }
+                Err(AppError::AuthExpired) => self.fail(AppError::AuthExpired, effects),
+                _ => {}
+            },
+            Done::CoverSet { id, result } => self.cover_done(id, result.map(Some), effects),
+            Done::CoverRemoved { id, result } => self.cover_done(id, result.map(|()| None), effects),
             Done::Friends { ticket, result } => self.friends_loaded(ticket, result, effects),
             Done::Invites(result) => self.invites_loaded(result, effects),
             Done::Invited(result) => {
@@ -1532,6 +1708,24 @@ impl Job {
                     .await,
                 )
             }
+            Self::Covers { api, session } => Done::Covers(
+                with_token(session, api, move |api, token| async move { api.playlist_covers(&token).await })
+                    .await,
+            ),
+            Self::PutCover { api, session, id, kind, image } => Done::CoverSet {
+                id,
+                result: with_token(session, api, move |api, token| async move {
+                    api.put_playlist_cover(&token, id, kind, image.bytes()).await
+                })
+                .await,
+            },
+            Self::DeleteCover { api, session, id, report } => {
+                let result = with_token(session, api, move |api, token| async move {
+                    api.delete_playlist_cover(&token, id).await
+                })
+                .await;
+                if report { Done::CoverRemoved { id, result } } else { Done::Sync(result) }
+            }
         }
     }
 
@@ -1563,6 +1757,10 @@ impl Job {
                 Done::FriendChanged { handle: handle.clone(), result: lost() }
             }
             Self::InviteToJam { .. } => Done::Invited(lost()),
+            Self::Covers { .. } => Done::Covers(lost()),
+            Self::PutCover { id, .. } => Done::CoverSet { id: *id, result: lost() },
+            Self::DeleteCover { id, report: true, .. } => Done::CoverRemoved { id: *id, result: lost() },
+            Self::DeleteCover { .. } => Done::Sync(Ok(())),
             Self::DismissInvite { .. }
             | Self::Presence { .. }
             | Self::Listen { .. }
@@ -1799,7 +1997,11 @@ mod tests {
         assert_eq!(view.account, Account::SignedIn(me(true, true)));
         assert_eq!(view.auth, AuthView::default());
         assert_eq!(rig.events(), [SocialEvent::Welcomed("Prova".into())]);
-        assert_eq!(works(&effects), [SocialWork::Friends]);
+        assert_eq!(
+            works(&effects),
+            [SocialWork::Friends, SocialWork::ReadCovers],
+            "the friends, and the images of the account's playlists"
+        );
         assert_eq!(timers(&effects), [(Timer::Poll, Some(POLL))], "con un profilo il sondaggio parte");
     }
 
@@ -2103,7 +2305,7 @@ mod tests {
     fn polling_runs_only_while_signed_in_with_a_profile() {
         let (mut rig, effects) = Rig::signed_in(true);
         assert_eq!(timers(&effects), [(Timer::Poll, Some(POLL))]);
-        assert_eq!(works(&effects), [SocialWork::Friends]);
+        assert_eq!(works(&effects), [SocialWork::Friends, SocialWork::ReadCovers]);
 
         rig.elapse(POLL);
         let effects = rig.fire(Timer::Poll);
@@ -2113,7 +2315,9 @@ mod tests {
         // A sign-in without a profile does not poll: the social functions want a username.
         let mut rig = Rig::new();
         let effects = rig.cmd(SocialCmd::Adopt { session: Session::for_tests(clerk()), me: me(false, true) });
-        assert!(works(&effects).is_empty() && timers(&effects).is_empty());
+        // Playlist images need an account, not a profile: they are read; nothing else starts.
+        assert_eq!(works(&effects), [SocialWork::ReadCovers]);
+        assert!(timers(&effects).is_empty());
         // The first profile opens the social functions: friends at once, and then the poll.
         let effects = rig.done(Done::ProfileSaved(Ok(MyProfile {
             handle: "prova".into(),
@@ -2398,6 +2602,7 @@ mod tests {
             id,
             name: "Sera".into(),
             owner: profile_of("luca"),
+            cover_url: None,
             tracks: Arc::from(vec![track(1)]),
         });
         rig.done(Done::PlaylistLoaded { ticket: old, result: Ok(Arc::clone(&playlist)) });
@@ -2650,6 +2855,148 @@ mod tests {
         rig.playlists(vec![playlist("Enorme", &tracks, true)]);
         let sent = works(&rig.sync());
         assert!(matches!(&sent[..], [SocialWork::PublishPlaylist { tracks, .. }] if tracks.len() == 500));
+    }
+
+    // ---------- Playlist images ----------
+
+    fn png_bytes() -> CoverImage {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.resize(64, 0);
+        CoverImage::new(bytes)
+    }
+
+    fn cover_phase(rig: &Rig) -> Option<CoverPhase> {
+        rig.view().cover.as_ref().map(|work| work.phase.clone())
+    }
+
+    #[test]
+    fn a_chosen_image_goes_to_the_server_and_the_library_keeps_the_answer() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let id = Uuid::from_u128(50);
+        let effects = rig.cmd(SocialCmd::SetPlaylistCover { id, image: png_bytes() });
+        assert_eq!(works(&effects), [SocialWork::SendCover { id, bytes: 64 }]);
+        assert_eq!(cover_phase(&rig), Some(CoverPhase::Uploading));
+        // A second change waits for the first.
+        let other = rig.cmd(SocialCmd::SetPlaylistCover { id: Uuid::from_u128(51), image: png_bytes() });
+        assert!(works(&other).is_empty());
+        assert!(rig.social.take_library().is_empty(), "nothing is kept before the server has said yes");
+
+        let receipt = CoverReceipt { cover_url: "/v1/playlist-covers/ab.webp".into(), cover_version: 2 };
+        rig.done(Done::CoverSet { id, result: Ok(receipt) });
+        assert_eq!(cover_phase(&rig), None);
+        let out = rig.social.take_library();
+        assert!(matches!(
+            &out[..],
+            [LibraryCmd::SetPlaylistCover { id: got, cover: Some(cover) }]
+                if *got == id && cover.url == "/v1/playlist-covers/ab.webp" && cover.version == 2
+        ));
+        assert!(rig.social.take_library().is_empty(), "handed over once");
+    }
+
+    #[test]
+    fn an_image_that_is_not_one_never_leaves_the_computer() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let id = Uuid::from_u128(50);
+        let text = CoverImage::new(b"just words".to_vec());
+        assert!(works(&rig.cmd(SocialCmd::SetPlaylistCover { id, image: text })).is_empty());
+        assert_eq!(cover_phase(&rig), Some(CoverPhase::Failed(AppError::ImageNotSupported)));
+        let mut heavy = png_bytes().bytes().to_vec();
+        heavy.resize(playlist_cover::MAX_UPLOAD_BYTES + 1, 0);
+        assert!(works(&rig.cmd(SocialCmd::SetPlaylistCover { id, image: heavy.into() })).is_empty());
+        assert_eq!(cover_phase(&rig), Some(CoverPhase::Failed(AppError::ImageTooLarge)));
+        // The error stays until it is dismissed, and a new try replaces it.
+        rig.cmd(SocialCmd::DismissCoverError);
+        assert_eq!(cover_phase(&rig), None);
+        assert_eq!(works(&rig.cmd(SocialCmd::SetPlaylistCover { id, image: png_bytes() })).len(), 1);
+    }
+
+    #[test]
+    fn without_an_account_there_is_no_image() {
+        let mut rig = Rig::new();
+        let id = Uuid::from_u128(50);
+        assert!(works(&rig.cmd(SocialCmd::SetPlaylistCover { id, image: png_bytes() })).is_empty());
+        assert_eq!(cover_phase(&rig), Some(CoverPhase::Failed(AppError::SignInRequired)));
+        assert!(works(&rig.cmd(SocialCmd::RemovePlaylistCover(id))).is_empty());
+    }
+
+    #[test]
+    fn a_refused_image_shows_the_servers_reason_and_changes_nothing() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let id = Uuid::from_u128(50);
+        rig.cmd(SocialCmd::SetPlaylistCover { id, image: png_bytes() });
+        let refused = AppError::Api { status: 422, code: "too_many_pixels".into(), message: "troppi".into() };
+        rig.done(Done::CoverSet { id, result: Err(refused.clone()) });
+        assert_eq!(cover_phase(&rig), Some(CoverPhase::Failed(refused)));
+        assert!(rig.social.take_library().is_empty());
+    }
+
+    #[test]
+    fn an_expired_session_during_an_upload_signs_out() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let id = Uuid::from_u128(50);
+        rig.cmd(SocialCmd::SetPlaylistCover { id, image: png_bytes() });
+        rig.done(Done::CoverSet { id, result: Err(AppError::AuthExpired) });
+        assert!(matches!(rig.view().account, Account::SignedOut));
+    }
+
+    #[test]
+    fn removing_the_image_asks_the_server_then_the_library() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let id = Uuid::from_u128(50);
+        assert_eq!(
+            works(&rig.cmd(SocialCmd::RemovePlaylistCover(id))),
+            [SocialWork::DropCover { id, quiet: false }]
+        );
+        assert_eq!(cover_phase(&rig), Some(CoverPhase::Removing));
+        rig.done(Done::CoverRemoved { id, result: Ok(()) });
+        assert_eq!(cover_phase(&rig), None);
+        assert!(matches!(&rig.social.take_library()[..], [LibraryCmd::SetPlaylistCover { cover: None, .. }]));
+    }
+
+    #[test]
+    fn the_images_of_the_account_reach_the_library_after_a_sign_in() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let id = Uuid::from_u128(60);
+        let entry = playlist_cover::CoverEntry {
+            playlist_id: id,
+            cover_url: "/v1/user-media/covers/a.webp".into(),
+            cover_version: 2,
+        };
+        rig.done(Done::Covers(Ok(vec![entry])));
+        let out = rig.social.take_library();
+        assert!(matches!(
+            &out[..],
+            [LibraryCmd::MergePlaylistCovers(covers)]
+                if covers.len() == 1 && covers[0].0 == id && covers[0].1.version == 2
+        ));
+        // A failed or empty read says nothing and changes nothing.
+        rig.done(Done::Covers(Err(AppError::Network)));
+        rig.done(Done::Covers(Ok(Vec::new())));
+        assert!(rig.social.take_library().is_empty());
+        assert!(rig.events().is_empty());
+        // And a library that asks again gets another read.
+        assert_eq!(works(&rig.cmd(SocialCmd::RefreshPlaylistCovers)), [SocialWork::ReadCovers]);
+    }
+
+    #[test]
+    fn the_server_drops_the_image_of_a_deleted_playlist() {
+        let (mut rig, _) = Rig::signed_in(false);
+        let mut sera = playlist("Sera", &[1], false);
+        sera.cover = Some(playlist_cover::PlaylistCover { url: "/v1/c/ab.webp".into(), version: 1 });
+        let id = sera.id;
+        rig.playlists(vec![sera.clone()]);
+        assert!(works(&rig.sync()).is_empty());
+        // Only its image is gone (the person removed it): the server has already been told.
+        sera.cover = None;
+        rig.playlists(vec![sera.clone()]);
+        assert!(works(&rig.sync()).is_empty());
+        sera.cover = Some(playlist_cover::PlaylistCover { url: "/v1/c/cd.webp".into(), version: 2 });
+        rig.playlists(vec![sera]);
+        assert!(works(&rig.sync()).is_empty());
+        // The playlist itself is deleted.
+        rig.playlists(Vec::new());
+        assert_eq!(works(&rig.sync()), [SocialWork::DropCover { id, quiet: true }]);
+        assert!(works(&rig.sync()).is_empty());
     }
 
     // ---------- Secrets, lost jobs, events ----------

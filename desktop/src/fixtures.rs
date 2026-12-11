@@ -48,6 +48,10 @@ use crate::notices::Notice;
 
 /// The filled catalogue (`--fixture catalog`).
 pub const CATALOG: &str = "catalog";
+/// The filled catalogue whose playing tracks have a music video: the one of `PSYTIFY_VIDEO_FIXTURE` (the
+/// `video-ready` file) takes the lyrics' place (D-027). Only with the `video` feature.
+#[cfg(feature = "video")]
+pub const CATALOG_VIDEO: &str = "catalog-video";
 
 /// I nomi accettati da `--fixture`.
 pub const NAMES: [&str; 21] = [
@@ -96,6 +100,8 @@ fn track(n: u128, title: &str, artist: &str) -> Track {
         licence: Licence { kind: "cc-by".to_owned(), attribution: artist.to_owned() },
         cover_url: None,
         created_at: "2026-11-20T10:00:00Z".to_owned(),
+        released_on: None,
+        original_released_on: None,
     }
 }
 
@@ -163,11 +169,13 @@ fn page(profile: Profile, relation: Relation, activity: Option<Activity>) -> Arc
                     id: Uuid::from_u128(0xF1C5_3001),
                     name: "Sera al porto".to_owned(),
                     track_count: 18,
+                    cover_url: None,
                 },
                 PlaylistSummary {
                     id: Uuid::from_u128(0xF1C5_3002),
                     name: "Correre".to_owned(),
                     track_count: 1,
+                    cover_url: None,
                 },
             ],
             activity,
@@ -213,6 +221,7 @@ fn signed_in(open: Option<(String, Load<Arc<OpenProfile>>)>, friends: Arc<Friend
             id: Uuid::from_u128(0xF1C5_3001),
             name: "Sera al porto".to_owned(),
             owner: person("luca", "Luca Bianchi"),
+            cover_url: None,
             tracks: Arc::from(recent()),
         }))),
         pending: vec!["giulia".to_owned()],
@@ -386,6 +395,10 @@ pub fn update(name: &str) -> Option<UpdateView> {
 /// The test catalogue, library and player for the `catalog` name: they stand in for the core's catalogue,
 /// library and playback domains (`CoreModel::set_catalog_fixture`).
 pub fn catalog(name: &str) -> Option<catalog::Stage> {
+    #[cfg(feature = "video")]
+    if name == CATALOG_VIDEO {
+        return Some(catalog::Stage::with_clips());
+    }
     (name == CATALOG).then(catalog::Stage::new)
 }
 
@@ -408,7 +421,7 @@ pub fn notice(name: &str) -> Option<Notice> {
 
 /// The names of the test videos (only with the `video` feature).
 #[cfg(feature = "video")]
-pub const VIDEO_NAMES: [&str; 3] = ["video-loading", "video-ready", "video-failed"];
+pub const VIDEO_NAMES: [&str; 4] = ["video-loading", "video-ready", "video-failed", CATALOG_VIDEO];
 
 /// Il file del videoclip di `video-ready`: un percorso locale (nessuna richiesta al server).
 #[cfg(feature = "video")]
@@ -421,7 +434,7 @@ pub fn video(name: &str, track: Option<Uuid>) -> Option<crate::video::ClipView> 
     use crate::video::{Clip, ClipView, Source};
     let clip = match name {
         "video-loading" => Clip::Loading,
-        "video-ready" => match std::env::var_os(VIDEO_FILE_VAR).map(PathBuf::from) {
+        "video-ready" | CATALOG_VIDEO => match std::env::var_os(VIDEO_FILE_VAR).map(PathBuf::from) {
             Some(path) => {
                 let path = std::fs::canonicalize(&path).unwrap_or(path);
                 Clip::Ready(Source::local(1, format!("file://{}", path.display())))

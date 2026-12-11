@@ -39,6 +39,7 @@ macro_rules! glyphs {
 glyphs! {
     ADD => "add",
     ADD_CIRCLE_OUTLINE => "add_circle_outline",
+    ADD_PHOTO_ALTERNATE => "add_photo_alternate",
     ALBUM => "album",
     ARROW_BACK_IOS_NEW => "arrow_back_ios_new",
     ARROW_FORWARD_IOS => "arrow_forward_ios",
@@ -67,6 +68,7 @@ glyphs! {
     GRAPHIC_EQ => "graphic_eq",
     GROUPS => "groups",
     HEADPHONES => "headphones",
+    HIDE_IMAGE => "hide_image",
     HISTORY => "history",
     HOME => "home",
     INFO => "info",
@@ -130,6 +132,9 @@ pub const ICON_PREVIOUS_LINE: &str = "icon_previous_line";
 /// The full-screen stage's lyric size (D-023): larger, and back.
 pub const ICON_ZOOM_IN: &str = "icon_zoom_in";
 pub const ICON_ZOOM_OUT: &str = "icon_zoom_out";
+/// A playlist's own image (D-026): choose or change it, and take it away.
+pub const ICON_IMAGE_ADD: &str = "icon_image_add";
+pub const ICON_IMAGE_OFF: &str = "icon_image_off";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -143,6 +148,8 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_PREVIOUS_LINE => SKIP_PREVIOUS_OUTLINE,
         ICON_ZOOM_IN => ZOOM_IN,
         ICON_ZOOM_OUT => ZOOM_OUT,
+        ICON_IMAGE_ADD => ADD_PHOTO_ALTERNATE,
+        ICON_IMAGE_OFF => HIDE_IMAGE,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,

@@ -35,7 +35,8 @@ pub(crate) const STYLE_KEY: &str = "phone_style";
 /// (Material You) or the key of a fixed colour of `psytify_design::m3::accent`. A saved `cover` (the retired
 /// «Dalla copertina», D-015) reads as `psytify`: the artwork colours the expanded player alone.
 pub(crate) const ACCENT_KEY: &str = "phone_accent";
-/// «Video» on the full player's media slot: the clip shows whenever the track has one.
+/// «Video» (or the lyrics) in the lyrics area: the clip shows whenever the track has a suitable one, until the
+/// person picks the lyrics (D-027).
 pub(crate) const CLIP_KEY: &str = "phone_clip";
 
 /// Band labels, as an equalizer is read.
@@ -55,13 +56,13 @@ const CREDITS: [(&str, &str); 4] = [
     ),
 ];
 
-/// «Riduci il movimento».
+/// «Riduci il movimento»: «Completo» is the default (nothing saved reads as it); a saved choice is kept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum MotionChoice {
     /// Android's «Rimuovi animazioni» and the battery saver decide.
-    #[default]
     System,
     Reduce,
+    #[default]
     Full,
 }
 
@@ -84,7 +85,7 @@ impl MotionChoice {
         }
     }
 
-    /// The saved choice: the new key if known, else the old switch, else «Segui il sistema».
+    /// The saved choice: the new key if known, else the old switch, else «Completo» (the default).
     pub(crate) fn read(ui: &Map<String, Value>) -> Self {
         let chosen = ui
             .get(MOTION_KEY)
@@ -93,7 +94,7 @@ impl MotionChoice {
         chosen.unwrap_or(if ui.get(LEGACY_REDUCE_MOTION_KEY).and_then(Value::as_bool) == Some(true) {
             Self::Reduce
         } else {
-            Self::System
+            Self::default()
         })
     }
 
@@ -177,8 +178,15 @@ pub fn reduce_motion(choice: MotionChoice, animations_off: bool, power_saver: bo
 /// The line under «Riduci il movimento»: following the system, what it asks right now.
 #[uniffi::export]
 pub fn motion_detail(choice: MotionChoice, animations_off: bool, power_saver: bool) -> String {
-    if choice != MotionChoice::System {
-        return "Gli sprite restano fermi e i pannelli compaiono senza scorrere.".to_owned();
+    match choice {
+        MotionChoice::Full => {
+            return "Tutte le animazioni: l'onda del player, i pannelli e le transizioni.".to_owned();
+        }
+        MotionChoice::Reduce => {
+            return "L'onda resta ferma e i pannelli compaiono senza scorrere; la riga di avanzamento scorre comunque."
+                .to_owned();
+        }
+        MotionChoice::System => {}
     }
     match system(animations_off, power_saver).reason() {
         None => "Ora il sistema chiede movimento pieno.",
@@ -232,6 +240,9 @@ pub struct SettingsSnapshot {
     pub quality: Select,
     pub quality_detail: String,
     pub autoplay: bool,
+    /// «Videoclip al posto della copertina»: the clip of the track takes the cover's place when there is a suitable one
+    /// (the key keeps its first name, D-027).
+    pub video_instead_of_lyrics: bool,
     pub sleep: Select,
     pub motion: MotionChoice,
     pub motion_options: Vec<String>,
@@ -256,7 +267,7 @@ pub struct SettingsSnapshot {
     pub version: String,
     /// The app's update: the last check, the offer, the download or the package to install.
     pub update: UpdateLine,
-    /// The full player shows the clip in place of the cover (saved across launches).
+    /// The clip takes the place of the lyrics (saved across launches); `false` is the person's choice of the lyrics.
     pub clip: bool,
     pub credits: Vec<Credit>,
 }
@@ -330,6 +341,7 @@ impl SettingsSnapshot {
             },
             quality_detail: quality_detail(playback.quality).to_owned(),
             autoplay: playback.autoplay,
+            video_instead_of_lyrics: snapshot.settings.config.video_instead_of_lyrics,
             sleep: Select { options: sleep, chosen: index(Some(sleep_at)) },
             motion: MotionChoice::read(&snapshot.settings.ui),
             motion_options: MotionChoice::ALL.iter().map(|c| c.label().to_owned()).collect(),
@@ -367,7 +379,7 @@ impl SettingsSnapshot {
             // The release tag the workflow builds from, else the crate's version (a local build).
             version: format!("Versione {}", BUILD_TAG.unwrap_or(env!("CARGO_PKG_VERSION"))),
             update: UpdateLine::of(&downloads.update),
-            clip: snapshot.settings.ui.get(CLIP_KEY).and_then(Value::as_bool).unwrap_or(false),
+            clip: snapshot.settings.ui.get(CLIP_KEY).and_then(Value::as_bool).unwrap_or(true),
             credits: CREDITS
                 .iter()
                 .map(|(title, text)| Credit { title: (*title).to_owned(), text: (*text).to_owned() })
@@ -383,6 +395,10 @@ pub enum SettingsAction {
         index: u32,
     },
     Autoplay {
+        on: bool,
+    },
+    /// «Videoclip al posto della copertina». Off, the app loads and plays no video at all.
+    VideoInsteadOfLyrics {
         on: bool,
     },
     Sleep {
@@ -441,6 +457,11 @@ pub(crate) fn apply(action: &SettingsAction, snapshot: &Snapshot) -> (Vec<Comman
             None => (Vec::new(), None),
         },
         SettingsAction::Autoplay { on } => (playback(PlaybackCmd::Autoplay(on)), None),
+        SettingsAction::VideoInsteadOfLyrics { on } => {
+            let mut config = (*snapshot.settings.config).clone();
+            config.video_instead_of_lyrics = on;
+            (vec![Command::Settings(SettingsCmd::Store(Box::new(config)))], None)
+        }
         SettingsAction::Sleep { index } => {
             let choice = at(index).checked_sub(1).and_then(|at| SleepChoice::ALL.get(at)).copied();
             if index > 0 && choice.is_none() {
@@ -536,19 +557,25 @@ mod tests {
         let mut core = LocalCore::new(Config::default(), 1);
         let shown = SettingsSnapshot::of(&core.snapshot(), None);
         assert_eq!(shown.quality.options, ["Lossless", "Standard"]);
-        assert_eq!((shown.sleep.chosen, shown.motion), (Some(0), MotionChoice::System));
+        assert_eq!(
+            (shown.sleep.chosen, shown.motion),
+            (Some(0), MotionChoice::Full),
+            "the default is Complete"
+        );
         assert_eq!(shown.bands.len(), eq::BANDS);
 
         send(&mut core, SettingsAction::Quality { index: 1 });
         send(&mut core, SettingsAction::Autoplay { on: !shown.autoplay });
+        assert!(shown.video_instead_of_lyrics, "on by default");
+        send(&mut core, SettingsAction::VideoInsteadOfLyrics { on: false });
         send(&mut core, SettingsAction::DownloadQuality { index: 3 });
         send(&mut core, SettingsAction::EqEnabled { on: true });
         send(&mut core, SettingsAction::EqPreset { index: 1 });
         let notice = send(&mut core, SettingsAction::Sleep { index: 3 });
         assert_eq!(notice.as_deref(), Some("Timer di spegnimento: 30 minuti"));
         send(&mut core, SettingsAction::Motion { choice: MotionChoice::Reduce });
-        assert!(!shown.clip, "the cover until the person picks «Video»");
-        send(&mut core, SettingsAction::Clip { on: true });
+        assert!(shown.clip, "the clip in place of the lyrics until the person picks the lyrics");
+        send(&mut core, SettingsAction::Clip { on: false });
         assert_eq!(shown.style, StyleChoice::Material, "Moonlit until the person picks another");
         send(&mut core, SettingsAction::Style { choice: StyleChoice::Amoled });
 
@@ -556,10 +583,11 @@ mod tests {
         assert_eq!(shown.quality.chosen, Some(1));
         assert_eq!(shown.download_quality.chosen, Some(3));
         assert!(shown.eq_enabled);
+        assert!(!shown.video_instead_of_lyrics, "the choice reaches the core and comes back");
         assert_eq!((shown.eq_preset.chosen, shown.bands[0].text.as_str()), (Some(1), "+6"));
         assert_eq!(shown.sleep.chosen, Some(3));
         assert_eq!(shown.motion, MotionChoice::Reduce);
-        assert!(shown.clip);
+        assert!(!shown.clip);
         assert_eq!(shown.style, StyleChoice::Amoled);
         assert_eq!(shown.style_options, ["Moonlit", "AMOLED"]);
         assert_eq!(shown.accent, "psytify");
@@ -605,6 +633,13 @@ mod tests {
         assert!(!reduce_motion(MotionChoice::Full, true, true));
         assert!(motion_detail(MotionChoice::System, false, true).contains("risparmio"));
         let mut ui = Map::new();
+        assert_eq!(MotionChoice::read(&ui), MotionChoice::Full, "nothing saved: Complete");
+        assert_eq!(MotionChoice::default(), MotionChoice::Full);
+        for choice in MotionChoice::ALL {
+            let mut saved = Map::new();
+            saved.extend(choice.prefs().into_iter().filter(|(_, value)| !value.is_null()));
+            assert_eq!(MotionChoice::read(&saved), choice, "{choice:?} stays what was chosen");
+        }
         ui.insert(LEGACY_REDUCE_MOTION_KEY.into(), Value::Bool(true));
         assert_eq!(MotionChoice::read(&ui), MotionChoice::Reduce);
         ui.extend(MotionChoice::Full.prefs());

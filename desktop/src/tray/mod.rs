@@ -9,7 +9,7 @@ mod linux;
 mod windows;
 
 use psytify_core::snapshot::PlaybackView;
-use psytify_design::sprite::{APP_ICON, Pixels, sheet, upscale_nearest};
+use psytify_design::sprite::Pixels;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// What the tray asks the app.
@@ -108,25 +108,33 @@ impl Tray {
     }
 }
 
-/// Nastro's face (sprite `app_icon`, 16 x 16) at `side` x `side` pixels: enlarged by the largest whole factor
-/// that fits and centred on transparency. Non-premultiplied RGBA8.
+/// The Kiku app icon (D-018) at fixed tray sizes, rasterised from `design/assets/brand/psytify-icon-small.svg`
+/// (below 32 px) and `psytify-icon.svg` with `design/tools/rasterize.js` (see `design/assets/brand/LOGO.md`).
+const TRAY_PNGS: [(u32, &[u8]); 8] = [
+    (16, include_bytes!("../../../design/assets/icons/tray/psytify-16.png")),
+    (20, include_bytes!("../../../design/assets/icons/tray/psytify-20.png")),
+    (22, include_bytes!("../../../design/assets/icons/tray/psytify-22.png")),
+    (24, include_bytes!("../../../design/assets/icons/tray/psytify-24.png")),
+    (32, include_bytes!("../../../design/assets/icons/tray/psytify-32.png")),
+    (40, include_bytes!("../../../design/assets/icons/tray/psytify-40.png")),
+    (48, include_bytes!("../../../design/assets/icons/tray/psytify-48.png")),
+    (64, include_bytes!("../../../design/assets/icons/tray/psytify-64.png")),
+];
+
+/// The app icon at `side` x `side` pixels: the drawing made for that size, or the next larger one scaled down
+/// (the largest one for bigger sides). Non-premultiplied RGBA8.
 pub fn icon(side: u32) -> Option<Pixels> {
-    let sprite = sheet().ok()?.get(APP_ICON)?;
-    let frame = sprite.frame(0)?;
-    let factor = (side / frame.width.max(1)).max(1);
-    let art = upscale_nearest(frame, factor);
-    if art.width > side || art.height > side {
+    if side == 0 {
         return None;
     }
-    let (x0, y0) = ((side - art.width) / 2, (side - art.height) / 2);
-    let mut rgba = vec![0u8; (side * side * 4) as usize];
-    let row = (art.width * 4) as usize;
-    for y in 0..art.height {
-        let from = (y * art.width * 4) as usize;
-        let to = (((y0 + y) * side + x0) * 4) as usize;
-        rgba[to..to + row].copy_from_slice(&art.rgba[from..from + row]);
-    }
-    Some(Pixels { width: side, height: side, rgba })
+    let (size, bytes) = TRAY_PNGS.iter().find(|(size, _)| *size >= side).or(TRAY_PNGS.last())?;
+    let art = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.into_rgba8();
+    let art = if *size == side {
+        art
+    } else {
+        image::imageops::resize(&art, side, side, image::imageops::FilterType::Lanczos3)
+    };
+    Some(Pixels { width: side, height: side, rgba: art.into_raw() })
 }
 
 #[cfg(test)]
@@ -156,26 +164,16 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_whole_pixels_centred_in_each_size() {
-        for side in [16, 22, 32, 48] {
+    fn the_icon_is_the_kiku_drawing_at_each_size() {
+        for side in [16, 20, 22, 24, 32, 40, 48, 64, 96] {
             let pixels = icon(side).unwrap();
             assert_eq!((pixels.width, pixels.height), (side, side));
             assert_eq!(pixels.rgba.len(), (side * side * 4) as usize);
-            assert!(pixels.rgba.chunks(4).any(|px| px[3] == 255), "{side}");
+            // The rounded square: its corner is transparent, its middle opaque.
+            assert!(pixels.rgba[3] < 16, "{side}: corner");
+            let mid = (((side / 2) * side + side / 2) * 4 + 3) as usize;
+            assert_eq!(pixels.rgba[mid], 255, "{side}: middle");
         }
-        // 22 px: the 16 px face with a 3 px transparent border.
-        let (face, padded) = (icon(16).unwrap(), icon(22).unwrap());
-        for y in 0..22u32 {
-            for x in 0..22u32 {
-                let at = ((y * 22 + x) * 4) as usize;
-                let inside = (3..19).contains(&x) && (3..19).contains(&y);
-                let want = if inside { ((y - 3) * 16 + (x - 3)) as usize * 4 } else { usize::MAX };
-                if want == usize::MAX {
-                    assert_eq!(padded.rgba[at + 3], 0, "{x},{y}");
-                } else {
-                    assert_eq!(padded.rgba[at..at + 4], face.rgba[want..want + 4], "{x},{y}");
-                }
-            }
-        }
+        assert!(icon(0).is_none());
     }
 }

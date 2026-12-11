@@ -266,6 +266,9 @@ impl CoreState {
         for track in self.playback.take_listens() {
             self.social.listen(track, effects);
         }
+        for command in self.social.take_library() {
+            self.library.apply(command, now, effects);
+        }
         self.social.sync(&self.playback.view, &self.library.view, now, effects);
         if self.library.take_persist() {
             self.settings.store_library(self.library.fields(), effects);
@@ -289,6 +292,7 @@ impl CoreState {
         #[cfg(feature = "video")]
         {
             self.video.set_server(&self.settings.view.config.server);
+            self.video.set_enabled(self.settings.view.config.video_instead_of_lyrics);
             self.video.settle(&self.playback.view, effects);
         }
     }

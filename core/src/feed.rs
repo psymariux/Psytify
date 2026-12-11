@@ -1,6 +1,8 @@
 //! The «uscite» (releases): the catalog's recent tracks grouped as the listener sees them (an album, or a
-//! single), with the release date in the catalog. The backend has no list of new releases nor of
-//! followed artists, so the feed is derived here from the tracks, which have `created_at`.
+//! single). The backend has no list of new releases nor of followed artists, so the feed is derived here
+//! from the tracks. A track's `created_at` is when it entered the catalogue: it orders «Aggiunti di
+//! recente» but never says a release is new. That is decided by [`crate::novelty`] from the original
+//! release date (`Track::released_on`, `Track::original_released_on`).
 
 use uuid::Uuid;
 
@@ -8,6 +10,7 @@ use crate::api::models::ArtistRef;
 use crate::api::{AlbumSummary, Track};
 use crate::config::taste::{self, ArtistTaste, Mix};
 use crate::config::{FollowedArtist, PlayStat};
+use crate::novelty::{self, Assessment, Facts, ReleaseDate};
 
 /// Releases in the carousel at the top of the Home.
 pub const HERO_COUNT: usize = 5;
@@ -20,7 +23,7 @@ const ARTIST_COUNT: usize = 20;
 /// rebuilds it when the recent tracks, the followed artists or the plays change.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Feed {
-    /// All known releases, from the most recent.
+    /// All known releases: the really new ones first, then by the day they entered the catalogue.
     pub releases: Vec<Release>,
     /// The most recent ones with a cover to show large: the carousel.
     pub hero: Vec<Release>,
@@ -38,7 +41,18 @@ impl Feed {
     /// Builds the feed from the catalog's recent tracks, the followed artists and the plays.
     /// `seed` keeps the mixes fixed for the whole session.
     pub fn build(tracks: &[Track], followed: &[FollowedArtist], stats: &[PlayStat], seed: u64) -> Self {
-        let releases = releases(tracks);
+        Self::build_on(ReleaseDate::today(), tracks, followed, stats, seed)
+    }
+
+    /// [`Feed::build`] as of `today`: which releases are new depends on the day.
+    pub fn build_on(
+        today: ReleaseDate,
+        tracks: &[Track],
+        followed: &[FollowedArtist],
+        stats: &[PlayStat],
+        seed: u64,
+    ) -> Self {
+        let releases = releases(tracks, today);
         let mut hero: Vec<Release> = releases.iter().filter(|r| r.cover_url.is_some()).cloned().collect();
         hero.truncate(HERO_COUNT);
         let news: Vec<Release> = from_followed(&releases, followed).into_iter().cloned().collect();
@@ -85,21 +99,44 @@ pub struct Release {
     pub title: String,
     pub artist: ArtistRef,
     pub cover_url: Option<String>,
-    /// The most recent release among its tracks.
+    /// The most recent day a track entered the catalogue. It orders the feed; it is not a release date.
     pub created_at: String,
     pub tracks: Vec<Track>,
+    /// Whether the release is really new, and its original release date, as of the day the feed was built.
+    pub assessment: Assessment,
 }
 
 impl Release {
+    /// Really new: an original release date within the window, and not a reissue.
+    pub fn is_new(&self) -> bool {
+        self.assessment.is_new()
+    }
+
+    /// The original release date to show next to «Nuova uscita», only if the release is new.
+    pub fn new_on(&self) -> Option<ReleaseDate> {
+        self.assessment.new_on()
+    }
+
+    /// The original release date, if the backend gave a valid one (new or not).
+    pub fn released(&self) -> Option<ReleaseDate> {
+        self.assessment.date
+    }
+
+    /// New, and arrived after the last visit to «Novità» (`seen`, a `created_at`).
+    pub fn is_unseen(&self, seen: &str) -> bool {
+        self.is_new() && self.created_at.as_str() > seen
+    }
+
     /// «Album» or «Singolo», for the text under the title.
     pub fn kind_label(&self) -> &'static str {
         if self.is_album { "Album" } else { "Singolo" }
     }
 }
 
-/// The releases of the given tracks, from the most recent. The tracks of one album become a single
-/// release; the order is that of `created_at` (ISO 8601 text, which sorts like time).
-pub fn releases(tracks: &[Track]) -> Vec<Release> {
+/// The releases of the given tracks as of `today`: the new ones first, then from the most recently added.
+/// The tracks of one album become a single release; the order is that of `created_at` (ISO 8601 text,
+/// which sorts like time).
+pub fn releases(tracks: &[Track], today: ReleaseDate) -> Vec<Release> {
     let mut found: Vec<Release> = Vec::new();
     for track in tracks {
         let (id, is_album, title) = match &track.album {
@@ -124,14 +161,42 @@ pub fn releases(tracks: &[Track]) -> Vec<Release> {
                 cover_url: track.cover_url.clone(),
                 created_at: track.created_at.clone(),
                 tracks: vec![track.clone()],
+                assessment: Assessment::UNKNOWN,
             }),
         }
     }
     for release in &mut found {
         release.tracks.sort_by_key(|t| (t.track_no.unwrap_or(u32::MAX), t.created_at.clone()));
+        release.assessment = assess(release, today);
     }
-    found.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.title.cmp(&b.title)));
+    found.sort_by(|a, b| {
+        b.is_new()
+            .cmp(&a.is_new())
+            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| a.title.cmp(&b.title))
+    });
     found
+}
+
+/// Whether `release` is new, from what its tracks say about when the music came out.
+fn assess(release: &Release, today: ReleaseDate) -> Assessment {
+    let released: Vec<&str> = release.tracks.iter().filter_map(|t| t.released_on.as_deref()).collect();
+    let original: Vec<&str> =
+        release.tracks.iter().filter_map(|t| t.original_released_on.as_deref()).collect();
+    let titles: Vec<&str> = release.tracks.iter().map(|t| t.title.as_str()).collect();
+    // A single is its own track: its title is the release's, and the track title carries no extra mark.
+    let track_titles: &[&str] = if release.is_album { &titles } else { &[] };
+    let added = release.tracks.iter().map(|t| t.created_at.as_str()).find(|d| !d.is_empty());
+    novelty::assess(
+        &Facts {
+            title: &release.title,
+            track_titles,
+            released_on: &released,
+            original_on: &original,
+            added_on: added,
+        },
+        today,
+    )
 }
 
 /// The releases of the followed artists, from the most recent.
@@ -139,9 +204,9 @@ pub fn from_followed<'a>(releases: &'a [Release], followed: &[FollowedArtist]) -
     releases.iter().filter(|r| followed.iter().any(|f| f.id == r.artist.id)).collect()
 }
 
-/// How many releases arrived since the last time "Novità" was looked at.
+/// How many new releases arrived since the last time "Novità" was looked at.
 pub fn unread(news: &[&Release], seen: &str) -> usize {
-    news.iter().filter(|r| r.created_at.as_str() > seen).count()
+    news.iter().filter(|r| r.is_unseen(seen)).count()
 }
 
 /// An ISO 8601 date (`2026-05-01T10:00:00Z`) in short words: "1 mag 2026".
@@ -225,6 +290,18 @@ mod tests {
     use super::*;
     use crate::api::models::{AlbumRef, fixtures::track};
 
+    fn today() -> ReleaseDate {
+        ReleaseDate::ymd(2026, 12, 10).unwrap()
+    }
+
+    /// A track of the album `album`, added on `created`, released on `released` (`None`: unknown).
+    fn released(n: u128, album: u128, title: &str, created: &str, released: Option<&str>) -> Track {
+        let mut t = on_album(n, album, created);
+        t.album = Some(AlbumRef { id: Uuid::from_u128(album), title: title.into() });
+        t.released_on = released.map(str::to_owned);
+        t
+    }
+
     fn on_album(n: u128, album: u128, created: &str) -> Track {
         let mut t = track(n);
         t.album = Some(AlbumRef { id: Uuid::from_u128(album), title: format!("Album {album}") });
@@ -243,7 +320,7 @@ mod tests {
     #[test]
     fn the_tracks_of_an_album_become_one_release() {
         let tracks = [on_album(1, 10, "2026-03-01"), on_album(2, 10, "2026-03-02"), single(3, "2026-01-01")];
-        let found = releases(&tracks);
+        let found = releases(&tracks, today());
         assert_eq!(found.len(), 2);
         assert!(found[0].is_album && found[0].tracks.len() == 2);
         assert_eq!(found[0].created_at, "2026-03-02");
@@ -253,7 +330,7 @@ mod tests {
     #[test]
     fn the_newest_release_comes_first() {
         let tracks = [single(1, "2026-01-01"), single(2, "2026-05-01"), single(3, "2026-03-01")];
-        let order: Vec<Uuid> = releases(&tracks).iter().map(|r| r.id).collect();
+        let order: Vec<Uuid> = releases(&tracks, today()).iter().map(|r| r.id).collect();
         assert_eq!(order, [track(2).id, track(3).id, track(1).id]);
     }
 
@@ -261,7 +338,7 @@ mod tests {
     fn tracks_of_an_album_are_in_album_order() {
         let tracks =
             [on_album(3, 10, "2026-03-01"), on_album(1, 10, "2026-03-01"), on_album(2, 10, "2026-03-01")];
-        let numbers: Vec<_> = releases(&tracks)[0].tracks.iter().map(|t| t.track_no).collect();
+        let numbers: Vec<_> = releases(&tracks, today())[0].tracks.iter().map(|t| t.track_no).collect();
         assert_eq!(numbers, [Some(1), Some(2), Some(3)]);
     }
 
@@ -270,7 +347,7 @@ mod tests {
         let mut other = single(2, "2026-02-01");
         other.artist = ArtistRef { id: Uuid::from_u128(900), name: "Sale".into() };
         let tracks = [single(1, "2026-01-01"), other];
-        let all = releases(&tracks);
+        let all = releases(&tracks, today());
         let followed = [FollowedArtist { id: tracks[1].artist.id, name: "Sale".into(), cover_url: None }];
         let news = from_followed(&all, &followed);
         assert_eq!(news.len(), 1);
@@ -279,12 +356,15 @@ mod tests {
 
     #[test]
     fn unread_counts_what_came_after_the_last_visit() {
-        let tracks = [single(1, "2026-01-01"), single(2, "2026-03-01"), single(3, "2026-05-01")];
-        let all = releases(&tracks);
+        let mut tracks = [single(1, "2026-11-01"), single(2, "2026-11-20"), single(3, "2026-12-05")];
+        for (track, released) in tracks.iter_mut().zip(["2026-10-20", "2026-11-18", "2026-12-04"]) {
+            track.released_on = Some(released.into());
+        }
+        let all = releases(&tracks, today());
         let news: Vec<&Release> = all.iter().collect();
         assert_eq!(unread(&news, ""), 3);
-        assert_eq!(unread(&news, "2026-03-01"), 1);
-        assert_eq!(unread(&news, "2026-06-01"), 0);
+        assert_eq!(unread(&news, "2026-11-20"), 1);
+        assert_eq!(unread(&news, "2026-12-06"), 0);
     }
 
     #[test]
@@ -388,5 +468,78 @@ mod tests {
         let found = artists(&[a, b, c]);
         assert_eq!(found[0].artist.name, "Due");
         assert_eq!(found[0].tracks, 2);
+    }
+
+    #[test]
+    fn an_old_album_added_today_is_not_new_and_does_not_lead() {
+        let tracks = [
+            // OK Computer, 1997, indexed yesterday: the most recently added, but not new.
+            released(1, 10, "OK Computer", "2026-12-09T10:00:00Z", Some("1997-05-21")),
+            released(2, 20, "Banchi di sabbia", "2026-11-02T10:00:00Z", Some("2026-11-27")),
+        ];
+        let found = releases(&tracks, today());
+        assert_eq!(found[0].title, "Banchi di sabbia", "the new one leads even if added earlier");
+        assert!(found[0].is_new());
+        assert_eq!(found[0].new_on().unwrap().dotted(), "27.11.2026");
+        assert!(!found[1].is_new() && found[1].new_on().is_none());
+        assert_eq!(found[1].released().unwrap().year, 1997, "the original date is still known");
+    }
+
+    #[test]
+    fn without_a_release_date_nothing_is_new_whatever_the_catalogue_says() {
+        let tracks =
+            [released(1, 10, "Senza data", "2026-12-09T10:00:00Z", None), single(2, "2026-12-09T10:00:00Z")];
+        let feed = Feed::build_on(today(), &tracks, &[], &[], 1);
+        assert!(feed.releases.iter().all(|r| !r.is_new() && r.released().is_none()));
+    }
+
+    #[test]
+    fn a_remaster_of_an_old_album_is_a_reissue() {
+        let mut tracks = [released(1, 10, "Rumours (Deluxe Edition)", "2026-12-09", Some("2026-12-01"))];
+        assert!(!releases(&tracks, today())[0].is_new());
+        tracks[0].original_released_on = Some("1977-02-04".into());
+        let found = &releases(&tracks, today())[0];
+        assert!(!found.is_new());
+        assert_eq!(found.released().unwrap().year, 1977);
+    }
+
+    #[test]
+    fn a_single_released_this_week_is_new() {
+        let mut one = single(1, "2026-12-08");
+        one.released_on = Some("2026-12-05".into());
+        let found = releases(&[one], today());
+        assert!(!found[0].is_album && found[0].is_new());
+    }
+
+    #[test]
+    fn a_remastered_track_marks_its_album() {
+        let mut a = released(1, 10, "Disco", "2026-12-09", Some("2026-12-01"));
+        a.title = "Brano - 2011 Remaster".into();
+        assert!(!releases(&[a], today())[0].is_new());
+    }
+
+    #[test]
+    fn only_new_releases_count_as_unread() {
+        let mut fresh = released(1, 10, "Nuovo", "2026-12-08", Some("2026-12-05"));
+        fresh.artist = ArtistRef { id: Uuid::from_u128(11), name: "Uno".into() };
+        let mut old = released(2, 20, "Vecchio", "2026-12-09", Some("1997-05-21"));
+        old.artist = fresh.artist.clone();
+        let followed = [FollowedArtist { id: fresh.artist.id, name: "Uno".into(), cover_url: None }];
+        let feed = Feed::build_on(today(), &[fresh, old], &followed, &[], 1);
+        assert_eq!(feed.news.len(), 2, "both are by an artist you follow");
+        let news: Vec<&Release> = feed.news.iter().collect();
+        assert_eq!(unread(&news, ""), 1);
+        assert_eq!(unread(&news, "2026-12-08"), 0);
+    }
+
+    #[test]
+    fn the_hero_leads_with_the_new_releases() {
+        let mut old = dated(1, "2026-12-09", true);
+        old.released_on = Some("1991-09-24".into());
+        let mut new = dated(2, "2026-11-01", true);
+        new.released_on = Some("2026-12-02".into());
+        let feed = Feed::build_on(today(), &[old, new], &[], &[], 1);
+        assert_eq!(feed.hero[0].id, track(2).id);
+        assert!(feed.hero[0].is_new() && !feed.hero[1].is_new());
     }
 }

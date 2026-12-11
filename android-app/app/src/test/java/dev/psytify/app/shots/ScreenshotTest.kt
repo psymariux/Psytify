@@ -24,7 +24,9 @@ import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ForceDarkContent
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.AccountState
+import dev.psytify.app.rust.ClipStatus
 import dev.psytify.app.rust.LyricsCursor
+import dev.psytify.app.rust.VideoSnapshot
 import dev.psytify.app.rust.LyricsSnapshot
 import dev.psytify.app.rust.LyricsStatus
 import dev.psytify.app.rust.SignInStep
@@ -40,7 +42,7 @@ import dev.psytify.app.ui.OpenPage
 import dev.psytify.app.ui.PageScreen
 import dev.psytify.app.ui.SettingsScreen
 import dev.psytify.app.ui.m3.BarTab
-import dev.psytify.app.ui.m3.FoldingBottomBar
+import dev.psytify.app.ui.m3.PsytifyBottomBar
 import dev.psytify.app.ui.m3.HomeScreen
 import dev.psytify.app.ui.m3.LibraryScreen
 import dev.psytify.app.ui.m3.MiniPlayer
@@ -95,6 +97,8 @@ class ScreenshotTest {
         core.install()
         CoreHub.lyricsChanged(FakeData.lyrics)
         CoreHub.settingsChanged(FakeData.settings)
+        // No clip unless a test says so (the hub outlives a test).
+        CoreHub.videoChanged(VideoSnapshot(hasClip = false, status = ClipStatus.Idle, failures = 0u))
         // The covers are in the cache before the first frame, as after a first visit.
         runBlocking {
             listOf(FakeArt.SEIGAIHA, FakeArt.TRAIN, FakeArt.CANAL, FakeArt.SPRING, FakeArt.MIZU, FakeArt.LANTERNS, FakeArt.FOG, FakeArt.PORTRAIT)
@@ -137,10 +141,8 @@ class ScreenshotTest {
 
     @Composable
     private fun Bar(tab: BarTab, mini: Boolean, modifier: Modifier) {
-        FoldingBottomBar(
+        PsytifyBottomBar(
             selected = tab,
-            expanded = true,
-            onExpand = {},
             onSelect = {},
             modifier = modifier,
             miniPlayer = if (mini) {
@@ -260,6 +262,65 @@ class ScreenshotTest {
     @Config(qualifiers = "w915dp-h412dp-land-420dpi")
     fun fullscreenLyricsLandscape() = shot("lyrics_full_land") {
         FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(3u, 0u, null), onQueue = {}, onDismiss = {})
+    }
+
+    /**
+     * A track with a suitable clip and the clip chosen (D-027): the clip's slot is the cover's, so the cover stays in
+     * it until the first frame (Robolectric decodes no video, so none comes), with the «Copertina» / «Video» chips
+     * on it and the switch in the top row; the lyrics card under the transport is the lyrics.
+     */
+    @Test
+    @Config(qualifiers = "w412dp-h1240dp-420dpi")
+    fun playerClipOffered() {
+        CoreHub.videoChanged(VideoSnapshot(hasClip = true, status = ClipStatus.Loading, failures = 0u))
+        shot("player_clip_offered") {
+            ForceDarkContent {
+                NowPlayingStage(playback, core, clipOn = true, onClipOn = {}, onDismiss = {}, onMenu = {})
+            }
+        }
+    }
+
+    /** The same track with the cover chosen: the cover and the way back to the clip. */
+    @Test
+    @Config(qualifiers = "w412dp-h1240dp-420dpi")
+    fun playerClipDeclined() {
+        CoreHub.videoChanged(VideoSnapshot(hasClip = true, status = ClipStatus.Idle, failures = 0u))
+        shot("player_clip_declined") {
+            ForceDarkContent {
+                NowPlayingStage(playback, core, clipOn = false, onClipOn = {}, onDismiss = {}, onMenu = {})
+            }
+        }
+    }
+
+    /** The server's video is a lyric video (`Unsuitable`) or the setting is off (no clip): the cover, no switch. */
+    @Test
+    @Config(qualifiers = "w412dp-h1240dp-420dpi")
+    fun playerClipUnsuitable() {
+        CoreHub.videoChanged(VideoSnapshot(hasClip = true, status = ClipStatus.Unsuitable, failures = 0u))
+        shot("player_clip_unsuitable") {
+            ForceDarkContent {
+                NowPlayingStage(playback, core, clipOn = true, onClipOn = {}, onDismiss = {}, onMenu = {})
+            }
+        }
+    }
+
+    /** The full-screen lyrics with a clip on offer: the clip is the background once it frames; the clip button joins the pair at the top right. */
+    @Test
+    fun fullscreenLyricsClipOffered() {
+        CoreHub.videoChanged(VideoSnapshot(hasClip = true, status = ClipStatus.Loading, failures = 0u))
+        shot("lyrics_full_clip") {
+            FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(3u, 0u, null), onQueue = {}, onDismiss = {})
+        }
+    }
+
+    /** The same held sideways. */
+    @Test
+    @Config(qualifiers = "w915dp-h412dp-land-420dpi")
+    fun fullscreenLyricsClipOfferedLandscape() {
+        CoreHub.videoChanged(VideoSnapshot(hasClip = true, status = ClipStatus.Loading, failures = 0u))
+        shot("lyrics_full_clip_land") {
+            FullscreenLyricsContent(playback, core, FakeData.lyrics, LyricsCursor(3u, 0u, null), onQueue = {}, onDismiss = {})
+        }
     }
 
     @Test

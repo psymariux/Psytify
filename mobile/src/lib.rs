@@ -23,6 +23,7 @@ use uuid::Uuid;
 mod account;
 #[cfg(target_os = "android")]
 mod android;
+mod cover;
 mod dialog;
 mod downloads;
 #[cfg(feature = "fixtures")]
@@ -45,6 +46,7 @@ mod update;
 mod video;
 
 pub use account::{AccountSnapshot, AccountState, SignInMode, SignInProvider, SignInStep};
+pub use cover::CoverPreview;
 pub use dialog::DialogView;
 pub use downloads::{DownloadMark, DownloadsSnapshot, Quality};
 use home::HomeModel;
@@ -260,6 +262,14 @@ impl Inner {
         url: String,
     ) -> Option<tokio::sync::oneshot::Receiver<Option<psytify_core::artwork::CoverPixels>>> {
         self.current(|core| core.artwork(url))
+    }
+
+    /// Decodes a picked playlist image for the preview (`Core::preview_image`).
+    pub(crate) fn preview_image(
+        &self,
+        image: psytify_core::playlist_cover::CoverImage,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<psytify_core::artwork::CoverPixels>>> {
+        self.current(|core| core.preview_image(image))
     }
 
     pub(crate) fn artwork_side(
@@ -954,6 +964,33 @@ impl PsytifyCore {
         let answer = self.inner.artwork_side(url, side)?;
         let pixels = answer.await.ok().flatten()?;
         Some(Cover { side: pixels.side, rgba: pixels.rgba.to_vec() })
+    }
+
+    /// «Cambia immagine»: checks the bytes of the picture the person chose for a playlist and decodes a
+    /// preview. `error` says why a file cannot be used; the app then shows it and opens no sheet.
+    pub async fn playlist_cover_preview(&self, bytes: Vec<u8>) -> CoverPreview {
+        let image = psytify_core::playlist_cover::CoverImage::new(bytes);
+        let (kind, facts) = match CoverPreview::checked(&image) {
+            Ok(checked) => checked,
+            Err(refused) => return refused,
+        };
+        let mut preview = None;
+        if kind.previewable()
+            && let Some(answer) = self.inner.preview_image(image)
+            && let Some(pixels) = answer.await.ok().flatten()
+        {
+            preview = Some(Cover { side: pixels.side, rgba: pixels.rgba.to_vec() });
+        }
+        CoverPreview { error: None, facts, preview }
+    }
+
+    /// The person confirmed the preview: sends the picture to the core, which sends it to the server. The
+    /// page shows «Carico l'immagine…» meanwhile and a notice says how it ended. Without an account, or
+    /// for a file that is not an image, the notice says why and nothing leaves the phone.
+    pub fn set_playlist_cover(&self, playlist: String, bytes: Vec<u8>) {
+        let Ok(id) = playlist.parse::<Uuid>() else { return };
+        let image = psytify_core::playlist_cover::CoverImage::new(bytes);
+        self.inner.send(Command::Social(SocialCmd::SetPlaylistCover { id, image }));
     }
 
     /// The theme of a cover ([`ArtworkTheme`]: per-track Material schemes, palette colours, blurred

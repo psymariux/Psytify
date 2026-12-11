@@ -52,6 +52,8 @@ const LINK_TIMEOUT: Duration = Duration::from_secs(250);
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Covers: timeout and maximum size of an image.
 const COVER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Sending a playlist image (up to 10 MB) on a slow line, and the server converting it.
+const COVER_UPLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// The backend waits for LRCLIB (up to 10 s per search) before answering.
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(25);
 pub const MAX_COVER_BYTES: usize = 4 * 1024 * 1024;
@@ -379,17 +381,19 @@ impl ApiClient {
     /// `MAX_COVER_BYTES`. `side` asks a Deezer cover at that size (a 256 px tile is 6 KB instead of the
     /// 48-90 KB of the 1000 px original, and decodes in 0.5 ms instead of 15).
     pub async fn cover(&self, url: &str, side: u32) -> Result<Vec<u8>, AppError> {
-        let parsed = reqwest::Url::parse(url).map_err(|_| AppError::InvalidResponse)?;
-        if !is_allowed_cover_url(&parsed) {
-            return Err(AppError::InvalidResponse);
-        }
-        let mut response = self
-            .covers
-            .get(format!("{}/v1/cover", self.base))
-            .query(&[("url", parsed.as_str()), ("size", &side.to_string())])
-            .send()
-            .await
-            .map_err(|e| AppError::from_http(&e))?;
+        let request = if let Some(own) = self.own_cover_url(url) {
+            // A playlist's own image: the backend's own storage, already a small WebP, public.
+            self.covers.get(own)
+        } else {
+            let parsed = reqwest::Url::parse(url).map_err(|_| AppError::InvalidResponse)?;
+            if !is_allowed_cover_url(&parsed) {
+                return Err(AppError::InvalidResponse);
+            }
+            self.covers
+                .get(format!("{}/v1/cover", self.base))
+                .query(&[("url", parsed.as_str()), ("size", &side.to_string())])
+        };
+        let mut response = request.send().await.map_err(|e| AppError::from_http(&e))?;
         if !response.status().is_success() {
             return Err(api_error(response.status(), "storage".into()));
         }
@@ -404,6 +408,94 @@ impl ApiClient {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+
+    /// `url` as the address of a playlist image on this backend: a path (`/…`) is joined to the base,
+    /// an absolute address counts only if it has the same scheme, host and port as the base. Anything
+    /// else (another host) is not ours and `None` sends it down the allow-list route.
+    pub fn own_cover_url(&self, url: &str) -> Option<reqwest::Url> {
+        let base = reqwest::Url::parse(&self.base).ok()?;
+        let resolved = if url.starts_with('/') && !url.starts_with("//") {
+            base.join(url).ok()?
+        } else {
+            reqwest::Url::parse(url).ok()?
+        };
+        let same = resolved.scheme() == base.scheme()
+            && resolved.host_str() == base.host_str()
+            && resolved.port_or_known_default() == base.port_or_known_default()
+            && resolved.username().is_empty()
+            && resolved.password().is_none();
+        same.then_some(resolved)
+    }
+
+    /// Sends the playlist's own image: `PUT /v1/me/playlists/{id}/cover` with the file as the raw body and
+    /// its own `Content-Type` (`ImageKind::mime`). The server decides what it accepts; `kind` only says what
+    /// the client thinks the bytes are.
+    pub async fn put_playlist_cover(
+        &self,
+        token: &str,
+        playlist: Uuid,
+        kind: crate::playlist_cover::ImageKind,
+        bytes: &[u8],
+    ) -> Result<crate::playlist_cover::CoverReceipt, AppError> {
+        let response = self
+            .http
+            .put(format!("{}{}", self.base, playlist_cover_path(playlist)))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, kind.mime())
+            .body(bytes.to_vec())
+            .timeout(COVER_UPLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| AppError::from_http(&e))?;
+        let status = response.status();
+        if status.is_success() {
+            return response.json().await.map_err(|e| AppError::from_http(&e));
+        }
+        Err(cover_error(status, &response.text().await.unwrap_or_default()))
+    }
+
+    /// The images of the account's playlists, private ones included (`GET /v1/me/playlist-covers`): what
+    /// the library shows after a sign-in. An entry that does not read as `{playlist_id, cover_url,
+    /// cover_version}` is skipped, never an error.
+    pub async fn playlist_covers(
+        &self,
+        token: &str,
+    ) -> Result<Vec<crate::playlist_cover::CoverEntry>, AppError> {
+        let response = self
+            .http
+            .get(format!("{}/v1/me/playlist-covers", self.base))
+            .bearer_auth(token)
+            .timeout(API_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| AppError::from_http(&e))?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(AppError::AuthExpired);
+        }
+        if !status.is_success() {
+            return Err(cover_error(status, &response.text().await.unwrap_or_default()));
+        }
+        let body = response.text().await.map_err(|e| AppError::from_http(&e))?;
+        Ok(crate::playlist_cover::entries_of(&body))
+    }
+
+    /// Removes the playlist's own image (`204`; removing one that is not there is not an error).
+    pub async fn delete_playlist_cover(&self, token: &str, playlist: Uuid) -> Result<(), AppError> {
+        let response = self
+            .http
+            .delete(format!("{}{}", self.base, playlist_cover_path(playlist)))
+            .bearer_auth(token)
+            .timeout(API_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| AppError::from_http(&e))?;
+        let status = response.status();
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(cover_error(status, &response.text().await.unwrap_or_default()))
     }
 
     pub async fn album(&self, id: Uuid) -> Result<Album, AppError> {
@@ -522,12 +614,21 @@ impl ApiClient {
         let status = response.status();
         // 202: the server is re-encoding the requested version; `Retry-After` says when to retry.
         if status == StatusCode::ACCEPTED {
-            let seconds = response
+            // The header, or `retry_after_secs` in the body (docs/BACKEND.md names the field).
+            let header = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(2);
+                .and_then(|value| value.parse::<u64>().ok());
+            let seconds = match header {
+                Some(seconds) => seconds,
+                None => response
+                    .json::<serde_json::Value>()
+                    .await
+                    .ok()
+                    .and_then(|body| body.get("retry_after_secs")?.as_u64())
+                    .unwrap_or(2),
+            };
             return Ok(DownloadReply::Preparing(Duration::from_secs(seconds.clamp(1, 10))));
         }
         if status.is_success() {
@@ -896,6 +997,25 @@ fn is_opaque_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// Where a playlist's own image lives on the backend. One place: `docs/BACKEND.md`.
+fn playlist_cover_path(playlist: Uuid) -> String {
+    format!("/v1/me/playlists/{playlist}/cover")
+}
+
+/// The error of a cover call. `401` is the expired session. The status says what went wrong (400 not an
+/// image, 403, 404, 413 too heavy, 415 not a format, 422 too many pixels), because the server's error
+/// body is not final: its machine code is read only for a status the client does not know, and only if the
+/// body is JSON with a string `error` or `code`. Any other body is ignored, never a failure.
+fn cover_error(status: StatusCode, body: &str) -> AppError {
+    if status == StatusCode::UNAUTHORIZED {
+        return AppError::AuthExpired;
+    }
+    let by_status = crate::playlist_cover::code_for_status(status.as_u16());
+    let code =
+        if by_status.is_empty() { crate::playlist_cover::code_in_body(body) } else { by_status.to_owned() };
+    api_error(status, code)
+}
+
 fn api_error(status: StatusCode, code: String) -> AppError {
     let message = match code.as_str() {
         "not_found" => "Contenuto non disponibile.",
@@ -908,6 +1028,13 @@ fn api_error(status: StatusCode, code: String) -> AppError {
             "La fonte esterna (Internet Archive o YouTube) non risponde. Riprova tra poco."
         }
         "conflict" => "Questo contenuto è già in importazione. Riprova tra poco.",
+        "invalid_image" => "Il server non riesce a leggere questa immagine. Prova con un altro file.",
+        "too_large" => "L'immagine pesa troppo: il limite è 10 MB.",
+        "unsupported_type" => "Formato non supportato. Scegli un PNG, JPG, WebP, GIF o BMP.",
+        "too_many_pixels" => {
+            "L'immagine ha troppi pixel: scegline una più piccola (al massimo 40 megapixel)."
+        }
+        "forbidden" => "Non puoi cambiare l'immagine di questa playlist.",
         "validation_failed" => "Questo contenuto non si può ascoltare (licenza non libera o audio assente).",
         "invalid_link" => "Questo link non è una playlist di Spotify, YouTube, Deezer o SoundCloud.",
         "unsupported_service" => {
@@ -922,6 +1049,196 @@ fn api_error(status: StatusCode, code: String) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playlist_image_is_ours_only_on_our_origin() {
+        let api = ApiClient::new("https://api.example.org").unwrap();
+        let own = |url: &str| api.own_cover_url(url).map(|u| u.to_string());
+        assert_eq!(
+            own("/v1/playlist-covers/ab.webp?v=2").as_deref(),
+            Some("https://api.example.org/v1/playlist-covers/ab.webp?v=2"),
+            "a path is joined to the base"
+        );
+        assert_eq!(
+            own("https://api.example.org/c/ab.webp").as_deref(),
+            Some("https://api.example.org/c/ab.webp"),
+            "an absolute address on the same origin"
+        );
+        assert_eq!(own("https://evil.example.net/c.webp"), None, "another host is not ours");
+        assert_eq!(own("http://api.example.org/c.webp"), None, "another scheme is not ours");
+        assert_eq!(own("https://api.example.org:8443/c.webp"), None, "another port is not ours");
+        assert_eq!(own("//evil.example.net/c.webp"), None, "a protocol-relative address is not a path");
+        assert_eq!(own("https://user:pw@api.example.org/c.webp"), None);
+        assert_eq!(own("not an address"), None);
+    }
+
+    #[test]
+    fn upload_errors_map_by_status_and_never_fail_on_an_odd_body() {
+        let message =
+            |status: u16, body: &str| cover_error(StatusCode::from_u16(status).unwrap(), body).to_string();
+        let json = r#"{"error":"whatever_the_server_calls_it","message":"english"}"#;
+        assert_eq!(
+            message(400, json),
+            "Il server non riesce a leggere questa immagine. Prova con un altro file."
+        );
+        assert!(message(413, json).contains("10 MB"));
+        assert!(message(415, json).contains("PNG, JPG, WebP, GIF o BMP"));
+        assert!(message(422, json).contains("40 megapixel"));
+        assert!(message(403, json).starts_with("Non puoi"));
+        assert_eq!(message(404, json), "Contenuto non disponibile.");
+        // A proxy answers with a page, an empty body, or a shape that is not ours: the status still tells.
+        assert!(message(413, "<html>too big</html>").contains("10 MB"));
+        assert!(message(415, "").contains("Formato non supportato"));
+        assert!(message(422, "[1,2,3]").contains("40 megapixel"));
+        assert!(message(400, r#"{"error":{"nested":true}}"#).contains("non riesce a leggere"));
+        assert_eq!(cover_error(StatusCode::UNAUTHORIZED, ""), AppError::AuthExpired);
+        // A status the client does not know: the body's own code, if it is a plain string.
+        assert_eq!(message(500, ""), "Il server ha risposto con un errore.");
+        assert_eq!(
+            message(429, r#"{"error":"rate_limited"}"#),
+            "Troppe richieste. Riprova tra qualche secondo."
+        );
+        assert_eq!(message(500, "<html>"), "Il server ha risposto con un errore.");
+    }
+
+    /// One request read to the end (the head and the `Content-Length` bytes), answered with `reply`.
+    async fn serve_once(reply: &'static str) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                request.extend_from_slice(&chunk[..n]);
+                let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let wanted = head
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("content-length: ").and_then(|n| n.trim().parse().ok())
+                    })
+                    .unwrap_or(0usize);
+                if n == 0 || request.len() >= end + 4 + wanted {
+                    break;
+                }
+            }
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            request
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn a_playlist_image_is_sent_as_a_raw_body_with_its_content_type_and_the_bearer() {
+        let reply = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 74\r\nconnection: close\r\n\r\n\
+            {\"cover_url\":\"/v1/user-media/covers/ab.webp\",\"cover_version\":7}               ";
+        let (url, request) = serve_once(reply).await;
+        let id = Uuid::from_u128(0x1234);
+        let image = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        let receipt = ApiClient::new(&url)
+            .unwrap()
+            .put_playlist_cover("tok", id, crate::playlist_cover::ImageKind::Png, &image)
+            .await
+            .unwrap();
+        assert_eq!((receipt.cover_url.as_str(), receipt.cover_version), ("/v1/user-media/covers/ab.webp", 7));
+        let request = request.await.unwrap();
+        let text = String::from_utf8_lossy(&request).into_owned();
+        assert!(text.starts_with(&format!("PUT /v1/me/playlists/{id}/cover HTTP/1.1")), "{text}");
+        let lower = text.to_ascii_lowercase();
+        assert!(lower.contains("authorization: bearer tok"));
+        assert!(lower.contains("content-type: image/png\r\n"));
+        assert!(!lower.contains("multipart"), "a raw body, not a form");
+        let body_at = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert_eq!(&request[body_at..], image, "the body is the file, byte for byte");
+    }
+
+    #[tokio::test]
+    async fn an_image_the_server_must_sniff_goes_as_octet_stream() {
+        let body = r#"{"cover_url":"/v1/user-media/covers/ab.webp","cover_version":1}"#;
+        let reply: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (url, request) = serve_once(reply).await;
+        let image = [0, 0, 0, 24, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f'];
+        ApiClient::new(&url)
+            .unwrap()
+            .put_playlist_cover("tok", Uuid::nil(), crate::playlist_cover::ImageKind::Avif, &image)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&request.await.unwrap()).to_ascii_lowercase();
+        assert!(text.contains("content-type: application/octet-stream\r\n"));
+    }
+
+    #[tokio::test]
+    async fn the_covers_of_the_account_come_back_and_odd_entries_are_skipped() {
+        let body = r#"[{"playlist_id":"00000000-0000-0000-0000-000000000009","cover_url":"/v1/user-media/covers/a.webp","cover_version":2},{"playlist_id":"not-a-uuid","cover_url":"/x","cover_version":1},{"nope":true}]"#;
+        let reply: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (url, request) = serve_once(reply).await;
+        let covers = ApiClient::new(&url).unwrap().playlist_covers("tok").await.unwrap();
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers[0].playlist_id, Uuid::from_u128(9));
+        assert_eq!(
+            (covers[0].cover_url.as_str(), covers[0].cover_version),
+            ("/v1/user-media/covers/a.webp", 2)
+        );
+        let text = String::from_utf8_lossy(&request.await.unwrap()).to_ascii_lowercase();
+        assert!(text.starts_with("get /v1/me/playlist-covers http/1.1"), "{text}");
+        assert!(text.contains("authorization: bearer tok"));
+    }
+
+    #[tokio::test]
+    async fn a_proxy_page_for_a_too_heavy_image_still_says_it_is_too_heavy() {
+        let reply = "HTTP/1.1 413 Payload Too Large\r\ncontent-type: text/html\r\ncontent-length: 5\r\nconnection: close\r\n\r\n<html";
+        let (url, _request) = serve_once(reply).await;
+        let error = ApiClient::new(&url)
+            .unwrap()
+            .put_playlist_cover(
+                "tok",
+                Uuid::nil(),
+                crate::playlist_cover::ImageKind::Jpeg,
+                &[0xFF, 0xD8, 0xFF],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "L'immagine pesa troppo: il limite è 10 MB.");
+    }
+
+    #[tokio::test]
+    async fn removing_an_image_is_a_delete_and_a_missing_one_is_fine() {
+        let (url, request) = serve_once("HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n").await;
+        let id = Uuid::from_u128(9);
+        ApiClient::new(&url).unwrap().delete_playlist_cover("tok", id).await.unwrap();
+        let text = String::from_utf8_lossy(&request.await.unwrap()).into_owned();
+        assert!(text.starts_with(&format!("DELETE /v1/me/playlists/{id}/cover HTTP/1.1")), "{text}");
+        let (url, _request) =
+            serve_once("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        ApiClient::new(&url).unwrap().delete_playlist_cover("tok", id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_own_image_is_read_straight_from_the_backend_without_the_cover_proxy() {
+        let reply = "HTTP/1.1 200 OK\r\ncontent-type: image/webp\r\ncontent-length: 4\r\nconnection: close\r\n\r\nWEBP";
+        let (url, request) = serve_once(reply).await;
+        let bytes =
+            ApiClient::new(&url).unwrap().cover("/v1/playlist-covers/ab.webp?v=3", 256).await.unwrap();
+        assert_eq!(bytes, b"WEBP");
+        let text = String::from_utf8_lossy(&request.await.unwrap()).into_owned();
+        assert!(text.starts_with("GET /v1/playlist-covers/ab.webp?v=3 HTTP/1.1"), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("authorization"), "public: no credentials go with it");
+    }
 
     #[test]
     fn base_url_must_be_http() {
@@ -1175,6 +1492,7 @@ mod tests {
             height: None,
             format: None,
             quality: None,
+            video: None,
         }
     }
 

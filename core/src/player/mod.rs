@@ -14,7 +14,7 @@ pub mod stream;
 pub mod warm;
 
 pub use audio::AudioOutput;
-pub use clock::Clock;
+pub use clock::{Clock, smooth_position};
 pub use queue::{Advance, Queue, Repeat};
 pub use state::PlaybackState;
 pub use warm::WarmCache;

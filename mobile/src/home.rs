@@ -42,6 +42,10 @@ pub struct Tile {
     pub title: String,
     pub subtitle: String,
     pub cover_url: Option<String>,
+    /// «Nuova uscita · 04.12.2026»: only for a release that is really new, with its original release date.
+    /// `None` for everything else, including old music added to the catalogue recently.
+    #[uniffi(default = None)]
+    pub badge: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -132,6 +136,7 @@ impl HomeModel {
                 title: mix.title.clone(),
                 subtitle: mix.subtitle.clone(),
                 cover_url: mix.tracks.iter().find_map(|track| track.cover_url.clone()),
+                badge: None,
             };
             (tile, Target::Mix(index))
         });
@@ -218,6 +223,7 @@ fn releases(releases: &[Release], limit: usize) -> Vec<(Tile, Target)> {
                 title: release.title.clone(),
                 subtitle: format!("{} · {}", release.kind_label(), release.artist.name),
                 cover_url: release.cover_url.clone(),
+                badge: release.new_on().map(|date| format!("Nuova uscita · {}", date.dotted())),
             };
             (tile, Target::Release(release.clone()))
         })
@@ -230,6 +236,7 @@ fn track_tile(track: &Track) -> Tile {
         title: track.title.clone(),
         subtitle: track.artist.name.clone(),
         cover_url: track.cover_url.clone(),
+        badge: None,
     }
 }
 
@@ -239,6 +246,7 @@ fn album_tile(album: &AlbumSummary) -> (Tile, Target) {
         title: album.title.clone(),
         subtitle: album.artist.name.clone(),
         cover_url: album.cover_url.clone(),
+        badge: None,
     };
     (tile, Target::Album(album.id))
 }
@@ -340,6 +348,42 @@ mod tests {
         assert!(releases.tiles.iter().any(|tile| tile.subtitle.starts_with("Singolo · ")));
         let keys: std::collections::HashSet<&str> = releases.tiles.iter().map(|t| t.key.as_str()).collect();
         assert_eq!(keys.len(), releases.tiles.len(), "keys are unique within a shelf");
+    }
+
+    /// A core whose Home has the recent tracks `recent`.
+    fn with_recent(recent: Vec<Track>) -> LocalCore {
+        let mut core = LocalCore::new(Config::default(), 1);
+        core.send(Command::Catalog(CatalogCmd::Ensure(Resource::Home)));
+        core.home_loaded(Section::Recent, Ok(page(recent)));
+        core
+    }
+
+    #[test]
+    fn only_a_really_new_release_gets_the_badge_with_its_original_date() {
+        let today = psytify_core::novelty::ReleaseDate::today();
+        let fresh = today.plus_days(-5);
+        // OK Computer: released in 1997, in the catalogue since yesterday.
+        let mut old = album_track(1, 50);
+        old.released_on = Some("1997-05-21".into());
+        old.created_at = format!("{}T10:00:00Z", today.plus_days(-1).iso());
+        let mut new = album_track(2, 60);
+        new.released_on = Some(fresh.iso());
+        new.created_at = format!("{}T10:00:00Z", today.plus_days(-9).iso());
+        // A remaster stamped with a fresh date and no original date is not new either.
+        let mut remaster = album_track(3, 70);
+        remaster.album = Some(AlbumRef { id: Uuid::from_u128(70), title: "Disco (2011 Remaster)".into() });
+        remaster.released_on = Some(fresh.iso());
+        let undated = track(4);
+        let (home, _) = build(&with_recent(vec![old, new, remaster, undated]));
+        let tiles = &home.shelves[0].tiles;
+        assert_eq!(tiles.len(), 4);
+        let want = format!("Nuova uscita · {}", fresh.dotted());
+        assert_eq!(
+            tiles[0].badge.as_deref(),
+            Some(want.as_str()),
+            "the new one leads, with the date it came out"
+        );
+        assert!(tiles[1..].iter().all(|tile| tile.badge.is_none()), "{tiles:?}");
     }
 
     fn played(tap: Option<HomeTap>) -> Option<PlaybackCmd> {

@@ -15,6 +15,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,11 +52,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -59,6 +69,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
+import dev.psytify.app.rust.SettingsAction
+import dev.psytify.app.ui.ClipBackdrop
+import dev.psytify.app.ui.clipFailed
+import dev.psytify.app.ui.offersClip
 import dev.psytify.app.core.Playback
 import dev.psytify.app.design.ForceDarkContent
 import dev.psytify.app.design.LocalReduceMotion
@@ -103,6 +117,7 @@ import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.KeyboardArrowDown
 import dev.psytify.app.ui.icon.Lyrics
+import dev.psytify.app.ui.icon.Movie
 import dev.psytify.app.ui.icon.QueueMusic
 import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
@@ -154,7 +169,8 @@ private val FullProperties = DialogProperties(
 
 /**
  * The lyrics on the whole screen (D-023, after the owner's reference): the cover fills the screen, darkened and
- * softened, and the lines are large over it with the current one bright, the past ones dimmed and the coming
+ * softened (with a music video on offer, D-027, the clip fills it instead once its first frame is there, under the
+ * same scrims), and the lines are large over it with the current one bright, the past ones dimmed and the coming
  * ones fainter and softer the further they are. Portrait: a top row (close and the queue on the left, lyrics
  * on or off and the lyric size on the right), the lines, and a compact foot (title, artist, a thin seek line
  * with its times, the transport with the heart). Landscape: the reference's two columns, the top row and the
@@ -211,13 +227,21 @@ internal fun FullscreenLyricsContent(
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showLines by rememberSaveable { mutableStateOf(true) }
     var large by rememberSaveable { mutableStateOf(false) }
+    // The clip takes the cover's place as the background when the track has a suitable one and the person has not
+    // chosen the cover (D-027); the choice is the stage's, kept by the core.
+    val video by CoreHub.video.collectAsStateWithLifecycle()
+    val chosen by CoreHub.settings.collectAsStateWithLifecycle()
+    var clipOn by remember(chosen?.clip) { mutableStateOf(chosen?.clip ?: true) }
     Box(
         Modifier
             .fillMaxSize()
             .semantics { paneTitle = "Testo a schermo intero" }
             .background(MaterialTheme.colorScheme.background),
     ) {
-        Backdrop(track?.coverUrl, landscape)
+        Backdrop(track?.coverUrl, landscape) {
+            // Over the cover, under the scrims: the clip fades in once its first frame shows.
+            ClipBackdrop(video, clipOn, playback, core)
+        }
         val lines: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier) {
                 if (showLines) {
@@ -237,6 +261,27 @@ internal fun FullscreenLyricsContent(
                     { showLines = !showLines },
                     on = showLines,
                 )
+                if (video.offersClip()) {
+                    // The way back to the cover, and to the clip again (a clip that did not open is tried again).
+                    val failed = video.clipFailed()
+                    FloatButton(
+                        SimpIcons.Movie,
+                        when {
+                            failed -> "Riprova il videoclip"
+                            clipOn -> "Mostra la copertina"
+                            else -> "Mostra il videoclip"
+                        },
+                        {
+                            if (failed) {
+                                core.retryVideo()
+                            } else {
+                                clipOn = !clipOn
+                                core.settings(SettingsAction.Clip(clipOn))
+                            }
+                        },
+                        on = clipOn && !failed,
+                    )
+                }
                 if (showLines) {
                     FloatButton(
                         if (large) SimpIcons.ZoomOut else SimpIcons.ZoomIn,
@@ -247,7 +292,13 @@ internal fun FullscreenLyricsContent(
             }
         }
         if (landscape) {
-            Row(Modifier.fillMaxSize().displayCutoutPadding().padding(PsytifyLayout.S4)) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .displayCutoutPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal).union(FootInsets))
+                    .padding(PsytifyLayout.S4),
+            ) {
                 Column(Modifier.weight(0.42f).fillMaxHeight()) {
                     FloatPill { CloseAndQueue(onDismiss, onQueue) }
                     Spacer(Modifier.weight(1f))
@@ -260,7 +311,13 @@ internal fun FullscreenLyricsContent(
                 }
             }
         } else {
-            Column(Modifier.fillMaxSize().displayCutoutPadding().padding(vertical = PsytifyLayout.S3)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .displayCutoutPadding()
+                    .windowInsetsPadding(FootInsets)
+                    .padding(vertical = PsytifyLayout.S3),
+            ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = PsytifyLayout.S4),
                     verticalAlignment = Alignment.CenterVertically,
@@ -280,10 +337,11 @@ internal fun FullscreenLyricsContent(
  * The cover on the whole screen, grey and darkened. Portrait: one blurred layer under the lines. Landscape: the
  * sharp cover as a square on the left, melting into the blurred one towards the lines (a horizontal mask), as in
  * the reference. The blur is real on Android 12 and later (`Modifier.blur`); before, it is the small copy of the
- * cover drawn large, which is soft, and the scrims do the rest. No glow, no shadow (D-019).
+ * cover drawn large, which is soft, and the scrims do the rest. [clip] draws the music video over the cover and under
+ * the scrims (D-027). No glow, no shadow (D-019).
  */
 @Composable
-private fun Backdrop(url: String?, landscape: Boolean) {
+private fun Backdrop(url: String?, landscape: Boolean, clip: @Composable () -> Unit = {}) {
     var small by remember(url) { mutableStateOf(url?.let { Covers.cached(it) }) }
     var sharp by remember(url) { mutableStateOf(url?.let { Covers.cachedLarge(it) }) }
     LaunchedEffect(url) {
@@ -332,6 +390,7 @@ private fun Backdrop(url: String?, landscape: Boolean) {
                     ),
             )
         }
+        clip()
         Box(
             Modifier.fillMaxSize().drawBehind {
                 val scrim = { alpha: Float -> floor.copy(alpha = alpha) }
@@ -412,30 +471,68 @@ private fun CloseAndQueue(onDismiss: () -> Unit, onQueue: (() -> Unit)?) {
     if (onQueue != null) FloatButton(SimpIcons.QueueMusic, "Coda", onQueue)
 }
 
-/** The foot: title, artist, the thin seek line with its times, and the transport row with the heart. */
+/**
+ * The edges a button's glyph sits inside its touch box: a 48 dp box around a 24 dp glyph leaves 12 dp. The foot's
+ * outer buttons bleed out by this much so their glyphs, not their boxes, line up with the title and the seek line.
+ */
+private val GlyphInset = (PsytifyLayout.S7 - PsytifyLayout.S5) / 2
+
+/** [Modifier.fillMaxWidth] that reaches [bleed] further on each side, centred: the content lands outside the gutter. */
+private fun Modifier.bleedWidth(bleed: Dp): Modifier = layout { measurable, constraints ->
+    val extra = bleed.roundToPx() * 2
+    val width = if (constraints.hasBoundedWidth) constraints.maxWidth + extra else constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
+}
+
+/** The bottom edge a gesture or the navigation bar takes, kept clear of the foot even while the bars are hidden. */
+private val FootInsets: WindowInsets
+    @Composable get() = WindowInsets.navigationBars.union(WindowInsets.systemGestures).only(WindowInsetsSides.Bottom)
+
+/**
+ * The foot: title and artist with the heart on the right, the thin seek line with its times, and the transport.
+ * Every row shares the same two edges (the gutter): text and glyphs line up with the seek line, and the heart
+ * and the transport's outer buttons bleed their empty touch margin outside it.
+ */
 @Composable
 private fun Foot(playback: Playback, core: PsytifyCore) {
     val snapshot = playback.snapshot
     val track = snapshot.track
     val colors = MaterialTheme.colorScheme
+    val liked = snapshot.liked
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            track?.title.orEmpty(),
-            style = PsytifyText.SECTION_TITLE,
-            color = colors.onSurface,
-            maxLines = 1,
-            modifier = Modifier.fillMaxWidth().titleMarquee(),
-        )
-        Text(track?.artist.orEmpty(), style = PsytifyText.BODY, color = colors.onSurfaceVariant, maxLines = 1)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    track?.title.orEmpty(),
+                    style = PsytifyText.SECTION_TITLE,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth().titleMarquee(),
+                )
+                Text(track?.artist.orEmpty(), style = PsytifyText.BODY, color = colors.onSurfaceVariant, maxLines = 1)
+            }
+            // The heart rides on the title row (a like belongs to the track); its glyph meets the right edge.
+            RoundIconButton(
+                if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+                if (liked) "Togli dai preferiti" else "Aggiungi ai preferiti",
+                { core.toggleLike() },
+                modifier = Modifier.offset(x = GlyphInset),
+                container = Color.Transparent,
+                tint = colors.onSurface,
+                state = if (liked) "nei preferiti" else null,
+            )
+        }
         Spacer(Modifier.height(PsytifyLayout.S1))
         PlaybackControls(playback, core, straight = true)
-        FootTransport(snapshot.state is PlayerState.Playing, snapshot.state is PlayerState.Loading, snapshot.shuffle, snapshot.repeat, snapshot.hasNext, snapshot.liked, core)
+        FootTransport(snapshot.state is PlayerState.Playing, snapshot.state is PlayerState.Loading, snapshot.shuffle, snapshot.repeat, snapshot.hasNext, core)
     }
 }
 
 /**
- * The compact transport (D-020, sized for the foot): the heart, shuffle and repeat as quiet circles (filled while
- * on), previous and next as light outline glyphs, the play pill in the middle (the one filled control).
+ * The compact transport (D-020, sized for the foot): five controls, symmetric around the play pill so it sits on the
+ * exact middle: shuffle and repeat as quiet circles (filled while on), previous and next as light outline glyphs,
+ * the pill in the middle (the one filled control). One row, one vertical axis, the outer glyphs on the gutter's edges.
  */
 @Composable
 private fun FootTransport(
@@ -444,24 +541,20 @@ private fun FootTransport(
     shuffle: Boolean,
     repeat: RepeatMode,
     hasNext: Boolean,
-    liked: Boolean,
     core: PsytifyCore,
 ) {
     val colors = MaterialTheme.colorScheme
     val toggle = { on: Boolean -> if (on) colors.surfaceContainerHighest else Color.Transparent }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        RoundIconButton(
-            if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
-            if (liked) "Togli dai preferiti" else "Aggiungi ai preferiti",
-            { core.toggleLike() },
-            container = Color.Transparent,
-            tint = colors.onSurface,
-            state = if (liked) "nei preferiti" else null,
-        )
+    Row(
+        Modifier.bleedWidth(GlyphInset),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         RoundIconButton(
             SimpIcons.Shuffle,
             "Riproduzione casuale",
             { core.playback(PlaybackAction.ToggleShuffle) },
+            size = PsytifyLayout.S7,
             container = toggle(shuffle),
             tint = if (shuffle) colors.onSurface else colors.onSurfaceVariant,
             state = if (shuffle) "attiva" else "disattivata",
@@ -478,6 +571,7 @@ private fun FootTransport(
             if (repeat == RepeatMode.ONE) SimpIcons.RepeatOne else SimpIcons.Repeat,
             "Ripeti",
             { core.playback(PlaybackAction.CycleRepeat) },
+            size = PsytifyLayout.S7,
             container = toggle(repeat != RepeatMode.OFF),
             tint = if (repeat != RepeatMode.OFF) colors.onSurface else colors.onSurfaceVariant,
             state = when (repeat) {

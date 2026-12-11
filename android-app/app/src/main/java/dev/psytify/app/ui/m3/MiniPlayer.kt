@@ -5,7 +5,6 @@
 // progress line on the card's bottom edge; flat (D-019); the jam's LIVE mark is Psytify's own.
 package dev.psytify.app.ui.m3
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -34,9 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -63,11 +60,7 @@ import dev.psytify.app.rust.PlaybackAction
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.rust.SocialMarks
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/** How often the progress line moves while a track plays and the card is on screen. */
-private const val PROGRESS_TICK_MS = 250L
 
 /**
  * The floating card above the bar (D-020, the owner's hybrid of the V2 card): a calm `surface-container-high`
@@ -92,16 +85,7 @@ fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(playback, snapshot.running) {
-        now = SystemClock.elapsedRealtime()
-        while (snapshot.running) {
-            delay(PROGRESS_TICK_MS)
-            now = SystemClock.elapsedRealtime()
-        }
-    }
     val duration = track.durationMs.toLong()
-    val progress = if (duration > 0) playback.positionMs(now).toFloat() / duration else 0f
     val isPlaying = snapshot.state is PlayerState.Playing
     val loading = snapshot.state is PlayerState.Loading
     val colors = MaterialTheme.colorScheme
@@ -227,8 +211,10 @@ fun MiniPlayer(
             LightSkipButton(next = true, onClick = { send(PlaybackAction.Next) }, enabled = snapshot.hasNext)
         }
         // The progress: a thin line on the card's bottom edge, inset by its corner radius.
+        // Read inside the line's draw, so a frame redraws the line and nothing else of the card.
+        val position = rememberPlaybackPosition(playback)
         ThinProgress(
-            progress,
+            { if (duration > 0) position.value.toFloat() / duration else 0f },
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = PsytifyShape.TILE)

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The window before the first Compose frame: the near-black ground with the whole Kiku mark in the middle, where
+     the opening animation's first frame draws it (`ui/Intro.kt`). Android 12+ shows the system splash with the same
+     icon over it; before that, this is the splash. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/ic_launcher_background" />
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:drawable="@drawable/ic_splash_kiku"
+        android:gravity="center" />
+</layer-list>

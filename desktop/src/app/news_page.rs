@@ -18,7 +18,7 @@ use gpui::{
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
 use psytify_core::command::{CatalogCmd, PlaybackCmd, Resource};
-use psytify_core::feed::{self, ArtistCard, Release};
+use psytify_core::feed::{ArtistCard, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
@@ -123,11 +123,12 @@ struct Item {
 
 impl Item {
     fn of(release: &Release) -> Self {
-        let when = feed::date_label(&release.created_at).unwrap_or_default();
+        // The release date, only if the backend gave one: the catalogue's `created_at` is not a release date.
+        let when = release.released().map(|date| format!("{} · ", date.dotted())).unwrap_or_default();
         Self {
             title: release.title.clone().into(),
             detail: format!(
-                "{} · {} · {when} · {}",
+                "{} · {} · {when}{}",
                 release.kind_label(),
                 release.artist.name,
                 format::tracks(release.tracks.len().max(1))
@@ -267,7 +268,7 @@ impl NewsPage {
         };
         let seen = library.news_seen.as_str();
         let (fresh, earlier): (Vec<&Release>, Vec<&Release>) =
-            library.feed.news.iter().partition(|r| r.created_at.as_str() > seen);
+            library.feed.news.iter().partition(|r| r.is_unseen(seen));
         self.fresh = fresh.into_iter().map(Item::of).collect();
         self.earlier = earlier.into_iter().map(Item::of).collect();
         self.rows = plan(

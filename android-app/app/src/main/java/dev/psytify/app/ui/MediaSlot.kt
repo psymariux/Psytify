@@ -2,7 +2,8 @@
 // composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/ui/screen/player/NowPlayingScreen.kt (the artwork
 // slot that shows the video in its place, the 550 ms crossfade between them) and ui/component/ChipGroup.kt.
 // Changes: the clip comes from the core's video domain and plays muted, aligned to the core's audio;
-// the Copertina / Video switch as chips on the slot.
+// the Copertina / Video switch as chips on the slot; the clip takes the cover's place whole, centred in the square
+// (D-027, see `CoverClip.kt`).
 package dev.psytify.app.ui
 
 import android.content.Context
@@ -10,8 +11,6 @@ import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.util.Log
 import android.view.TextureView
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -19,11 +18,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
-import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.ui.m3.Artwork
 import dev.psytify.app.ui.m3.Chip
+import dev.psytify.app.ui.m3.MoonShapes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,17 +36,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
@@ -70,6 +68,7 @@ import dev.psytify.app.rust.VideoSync
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private const val TAG = "PsytifyVideo"
@@ -78,17 +77,15 @@ private const val BEAT_MS = 250L
 /** A debug log line of the drift every this many beats (2 s), and at every correction. */
 private const val LOG_EVERY = 8
 /** The scheme of the clip addresses ExoPlayer sees: the signed one is resolved only when loading. */
-/** The reference design's artwork crossfade. */
-private const val CROSSFADE_MS = 550
-
 private const val SCHEME = "psytify-clip"
 
 /**
- * The full player's media slot, a square: the cover or, when the track has a clip and the person
- * chose «Video», the clip (16:9, centred) playing muted in its place. The two swap with a crossfade
- * (a cut under reduced motion). The core asks for the clip only while this
- * shows it and the app is in front; ExoPlayer exists only while the clip is on screen (and for the
- * dissolve back to the cover), so nothing decodes at rest.
+ * The stage's media slot, a square: the cover or, when the track has an offered clip and the person has not chosen
+ * «Copertina», the clip in its place (D-027): the whole 16:9 frame centred in the cover's square and round corners,
+ * playing muted, dissolving in over the cover once its first frame shows (a cut under reduced motion). The
+ * «Copertina» / «Video» chips sit on the slot. The core asks for the clip only while this shows it, [active] and the
+ * app is in front; ExoPlayer exists only while the clip is on screen (and for the dissolve back to the cover), so
+ * nothing decodes at rest. A clip that did not open leaves the cover with its note and «Riprova».
  */
 @Composable
 fun MediaSlot(
@@ -96,43 +93,17 @@ fun MediaSlot(
     video: VideoSnapshot?,
     clipOn: Boolean,
     onClipOn: (Boolean) -> Unit,
+    active: Boolean,
     playback: Playback,
     core: PsytifyCore,
     side: Dp,
 ) {
-    val hasClip = video?.hasClip == true
-    val wanted = clipOn && hasClip
-    // Only while the app is in front: a hidden slot asks the core for nothing.
-    LifecycleStartEffect(wanted) {
-        if (wanted) core.showVideo(true)
-        onStopOrDispose { if (wanted) core.showVideo(false) }
-    }
-    val status = video?.status
-    var heldSeq by remember { mutableStateOf<ULong?>(null) }
-    if (wanted && status is ClipStatus.Ready) heldSeq = status.seq
-    var framed by remember { mutableStateOf(false) }
-    val still = LocalReduceMotion.current
-    val fade by animateFloatAsState(
-        if (wanted && framed) 1f else 0f,
-        tween(if (still) 0 else CROSSFADE_MS),
-        label = "clip",
-    )
-    val seq = heldSeq
-    // The player stays for the fade back to the cover, then goes.
-    val playerUp = seq != null && ((wanted && status is ClipStatus.Ready) || fade > 0f)
-    if (!playerUp) {
-        framed = false
-        if (!wanted) heldSeq = null
-    }
-    Box(Modifier.size(side), contentAlignment = Alignment.Center) {
-        if (playerUp) {
-            ClipPlayer(core, seq, playback, onFrame = { framed = true }, onStopped = { framed = false }, Modifier)
+    Box(Modifier.size(side)) {
+        CoverOrClip(video, clipOn && active, playback, core, side, MoonShapes.Hero) {
+            Artwork(track.coverUrl, Modifier.size(side), shape = MoonShapes.Hero, large = true)
         }
-        if (fade < 1f) {
-            Artwork(track.coverUrl, Modifier.size(side).graphicsLayer { alpha = 1f - fade }, large = true)
-        }
-        if (wanted) ClipNote(status, framed, core, Modifier.align(Alignment.TopStart))
-        if (hasClip) {
+        if (clipOn && video.clipFailed()) ClipNote(video?.status, false, core, Modifier.align(Alignment.TopStart))
+        if (video.offersClip()) {
             Row(
                 Modifier.align(Alignment.BottomStart).padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -183,6 +154,7 @@ internal fun ClipPlayer(
     onFrame: () -> Unit,
     onStopped: () -> Unit,
     modifier: Modifier,
+    crop: Boolean = false,
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -219,9 +191,25 @@ internal fun ClipPlayer(
     key(clip) {
         AndroidView(
             factory = { TextureView(it).also(clip::attach) },
-            modifier = modifier.aspectRatio(aspect),
+            modifier = if (crop) modifier.cropToAspect(aspect) else modifier.aspectRatio(aspect),
         )
     }
+}
+
+/**
+ * The frame scaled to cover the box it is given, centred, the overflow left to the parent's clip: the backdrop's
+ * way of filling the screen with a 16:9 clip.
+ */
+private fun Modifier.cropToAspect(aspect: Float): Modifier = layout { measurable, constraints ->
+    val w = constraints.maxWidth
+    val h = constraints.maxHeight
+    val (cw, ch) = if (w.toFloat() / h.coerceAtLeast(1) > aspect) {
+        w to (w / aspect).roundToInt()
+    } else {
+        (h * aspect).roundToInt() to h
+    }
+    val placeable = measurable.measure(Constraints.fixed(cw, ch))
+    layout(w, h) { placeable.place((w - cw) / 2, (h - ch) / 2) }
 }
 
 /**

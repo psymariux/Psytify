@@ -38,12 +38,16 @@ pub enum ClipStatus {
     Ready { seq: u64, height: Option<u32> },
     /// It did not open, twice (or the server refused it): «Riprova».
     Failed { message: String },
+    /// The video the server has for the track is not a music video of it (a lyric video, an audio upload...):
+    /// the lyrics stay.
+    Unsuitable,
 }
 
 /// The clip as the media slot sees it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VideoSnapshot {
-    /// The current track has a clip: the slot shows its Cover / Video switch.
+    /// The current track has a clip and the setting «Videoclip al posto della copertina» is on: the cover's
+    /// place (and the full-screen lyrics' background) may show it, and the app may ask for it.
     pub has_clip: bool,
     pub status: ClipStatus,
     /// Grows with every clip that stops for good: a new number is a notice.
@@ -51,14 +55,15 @@ pub struct VideoSnapshot {
 }
 
 impl VideoSnapshot {
-    pub(crate) fn of(playback: &PlaybackView, video: &VideoView) -> Self {
-        let current = playback.queue.current().filter(|track| track.has_video);
+    pub(crate) fn of(playback: &PlaybackView, video: &VideoView, enabled: bool) -> Self {
+        let current = playback.queue.current().filter(|track| track.has_video && enabled);
         let status = match &video.state {
             _ if current.is_none() || video.track != current.map(|track| track.id) => ClipStatus::Idle,
             ClipState::Idle => ClipStatus::Idle,
             ClipState::Loading => ClipStatus::Loading,
             ClipState::Ready(clip) => ClipStatus::Ready { seq: clip.seq, height: clip.height },
             ClipState::Failed(error) => ClipStatus::Failed { message: error.to_string() },
+            ClipState::Unsuitable => ClipStatus::Unsuitable,
         };
         Self { has_clip: current.is_some(), status, failures: video.failures }
     }
@@ -329,15 +334,20 @@ mod tests {
         let view = playing(ms(0), start);
         let id = view.queue.current().map(|t| t.id);
         assert_eq!(
-            VideoSnapshot::of(&view, &VideoView::default()),
+            VideoSnapshot::of(&view, &VideoView::default(), true),
             VideoSnapshot { has_clip: true, status: ClipStatus::Idle, failures: 0 }
         );
         let loading = VideoView { track: id, state: ClipState::Loading, failures: 2 };
-        assert_eq!(VideoSnapshot::of(&view, &loading).status, ClipStatus::Loading);
+        assert_eq!(VideoSnapshot::of(&view, &loading, true).status, ClipStatus::Loading);
         let elsewhere = VideoView { track: Some(track(9).id), ..loading.clone() };
-        assert_eq!(VideoSnapshot::of(&view, &elsewhere).status, ClipStatus::Idle);
+        assert_eq!(VideoSnapshot::of(&view, &elsewhere, true).status, ClipStatus::Idle);
         let without = PlaybackView::default();
-        assert!(!VideoSnapshot::of(&without, &loading).has_clip);
+        assert!(!VideoSnapshot::of(&without, &loading, true).has_clip);
+        // The setting off: the track has no clip as far as the app is concerned.
+        let off = VideoSnapshot::of(&view, &loading, false);
+        assert_eq!((off.has_clip, off.status), (false, ClipStatus::Idle));
+        let unsuitable = VideoView { track: id, state: ClipState::Unsuitable, failures: 0 };
+        assert_eq!(VideoSnapshot::of(&view, &unsuitable, true).status, ClipStatus::Unsuitable);
         assert_eq!(clip_url(&loading, 1), None);
     }
 }

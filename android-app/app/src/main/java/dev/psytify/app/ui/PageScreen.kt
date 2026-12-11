@@ -73,6 +73,8 @@ import dev.psytify.app.rust.Route
 import dev.psytify.app.rust.Tap
 import dev.psytify.app.rust.Row as PageRow
 import dev.psytify.app.ui.icon.Add
+import dev.psytify.app.ui.icon.AddPhotoAlternate
+import dev.psytify.app.ui.icon.HideImage
 import dev.psytify.app.ui.icon.ArrowBackIosNew
 import dev.psytify.app.ui.icon.CheckCircle
 import dev.psytify.app.ui.icon.Delete
@@ -95,7 +97,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** An open page of the core: its latest view as a flow. Closing it closes the page in the bridge. */
-class OpenPage(core: PsytifyCore, route: Route) : PageListener {
+class OpenPage(val core: PsytifyCore, val route: Route) : PageListener {
     private val state = MutableStateFlow<PageView?>(null)
     val view: StateFlow<PageView?> = state.asStateFlow()
     val handle: PageHandle = core.openPage(route, this)
@@ -137,7 +139,16 @@ fun PageScreen(
     val header = shown?.header
     val list = rememberLazyListState()
     val scrolled by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
-    val act = { action: PageAction -> onTap(page.handle.act(shown?.version ?: 0UL, action)) }
+    // «Cambia immagine» is the app's: the photo picker is an activity result, so the core is not asked.
+    val pickImage = rememberPlaylistImageFlow(page.core)
+    val act = { action: PageAction ->
+        val route = page.route
+        if (action == PageAction.CHANGE_IMAGE && route is Route.Playlist) {
+            pickImage(route.id)
+        } else {
+            onTap(page.handle.act(shown?.version ?: 0UL, action))
+        }
+    }
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         M3PageList(
             page,
@@ -275,6 +286,8 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.DOWNLOAD_ALL -> SimpIcons.DownloadForOffline
     PageAction.NEW_PLAYLIST -> SimpIcons.Add
     PageAction.RENAME -> SimpIcons.Edit
+    PageAction.CHANGE_IMAGE -> SimpIcons.AddPhotoAlternate
+    PageAction.REMOVE_IMAGE -> SimpIcons.HideImage
     PageAction.DELETE -> SimpIcons.Delete
     PageAction.SIGN_OUT -> SimpIcons.Logout
     PageAction.VERIFY -> SimpIcons.CheckCircle

@@ -41,7 +41,7 @@ use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
 use uuid::Uuid;
 
-use self::parts::{dotted_date, figures, split_title};
+use self::parts::{figures, split_title};
 use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
@@ -391,10 +391,11 @@ struct Feature {
 
 impl Feature {
     fn of(release: &Release) -> Self {
-        let date = dotted_date(&release.created_at).map(|(_, full)| full);
-        let kicker = match date {
-            Some(date) => format!("NUOVA USCITA · {date}"),
-            None => "NUOVA USCITA".to_owned(),
+        // «Nuova uscita» only for a release the core calls new, with its original release date; the day it
+        // entered the catalogue says nothing about when the music came out.
+        let kicker = match release.new_on() {
+            Some(date) => format!("NUOVA USCITA · {}", date.dotted()),
+            None => "AGGIUNTO DI RECENTE".to_owned(),
         };
         let ms: u64 = release.tracks.iter().map(|track| track.duration_ms).sum();
         let mut meta = format!("{} · {}", release.kind_label(), format::tracks(release.tracks.len().max(1)));
@@ -627,14 +628,14 @@ impl HomePage {
             .map(|release| {
                 // «Nuovo» only for what the news of your artists has not shown yet.
                 let news = feed.news.iter().any(|item| item.id == release.id);
-                ReleaseText::of(release, news && release.created_at.as_str() > seen)
+                ReleaseText::of(release, news && release.is_unseen(seen))
             })
             .collect();
         self.news = feed
             .news
             .iter()
             .take(NEWS)
-            .map(|release| ReleaseText::of(release, release.created_at.as_str() > seen))
+            .map(|release| ReleaseText::of(release, release.is_unseen(seen)))
             .collect();
         self.mixes = feed
             .mixes
@@ -716,7 +717,7 @@ impl HomePage {
         for playlist in library.playlists.iter().take(SHORTCUT_PLAYLISTS) {
             let heard = heard(&playlist.tracks, &played);
             items.push(ShortcutItem {
-                cover: playlist.tracks.first().and_then(|t| t.cover_url.clone()).map(SharedString::from),
+                cover: playlist.art_url().map(SharedString::from),
                 mosaic: Vec::new(),
                 title: playlist.name.clone().into(),
                 detail: set_meta("Playlist", heard, playlist.tracks.len()).into(),

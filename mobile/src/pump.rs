@@ -14,7 +14,7 @@ use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::command::{Artwork, PlaybackCmd};
 use psytify_core::player::PlaybackState;
-use psytify_core::snapshot::{CatalogEvent, DomainVersions, DownloadsEvent};
+use psytify_core::snapshot::{CatalogEvent, CoverPhase, DomainVersions, DownloadsEvent};
 use tokio::sync::watch;
 
 use crate::Inner;
@@ -39,6 +39,7 @@ pub(crate) async fn run(
         seen: None,
         cover: None,
         events: Events::default(),
+        cover_work: CoverSeen::Idle,
         shape: Shape::default(),
         notification: None,
         marks: None,
@@ -91,6 +92,18 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
+/// What the pump last saw of a playlist image change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverSeen {
+    Idle,
+    /// On its way to the server (`removing`: taking the image away).
+    Busy {
+        removing: bool,
+    },
+    /// Refused, and told to the person.
+    Failed,
+}
+
 struct Pump {
     inner: Weak<Inner>,
     /// The versions last told to the listener; `None` before the first state of this core.
@@ -99,6 +112,8 @@ struct Pump {
     cover: Option<String>,
     /// The last events told to the app.
     events: Events,
+    /// A playlist image as last seen.
+    cover_work: CoverSeen,
     /// The downloads as the pages last saw them.
     shape: Shape,
     /// The notification of the downloads last told to the app.
@@ -153,8 +168,12 @@ impl Pump {
                 self.ask_cover(&inner, snapshot);
             }
         }
-        if first || old.playback != new.playback || old.video != new.video {
-            let video = VideoSnapshot::of(&snapshot.playback, &snapshot.video);
+        if first || old.playback != new.playback || old.video != new.video || old.settings != new.settings {
+            let video = VideoSnapshot::of(
+                &snapshot.playback,
+                &snapshot.video,
+                snapshot.settings.config.video_instead_of_lyrics,
+            );
             if self.video.as_ref() != Some(&video) {
                 self.video = Some(video.clone());
                 inner.listener().video_changed(video);
@@ -261,6 +280,7 @@ impl Pump {
         for raised in snapshot.jam.events.iter().filter(|raised| raised.seq > seen.jam) {
             listener.notice(raised.event.message(), raised.event.is_error());
         }
+        self.tell_cover(inner, snapshot);
         for raised in snapshot.downloads.events.iter().filter(|raised| raised.seq > seen.downloads) {
             match &raised.event {
                 DownloadsEvent::UpdateSaved(path) => listener.install_update(path.display().to_string()),
@@ -272,6 +292,36 @@ impl Pump {
             }
         }
         self.events = latest;
+    }
+
+    /// A playlist's image: the server's refusal is told once and cleared, and the end of a change that was
+    /// on its way is told as done (the page shows «Carico l'immagine…» in between).
+    fn tell_cover(&mut self, inner: &Arc<Inner>, snapshot: &Snapshot) {
+        let listener = inner.listener();
+        let phase = snapshot.social.cover.as_ref().map(|work| &work.phase);
+        match phase {
+            Some(CoverPhase::Uploading) => self.cover_work = CoverSeen::Busy { removing: false },
+            Some(CoverPhase::Removing) => self.cover_work = CoverSeen::Busy { removing: true },
+            Some(CoverPhase::Failed(error)) => {
+                // Snapshots keep coming until the core has cleared it: tell it once.
+                if self.cover_work != CoverSeen::Failed {
+                    self.cover_work = CoverSeen::Failed;
+                    listener.notice(error.to_string(), true);
+                    inner.send(Command::Social(psytify_core::command::SocialCmd::DismissCoverError));
+                }
+            }
+            None => {
+                if let CoverSeen::Busy { removing } = self.cover_work {
+                    let text = if removing {
+                        "Immagine della playlist rimossa"
+                    } else {
+                        "Immagine della playlist aggiornata"
+                    };
+                    listener.notice(text.to_owned(), false);
+                }
+                self.cover_work = CoverSeen::Idle;
+            }
+        }
     }
 
     /// When the active track changes, asks the core for its cover and hands the pixels back to it.

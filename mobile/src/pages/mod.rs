@@ -225,6 +225,12 @@ pub enum PageAction {
     /// A playlist page: rename or delete it (the dialogs).
     Rename,
     Delete,
+    /// A playlist page: choose another image for it. The app opens the system's photo picker and, once the
+    /// person has chosen, `PsytifyCore::playlist_cover_preview` and `set_playlist_cover` take it from there:
+    /// nothing is sent to `PageHandle::act`.
+    ChangeImage,
+    /// A playlist page with an image of its own: take it away (the confirmation dialog).
+    RemoveImage,
     /// One's own profile: sign out.
     SignOut,
     /// «Scarica tutto» on an album or a playlist.

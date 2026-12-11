@@ -43,6 +43,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 12+: the system splash (the mark on the near-black ground) leaves at once when the first frame is
+        // drawn, without its own exit animation; the opening animation's first frame is the same picture (ui/Intro.kt).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { it.remove() }
         // The canvas is always dark: light system bar icons, whatever the system theme.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),

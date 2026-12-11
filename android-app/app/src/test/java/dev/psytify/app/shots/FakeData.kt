@@ -253,7 +253,7 @@ object FakeData {
         qualityDetail = "FLAC fino a 24 bit",
         autoplay = true,
         sleep = Select(listOf("Spento", "15 min", "30 min"), 0u),
-        motion = MotionChoice.SYSTEM,
+        motion = MotionChoice.FULL,
         motionOptions = listOf("Come il sistema", "Ridotto", "Completo"),
         style = StyleChoice.MATERIAL,
         styleOptions = listOf("Moonlit", "AMOLED"),
@@ -271,6 +271,7 @@ object FakeData {
         version = "0.4.3",
         update = UpdateLine("Psytify è aggiornato", UpdateControl.Check(false), false),
         clip = true,
+        videoInsteadOfLyrics = false,
         credits = listOf(Credit("Geist", "SIL OFL")),
     )
 }

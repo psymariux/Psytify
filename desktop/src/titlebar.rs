@@ -194,6 +194,10 @@ pub fn title_bar(state: TitleBarState, window: &mut Window, cx: &mut App) -> Any
 /// Height of the title bar: the background strip above the planes.
 pub const TITLE_H: f32 = 36.0;
 
+/// Where the Psytify mark sits in the title bar: its left edge and its side, dp. The opening animation lands there.
+pub const MARK_LEFT: f32 = 20.0;
+pub const MARK_SIDE: f32 = 16.0;
+
 /// A small window or history button of the title bar (28 dp).
 fn bar_button(id: &'static str, icon: &'static str, tip: &'static str, keys: Option<&str>) -> IconButton {
     IconButton::new(id, icon).size(28.0).tooltip(tip, keys)
@@ -253,9 +257,9 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .flex()
         .items_center()
         .gap(dp(4.0))
-        .pl(dp(20.0))
+        .pl(dp(MARK_LEFT))
         .pr(dp(12.0))
-        .child(div().flex_none().mr(dp(8.0)).child(crate::md::brand::mark_small(16.0)))
+        .child(div().flex_none().mr(dp(8.0)).child(crate::md::brand::mark_small(MARK_SIDE)))
         .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
         .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
         .child(drag)

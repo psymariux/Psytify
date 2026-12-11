@@ -18,7 +18,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import dev.psytify.app.design.PsytifyM3Motion
 import dev.psytify.app.ui.m3.BarTab
-import dev.psytify.app.ui.m3.FoldingBottomBar
+import dev.psytify.app.ui.m3.PsytifyBottomBar
 import dev.psytify.app.ui.m3.LibraryScreen
 import dev.psytify.app.ui.m3.MiniPlayer
 import dev.psytify.app.ui.m3.NowPlayingSheet
@@ -108,9 +108,11 @@ private val StacksSaver = listSaver<SnapshotStateMap<Tab, List<String>>, String>
 fun PsytifyApp() {
     val settings by CoreHub.settings.collectAsStateWithLifecycle()
     val system = rememberSystemMotion()
-    val motion = settings?.motion ?: MotionChoice.SYSTEM
+    val motion = settings?.motion ?: MotionChoice.FULL
     val still = remember(motion, system) { reduceMotion(motion, system.animationsOff, system.powerSaver) }
-    CompositionLocalProvider(LocalReduceMotion provides still) { Shell() }
+    // The core's first publication ends the opening animation's wait (it plays once per process, over the shell).
+    val ready = settings != null || CoreHub.core == null
+    CompositionLocalProvider(LocalReduceMotion provides still) { IntroHost(ready) { Shell() } }
 }
 
 @Composable
@@ -133,9 +135,9 @@ private fun Shell() {
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
         var playerOpen by rememberSaveable { mutableStateOf(false) }
         val settings by CoreHub.settings.collectAsStateWithLifecycle()
-        // «Video» on the media slot, a UI preference in config.json: shown until the core says it.
+        // «Video» in place of the lyrics (D-027), a UI preference in config.json: shown until the core says it.
         var clipChosen by remember { mutableStateOf<Boolean?>(null) }
-        val clipOn = clipChosen ?: settings?.clip ?: false
+        val clipOn = clipChosen ?: settings?.clip ?: true
         LaunchedEffect(settings?.clip) { clipChosen = null }
         val stacks = rememberSaveable(saver = StacksSaver) { mutableStateMapOf() }
         var query by rememberSaveable { mutableStateOf("") }
@@ -149,8 +151,6 @@ private fun Shell() {
         }
         val saved = rememberSaveableStateHolder()
         val stack = stacks[tab].orEmpty()
-        // The folding bar: open at the top of Home and Library and while scrolling up, folded in Search.
-        var barExpanded by rememberSaveable { mutableStateOf(true) }
         fun open(route: Route) {
             playerOpen = false
             stacks[tab] = (stacks[tab].orEmpty() + routeKey(route)).takeLast(MAX_STACK)
@@ -158,7 +158,6 @@ private fun Shell() {
         fun select(chosen: Tab) {
             // The tab that is already open goes back to its first screen.
             if (chosen == tab) stacks[tab] = emptyList() else tab = chosen
-            barExpanded = chosen != Tab.SEARCH
         }
         var menu by remember { mutableStateOf<MenuView?>(null) }
         var dialog by remember { mutableStateOf<DialogView?>(null) }
@@ -239,7 +238,7 @@ private fun Shell() {
                                 tab = Tab.PROFILE
                                 stacks[Tab.PROFILE] = (stacks[Tab.PROFILE].orEmpty() + SETTINGS_KEY).takeLast(MAX_STACK)
                             },
-                            onScrolling = { onTop -> if (tab == Tab.HOME) barExpanded = onTop },
+                            onScrolling = {},
                             modifier = screen,
                         )
                         shownTab == Tab.SEARCH -> M3SearchScreen(
@@ -261,7 +260,7 @@ private fun Shell() {
                             ::onTap,
                             ::showMenu,
                             onImport = { importing = "" },
-                            onScrolling = { onTop -> if (tab == Tab.LIBRARY) barExpanded = onTop },
+                            onScrolling = {},
                             modifier = screen,
                         )
                         shownTab == Tab.PROFILE -> ProfileTab(
@@ -283,15 +282,13 @@ private fun Shell() {
             ) {
                 Notices()
                 failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }) }
-                FoldingBottomBar(
+                PsytifyBottomBar(
                     selected = when (tab) {
                         Tab.SEARCH -> BarTab.SEARCH
                         Tab.LIBRARY -> BarTab.LIBRARY
                         Tab.PROFILE -> BarTab.PROFILE
                         else -> BarTab.HOME
                     },
-                    expanded = barExpanded,
-                    onExpand = { barExpanded = true },
                     onSelect = { chosen ->
                         select(
                             when (chosen) {

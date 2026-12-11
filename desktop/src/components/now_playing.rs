@@ -232,12 +232,13 @@ impl RenderOnce for LyricLines {
     }
 }
 
-/// The ordered-dither veil over its parent: `covered` cells of every 4 in `SURFACE_CANVAS` (a dissolve step).
-pub fn veil(covered: u8) -> Canvas<()> {
+/// The ordered-dither veil over its parent: `covered` cells of every 4 in `SURFACE_CANVAS` (a dissolve step), with
+/// the parent's corners rounded by `radius` dp.
+pub fn veil(covered: u8, radius: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            paint_dither_veil(window, bounds, Ap::of(window), covered, col(SURFACE_CANVAS))
+            paint_dither_veil(window, bounds, Ap::of(window), covered, col(SURFACE_CANVAS), dp(radius))
         },
     )
     .absolute()

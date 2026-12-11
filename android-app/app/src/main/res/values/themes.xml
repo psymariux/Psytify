@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Only the window: everything inside is Compose. Black canvas from the first frame, no action bar. -->
+    <!-- Only the window: everything inside is Compose. The near-black ground with the mark from the first frame, no
+         action bar. The opening animation (ui/Intro.kt) takes over from this without a change. -->
     <style name="Theme.Psytify" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowBackground">@drawable/splash_window</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>

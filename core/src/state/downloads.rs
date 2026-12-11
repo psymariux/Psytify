@@ -1253,6 +1253,10 @@ impl Job {
     pub(crate) async fn run(self) -> Done {
         match self {
             Self::Track { id, ticket, api, track, dir, quality, progress, cancel } => {
+                // Once per run, before the first download: the temporaries a crash or a kill left behind.
+                if !SWEPT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    sweep_partials(&dir, STALE_PARTIAL).await;
+                }
                 let download = async {
                     match api {
                         Ok(api) => api::download_track(api, (*track).clone(), dir, quality, progress).await,
@@ -1335,6 +1339,38 @@ impl Job {
     }
 }
 
+/// A temporary download file nobody has written to for this long belongs to a download that no longer exists.
+const STALE_PARTIAL: Duration = Duration::from_secs(5 * 60);
+/// The downloads folder has been swept of old temporaries in this run.
+static SWEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Removes from `dir` the `.psytify-<uuid>.part` files (the temporaries of [`crate::api::download_track`]) that
+/// have not been written to for `older_than`. A crash or a kill leaves them behind; one being written is
+/// recent and stays, and nothing else in the folder is touched.
+async fn sweep_partials(dir: &std::path::Path, older_than: Duration) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name
+            .strip_prefix(".psytify-")
+            .and_then(|rest| rest.strip_suffix(".part"))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok());
+        if !ours {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .await
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= older_than);
+        if stale {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
 /// Opens `dir` in the system file manager (`platform::open_path`, never on Android), creating it if it
 /// is missing. Says whether it opened.
 async fn open_folder(dir: PathBuf) -> bool {
@@ -1361,6 +1397,9 @@ async fn remove_saved(path: &std::path::Path, size: u64) -> Result<bool, AppErro
         Err(err) => Err(io(err)),
     }
 }
+
+#[cfg(test)]
+mod flow;
 
 #[cfg(test)]
 mod tests {

@@ -138,7 +138,7 @@ fn add_icon(hwnd: HWND, local: &Local) -> bool {
     unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool()
 }
 
-/// The app icon at the small-icon size of the system (whole-pixel steps of the 16 px face, centred).
+/// The app icon at the small-icon size of the system.
 fn make_icon(instance: HINSTANCE) -> Option<HICON> {
     // SAFETY: plain query.
     let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as u32;

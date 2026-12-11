@@ -231,13 +231,23 @@ fun ThinProgress(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurface,
     track: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+) = ThinProgress({ fraction }, modifier, color, track)
+
+/** [ThinProgress] whose [fraction] is read while drawing: a moving line redraws without recomposing its parent. */
+@Composable
+fun ThinProgress(
+    fraction: () -> Float,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    track: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
 ) {
     Canvas(modifier.fillMaxWidth().height(2.dp)) {
         val stroke = size.height
         val y = size.height / 2
+        val shown = fraction().coerceIn(0f, 1f)
         drawLine(track, Offset(stroke / 2, y), Offset(size.width - stroke / 2, y), stroke, StrokeCap.Round)
-        val end = (size.width * fraction.coerceIn(0f, 1f)).coerceAtLeast(stroke / 2)
-        if (fraction > 0f) drawLine(color, Offset(stroke / 2, y), Offset(end, y), stroke, StrokeCap.Round)
+        val end = (size.width * shown).coerceAtLeast(stroke / 2)
+        if (shown > 0f) drawLine(color, Offset(stroke / 2, y), Offset(end, y), stroke, StrokeCap.Round)
     }
 }
 
@@ -310,23 +320,6 @@ fun LightSkipButton(
         iconSize = iconSize,
         enabled = enabled,
     )
-}
-
-/**
- * The small crescent under the chosen place of the bottom bar (D-020): a disc minus a disc shifted up and right,
- * in [color]. Fill a square with it.
- */
-@Composable
-fun CrescentMark(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val r = size.minDimension / 2f
-        val c = Offset(size.width / 2f, size.height / 2f)
-        val outer = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, r)) }
-        val inner = Path().apply {
-            addOval(androidx.compose.ui.geometry.Rect(Offset(c.x + r * 0.45f, c.y - r * 0.35f), r * 0.85f))
-        }
-        drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, outer, inner), color)
-    }
 }
 
 /** The wave's length and height, dp. */

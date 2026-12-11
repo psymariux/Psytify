@@ -683,7 +683,12 @@ mod tests {
             relation,
             friend_count: 1,
             mutual_friends: vec![person("sara")],
-            playlists: vec![PlaylistSummary { id: Uuid::nil(), name: "Sera".to_owned(), track_count: 1 }],
+            playlists: vec![PlaylistSummary {
+                id: Uuid::nil(),
+                name: "Sera".to_owned(),
+                track_count: 1,
+                cover_url: None,
+            }],
             activity,
         }
     }

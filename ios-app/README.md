@@ -82,5 +82,5 @@ the background if AltServer is running, or install the same `.ipa` again with Si
 
 ## What was and was not checked
 
-See D-024 in `docs/design/design-decisions.md`: the app was compiled by CI; nobody ran it on a phone or in a
+See D-028 in `docs/design/design-decisions.md`: the app was compiled by CI; nobody ran it on a phone or in a
 simulator, so nothing about how it looks or sounds has been seen yet.

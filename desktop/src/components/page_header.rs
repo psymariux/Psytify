@@ -123,6 +123,8 @@ pub struct PageHeader {
     margin: f32,
     /// The Moonlit hero (D-017), see [`PageHeader::hero`].
     hero: bool,
+    /// The art is a button too (a playlist's own image, D-026): its id, its label and what it does.
+    art_action: Option<(ElementId, SharedString, OnClick)>,
 }
 
 impl PageHeader {
@@ -138,7 +140,21 @@ impl PageHeader {
             actions: Vec::new(),
             margin: FRAME_MARGIN,
             hero: false,
+            art_action: None,
         }
+    }
+
+    /// Makes the hero's art a button: on hover a veil with a glyph and `label` says what a click does
+    /// (a playlist's «Cambia immagine»). The same action must also be in the action row, which is what the
+    /// keyboard reaches.
+    pub fn art_action(
+        mut self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.art_action = Some((id.into(), label.into(), std::rc::Rc::new(handler)));
+        self
     }
 
     /// The Moonlit hero (D-017), as the Home's: a big cover at `HERO` corners with a deep soft shadow (an
@@ -348,6 +364,49 @@ fn hero_art(art: HeaderArt) -> AnyElement {
     }
 }
 
+/// The hero's art as a button: a click runs `handler`; on hover (or focus) a veil of `scrim` at the cover's
+/// corners shows a glyph and `label`. No glow, no colour from the artwork (D-019).
+fn editable_art(art: AnyElement, id: ElementId, label: SharedString, handler: OnClick) -> AnyElement {
+    let scheme = md::scheme();
+    let group: SharedString = format!("{id}-group").into();
+    let veil = div()
+        .absolute()
+        .top(gpui::px(0.0))
+        .left(gpui::px(0.0))
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(dp(identity::space::S2))
+        .rounded(crate::theme::r(identity::shape::HERO))
+        .bg(md::alpha(scheme.scrim, 0.55))
+        .invisible()
+        .group_hover(group.clone(), |style| style.visible())
+        .child(
+            crate::md::icons::Icon::new(crate::md::icons::ADD_PHOTO_ALTERNATE, md::c(scheme.on_surface))
+                .size(28.0),
+        )
+        .child(
+            div()
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface))
+                .child(SharedString::from(label.to_uppercase())),
+        );
+    div()
+        .id(id)
+        .group(group)
+        .relative()
+        .flex_none()
+        .overflow_hidden()
+        .rounded(crate::theme::r(identity::shape::HERO))
+        .cursor(CursorStyle::PointingHand)
+        .on_click(move |event, window, cx| handler(event, window, cx))
+        .child(art)
+        .child(veil)
+        .into_any_element()
+}
+
 /// The hairline under the head, between the margins, with 24 dp under it before the list starts.
 fn rule() -> gpui::Div {
     div().w_full().pb(dp(identity::space::S5)).child(Separator::horizontal())
@@ -446,7 +505,13 @@ impl PageHeader {
             .flex_none()
             .w_full()
             .px(dp(self.margin))
-            .child(hero_split(hero_art(self.art), text))
+            .child(hero_split(
+                match self.art_action {
+                    Some((id, label, handler)) => editable_art(hero_art(self.art), id, label, handler),
+                    None => hero_art(self.art),
+                },
+                text,
+            ))
             .into_any_element()
     }
 }

@@ -6,15 +6,16 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 `npm pack lucide-static@1.89.0 && tar -xzf lucide-static-1.89.0.tgz` gives `package/`.
 
 Writes
-  design/assets/icons/lucide/<key>.svg                                the 82 desktop icons, painted as an alpha mask
+  design/assets/icons/lucide/<key>.svg                                the 86 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
-  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 119 Android `SimpIcons.<Name>` icons;
+  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 122 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
+  android-app/.../ui/icon/PsytifyWord.kt                              the wordmark's letters and tittle as two ImageVectors.
 
 Every public name stays; only the drawing changes. All icons use one stroke (1.75, round caps and joins, 24 grid).
 Style "fill" is the filled state of the same shape (heart, star, transport controls, thumbs).
 
-Usage: python3 design/tools/icons.py [path/to/lucide/package | --mark-only]      Python 3 standard library only. Idempotent.
+Usage: python3 design/tools/icons.py [path/to/lucide/package | --mark-only]   (--mark-only also rewrites PsytifyWord.kt)      Python 3 standard library only. Idempotent.
 """
 import json
 import os
@@ -28,6 +29,10 @@ REPO = TOOLS.parents[1]
 DESKTOP_DIR = REPO / "design" / "assets" / "icons" / "lucide"
 ANDROID_DIR = REPO / "android-app" / "app" / "src" / "main" / "java" / "dev" / "psytify" / "app" / "ui" / "icon"
 MARK_SVG = REPO / "design" / "assets" / "brand" / "psytify-mark-mono.svg"
+WORDMARK_SVG = REPO / "design" / "assets" / "brand" / "psytify-wordmark-on-dark.svg"
+# The part of the wordmark lockup that holds the letters (x, y, width, height); the desktop crops the same box
+# (`desktop/src/md/brand.rs`), so the opening animation's word is the same drawing on both.
+WORD_VIEW = (250.0, 56.0, 477.0, 138.0)
 
 STROKE_WIDTH = "1.75"
 
@@ -177,12 +182,14 @@ MAP = {
     "calendar_today": ("calendar", S),
     "comment_outline": ("message-square", S),
     "add_photo_alternate": ("image-plus", S),
+    # a playlist's own image: choose or change it, take it away (D-026)
+    "hide_image": ("image-off", S),
 }
 
 # Present on one platform only (the rest are on both).
 DESKTOP_ONLY = {"crop_square", "grid_view", "keyboard", "palette"}
 ANDROID_ONLY = {
-    "access_alarm", "add_photo_alternate", "auto_graph", "calendar_today", "comment_outline", "done",
+    "access_alarm", "auto_graph", "calendar_today", "comment_outline", "done",
     "download_for_offline_outlined", "fast_forward", "fast_rewind", "forward5", "help", "ios_share",
     "keyboard_double_arrow_down", "keyboard_double_arrow_left", "keyboard_double_arrow_right",
     "keyboard_double_arrow_up", "mic_off", "movie_off", "music_cast", "music_off", "receipt_long", "replay",
@@ -190,7 +197,7 @@ ANDROID_ONLY = {
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 84, 121
+EXPECT_DESKTOP, EXPECT_ANDROID = 86, 122
 
 
 def pascal(key):
@@ -366,6 +373,69 @@ def mark_kt(version):
     )
 
 
+def word_kt(version):
+    """The wordmark's letters and its tittle (the lockup's second `<g transform>`: two fill-only paths), each as an
+    ImageVector on the `WORD_VIEW` box, black, tinted by the caller (the letters in the text colour, the tittle in the
+    accent)."""
+    root = ET.parse(WORDMARK_SVG).getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    group = root.findall(f"{ns}g")[-1]
+    m = re.search(r"translate\(\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*\)\s*scale\(\s*(-?[\d.]+)\s*\)", group.get("transform"))
+    tx, ty, scale = float(m.group(1)), float(m.group(2)), float(m.group(3))
+    x0, y0, w, h = WORD_VIEW
+    scale_f = f"{scale:.6f}".rstrip("0")  # the letters are 3300 units wide: keep the scale to six places
+    paths = [el.get("d") for el in group if el.tag == f"{ns}path"]
+    assert len(paths) == 2, "the wordmark's letters are one path and the tittle another"
+
+    def vector(name, doc, d):
+        return (
+            f"/** {doc} */\n"
+            f"val SimpIcons.{name}: ImageVector\n"
+            "  get() {\n"
+            f"    if (_{name} != null) {{\n"
+            f"      return _{name}!!\n"
+            "    }\n"
+            f"    _{name} =\n"
+            "      ImageVector.Builder(\n"
+            f'          name = "{name}",\n'
+            f"          defaultWidth = {num(w)}.dp,\n"
+            f"          defaultHeight = {num(h)}.dp,\n"
+            f"          viewportWidth = {num(w)}f,\n"
+            f"          viewportHeight = {num(h)}f,\n"
+            "        )\n"
+            "        .apply {\n"
+            f"          addGroup(scaleX = {scale_f}f, scaleY = {scale_f}f, translationX = {num(tx - x0)}f, "
+            f"translationY = {num(ty - y0)}f)\n"
+            "          addPath(\n"
+            f'            pathData = PathParser().parsePathString("{d}").toNodes(),\n'
+            "            pathFillType = PathFillType.NonZero,\n"
+            "            fill = SolidColor(Color.Black),\n"
+            "          )\n"
+            "          clearGroup()\n"
+            "        }\n"
+            "        .build()\n"
+            f"    return _{name}!!\n"
+            "  }\n\n"
+            f"private var _{name}: ImageVector? = null\n"
+        )
+
+    return (
+        header(version)
+        + "package dev.psytify.app.ui.icon\n\n"
+        "import androidx.compose.ui.graphics.Color\n"
+        "import androidx.compose.ui.graphics.PathFillType\n"
+        "import androidx.compose.ui.graphics.SolidColor\n"
+        "import androidx.compose.ui.graphics.vector.ImageVector\n"
+        "import androidx.compose.ui.graphics.vector.PathParser\n"
+        "import androidx.compose.ui.unit.dp\n\n"
+        + vector("PsytifyWord", "The word \"Psytify\" of the wordmark (psytify-wordmark-on-dark.svg), one colour: the letters, tinted by the caller. "
+                 f"{num(w)} x {num(h)} view box.", paths[0])
+        + "\n"
+        + vector("PsytifyWordTittle", "The record-style tittle of the wordmark's \"i\": the one place the warm accent appears, "
+                 "tinted by the caller. Same view box as [PsytifyWord].", paths[1])
+    )
+
+
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() or path.read_text(encoding="utf-8") != text:
@@ -377,8 +447,10 @@ def main():
         # Rewrite only PsytifyMark.kt (no Lucide package needed): keep the Lucide version of the generated header.
         target = ANDROID_DIR / "PsytifyMark.kt"
         m = re.search(r"from Lucide ([\d.]+)", target.read_text(encoding="utf-8"))
-        write(target, mark_kt(m.group(1) if m else "unknown"))
-        print("PsytifyMark.kt")
+        version = m.group(1) if m else "unknown"
+        write(target, mark_kt(version))
+        write(ANDROID_DIR / "PsytifyWord.kt", word_kt(version))
+        print("PsytifyMark.kt, PsytifyWord.kt")
         return
     pkg_arg = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("LUCIDE_PKG", "")
     if not pkg_arg:
@@ -403,6 +475,7 @@ def main():
         lucide, style = MAP[key]
         write(ANDROID_DIR / f"{pascal(key)}.kt", android_kt(pascal(key), nodes[lucide], style, version))
     write(ANDROID_DIR / "PsytifyMark.kt", mark_kt(version))
+    write(ANDROID_DIR / "PsytifyWord.kt", word_kt(version))
     print(f"Lucide {version}: {len(desktop)} desktop icons, {len(android)} Android icons, PsytifyMark")
 
 

@@ -55,7 +55,7 @@ pub(super) fn build(snapshot: &Snapshot, ui: &super::Ui) -> Built {
     }
     if shows(PLAYLISTS) {
         for playlist in library.playlists.iter() {
-            let cover = playlist.tracks.iter().find_map(|track| track.cover_url.clone());
+            let cover = playlist.art_url();
             let mut detail = format!("Playlist · {}", format::tracks(playlist.tracks.len()));
             if !playlist.pending.is_empty() {
                 detail.push_str(&format!(" · {} in arrivo", playlist.pending.len()));

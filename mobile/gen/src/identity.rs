@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use psytify_design::identity::typography::{self, Family, Role};
-use psytify_design::identity::{motion, palette, scheme, shape, space};
+use psytify_design::identity::{intro, motion, palette, scheme, shape, space};
 
 use crate::m3::{camel, color_literal, float};
 
@@ -150,6 +150,26 @@ pub fn kotlin_identity() -> String {
         float(c),
         float(d)
     );
+    out.push_str("}\n\n");
+
+    let phone = intro::PHONE;
+    out.push_str(
+        "/** The opening animation's phone timeline in ms (D-025, `identity::intro::PHONE`); the desktop has its own. */\nobject PsytifyIntro {\n",
+    );
+    for (name, span) in [("WORD", phone.word), ("GLIDE", phone.glide), ("VEIL", phone.veil)] {
+        let _ = writeln!(out, "    const val {name}_FROM_MS = {}", span.from);
+        let _ = writeln!(out, "    const val {name}_TO_MS = {}", span.to);
+    }
+    for (name, ms) in [
+        ("HOLD_MS", phone.hold_ms),
+        ("WAIT_MS", phone.wait_ms),
+        ("QUICK_MS", phone.quick_ms),
+        ("REDUCED_HOLD_MS", phone.reduced_hold_ms),
+        ("REDUCED_WAIT_MS", phone.reduced_wait_ms),
+        ("REDUCED_FADE_MS", phone.reduced_fade_ms),
+    ] {
+        let _ = writeln!(out, "    const val {name} = {ms}");
+    }
     out.push_str("}\n");
     out
 }
@@ -168,6 +188,15 @@ mod tests {
         assert!(kotlin.contains("    val BACKGROUND = Color(0xFF0B0B0C)"));
         assert!(kotlin.contains("    val ACCENT_WARM = Color(0xFFB5A08A)"));
         assert!(kotlin.contains("    val SURFACE_ELEVATED = Color(0xFF252528)"));
+    }
+
+    #[test]
+    fn the_phone_intro_timeline_is_there() {
+        let kotlin = kotlin_identity();
+        assert!(kotlin.contains("object PsytifyIntro {"));
+        assert!(kotlin.contains(&format!("    const val HOLD_MS = {}", intro::PHONE.hold_ms)));
+        assert!(kotlin.contains(&format!("    const val GLIDE_TO_MS = {}", intro::PHONE.glide.to)));
+        assert!(!kotlin.contains("DESKTOP"), "only the phone's timeline goes to Compose");
     }
 
     #[test]

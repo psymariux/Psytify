@@ -23,6 +23,7 @@ use crate::config::taste::{self, FollowedArtist, PlayStat, SavedAlbum};
 use crate::config::{self, LibraryFields, MAX_PLAYLISTS, Playlist};
 use crate::effect::Effect;
 use crate::feed::Feed;
+use crate::playlist_cover::PlaylistCover;
 use crate::shared::Shared;
 
 /// The domain's commands.
@@ -58,6 +59,17 @@ pub enum LibraryCmd {
         id: Uuid,
         public: bool,
     },
+    /// The server has accepted the playlist's own image (`Some`), or has dropped it (`None`): the
+    /// playlist now draws that one, or its tracks' cover again. The social domain sends it; a playlist
+    /// that has meanwhile been deleted ignores it.
+    SetPlaylistCover {
+        id: Uuid,
+        cover: Option<PlaylistCover>,
+    },
+    /// The server's list of playlist images (after a sign-in): each playlist takes its image if it has none
+    /// or an older one. A newer local one (just sent) is kept, and a playlist missing from the list is left
+    /// as it is: the list never takes an image away.
+    MergePlaylistCovers(Vec<(Uuid, PlaylistCover)>),
     /// A track of the external playlist has been imported (`track`) or is not available (`None`):
     /// leaves the tracks still to import.
     ImportedToPlaylist {
@@ -216,7 +228,7 @@ impl Library {
                     return;
                 }
                 let name = config::clean_name(&name);
-                let playlist = Playlist { id, name, tracks, pending, public: false };
+                let playlist = Playlist { id, name, tracks, pending, public: false, cover: None };
                 self.edit().playlists.make_mut().push(playlist);
             }
             LibraryCmd::RenamePlaylist { id, name } => {
@@ -251,6 +263,25 @@ impl Library {
                     && let Some(playlist) = self.playlist_mut(id)
                 {
                     playlist.public = public;
+                }
+            }
+            LibraryCmd::SetPlaylistCover { id, cover } => {
+                if self.view.playlists.iter().any(|p| p.id == id && p.cover != cover)
+                    && let Some(playlist) = self.playlist_mut(id)
+                {
+                    playlist.cover = cover;
+                }
+            }
+            LibraryCmd::MergePlaylistCovers(covers) => {
+                for (id, cover) in covers {
+                    let newer = |p: &Playlist| {
+                        p.id == id && p.cover.as_ref().is_none_or(|own| own.version < cover.version)
+                    };
+                    if self.view.playlists.iter().any(newer)
+                        && let Some(playlist) = self.playlist_mut(id)
+                    {
+                        playlist.cover = Some(cover);
+                    }
                 }
             }
             LibraryCmd::ImportedToPlaylist { id, source, item, track } => {
@@ -374,8 +405,8 @@ impl Library {
 
     fn toggle_follow(&mut self, artist: FollowedArtist) {
         // The first time one follows someone, the releases already in the catalog are not "novità".
-        let first_seen = match self.view.feed.releases.first() {
-            Some(newest) if self.view.news_seen.is_empty() => Some(newest.created_at.clone()),
+        let first_seen = match self.view.feed.releases.iter().map(|r| &r.created_at).max() {
+            Some(newest) if self.view.news_seen.is_empty() => Some(newest.clone()),
             _ => None,
         };
         let view = self.edit();
@@ -471,7 +502,7 @@ impl Library {
 /// Updates the count of unseen releases, if it has changed.
 fn refresh_unread(view: &mut LibraryView) {
     let seen = view.news_seen.as_str();
-    let unread = view.feed.news.iter().filter(|release| release.created_at.as_str() > seen).count();
+    let unread = view.feed.news.iter().filter(|release| release.is_unseen(seen)).count();
     if view.unread_news != unread {
         view.unread_news = unread;
     }
@@ -566,6 +597,66 @@ mod tests {
         assert!(!changes(&mut library, LibraryCmd::DeletePlaylist(Uuid::from_u128(1))));
         assert!(changes(&mut library, LibraryCmd::DeletePlaylist(id)));
         assert!(library.view.playlists.is_empty());
+    }
+
+    #[test]
+    fn a_playlist_takes_its_cover_and_gives_it_back() {
+        let mut library = library();
+        let id = Uuid::from_u128(901);
+        send(
+            &mut library,
+            LibraryCmd::CreatePlaylist { id, name: "P".into(), tracks: vec![track(1)], pending: Vec::new() },
+        );
+        let own = PlaylistCover { url: "/v1/playlist-covers/ab.webp".into(), version: 1 };
+        assert!(changes(&mut library, LibraryCmd::SetPlaylistCover { id, cover: Some(own.clone()) }));
+        assert!(!changes(&mut library, LibraryCmd::SetPlaylistCover { id, cover: Some(own.clone()) }));
+        assert_eq!(library.view.playlists[0].art_url().as_deref(), Some("/v1/playlist-covers/ab.webp?v=1"));
+        let next = PlaylistCover { version: 2, ..own };
+        assert!(changes(&mut library, LibraryCmd::SetPlaylistCover { id, cover: Some(next) }));
+        assert_eq!(library.view.playlists[0].art_url().as_deref(), Some("/v1/playlist-covers/ab.webp?v=2"));
+        assert!(changes(&mut library, LibraryCmd::SetPlaylistCover { id, cover: None }));
+        assert_eq!(
+            library.view.playlists[0].art_url(),
+            library.view.playlists[0].tracks[0].cover_url,
+            "without its own image the playlist falls back to the first track's cover"
+        );
+        let gone = Uuid::from_u128(1);
+        assert!(!changes(&mut library, LibraryCmd::SetPlaylistCover { id: gone, cover: None }));
+    }
+
+    #[test]
+    fn the_servers_list_of_images_fills_in_the_gaps_and_never_takes_one_away() {
+        let mut library = library();
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        for id in [a, b, c] {
+            send(
+                &mut library,
+                LibraryCmd::CreatePlaylist { id, name: "P".into(), tracks: Vec::new(), pending: Vec::new() },
+            );
+        }
+        let cover = |name: &str, version| PlaylistCover {
+            url: format!("/v1/user-media/covers/{name}.webp"),
+            version,
+        };
+        send(&mut library, LibraryCmd::SetPlaylistCover { id: b, cover: Some(cover("b-local", 5)) });
+        let unknown = Uuid::from_u128(99);
+        assert!(changes(
+            &mut library,
+            LibraryCmd::MergePlaylistCovers(vec![
+                (a, cover("a", 1)),
+                (b, cover("b-old", 4)),
+                (unknown, cover("x", 1)),
+            ])
+        ));
+        let at = |id| library.view.playlists.iter().find(|p| p.id == id).unwrap().cover.clone();
+        assert_eq!(at(a), Some(cover("a", 1)), "a playlist without an image takes the server's");
+        assert_eq!(at(b), Some(cover("b-local", 5)), "a newer local image is kept");
+        assert_eq!(at(c), None, "a playlist the list does not mention is left alone");
+        assert!(
+            !changes(&mut library, LibraryCmd::MergePlaylistCovers(vec![(a, cover("a", 1))])),
+            "nothing new"
+        );
+        assert!(changes(&mut library, LibraryCmd::MergePlaylistCovers(vec![(a, cover("a2", 2))])));
     }
 
     #[test]
@@ -826,8 +917,12 @@ mod tests {
             t.artist = ArtistRef { id: Uuid::from_u128(by), name: format!("Artista {by}") };
             t
         };
-        let first = dated(1, "2026-01-01", 10);
-        let second = dated(2, "2026-02-01", 10);
+        // The release dates are relative to today: «new» means within the last weeks.
+        let today = crate::novelty::ReleaseDate::today();
+        let mut first = dated(1, "2026-01-01", 10);
+        let mut second = dated(2, "2026-02-01", 10);
+        first.released_on = Some(today.plus_days(-20).iso());
+        second.released_on = Some(today.plus_days(-3).iso());
         let mut library = library();
         send(&mut library, LibraryCmd::HomeTracks(Some(Arc::from([first.clone()]))));
         send(&mut library, LibraryCmd::ToggleFollow(artist(10)));

@@ -30,7 +30,7 @@ use crate::md::shape::paint_dither_veil;
 use crate::theme::Ap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, ContentMask, Context, Corners, Div, Entity, EventEmitter, IntoElement, ParentElement,
+    App, Bounds, ContentMask, Context, Corners, Div, Entity, EventEmitter, Hsla, IntoElement, ParentElement,
     Pixels, Render, RenderImage, SharedString, Styled, Subscription, Task, Window, canvas, div, point, px,
     size,
 };
@@ -39,7 +39,6 @@ use psytify_core::command::VideoCmd;
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::PlaybackView;
 use psytify_core::video::Alignment;
-use psytify_design::tokens::color::SURFACE_WELL;
 use smallvec::SmallVec;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -51,7 +50,7 @@ use super::size::Size;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::notices::Notice;
-use crate::theme::{col, dp};
+use crate::theme::dp;
 
 /// The media slot that shows the clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +68,28 @@ pub enum Surface {
 #[derive(Clone, Default)]
 pub struct Spot(Rc<Cell<Option<Place>>>);
 
-/// The slot's bounds, the mask that clips it and the dissolve veil (cells covered of every 4).
-type Place = (Bounds<Pixels>, ContentMask<Pixels>, u8);
+/// Where the frame goes: the slot's bounds, the mask that clips it, the dissolve veil (cells covered of every 4),
+/// the slot's corner radius in dp (the veil and the frame leave the corners alone) and its ground.
+#[derive(Clone, Copy)]
+struct Place {
+    bounds: Bounds<Pixels>,
+    mask: ContentMask<Pixels>,
+    veil: u8,
+    radius: f32,
+    ground: Hsla,
+    /// The frame fills the place and is cropped (a backdrop), instead of fitting whole inside it (a slot).
+    fill: bool,
+}
+
+/// The shape of a clip slot: its box in dp, the corner radius and the ground the frame sits on (the bars of a
+/// frame that does not fill the box, and what a dissolve fades through).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Well {
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub ground: Hsla,
+}
 
 impl Spot {
     pub fn clear(&self) {
@@ -238,13 +257,38 @@ impl VideoStage {
         }
     }
 
-    /// The well of the slot (`width` x `height` dp) in `surface`: the ground, the cover until a frame exists,
-    /// and the mark of the place where the stage paints the frame and then `veil` (a dissolve step, 0..=4).
-    pub fn well(&self, surface: Surface, width: f32, height: f32, veil: u8) -> Div {
+    /// The video as the backdrop of the whole of `bounds` (the immersive stage, D-027): the frame fills it, cropped,
+    /// and the view above paints its scrims, text and buttons over it. Called by the view at each of its draws, so
+    /// the frame has its place before it is first painted; `Shell` puts this stage under that view.
+    pub fn set_backdrop(&self, surface: Surface, bounds: Bounds<Pixels>) {
+        let mask = ContentMask { bounds };
+        let place = Place { bounds, mask, veil: 0, radius: 0.0, ground: gpui::black(), fill: true };
+        self.spot(surface).0.set(Some(place));
+    }
+
+    /// Where the video shows now, if anywhere.
+    pub fn surface(&self) -> Option<Surface> {
+        self.surface
+    }
+
+    /// The well of the slot `shape` in `surface`: the ground, the cover until a frame exists, and the mark of the
+    /// place where the stage paints the frame (whole, with its own proportions, centred: bars of the ground above
+    /// and below a 16:9 frame in a square slot) and then `veil` (a dissolve step, 0..=4).
+    pub fn well(&self, surface: Surface, shape: Well, veil: u8) -> Div {
+        let Well { width, height, radius, ground } = shape;
         let spot = self.spot(surface);
         let marker = canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| spot.0.set(Some((bounds, window.content_mask(), veil))),
+            move |bounds, (), window, _| {
+                spot.0.set(Some(Place {
+                    bounds,
+                    mask: window.content_mask(),
+                    veil,
+                    radius,
+                    ground,
+                    fill: false,
+                }));
+            },
         )
         .absolute()
         .top_0()
@@ -256,12 +300,14 @@ impl VideoStage {
             .w(dp(width))
             .h(dp(height))
             .overflow_hidden()
-            .bg(col(SURFACE_WELL))
+            .rounded(dp(radius))
+            .bg(ground)
             .flex()
             .items_center()
             .justify_center();
         let cover = (!self.has_frame()).then(|| self.track.as_ref().and_then(|(_, url)| url.clone()));
-        well.when_some(cover, |well, cover| well.child(Cover::new(height).url(cover))).child(marker)
+        well.when_some(cover, |well, cover| well.child(Cover::new(height).url(cover).radius(radius)))
+            .child(marker)
     }
 
     fn send(&self, command: VideoCmd, cx: &App) {
@@ -537,17 +583,70 @@ fn video_track(playback: &PlaybackView) -> Option<(Uuid, Option<SharedString>)> 
 /// The frame inside `bounds`, with its proportions, centred, on the grid of physical pixels.
 fn fitted(bounds: Bounds<Pixels>, image: &RenderImage, scale: f32) -> Bounds<Pixels> {
     let frame = image.size(0);
-    let (fw, fh) = (i32::from(frame.width) as f32, i32::from(frame.height) as f32);
+    fit_frame(bounds, i32::from(frame.width) as f32, i32::from(frame.height) as f32, scale)
+}
+
+/// The frame over the whole of `bounds`, with its proportions, centred, the overflow cropped by the mask.
+fn covering(bounds: Bounds<Pixels>, image: &RenderImage, scale: f32) -> Bounds<Pixels> {
+    let frame = image.size(0);
+    cover_frame(bounds, i32::from(frame.width) as f32, i32::from(frame.height) as f32, scale)
+}
+
+/// The `fw` x `fh` frame scaled to cover `bounds` (the larger of the two ratios), centred, on the grid of physical
+/// pixels. Pure.
+fn cover_frame(bounds: Bounds<Pixels>, fw: f32, fh: f32, scale: f32) -> Bounds<Pixels> {
     let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if fw <= 0.0 || fh <= 0.0 || bw <= 0.0 || bh <= 0.0 {
         return bounds;
     }
-    let ratio = (bw / fw).min(bh / fh);
+    let ratio = (bw / fw).max(bh / fh);
     let (w, h) = (fw * ratio, fh * ratio);
     let snap = |value: f32| (value * scale).round() / scale;
     let x = snap(f32::from(bounds.origin.x) + (bw - w) / 2.0);
     let y = snap(f32::from(bounds.origin.y) + (bh - h) / 2.0);
     Bounds::new(point(px(x), px(y)), size(px(snap(w)), px(snap(h))))
+}
+
+/// A frame this close to the slot's size on a side (in dp) is stretched to the slot: the pipeline decodes with
+/// even sides inside the box, so a frame is a pixel or two short, and a sliver of ground along one edge, or a
+/// corner that is not the slot's, would look like a mistake.
+const SNAP: f32 = 2.0;
+
+/// The `fw` x `fh` frame inside `bounds`, with its proportions, centred, on the grid of physical pixels; a side
+/// within `SNAP` of the slot's fills it. Pure.
+fn fit_frame(bounds: Bounds<Pixels>, fw: f32, fh: f32, scale: f32) -> Bounds<Pixels> {
+    let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if fw <= 0.0 || fh <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+        return bounds;
+    }
+    let ratio = (bw / fw).min(bh / fh);
+    let (mut w, mut h) = (fw * ratio, fh * ratio);
+    if bw - w <= SNAP {
+        w = bw;
+    }
+    if bh - h <= SNAP {
+        h = bh;
+    }
+    let snap = |value: f32| (value * scale).round() / scale;
+    let x = snap(f32::from(bounds.origin.x) + (bw - w) / 2.0);
+    let y = snap(f32::from(bounds.origin.y) + (bh - h) / 2.0);
+    Bounds::new(point(px(x), px(y)), size(px(snap(w)), px(snap(h))))
+}
+
+/// The frame's corners: the slot's radius at each corner of the frame that sits on a corner of the slot (a frame
+/// that fills the slot is as round as the slot), none where bars of the ground keep the frame away from it (a
+/// 16:9 frame in a square slot). Pure.
+fn frame_corners(slot: Bounds<Pixels>, frame: Bounds<Pixels>, radius: Pixels) -> Corners<Pixels> {
+    let on = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() < 0.75;
+    let (left, right) = (on(frame.left(), slot.left()), on(frame.right(), slot.right()));
+    let (top, bottom) = (on(frame.top(), slot.top()), on(frame.bottom(), slot.bottom()));
+    let pick = |touching: bool| if touching { radius } else { px(0.0) };
+    Corners {
+        top_left: pick(top && left),
+        top_right: pick(top && right),
+        bottom_right: pick(bottom && right),
+        bottom_left: pick(bottom && left),
+    }
 }
 
 impl Render for VideoStage {
@@ -569,16 +668,25 @@ impl Render for VideoStage {
                 for old in retired {
                     let _ = window.drop_image(old);
                 }
-                let Some((bounds, mask, veil)) = spot.and_then(|spot| spot.0.get()) else { return };
+                let Some(Place { bounds, mask, veil, radius, ground, fill }) =
+                    spot.and_then(|spot| spot.0.get())
+                else {
+                    return;
+                };
                 let mask = ContentMask { bounds: mask.bounds.intersect(&bounds) };
                 window.with_content_mask(Some(mask), |window| {
                     if let Some(image) = image {
-                        let target = fitted(bounds, &image, scale);
+                        let target = if fill {
+                            covering(bounds, &image, scale)
+                        } else {
+                            fitted(bounds, &image, scale)
+                        };
+                        let corners = frame_corners(bounds, target, dp(radius));
                         // A frame that does not fit the atlas leaves the ground.
-                        let _ = window.paint_image(target, target, Corners::default(), image, 0, false);
+                        let _ = window.paint_image(target, target, corners, image, 0, false);
                     }
                     // The dissolve covers the frame or the cover under it.
-                    paint_dither_veil(window, bounds, Ap::of(window), veil, col(SURFACE_WELL));
+                    paint_dither_veil(window, bounds, Ap::of(window), veil, ground, dp(radius));
                 });
             },
         )
@@ -586,5 +694,72 @@ impl Render for VideoStage {
         .top_0()
         .left_0()
         .size_full()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn a_frame_a_pixel_short_of_the_slot_fills_it_but_bars_stay() {
+        let slot = bounds(10.0, 20.0, 598.0, 336.0);
+        // The decoder's even sides: 596 x 336 in a 598 x 336 box fills it.
+        assert_eq!(fit_frame(slot, 596.0, 336.0, 1.0), slot);
+        assert_eq!(fit_frame(slot, 598.0, 335.0, 2.0), slot);
+        // A 16:9 frame in a 320 square keeps its bars above and below.
+        let square = bounds(0.0, 0.0, 320.0, 320.0);
+        let frame = fit_frame(square, 1280.0, 720.0, 1.0);
+        assert_eq!(frame, bounds(0.0, 70.0, 320.0, 180.0));
+        // An empty frame leaves the slot as it is.
+        assert_eq!(fit_frame(square, 0.0, 0.0, 1.0), square);
+    }
+
+    #[test]
+    fn a_backdrop_frame_covers_the_box_and_is_cropped_on_one_axis() {
+        // 16:9 over a wider 1440 x 736 box: the width fits and the height overflows, centred.
+        let backdrop = bounds(0.0, 36.0, 1440.0, 736.0);
+        let target = cover_frame(backdrop, 1280.0, 720.0, 1.0);
+        assert_eq!(target.size.width, px(1440.0));
+        assert_eq!(target.size.height, px(810.0));
+        assert_eq!(target.origin.y, px(36.0 - 37.0), "centred: 37 dp over at the top and at the bottom");
+        // A taller box than 16:9: the height fits and the sides overflow.
+        let tall = bounds(0.0, 0.0, 900.0, 900.0);
+        let target = cover_frame(tall, 1280.0, 720.0, 1.0);
+        assert_eq!((target.size.width, target.size.height), (px(1600.0), px(900.0)));
+        assert_eq!(target.origin.x, px(-350.0));
+        assert_eq!(cover_frame(tall, 0.0, 0.0, 1.0), tall);
+    }
+
+    #[test]
+    fn a_frame_that_fills_the_slot_is_as_round_as_the_slot() {
+        let slot = bounds(10.0, 20.0, 320.0, 180.0);
+        let corners = frame_corners(slot, slot, px(20.0));
+        assert_eq!(corners, Corners::all(px(20.0)));
+    }
+
+    #[test]
+    fn a_frame_letterboxed_in_a_square_slot_keeps_square_corners() {
+        // 16:9 in a 320 square: it touches the left and right edges but neither the top nor the bottom.
+        let slot = bounds(0.0, 0.0, 320.0, 320.0);
+        let frame = bounds(0.0, 70.0, 320.0, 180.0);
+        assert_eq!(frame_corners(slot, frame, px(20.0)), Corners::default());
+    }
+
+    #[test]
+    fn a_frame_rounds_only_the_corners_it_shares_with_the_slot() {
+        // A tall frame centred in a wide slot touches the top and the bottom, not the sides: no corner.
+        let slot = bounds(0.0, 0.0, 400.0, 180.0);
+        assert_eq!(frame_corners(slot, bounds(100.0, 0.0, 200.0, 180.0), px(20.0)), Corners::default());
+        // A frame in the top-left corner of the slot rounds that corner and no other.
+        let corners = frame_corners(slot, bounds(0.0, 0.0, 200.0, 100.0), px(20.0));
+        assert_eq!(corners.top_left, px(20.0));
+        assert_eq!(corners.top_right, px(0.0));
+        assert_eq!(corners.bottom_right, px(0.0));
+        assert_eq!(corners.bottom_left, px(0.0));
     }
 }

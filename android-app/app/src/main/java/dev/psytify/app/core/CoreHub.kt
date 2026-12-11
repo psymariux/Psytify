@@ -55,6 +55,8 @@ data class Notice(val text: String, val error: Boolean)
  */
 object CoreHub : CoreListener {
     private const val TAG = "Psytify"
+    /** Shown when the system has no browser, or refuses to open it, for GitHub, Google or Discord. */
+    private const val NO_BROWSER = "Non trovo un browser per continuare l'accesso. Usa l'email e la password."
 
     private val playbackState = MutableStateFlow<Playback?>(null)
     val playback: StateFlow<Playback?> = playbackState.asStateFlow()
@@ -192,6 +194,11 @@ object CoreHub : CoreListener {
             true
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "No browser to open the sign-in page")
+            notice(NO_BROWSER, true)
+            false
+        } catch (e: SecurityException) {
+            Log.w(TAG, "The system refused to open the sign-in page")
+            notice(NO_BROWSER, true)
             false
         }
     }

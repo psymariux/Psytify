@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use psytify_core::auth::Provider;
+use psytify_core::error::AppError;
 use psytify_core::platform;
 use psytify_core::snapshot::{Account, SocialView};
 
@@ -97,6 +98,22 @@ pub struct AccountSnapshot {
     pub saving: bool,
 }
 
+/// What the form says about a failed attempt, in Italian and in the phone's terms (the core's texts talk of a
+/// desktop's port and `clerk_issuer`). Every failure has a text: nothing fails in silence.
+pub(crate) fn error_text(err: &AppError) -> String {
+    match err {
+        AppError::AuthPortBusy(_) => {
+            "Non riesco a ricevere il ritorno dal browser. Chiudi e riapri Psytify, poi riprova.".to_owned()
+        }
+        AppError::AuthNotConfigured => "L'accesso non è configurato in questa versione dell'app.".to_owned(),
+        AppError::Network => {
+            "Non riesco a raggiungere il servizio di accesso. Controlla la connessione e riprova.".to_owned()
+        }
+        AppError::Timeout => "Il servizio di accesso non ha risposto in tempo. Riprova.".to_owned(),
+        other => other.to_string(),
+    }
+}
+
 impl AccountSnapshot {
     pub(crate) fn of(view: &SocialView) -> Self {
         let auth = &view.auth;
@@ -116,7 +133,7 @@ impl AccountSnapshot {
             state,
             step,
             busy: auth.busy,
-            error: auth.error.as_ref().map(ToString::to_string),
+            error: auth.error.as_ref().map(error_text),
             handle: profile.map(|p| p.handle.clone()),
             name: profile.map(|p| p.display_name.clone()),
             avatar_url: profile.and_then(|p| p.avatar_url.clone()),
@@ -220,6 +237,41 @@ mod tests {
         assert!(!can_submit_sign_in(SignInMode::SignIn, &shown, "ada", "", 3, 6));
         assert_eq!(handle_chars("Ada Lovelace_1!"), "adalovelace_1");
         assert_eq!(code_chars(" 12a3-4567 "), "123456");
+    }
+
+    #[test]
+    fn every_failure_of_an_attempt_has_an_italian_text_for_the_phone() {
+        let all = [
+            AppError::Network,
+            AppError::Timeout,
+            AppError::InvalidResponse,
+            AppError::AuthFailed,
+            AppError::Auth("Password errata.".into()),
+            AppError::AuthCancelled,
+            AppError::AuthExpired,
+            AppError::AuthPortBusy(53682),
+            AppError::AuthNotConfigured,
+        ];
+        for err in all {
+            let text = error_text(&err);
+            assert!(!text.trim().is_empty(), "{err:?}");
+            assert!(!text.contains("oauth_port") && !text.contains("clerk_issuer"), "{text}");
+        }
+        assert_eq!(error_text(&AppError::Auth("Password errata.".into())), "Password errata.");
+        assert!(error_text(&AppError::AuthPortBusy(53682)).contains("browser"));
+    }
+
+    #[test]
+    fn a_failed_attempt_reaches_the_form_with_the_phones_text() {
+        let mut core = core();
+        core.send(Command::Social(SocialCmd::SignIn {
+            identifier: "ada".into(),
+            password: Secret::new("x"),
+        }));
+        core.sign_in_failed(AppError::AuthPortBusy(53682));
+        let shown = AccountSnapshot::of(&core.snapshot().social);
+        assert_eq!(shown.error.as_deref(), Some(error_text(&AppError::AuthPortBusy(53682)).as_str()));
+        assert!(!shown.busy && shown.state == AccountState::SignedOut);
     }
 
     #[test]

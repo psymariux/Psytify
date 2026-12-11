@@ -41,6 +41,15 @@ object Covers {
     suspend fun getLarge(url: String): ImageBitmap? =
         load(url, large, "large:") { CoreHub.core?.artworkSide(url, LARGE_SIDE.toUInt()) }
 
+    /** A cover the core decoded for the preview of a picked playlist image: not cached, not asked by address. */
+    fun bitmapOf(cover: dev.psytify.app.rust.Cover): ImageBitmap? {
+        val side = cover.side.toInt()
+        if (side <= 0 || cover.rgba.size != side * side * 4) return null
+        val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(cover.rgba))
+        return bitmap.asImageBitmap()
+    }
+
     private suspend fun load(
         url: String,
         cache: LruCache<String, ImageBitmap>,

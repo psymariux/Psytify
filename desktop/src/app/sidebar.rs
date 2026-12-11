@@ -219,7 +219,7 @@ pub fn entries(view: &LibraryView) -> [Vec<Entry>; 4] {
         entry(
             playlist.name.clone(),
             format!("Playlist · {}", format::tracks(playlist.tracks.len())),
-            Art::Cover(playlist.tracks.first().and_then(|t| t.cover_url.clone()).map(SharedString::from)),
+            Art::Cover(playlist.art_url().map(SharedString::from)),
             Page::Playlist(playlist.id),
         )
     }));

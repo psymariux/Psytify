@@ -9,6 +9,7 @@
 //! - [`intensity`]: the three permanent visual intensity levels and which surface uses which.
 //! - [`typography`]: the semantic type roles (Geist Sans, Geist Mono, Noto Sans JP fallback).
 //! - [`motion`]: the timing tokens.
+//! - [`intro`]: the opening animation's timelines (D-025).
 //! - [`shape`]: corner radii, the hairline and the focus ring (D-013).
 //! - [`space`]: the spacing scale, the grid and control and row sizes (D-013).
 //! - [`scheme`]: the fixed dark Psytify scheme, every Material role, the default accent's scheme.
@@ -18,6 +19,7 @@
 //! being adopted screen by screen (restyle phase 1).
 
 pub mod intensity;
+pub mod intro;
 pub mod motion;
 pub mod palette;
 pub mod scheme;

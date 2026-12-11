@@ -282,8 +282,8 @@ impl LibraryPage {
             .map(|playlist| Entry {
                 title: playlist.name.clone().into(),
                 detail: format!("Playlist · {}", format::tracks(playlist.tracks.len())).into(),
-                // The first track's cover, like the playlist page.
-                cover_url: playlist.tracks.first().and_then(|t| t.cover_url.clone()).map(SharedString::from),
+                // The playlist's own image, else the first track's cover (`Playlist::art_url`).
+                cover_url: playlist.art_url().map(SharedString::from),
             })
             .collect();
         self.albums = view

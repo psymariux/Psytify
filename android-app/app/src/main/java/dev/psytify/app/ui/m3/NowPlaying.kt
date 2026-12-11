@@ -9,7 +9,6 @@
 // or artist card; the video is Psytify's media slot; the sheet's menu is the core's track menu.
 package dev.psytify.app.ui.m3
 
-import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,7 +46,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +92,7 @@ import dev.psytify.app.rust.RepeatMode
 import dev.psytify.app.rust.TrackItem
 import dev.psytify.app.rust.formatClock
 import dev.psytify.app.ui.MediaSlot
+import dev.psytify.app.ui.offersClip
 import dev.psytify.app.ui.QueueList
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
@@ -113,10 +113,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
-/** The times move once a second at most; a quarter keeps them on the second. */
-private const val TICK_MS = 250L
 
 /** A little past the cursor's next change, so the core already sees the new line. */
+/** How long a seek's target stays on the line if the core never answers. */
+private const val SEEK_HOLD_MS = 1500L
+
 private const val WAKE_MARGIN_MS = 20L
 
 /** The stage cover's largest side, and the least room beside it (D-021: no arch, so the cover keeps the gutter). */
@@ -218,7 +219,7 @@ internal fun NowPlayingStage(
             Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars))
             StageTopBar(
                 album = track.album ?: track.artist,
-                clip = video?.hasClip == true,
+                clip = video.offersClip(),
                 clipOn = clipOn,
                 onDismiss = onDismiss,
                 onClip = { onClipOn(!clipOn) },
@@ -232,8 +233,12 @@ internal fun NowPlayingStage(
                     playback = playback,
                     core = core,
                     cover = cover,
-                    clip = if (clipOn && video?.hasClip == true) {
-                        { side -> MediaSlot(track, video, clipOn, onClipOn, playback, core, side) }
+                    // The clip takes the cover's place (D-027); the lyrics card below stays the lyrics.
+                    clip = if (video.offersClip()) {
+                        { side ->
+                            // One decoder at a time: not while a full-screen view of this sheet shows a clip.
+                            MediaSlot(track, video, clipOn, onClipOn, !fullLyrics && !fullVideo, playback, core, side)
+                        }
                     } else {
                         null
                     },
@@ -322,8 +327,9 @@ private fun StageTopBar(
                 modifier = Modifier.titleMarquee(),
             )
         }
+        // The clip in the cover's place and the way back to the cover (D-027), and the clip on the whole screen.
         if (clip) {
-            QuietIcon(if (clipOn) SimpIcons.MovieOff else SimpIcons.Movie, if (clipOn) "Mostra la copertina" else "Mostra il video", onClip)
+            QuietIcon(if (clipOn) SimpIcons.MovieOff else SimpIcons.Movie, if (clipOn) "Mostra la copertina" else "Mostra il videoclip", onClip)
             if (clipOn) QuietIcon(SimpIcons.Fullscreen, "Video a schermo intero", onFullVideo)
         }
         QuietIcon(SimpIcons.MoreVert, "Altro", onMenu)
@@ -468,16 +474,19 @@ internal fun PlaybackControls(playback: Playback, core: PsytifyCore, straight: B
     val snapshot = playback.snapshot
     val duration = snapshot.track?.durationMs?.toLong() ?: 0L
     val still = LocalReduceMotion.current
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(playback, snapshot.running) {
-        now = SystemClock.elapsedRealtime()
-        while (snapshot.running) {
-            delay(TICK_MS)
-            now = SystemClock.elapsedRealtime()
+    val moving by rememberPlaybackPosition(playback)
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    // A seek stays on its target until the core answers with the new position: the line does not fall back to the
+    // old one for the moment in between.
+    LaunchedEffect(playback) { scrub = null }
+    var released by remember { mutableIntStateOf(0) }
+    LaunchedEffect(released) {
+        if (released > 0) {
+            delay(SEEK_HOLD_MS)
+            scrub = null
         }
     }
-    var scrub by remember { mutableStateOf<Float?>(null) }
-    val position = scrub?.let { (it * duration).toLong() } ?: playback.positionMs(now)
+    val position = scrub?.let { (it * duration).toLong() } ?: moving
     val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val colors = MaterialTheme.colorScheme
     if (snapshot.state is PlayerState.Loading) {
@@ -493,8 +502,11 @@ internal fun PlaybackControls(playback: Playback, core: PsytifyCore, straight: B
             label = "Posizione, ${formatClock(position.toULong())} di ${formatClock(duration.toULong())}",
             onScrub = { scrub = it },
             onSeek = { target ->
-                if (duration > 0) core.playback(PlaybackAction.SeekTo((target * duration).toLong().toULong()))
-                scrub = null
+                if (duration > 0) {
+                    core.playback(PlaybackAction.SeekTo((target * duration).toLong().toULong()))
+                    scrub = target
+                    released++
+                }
             },
         )
     }

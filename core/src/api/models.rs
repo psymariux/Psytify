@@ -69,7 +69,16 @@ pub struct Track {
     /// Public cover (Internet Archive). Absent in saved playlists from before the field.
     #[serde(default)]
     pub cover_url: Option<String>,
+    /// When the track entered the catalogue (indexed or imported): NOT a release date.
     pub created_at: String,
+    /// The release date of the track's album or single, `YYYY-MM-DD` (`YYYY-MM` and `YYYY` are read but
+    /// too coarse to call a release new). Absent when the backend does not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_on: Option<String>,
+    /// The date the music was first published, when this track belongs to a later edition (a remaster, a
+    /// reissue). Absent when the backend does not know it, or when the edition is the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_released_on: Option<String>,
 }
 
 impl Track {
@@ -678,6 +687,23 @@ pub struct SignedUrl {
     /// Downloads only: the quality actually received (see `DownloadQuality::parse`).
     #[serde(default)]
     pub quality: Option<String>,
+    /// Music videos only, and only if the server says: what the video is (see `clip_pick`). A server that
+    /// does not describe it is trusted: the video is shown as it comes.
+    #[serde(default)]
+    pub video: Option<Box<VideoSource>>,
+}
+
+/// What the server tells about the video it serves: the upload's own title and channel, its length.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VideoSource {
+    pub title: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    /// The upload is a still image with the song.
+    #[serde(default)]
+    pub still_image: bool,
 }
 
 impl std::fmt::Debug for SignedUrl {
@@ -689,6 +715,7 @@ impl std::fmt::Debug for SignedUrl {
             .field("height", &self.height)
             .field("format", &self.format)
             .field("quality", &self.quality)
+            .field("video", &self.video)
             .finish()
     }
 }
@@ -721,6 +748,8 @@ pub mod fixtures {
             licence: Licence { kind: "cc-by".into(), attribution: "Titolare".into() },
             cover_url: None,
             created_at: "2026-10-01T09:30:00Z".into(),
+            released_on: None,
+            original_released_on: None,
         }
     }
 }
@@ -783,6 +812,7 @@ mod tests {
             height: None,
             format: None,
             quality: None,
+            video: None,
         };
         assert!(!format!("{url:?}").contains("Signature"));
     }

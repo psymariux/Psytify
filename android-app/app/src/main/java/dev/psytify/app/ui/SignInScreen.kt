@@ -37,7 +37,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -102,6 +104,49 @@ import kotlinx.coroutines.delay
 
 /** The card's width, as the desktop's `CARD_W`. */
 private val FORM_W = 400.dp
+
+/**
+ * A button that cannot be pressed yet: Material's own disabled look (38 % of the text colour on a 12 % wash) falls to
+ * about 2:1 on the dark page. This one keeps its label at AA on a plain raised surface and still reads as off,
+ * because the enabled button is the accent's fill.
+ */
+internal class OffColors(val container: Color, val content: Color)
+
+internal fun offColors(scheme: ColorScheme): OffColors = OffColors(scheme.surfaceContainerHighest, scheme.onSurfaceVariant)
+
+/** The primary button's colours: the accent while it can be pressed, [offColors] while it cannot. */
+@Composable
+private fun primaryButtonColors(): ButtonColors {
+    val scheme = MaterialTheme.colorScheme
+    val off = offColors(scheme)
+    return ButtonDefaults.buttonColors(disabledContainerColor = off.container, disabledContentColor = off.content)
+}
+
+/**
+ * Why «Accedi», «Crea l'account» or «Conferma» is still off, in the person's words; null when it can be pressed or
+ * a request is on its way. The Rust rule (`can_submit_sign_in`) decides; this only names what is missing.
+ */
+internal fun missingHint(mode: SignInMode, step: SignInStep, identifier: String, email: String, passwordChars: Int, codeChars: Int): String? = when (step) {
+    is SignInStep.Browser -> null
+    is SignInStep.Code -> if (codeChars < 6) "Scrivi le 6 cifre del codice." else null
+    is SignInStep.Form -> when (mode) {
+        SignInMode.SIGN_IN -> when {
+            identifier.isBlank() && passwordChars == 0 -> "Scrivi l'email o il nome utente e la password."
+            identifier.isBlank() -> "Scrivi l'email o il nome utente."
+            passwordChars == 0 -> "Scrivi la password."
+            else -> null
+        }
+        SignInMode.SIGN_UP -> when {
+            !email.contains('@') -> "Scrivi un'email valida."
+            passwordChars < 8 -> "La password deve avere almeno 8 caratteri."
+            else -> null
+        }
+    }
+}
+
+/** A text button that, off, keeps its label legible (see [offColors]). */
+@Composable
+private fun quietTextColors() = ButtonDefaults.textButtonColors(disabledContentColor = offColors(MaterialTheme.colorScheme).content)
 
 /** How long the confirmation stays before the screen is left by itself, as the desktop's `CONFIRM_MS`. */
 private const val CONFIRM_MS = 1600L
@@ -186,6 +231,7 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
     var code by remember { mutableStateOf("") }
     val step = account.step
     val ready = canSubmitSignIn(mode, account, identifier, email, password.length.toUInt(), code.length.toUInt())
+    val hint = missingHint(mode, step, identifier, email, password.length, code.length)
     // Typing again takes the shown error away, as on the desktop.
     fun typed() {
         if (account.error != null) core.dismissSignInError()
@@ -241,11 +287,11 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                         }
                         Spacer(Modifier.height(16.dp))
                         AuthField(code, { text -> code = codeChars(text); typed() }, "Codice di 6 cifre", ShieldIcon, masked = true, keyboard = KeyboardType.NumberPassword, onSubmit = ::submit)
-                        Submit("Conferma", ready, account, ::submit)
+                        Submit("Conferma", ready, account, hint, ::submit)
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = core::cancelSignIn, enabled = !account.busy, modifier = Modifier.weight(1f)) { Text("Indietro") }
-                            TextButton(onClick = core::resendCode, enabled = !account.busy, modifier = Modifier.weight(1f)) { Text("Invia di nuovo") }
+                            TextButton(onClick = core::cancelSignIn, enabled = !account.busy, modifier = Modifier.weight(1f), colors = quietTextColors()) { Text("Indietro") }
+                            TextButton(onClick = core::resendCode, enabled = !account.busy, modifier = Modifier.weight(1f), colors = quietTextColors()) { Text("Invia di nuovo") }
                         }
                     }
                     is SignInStep.Form -> {
@@ -262,14 +308,14 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                             AuthField(identifier, { text -> identifier = text.filter { !it.isISOControl() }; typed() }, "Email o nome utente", PersonIcon, ime = ImeAction.Next, keyboard = KeyboardType.Email)
                             Spacer(Modifier.height(12.dp))
                             AuthField(password, { text -> password = text; typed() }, "Password", LockIcon, masked = true, keyboard = KeyboardType.Password, onSubmit = ::submit)
-                            Submit("Accedi", ready, account, ::submit)
+                            Submit("Accedi", ready, account, hint, ::submit)
                         } else {
                             AuthField(email, { text -> email = text.filter { !it.isWhitespace() }; typed() }, "Email", MailIcon, ime = ImeAction.Next, keyboard = KeyboardType.Email)
                             Spacer(Modifier.height(12.dp))
                             AuthField(username, { text -> username = handleChars(text); typed() }, "Nome utente (facoltativo)", PersonIcon, ime = ImeAction.Next)
                             Spacer(Modifier.height(12.dp))
                             AuthField(password, { text -> password = text; typed() }, "Password, almeno 8 caratteri", LockIcon, masked = true, keyboard = KeyboardType.Password, onSubmit = ::submit)
-                            Submit("Crea l'account", ready, account, ::submit)
+                            Submit("Crea l'account", ready, account, hint, ::submit)
                             Spacer(Modifier.height(8.dp))
                             Text("Ti mandiamo un codice per confermare l'email.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
                         }
@@ -287,7 +333,11 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                                     enabled = !account.busy,
                                     modifier = Modifier.weight(1f).height(48.dp),
                                     contentPadding = PaddingValues(horizontal = 6.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        disabledContentColor = offColors(MaterialTheme.colorScheme).content,
+                                    ),
                                 ) {
                                     Image(
                                         painterResource(provider.mark),
@@ -448,6 +498,8 @@ private fun AuthField(
         value = value,
         onValueChange = onValue,
         singleLine = true,
+        // What is typed in the primary text colour: the theme's body style is the secondary one.
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
         placeholder = { Text(label, style = MaterialTheme.typography.bodyMedium) },
         leadingIcon = { Icon(icon, contentDescription = null) },
         shape = CircleShape,
@@ -465,21 +517,34 @@ private fun AuthField(
             keyboardType = keyboard,
             imeAction = ime,
         ),
-        keyboardActions = KeyboardActions(onAny = { onSubmit?.invoke() }),
+        // Only a field that sends the form takes the keyboard's action: with `onAny` set on every field the «Avanti»
+        // key of the first ones did nothing (the default, moving to the next field, is replaced by the handler).
+        keyboardActions = if (onSubmit != null) KeyboardActions(onAny = { onSubmit() }) else KeyboardActions.Default,
         modifier = Modifier.fillMaxWidth(),
     )
 }
 
 /** The primary button (a spinner while a request is on its way) and, under it, the error of the last attempt. */
 @Composable
-private fun Submit(label: String, ready: Boolean, account: AccountSnapshot, onClick: () -> Unit) {
+private fun Submit(label: String, ready: Boolean, account: AccountSnapshot, hint: String?, onClick: () -> Unit) {
     Spacer(Modifier.height(16.dp))
-    Button(onClick = onClick, enabled = ready && !account.busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = CircleShape) {
+    Button(
+        onClick = onClick,
+        enabled = ready && !account.busy,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = CircleShape,
+        colors = primaryButtonColors(),
+    ) {
         if (account.busy) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
             Spacer(Modifier.width(10.dp))
         }
         Text(if (account.busy) "Un momento…" else label, style = MaterialTheme.typography.labelLarge, color = LocalContentColor.current)
+    }
+    // Why it is off, until the error of an attempt takes the place.
+    if (!ready && !account.busy && account.error == null && hint != null) {
+        Spacer(Modifier.height(8.dp))
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
     }
     account.error?.let { error ->
         Spacer(Modifier.height(12.dp))

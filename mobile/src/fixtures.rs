@@ -114,6 +114,8 @@ fn track(n: u128, title: &str, artist: &str) -> Track {
         licence: Licence { kind: "cc-by".to_owned(), attribution: artist.to_owned() },
         cover_url: None,
         created_at: "2026-11-20T10:00:00Z".to_owned(),
+        released_on: None,
+        original_released_on: None,
     }
 }
 
@@ -179,8 +181,14 @@ fn page(profile: Profile, relation: Relation, activity: Option<Activity>) -> Arc
                     id: Uuid::from_u128(SERA),
                     name: "Sera al porto".to_owned(),
                     track_count: 5,
+                    cover_url: None,
                 },
-                PlaylistSummary { id: Uuid::from_u128(CORRERE), name: "Correre".to_owned(), track_count: 1 },
+                PlaylistSummary {
+                    id: Uuid::from_u128(CORRERE),
+                    name: "Correre".to_owned(),
+                    track_count: 1,
+                    cover_url: None,
+                },
             ],
             activity,
         },
@@ -219,6 +227,7 @@ fn public_playlist(id: Uuid) -> PublicPlaylist {
         id,
         name: name.to_owned(),
         owner: person("luca", "Luca Bianchi"),
+        cover_url: None,
         tracks: Arc::from(tracks),
     }
 }

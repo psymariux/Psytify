@@ -19,6 +19,29 @@ pub fn url(seed: u32) -> String {
     format!("{PREFIX}{seed}")
 }
 
+/// The address scheme of an image the person «picked» in the test data: the bytes stay in memory and are
+/// decoded by the real core code, so the preview and the page show the file itself.
+const OWN_PREFIX: &str = "fixture://own/";
+
+static OWN: std::sync::Mutex<Vec<(String, Arc<Vec<u8>>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps `bytes` as the picked image `n` of a playlist and gives its address.
+pub fn keep_own(playlist: uuid::Uuid, version: u64, bytes: Vec<u8>) -> String {
+    let url = format!("{OWN_PREFIX}{playlist}/{version}");
+    if let Ok(mut own) = OWN.lock() {
+        own.push((url.clone(), Arc::new(bytes)));
+    }
+    url
+}
+
+fn own_pixels(url: &str, side: u32) -> Option<CoverPixels> {
+    // The core adds `?v=<version>` to a playlist image's address; the bytes are kept under the bare one.
+    let url = url.split('?').next().unwrap_or(url);
+    let bytes =
+        OWN.lock().ok()?.iter().find(|(known, _)| known == url).map(|(_, bytes)| Arc::clone(bytes))?;
+    psytify_core::artwork::decode_square_max(&bytes, side)
+}
+
 /// The seed an address carries, if it is one of ours.
 fn seed_of(url: &str) -> Option<u32> {
     url.strip_prefix(PREFIX)?.parse().ok()
@@ -28,7 +51,7 @@ fn seed_of(url: &str) -> Option<u32> {
 /// address is not one of ours.
 pub fn pixels_answer(url: &str, side: u32) -> oneshot::Receiver<Option<CoverPixels>> {
     let (done, answer) = oneshot::channel();
-    let _ = done.send(seed_of(url).map(|seed| cover(seed, side)));
+    let _ = done.send(seed_of(url).map(|seed| cover(seed, side)).or_else(|| own_pixels(url, side)));
     answer
 }
 
@@ -36,7 +59,8 @@ pub fn pixels_answer(url: &str, side: u32) -> oneshot::Receiver<Option<CoverPixe
 /// picture: the backdrop is blurred anyway.
 pub fn theme_answer(url: &str) -> oneshot::Receiver<Option<Arc<ArtworkTheme>>> {
     let (done, answer) = oneshot::channel();
-    let _ = done.send(seed_of(url).map(|seed| Arc::new(theme_of(&cover(seed, THEME_SIDE)))));
+    let pixels = seed_of(url).map(|seed| cover(seed, THEME_SIDE)).or_else(|| own_pixels(url, THEME_SIDE));
+    let _ = done.send(pixels.map(|pixels| Arc::new(theme_of(&pixels))));
     answer
 }
 

@@ -469,6 +469,24 @@ impl CoreModel {
         self.core.as_ref().map(|core| core.artwork_side(url, side))
     }
 
+    /// Decodes a picked image for the preview ([`Core::preview_image`]). `None` if the core is no longer there.
+    pub fn preview_image(
+        &self,
+        image: psytify_core::playlist_cover::CoverImage,
+    ) -> Option<oneshot::Receiver<Option<CoverPixels>>> {
+        self.core.as_ref().map(|core| core.preview_image(image))
+    }
+
+    /// Whether a playlist image can be sent: signed in (the backend keeps it with the account). The test
+    /// catalogue answers on its own, so it counts as ready.
+    pub fn can_send_cover(&self) -> bool {
+        #[cfg(feature = "fixtures")]
+        if self.stage.is_some() {
+            return true;
+        }
+        self.snapshot().social.account.me().is_some()
+    }
+
     /// The colours and the blurred backdrop of a cover (`Core::artwork_theme`, cached by the core). `None` if
     /// the core is no longer there.
     pub fn artwork_theme(

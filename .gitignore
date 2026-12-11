@@ -25,3 +25,6 @@ Thumbs.db
 *.log
 perf.data*
 flamegraph.svg
+
+# Python bytecode from the design tools
+__pycache__/

@@ -2,3 +2,9 @@
 [bindings.kotlin]
 package_name = "dev.psytify.app.rust"
 cdylib_name = "psytify_mobile"
+
+# UniFFI Swift bindings (the iOS app, `ios-app/`). The generated `psytify_mobile.swift` is compiled into the
+# app; its C header and module map (`psytify_mobileFFI`) sit in a header search path, and the static library
+# is linked by the Xcode project (`scripts/ios-build.sh`).
+[bindings.swift]
+module_name = "psytify_mobile"

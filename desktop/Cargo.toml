@@ -88,7 +88,7 @@ ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 # BGRA, no extra runtime to ship. The same 0.62 that GPUI and the core already bring into the graph: no new crate,
 # only these API features. `Win32_Graphics_Dwm` removes the 1 px border Windows 11 draws around the
 # window (`src/win_frame.rs`), which doubled the panels' edge under client decorations.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

@@ -41,7 +41,7 @@ class FakePage(private val view: PageView) : PageHandle(NoHandle) {
  * The core as the screens see it, without the native library: drawn covers and palettes, a fixed queue and
  * fixed pages. Only what the rendered screens ask for is answered.
  */
-class FakeCore(
+open class FakeCore(
     private val queue: List<TrackItem> = FakeData.queue,
     private val pages: (Route) -> PageView = { FakeData.album },
 ) : PsytifyCore(NoHandle) {

@@ -20,7 +20,7 @@ TARGET=aarch64-apple-ios
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 
 GEN=$ROOT/ios-app/Generated
-rm -rf "$GEN/lib" "$GEN/include" "$GEN/bindings" "$GEN/psytify_mobile.swift"
+rm -rf "${GEN:?}/lib" "${GEN:?}/include" "${GEN:?}/bindings" "${GEN:?}/psytify_mobile.swift"
 mkdir -p "$GEN/lib" "$GEN/include" "$GEN/bindings"
 
 # `--print native-static-libs` lists what the final link needs (the frameworks in ios-app/project.yml).

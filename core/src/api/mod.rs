@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod models;
+pub mod releases;
 pub mod social;
 pub mod transfer;
 pub mod update;
@@ -21,6 +22,7 @@ pub use models::{
     MetaSearch, Page, Quality, SearchResults, SignedUrl, SourceItem, SourceKind, SourcePlaylist,
     SourcePlaylistPage, TopKind, Track, UnmatchedItem, VideoSource,
 };
+pub use releases::{ListedArtist, ListedId, NewRelease, NewReleases, Official, RecordType};
 pub use transfer::{Cancel, Progress};
 
 use crate::error::AppError;

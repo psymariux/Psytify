@@ -324,7 +324,7 @@ mod tests {
         let album = SavedAlbum {
             id: Uuid::from_u128(7),
             title: "Banchi".into(),
-            artist: ArtistRef { id: Uuid::from_u128(1), name: "Marea".into() },
+            artist: ArtistRef::new(Uuid::from_u128(1), "Marea"),
             cover_url: None,
         };
         assert!(toggle_saved_album(&mut saved, album.clone()));
@@ -368,10 +368,10 @@ mod tests {
         let mut one = track(1);
         let mut two = track(2);
         let mut three = track(3);
-        let marea = ArtistRef { id: Uuid::from_u128(50), name: "Marea".into() };
+        let marea = ArtistRef::new(Uuid::from_u128(50), "Marea");
         one.artist = marea.clone();
         two.artist = marea.clone();
-        three.artist = ArtistRef { id: Uuid::from_u128(60), name: "Sale".into() };
+        three.artist = ArtistRef::new(Uuid::from_u128(60), "Sale");
         let mut stats = Vec::new();
         for t in [&one, &two, &three, &three] {
             count_play(&mut stats, t, 1);
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_mix_is_made_of_the_artist_and_a_few_others() {
-        let marea = ArtistRef { id: Uuid::from_u128(50), name: "Marea".into() };
+        let marea = ArtistRef::new(Uuid::from_u128(50), "Marea");
         let mut pool: Vec<Track> = (1..=30).map(track).collect();
         for t in pool.iter_mut().take(10) {
             t.artist = marea.clone();
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_radio_starts_with_its_track_and_mixes_in_others() {
-        let marea = ArtistRef { id: Uuid::from_u128(50), name: "Marea".into() };
+        let marea = ArtistRef::new(Uuid::from_u128(50), "Marea");
         let mut pool: Vec<Track> = (1..=40).map(track).collect();
         for t in pool.iter_mut().take(15) {
             t.artist = marea.clone();
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn autoplay_skips_what_is_queued_or_recent_and_never_repeats() {
-        let marea = ArtistRef { id: Uuid::from_u128(50), name: "Marea".into() };
+        let marea = ArtistRef::new(Uuid::from_u128(50), "Marea");
         let mut pool: Vec<Track> = (1..=40).map(track).collect();
         for t in pool.iter_mut().take(15) {
             t.artist = marea.clone();

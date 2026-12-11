@@ -32,9 +32,9 @@ use gpui::{
 };
 use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
-use psytify_core::command::{CatalogCmd, LibraryCmd, PlaybackCmd, Resource};
+use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd, Resource};
 use psytify_core::config::taste::{self, SavedAlbum};
-use psytify_core::feed::Release;
+use psytify_core::feed::{Opens, Release};
 use psytify_core::snapshot::{CatalogView, DownloadsView, LibraryView, PlaybackView};
 use psytify_design::identity;
 use psytify_design::identity::space::{S2, S3, S4, S5, S6, S7};
@@ -395,8 +395,13 @@ impl Feature {
             None => "SCELTO PER TE".to_owned(),
         };
         let ms: u64 = release.tracks.iter().map(|track| track.duration_ms).sum();
-        let mut meta = format!("{} · {}", release.kind_label(), format::tracks(release.tracks.len().max(1)));
-        if ms > 0 {
+        let count = release.track_count();
+        let mut meta = release.kind_label().to_owned();
+        // A release from the backend's list may not say how many tracks; the length only when all are known.
+        if let Some(count) = count {
+            meta.push_str(&format!(" · {}", format::tracks(count)));
+        }
+        if ms > 0 && count == Some(release.tracks.len()) {
             meta.push_str(&format!(" · {}", format::total(ms)));
         }
         Self {
@@ -819,15 +824,24 @@ impl HomePage {
         }
     }
 
-    /// Plays a release: the whole album (the core asks the server for it) or the single. If it already plays, pause.
+    /// Plays a release: the whole album (the core asks the server for it), the single, or an official album of
+    /// the backend's list (opened and played through the official catalogue's resolve flow). If it already
+    /// plays, pause.
     fn play_release(&self, release: &Release, cx: &gpui::App) {
         let core = self.core.read(cx);
         if self.release_playing(release).is_some() {
             core.playback(PlaybackCmd::Toggle);
-        } else if let (false, Some(single)) = (release.is_album, release.tracks.first()) {
-            core.playback(PlaybackCmd::Play { tracks: Arc::from([single.clone()]), start: 0 });
-        } else {
-            core.playback(PlaybackCmd::PlayAlbum(release.id));
+            return;
+        }
+        match release.opens() {
+            Some(Opens::Album(id)) => core.playback(PlaybackCmd::PlayAlbum(id)),
+            Some(Opens::Track(single)) => {
+                core.playback(PlaybackCmd::Play { tracks: Arc::from([single.clone()]), start: 0 });
+            }
+            Some(Opens::Official(playlist)) => {
+                core.external(ExternalCmd::PlayRelease { playlist, video: false })
+            }
+            None => {}
         }
     }
 
@@ -840,12 +854,13 @@ impl HomePage {
         }
     }
 
-    /// A release of the register or of the news: an album opens, a single plays.
+    /// A release of the register or of the news: an album opens (an official one on its official album page),
+    /// a single plays.
     fn open_release(&self, release: &Release, cx: &mut Context<Self>) {
-        if release.is_album {
-            cx.emit(PageEvent::Open(Page::Album(release.id)));
-        } else {
-            self.play_release(release, cx);
+        match release.opens() {
+            Some(Opens::Album(id)) => cx.emit(PageEvent::Open(Page::Album(id))),
+            Some(Opens::Official(playlist)) => cx.emit(PageEvent::OpenSource(Box::new(playlist))),
+            Some(Opens::Track(_)) | None => self.play_release(release, cx),
         }
     }
 
@@ -1016,6 +1031,14 @@ impl HomePage {
                             cx.emit(PageEvent::Open(Page::Album(id)))
                         })),
                 );
+        } else if let Some(Opens::Official(playlist)) = release.opens() {
+            buttons = buttons.child(
+                round("home-feature-open", sprite::ICON_CHEVRON_RIGHT).tooltip("Apri album", None).on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::OpenSource(Box::new(playlist.clone())));
+                    }),
+                ),
+            );
         } else if let Some(track) = release.tracks.first() {
             let liked = self.liked.contains(&track.id);
             let (like, menu) = (track.clone(), track.clone());
@@ -1040,7 +1063,7 @@ impl HomePage {
                     }),
                 ));
         }
-        let artist = release.artist.id;
+        let (artist, official_artist) = (release.artist.id, release.official_artist());
         let mono = |text: SharedString, color: gpui::Hsla| {
             div().id_type(METADATA).text_color(color).whitespace_nowrap().truncate().child(text)
         };
@@ -1072,8 +1095,10 @@ impl HomePage {
                         .text_color(md::c(scheme.on_surface))
                         .cursor_pointer()
                         .hover(|style| style.underline())
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(PageEvent::Open(Page::Artist(artist)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match official_artist {
+                            // An artist of the official catalogue: the server brings them in and the page opens.
+                            Some(id) => this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(id)),
+                            None => cx.emit(PageEvent::Open(Page::Artist(artist))),
                         }))
                         .child(feature.artist.clone()),
                 ),

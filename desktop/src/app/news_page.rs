@@ -17,8 +17,8 @@ use gpui::{
 };
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::{CatalogCmd, PlaybackCmd, Resource};
-use psytify_core::feed::{ArtistCard, Release};
+use psytify_core::command::{CatalogCmd, ExternalCmd, PlaybackCmd, Resource};
+use psytify_core::feed::{ArtistCard, Opens, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
@@ -124,16 +124,17 @@ struct Item {
 impl Item {
     fn of(release: &Release) -> Self {
         // The release date, only if the backend gave one: the catalogue's `created_at` is not a release date.
-        let when = release.released().map(|date| format!("{} · ", date.dotted())).unwrap_or_default();
+        let mut detail = format!("{} · {}", release.kind_label(), release.artist.name);
+        if let Some(date) = release.released() {
+            detail.push_str(&format!(" · {}", date.dotted()));
+        }
+        // How many tracks, when known: a release from the backend's list may not say.
+        if let Some(count) = release.track_count() {
+            detail.push_str(&format!(" · {}", format::tracks(count)));
+        }
         Self {
             title: release.title.clone().into(),
-            detail: format!(
-                "{} · {} · {when}{}",
-                release.kind_label(),
-                release.artist.name,
-                format::tracks(release.tracks.len().max(1))
-            )
-            .into(),
+            detail: detail.into(),
             cover: release.cover_url.clone().map(SharedString::from),
             release: release.clone(),
         }
@@ -260,7 +261,7 @@ impl NewsPage {
                 .followed
                 .iter()
                 .map(|a| ArtistCard {
-                    artist: psytify_core::api::models::ArtistRef { id: a.id, name: a.name.clone() },
+                    artist: psytify_core::api::models::ArtistRef::new(a.id, a.name.clone()),
                     cover_url: a.cover_url.clone(),
                     tracks: 0,
                 })
@@ -322,11 +323,19 @@ impl NewsPage {
         let core = self.core.read(cx);
         if self.release_playing(release).is_some() {
             core.playback(PlaybackCmd::Toggle);
-        } else if let (false, Some(single)) = (release.is_album, release.tracks.first()) {
-            let tracks: Arc<[Track]> = Arc::from([single.clone()]);
-            core.playback(PlaybackCmd::Play { tracks, start: 0 });
-        } else {
-            core.playback(PlaybackCmd::PlayAlbum(release.id));
+            return;
+        }
+        match release.opens() {
+            Some(Opens::Album(id)) => core.playback(PlaybackCmd::PlayAlbum(id)),
+            Some(Opens::Track(single)) => {
+                let tracks: Arc<[Track]> = Arc::from([single.clone()]);
+                core.playback(PlaybackCmd::Play { tracks, start: 0 });
+            }
+            // An official album of the backend's list: the official catalogue's resolve flow.
+            Some(Opens::Official(playlist)) => {
+                core.external(ExternalCmd::PlayRelease { playlist, video: false })
+            }
+            None => {}
         }
     }
 
@@ -488,12 +497,10 @@ impl NewsPage {
             .tooltip("Riproduci", None)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.play(&play, cx))),
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if open.is_album {
-                cx.emit(PageEvent::Open(Page::Album(open.id)));
-            } else {
-                this.play(&open, cx);
-            }
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match open.opens() {
+            Some(Opens::Album(id)) => cx.emit(PageEvent::Open(Page::Album(id))),
+            Some(Opens::Official(playlist)) => cx.emit(PageEvent::OpenSource(Box::new(playlist))),
+            Some(Opens::Track(_)) | None => this.play(&open, cx),
         }));
         if group == Group::Fresh {
             row = row.badge("Nuovo", BadgeKind::New);

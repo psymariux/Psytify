@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use crate::api::{SourceItem, SourceKind, Track};
+use crate::api::{NewReleases, SourceItem, SourceKind, Track};
 use crate::config::taste::{self, FollowedArtist, PlayStat, SavedAlbum};
 use crate::config::{self, LibraryFields, MAX_PLAYLISTS, Playlist};
 use crate::effect::Effect;
@@ -117,6 +117,10 @@ pub enum LibraryCmd {
     /// The catalog's recent tracks, from which the Home feed comes; `None` when the catalog
     /// changes and the Home reloads.
     HomeTracks(Option<Arc<[Track]>>),
+    /// The backend's new releases (`GET /v1/releases/new`), merged into the feed with the recent tracks;
+    /// `None` when the backend does not have the list (an older server: 404), the request failed or the
+    /// backend changed: the feed is then the recent tracks alone.
+    HomeReleases(Option<Arc<NewReleases>>),
     /// Returning to the Home: if the plays or the artists have changed since last time, the feed
     /// is rebuilt (the mixes stay the same: the session's seed keeps them fixed).
     RefreshFeed,
@@ -146,6 +150,8 @@ pub struct LibraryView {
     /// The recent tracks `feed` comes from: a frontend that sent them knows the feed is
     /// theirs (`Arc::ptr_eq`).
     pub feed_source: Option<Arc<[Track]>>,
+    /// The backend's new releases merged into `feed`, when the backend has the list.
+    pub new_releases: Option<Arc<NewReleases>>,
 }
 
 /// The domain's timers.
@@ -375,6 +381,18 @@ impl Library {
                 }
                 self.feed_stale = false;
             }
+            LibraryCmd::HomeReleases(list) => {
+                let same = match (&self.view.new_releases, &list) {
+                    (Some(known), Some(list)) => Arc::ptr_eq(known, list) || known == list,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    // Not written to disk: no `edit`. Without recent tracks the list waits for them.
+                    Arc::make_mut(&mut self.view).new_releases = list;
+                    self.rebuild_feed(None);
+                }
+            }
             LibraryCmd::RefreshFeed => {
                 if std::mem::take(&mut self.feed_stale) {
                     self.rebuild_feed(None);
@@ -418,12 +436,15 @@ impl Library {
         self.rebuild_feed(None);
     }
 
-    /// Rebuilds the feed from the recent tracks (`tracks`, or those of the current feed if `None`). Without
-    /// recent tracks there is no feed. If the result is the one already there, it does not publish.
+    /// Rebuilds the feed from the recent tracks (`tracks`, or those of the current feed if `None`) and the
+    /// backend's new releases, if it has them. Without recent tracks there is no feed. If the result is the one
+    /// already there, it does not publish.
     fn rebuild_feed(&mut self, tracks: Option<Arc<[Track]>>) {
         self.feed_stale = false;
         let Some(source) = tracks.or_else(|| self.view.feed_source.clone()) else { return };
-        let feed = Feed::build(&source, &self.view.followed, &self.view.stats, self.seed);
+        let view = &self.view;
+        let feed =
+            Feed::merged(&source, view.new_releases.as_deref(), &view.followed, &view.stats, self.seed);
         let same_source = self.view.feed_source.as_ref().is_some_and(|known| Arc::ptr_eq(known, &source));
         if same_source && *self.view.feed == feed {
             return;
@@ -774,7 +795,7 @@ mod tests {
         let album = SavedAlbum {
             id: Uuid::from_u128(7),
             title: "Banchi".into(),
-            artist: ArtistRef { id: Uuid::from_u128(1), name: "Marea".into() },
+            artist: ArtistRef::new(Uuid::from_u128(1), "Marea"),
             cover_url: None,
         };
         send(&mut library, LibraryCmd::ToggleSaveAlbum(album.clone()));
@@ -906,6 +927,56 @@ mod tests {
         assert!(!changes(&mut library, LibraryCmd::RefreshFeed), "no tracks, no feed");
     }
 
+    /// The backend's new releases join the feed whenever they arrive (before or after the recent tracks); a
+    /// failed or missing list (`None`, an older server's 404) leaves the recent tracks alone, as before.
+    #[test]
+    fn the_new_releases_join_the_feed_and_their_absence_falls_back_to_the_recent_tracks() {
+        use crate::api::{ListedArtist, ListedId, NewRelease, RecordType};
+        use crate::feed::Opens;
+        let today = crate::novelty::ReleaseDate::today();
+        // As the production server sends it: official ids, and the server says the artist is followed.
+        let item = NewRelease {
+            id: ListedId::Official(1_158_800_301),
+            title: "Lucciole".into(),
+            artist: ListedArtist {
+                id: Some(ListedId::Official(1_191_615)),
+                name: "Seguita".into(),
+                fans: Some(11_471_502),
+            },
+            cover_url: Some("https://example.org/l.jpg".into()),
+            released_on: Some(today.plus_days(-2).iso()),
+            original_released_on: None,
+            record_type: RecordType::Single,
+            fans: Some(108),
+            popularity: None,
+            track_count: None,
+            followed: true,
+        };
+        let list = Arc::new(NewReleases { from: None, to: None, items: vec![item] });
+        let mut library = library();
+        assert!(changes(&mut library, LibraryCmd::HomeReleases(Some(Arc::clone(&list)))));
+        assert!(library.view.feed.releases.is_empty(), "without the recent tracks there is no feed yet");
+        let recent = page(4);
+        send(&mut library, LibraryCmd::HomeTracks(Some(Arc::clone(&recent))));
+        let feed = Arc::clone(&library.view.feed);
+        let feature = feed.feature.as_ref().unwrap();
+        assert_eq!(feature.title, "Lucciole", "the followed artist's new single leads");
+        assert!(feature.is_new() && !feature.is_album);
+        assert!(
+            matches!(feature.opens(), Some(Opens::Official(sheet)) if sheet.id == "album/1158800301"),
+            "it opens as an official album and plays through its resolve flow"
+        );
+        assert_eq!(feed.news.len(), 1);
+        assert_eq!(library.view.unread_news, 1);
+        assert!(!changes(&mut library, LibraryCmd::HomeReleases(Some(list))), "the same list again");
+
+        // The list could not be read: the recent tracks alone, as an older server gives.
+        assert!(changes(&mut library, LibraryCmd::HomeReleases(None)));
+        assert_eq!(*library.view.feed, Feed::build(&recent, &library.view.followed, &library.view.stats, 7));
+        assert!(library.view.feed.releases.iter().all(|r| r.listed.is_none()));
+        assert!(!changes(&mut library, LibraryCmd::HomeReleases(None)));
+    }
+
     /// The first time one follows someone, the releases already in the catalog are not "novità"; from there on
     /// the most recent ones count, until "Novità" is looked at.
     #[test]
@@ -914,7 +985,7 @@ mod tests {
             let mut t = track(n);
             t.album = None;
             t.created_at = created.into();
-            t.artist = ArtistRef { id: Uuid::from_u128(by), name: format!("Artista {by}") };
+            t.artist = ArtistRef::new(Uuid::from_u128(by), format!("Artista {by}"));
             t
         };
         // The release dates are relative to today: «new» means within the last weeks.

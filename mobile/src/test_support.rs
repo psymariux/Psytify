@@ -14,7 +14,7 @@ pub(crate) fn track(n: u128) -> Track {
         downloadable: false,
         has_video: false,
         video_ready: false,
-        artist: ArtistRef { id: Uuid::from_u128(1000 + n), name: format!("Artist {n}") },
+        artist: ArtistRef::new(Uuid::from_u128(1000 + n), format!("Artist {n}")),
         album: None,
         licence: Licence { kind: "cc0".into(), attribution: String::new() },
         cover_url: Some(format!("https://archive.org/services/img/item-{n}")),

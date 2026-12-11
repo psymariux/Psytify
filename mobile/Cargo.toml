@@ -22,7 +22,7 @@ psytify-design = { path = "../design" }
 # The Kotlin bridge. Pinned to one release because the generated Kotlin must match the scaffolding of
 # the same version exactly (`mobile/gen` pins the same number). 0.32.2 is the newest release older
 # than two weeks (0.33.0 is from 2026-11-25). Proc-macro mode: no UDL file, no build script.
-uniffi = { version = "=0.32.2", default-features = false }
+uniffi = { version = "=0.33.0", default-features = false }
 # The pump waits on the core's `watch` and resolves cover requests on a small runtime of its own;
 # already in the graph through the core.
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

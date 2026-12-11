@@ -69,6 +69,10 @@ pub enum ExternalCmd {
     /// Listens to the open playlist from `start`: the first track plays as soon as it is imported. `video` asks
     /// also for the music video, for whoever shows it.
     PlayPlaylist { start: usize, video: bool },
+    /// Listens to an official album from its first track, as `PlayPlaylist` does: it opens the album if it is
+    /// not the open one, and plays it as soon as its tracks arrive (the Home's new releases from the backend's
+    /// list, which carry the official catalogue's ids). A failed opening is a notice.
+    PlayRelease { playlist: SourcePlaylist, video: bool },
     /// Listens to the artist's popular tracks, from `start` on.
     PlayArtistTop { artist: Uuid, start: usize, video: bool },
     /// Imports a search result (from the official catalog or an external source) and plays it.
@@ -456,6 +460,8 @@ pub(crate) struct External {
     seen_started: u64,
     /// The core has just started: the photos of the followed artists are looked for at the first chance.
     startup: bool,
+    /// `PlayRelease` waits for the opening number `.0` to arrive, to play it (`.1`: with the music video).
+    play_on_open: Option<(u64, bool)>,
     /// What the domain asks of the others, waiting for the passing.
     library: Vec<LibraryCmd>,
     playback: Vec<PlaybackCmd>,
@@ -476,6 +482,7 @@ impl External {
             api: ApiClient::new(&config::api_url(server.as_deref())),
             server,
             ticket: 0,
+            play_on_open: None,
             link_urls: VecDeque::new(),
             recency: VecDeque::new(),
             asked: HashSet::new(),
@@ -710,6 +717,19 @@ impl External {
                 };
                 let queue = items.iter().skip(start).cloned().collect();
                 self.play_imported(queue, video, effects);
+            }
+            ExternalCmd::PlayRelease { playlist, video } => {
+                let open = self.view.open.as_ref().filter(|open| {
+                    open.playlist.source == playlist.source && open.playlist.id == playlist.id
+                });
+                if let Some(Load::Ready(items)) = open.map(|open| &open.items) {
+                    let queue = items.iter().cloned().collect();
+                    self.play_imported(queue, video, effects);
+                } else {
+                    // Opened (or already on its way): it plays when this opening's tracks arrive.
+                    self.open_playlist(playlist, false, effects);
+                    self.play_on_open = Some((self.ticket, video));
+                }
             }
             ExternalCmd::PlayArtistTop { artist, start, video } => {
                 let Some(Load::Ready(extras)) = self.view.artists.get(&artist) else { return };
@@ -1091,11 +1111,23 @@ impl External {
                 let Some(open) = self.view.open.as_ref().filter(|open| open.playlist.source == source) else {
                     return;
                 };
-                let items = match result {
+                let items: Load<Arc<[SourceItem]>> = match result {
                     Ok(page) if page.id == open.playlist.id => Load::Ready(Arc::from(page.items)),
                     Ok(_) => return,
                     Err(err) => Load::Failed(err),
                 };
+                let waiting = self.play_on_open.filter(|(on, _)| *on == ticket).map(|(_, video)| video);
+                if waiting.is_some() {
+                    self.play_on_open = None;
+                }
+                match (&items, waiting) {
+                    (Load::Ready(tracks), Some(video)) => {
+                        let queue = tracks.iter().cloned().collect();
+                        self.play_imported(queue, video, effects);
+                    }
+                    (Load::Failed(err), Some(_)) => self.raise(ExternalEvent::PlayFailed(err.clone())),
+                    _ => {}
+                }
                 if let Some(open) = &mut self.view_mut().open {
                     open.items = items;
                 }
@@ -1556,6 +1588,42 @@ mod tests {
         )]));
         let effects = rig.cmd(ExternalCmd::PlayArtistTop { artist: id(5), start: 1, video: false });
         assert_eq!(imports(&effects), [(ImportTarget::Start(1), deezer("t2"), false)]);
+    }
+
+    /// A new release of the Home from the backend's list (an official album): «Riproduci» opens it and plays
+    /// it from its first track as soon as its tracks arrive, through the same resolve flow as an official
+    /// album of the search; an album that does not open is a notice.
+    #[test]
+    fn a_release_from_the_list_opens_and_plays_as_soon_as_its_tracks_arrive() {
+        let mut rig = Rig::new();
+        let release = SourcePlaylist {
+            source: SourceKind::Deezer,
+            id: "album/1158800201".into(),
+            title: "Rien à prouver".into(),
+            owner: "Jul".into(),
+            cover_url: None,
+            kind: "album".into(),
+            released_on: Some("2026-12-04".into()),
+        };
+        let effects = rig.cmd(ExternalCmd::PlayRelease { playlist: release.clone(), video: false });
+        assert!(matches!(jobs(&effects).as_slice(), [Job::Playlist { id, .. }] if id == "album/1158800201"));
+        assert!(imports(&effects).is_empty(), "nothing to play before the tracks");
+        let ticket = rig.state.external.ticket;
+        let effects = rig.done(Done::Playlist {
+            ticket,
+            source: release.source,
+            result: page(&release, vec![item("a1"), item("a2")]),
+        });
+        assert_eq!(imports(&effects), [(ImportTarget::Start(1), deezer("a1"), false)]);
+        // Open and ready: it plays at once, and once only.
+        let effects = rig.cmd(ExternalCmd::PlayRelease { playlist: release.clone(), video: false });
+        assert_eq!(imports(&effects), [(ImportTarget::Start(2), deezer("a1"), false)]);
+
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::PlayRelease { playlist: release.clone(), video: false });
+        let ticket = rig.state.external.ticket;
+        rig.done(Done::Playlist { ticket, source: release.source, result: Err(AppError::Network) });
+        assert!(rig.events().contains(&ExternalEvent::PlayFailed(AppError::Network)));
     }
 
     // ---------- Playing a search result ----------

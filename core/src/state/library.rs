@@ -931,30 +931,41 @@ mod tests {
     /// failed or missing list (`None`, an older server's 404) leaves the recent tracks alone, as before.
     #[test]
     fn the_new_releases_join_the_feed_and_their_absence_falls_back_to_the_recent_tracks() {
-        use crate::api::{NewRelease, RecordType};
+        use crate::api::{ListedArtist, ListedId, NewRelease, RecordType};
+        use crate::feed::Opens;
         let today = crate::novelty::ReleaseDate::today();
+        // As the production server sends it: official ids, and the server says the artist is followed.
         let item = NewRelease {
-            id: Uuid::from_u128(0xA1B),
+            id: ListedId::Official(1_158_800_301),
             title: "Lucciole".into(),
-            artist: ArtistRef::new(Uuid::from_u128(77), "Seguita"),
+            artist: ListedArtist {
+                id: Some(ListedId::Official(1_191_615)),
+                name: "Seguita".into(),
+                fans: Some(11_471_502),
+            },
             cover_url: Some("https://example.org/l.jpg".into()),
             released_on: Some(today.plus_days(-2).iso()),
             original_released_on: None,
             record_type: RecordType::Single,
+            fans: Some(108),
             popularity: None,
-            track_count: Some(1),
+            track_count: None,
+            followed: true,
         };
         let list = Arc::new(NewReleases { from: None, to: None, items: vec![item] });
         let mut library = library();
-        send(&mut library, LibraryCmd::ToggleFollow(artist(77)));
         assert!(changes(&mut library, LibraryCmd::HomeReleases(Some(Arc::clone(&list)))));
         assert!(library.view.feed.releases.is_empty(), "without the recent tracks there is no feed yet");
         let recent = page(4);
         send(&mut library, LibraryCmd::HomeTracks(Some(Arc::clone(&recent))));
         let feed = Arc::clone(&library.view.feed);
         let feature = feed.feature.as_ref().unwrap();
-        assert_eq!(feature.id, Uuid::from_u128(0xA1B), "the followed artist's new single leads");
-        assert!(feature.is_new() && feature.is_album, "it opens on its album page and plays as an album");
+        assert_eq!(feature.title, "Lucciole", "the followed artist's new single leads");
+        assert!(feature.is_new() && !feature.is_album);
+        assert!(
+            matches!(feature.opens(), Some(Opens::Official(sheet)) if sheet.id == "album/1158800301"),
+            "it opens as an official album and plays through its resolve flow"
+        );
         assert_eq!(feed.news.len(), 1);
         assert_eq!(library.view.unread_news, 1);
         assert!(!changes(&mut library, LibraryCmd::HomeReleases(Some(list))), "the same list again");

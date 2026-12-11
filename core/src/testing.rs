@@ -91,7 +91,7 @@ pub enum PendingJob {
     /// The backend's new releases, for these followed artists; `ticket` goes back with the reply.
     HomeReleases {
         ticket: u64,
-        artists: Vec<Uuid>,
+        artists: Vec<String>,
     },
     /// The three searches of the text `query`, each with its request number.
     Search {

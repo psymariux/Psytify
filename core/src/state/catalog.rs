@@ -33,6 +33,7 @@ use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::feed;
 use crate::shared::Shared;
+use crate::state::external::ArtistExtras;
 use crate::state::library::{LibraryCmd, LibraryView};
 use crate::state::playback::PlaybackCmd;
 
@@ -258,7 +259,7 @@ pub(crate) enum Job {
     HomeReleases {
         api: Result<ApiClient, AppError>,
         ticket: u64,
-        artists: Vec<Uuid>,
+        artists: Vec<String>,
     },
     Search {
         api: Result<ApiClient, AppError>,
@@ -427,10 +428,13 @@ pub(crate) struct Catalog {
     /// The library's followed artists and plays as of the last passing (shared lists, not copies): who is
     /// sent to `GET /v1/releases/new`.
     taste: (Shared<FollowedArtist>, Shared<PlayStat>),
+    /// The artist sheets of the official catalogue opened in this session (the external domain's map, shared):
+    /// the official id of a followed artist, sent with its UUID.
+    official: Arc<HashMap<Uuid, Load<ArtistExtras>>>,
     /// The number of the last request for new releases: only its answer counts.
     releases_ticket: u64,
     /// When the new releases were last asked for, and for which artists.
-    releases_asked: Option<(Instant, Vec<Uuid>)>,
+    releases_asked: Option<(Instant, Vec<String>)>,
     /// The searched text has changed and the settings do not have it yet (`take_query`).
     query: Option<String>,
     /// What the domain asks of the library and of playback, waiting for the passing.
@@ -464,6 +468,7 @@ impl Catalog {
             startup: false,
             prefetch_home: false,
             taste: Default::default(),
+            official: Arc::default(),
             releases_ticket: 0,
             releases_asked: None,
             query: None,
@@ -711,13 +716,24 @@ impl Catalog {
     }
 
     /// The followed artists to send for the new releases, the most relevant first (`feed::release_artists`).
-    fn release_artists(&self) -> Vec<Uuid> {
-        feed::release_artists(&self.taste.0, &self.taste.1)
+    fn release_artists(&self) -> Vec<String> {
+        let official = |id: Uuid| match self.official.get(&id) {
+            Some(Load::Ready(extras)) => Some(extras.artist.id).filter(|id| *id > 0),
+            _ => None,
+        };
+        feed::release_artists(&self.taste.0, &self.taste.1, official)
+    }
+
+    /// The official artist sheets the external domain has (a shared map, not a copy).
+    pub(crate) fn set_official_artists(&mut self, sheets: &Arc<HashMap<Uuid, Load<ArtistExtras>>>) {
+        if !Arc::ptr_eq(&self.official, sheets) {
+            self.official = Arc::clone(sheets);
+        }
     }
 
     /// Asks the backend's new releases. They are not part of the Home's state: an error or an older server
     /// says nothing on screen, the library keeps the recent tracks alone.
-    fn load_releases(&mut self, artists: Vec<Uuid>, now: Instant, effects: &mut Vec<Effect>) {
+    fn load_releases(&mut self, artists: Vec<String>, now: Instant, effects: &mut Vec<Effect>) {
         self.releases_ticket += 1;
         self.releases_asked = Some((now, artists.clone()));
         Self::run(effects, Job::HomeReleases { api: self.api(), ticket: self.releases_ticket, artists });
@@ -1721,7 +1737,7 @@ mod tests {
         assert!(jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home))).len() == 4);
     }
 
-    fn releases_job(jobs: &[Job]) -> Option<(u64, Vec<Uuid>)> {
+    fn releases_job(jobs: &[Job]) -> Option<(u64, Vec<String>)> {
         jobs.iter().find_map(|job| match job {
             Job::HomeReleases { ticket, artists, .. } => Some((*ticket, artists.clone())),
             _ => None,
@@ -1744,7 +1760,7 @@ mod tests {
         rig.catalog.after_library(&followed(&[1, 2]), &mut Vec::new());
         let started = jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)));
         let (ticket, artists) = releases_job(&started).expect("the new releases are asked with the Home");
-        assert_eq!(artists, [id(1), id(2)]);
+        assert_eq!(artists, [id(1).to_string(), id(2).to_string()]);
         rig.catalog.take_library();
 
         let before = rig.view();
@@ -1765,7 +1781,7 @@ mod tests {
         let again = jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home)));
         assert_eq!(again.len(), 1);
         let (second, artists) = releases_job(&again).unwrap();
-        assert_eq!(artists, [id(3), id(1), id(2)]);
+        assert_eq!(artists, [id(3).to_string(), id(1).to_string(), id(2).to_string()]);
         // A late answer of the first request is dropped; the second is a 404: the library gets nothing.
         rig.catalog.take_library();
         rig.done(Done::HomeReleases { ticket, result: Ok(NewReleases::default()) });

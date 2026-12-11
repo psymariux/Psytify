@@ -9,13 +9,13 @@ use std::sync::Arc;
 use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
 use psytify_core::command::PlaybackCmd;
-use psytify_core::feed::{Feed, Release};
+use psytify_core::feed::{Feed, Opens, Release};
 use psytify_core::player::PlaybackState;
 use psytify_core::shared::Shared;
 use psytify_core::snapshot::{CatalogView, LibraryView, PlaybackView};
 use uuid::Uuid;
 
-use crate::pages::Route;
+use crate::pages::{Route, SourceRef};
 
 /// The latest releases in «Aggiunti di recente».
 const RELEASES: usize = 16;
@@ -194,13 +194,15 @@ impl HomeModel {
         }
         let current = playback.queue.current().filter(|_| !matches!(playback.state, PlaybackState::Stopped));
         let command = match self.shelves.get(shelf)?.get(tile)? {
-            Target::Release(release) if release.is_album => {
-                return Some(HomeTap::Open(Route::album(release.id)));
-            }
-            Target::Release(release) => {
-                let single = release.tracks.first()?;
-                play_in(Arc::from([single.clone()]), 0, current)?
-            }
+            Target::Release(release) => match release.opens()? {
+                Opens::Album(id) => return Some(HomeTap::Open(Route::album(id))),
+                // An official album of the backend's list: its official album page, which plays it through
+                // the official catalogue's resolve flow.
+                Opens::Official(playlist) => {
+                    return Some(HomeTap::Open(Route::Source { source: SourceRef::of(&playlist) }));
+                }
+                Opens::Track(single) => play_in(Arc::from([single.clone()]), 0, current)?,
+            },
             Target::Album(id) => return Some(HomeTap::Open(Route::album(*id))),
             Target::Mix(index) => PlaybackCmd::PlayMix(*index),
             Target::Listened(index) => {
@@ -414,67 +416,58 @@ mod tests {
         assert_eq!(tiles[0].badge.as_deref(), Some("Scelto per te"));
     }
 
-    /// The backend's new releases reach the phone Home through the core's feed: a followed artist's single
-    /// known only from the list leads with its badge and opens on its album page; an old classic in the list
-    /// never shows; without the list (an older server's 404) the shelf is the recent tracks alone.
+    /// The backend's new releases reach the phone Home through the core's feed. The list is the production
+    /// server's answer (official catalogue ids), with its dates moved to this week so the test does not age:
+    /// a release known only from the list leads with its badge and opens on its official album page (which
+    /// plays it through the resolve flow); an old classic in the list never shows; without the list (an older
+    /// server's 404) the shelf is the recent tracks alone.
     #[test]
-    fn the_backends_new_releases_lead_the_phone_home_and_open_their_album() {
-        use psytify_core::api::{NewRelease, NewReleases, RecordType};
+    fn the_backends_new_releases_lead_the_phone_home_and_open_their_official_album() {
+        use psytify_core::api::NewReleases;
+        use psytify_core::api::releases::PRODUCTION_SAMPLE;
         use psytify_core::command::LibraryCmd;
         use psytify_core::config::FollowedArtist;
         use psytify_core::testing::PendingJob;
 
         let today = psytify_core::novelty::ReleaseDate::today();
-        let followed = ArtistRef::new(Uuid::from_u128(77), "Seguita");
-        let item = |album: u128, title: &str, released: String| NewRelease {
-            id: Uuid::from_u128(album),
-            title: title.into(),
-            artist: followed.clone(),
-            cover_url: None,
-            released_on: Some(released),
-            original_released_on: None,
-            record_type: RecordType::Single,
-            popularity: None,
-            track_count: Some(1),
-        };
+        let mut list = NewReleases::parse(&serde_json::from_str(PRODUCTION_SAMPLE).unwrap()).unwrap();
+        list.items[0].released_on = Some(today.plus_days(-2).iso());
+        list.items[1].released_on = Some(today.plus_days(-3).iso());
+        let mut classic = list.items[1].clone();
+        classic.id = psytify_core::api::ListedId::Official(42);
+        classic.title = "Vecchio classico".into();
+        classic.released_on = Some("1984-02-10".into());
+        list.items.push(classic);
+
         let mut core = LocalCore::new(Config::default(), 1);
-        let artist = FollowedArtist { id: followed.id, name: followed.name.clone(), cover_url: None };
-        core.send(Command::library(LibraryCmd::ToggleFollow(artist)));
+        let followed = FollowedArtist { id: Uuid::from_u128(77), name: "Seguita".into(), cover_url: None };
+        core.send(Command::library(LibraryCmd::ToggleFollow(followed)));
         core.send(Command::Catalog(CatalogCmd::Ensure(Resource::Home)));
         let ticket = core
             .take_jobs()
             .into_iter()
             .find_map(|job| match job {
                 PendingJob::HomeReleases { ticket, artists } => {
-                    assert_eq!(artists, [followed.id], "the followed artist is sent");
+                    assert_eq!(artists, [Uuid::from_u128(77).to_string()], "the followed artist is sent");
                     Some(ticket)
                 }
                 _ => None,
             })
             .expect("the new releases are asked with the Home");
         core.home_loaded(Section::Recent, Ok(page(vec![album_track(1, 50), track(3)])));
-        let list = NewReleases {
-            from: None,
-            to: None,
-            items: vec![
-                item(90, "Lucciole", today.plus_days(-1).iso()),
-                item(91, "Vecchio classico", "1984-02-10".into()),
-            ],
-        };
         core.releases_loaded(ticket, Ok(list));
         let (home, model) = build(&core);
         let tiles = &home.shelves[0].tiles;
-        assert_eq!(tiles[0].title, "Lucciole");
-        assert_eq!(tiles[0].subtitle, "Singolo · Seguita");
-        let want = format!("Nuova uscita · {}", today.plus_days(-1).dotted());
+        assert_eq!(tiles[0].title, "Rien à prouver");
+        assert_eq!(tiles[0].subtitle, "Album · Jul");
+        let want = format!("Nuova uscita · {}", today.plus_days(-2).dotted());
         assert_eq!(tiles[0].badge.as_deref(), Some(want.as_str()));
+        assert_eq!(tiles[1].subtitle, "Singolo · Jul");
         assert!(tiles.iter().all(|tile| tile.title != "Vecchio classico"), "{tiles:?}");
-        let news = home.shelves.iter().find(|shelf| shelf.kind == ShelfKind::News).expect("Dai tuoi artisti");
-        assert_eq!(news.tiles[0].title, "Lucciole");
         let opened = model.activate(1, 0, 0, &PlaybackView::default());
         assert!(
-            matches!(opened, Some(HomeTap::Open(route)) if route == Route::album(Uuid::from_u128(90))),
-            "it opens on its album page, where it plays"
+            matches!(&opened, Some(HomeTap::Open(Route::Source { source })) if source.id == "album/1158800201"),
+            "it opens on its official album page: {opened:?}"
         );
 
         // An older server: a 404, and the shelf is the recent tracks alone.

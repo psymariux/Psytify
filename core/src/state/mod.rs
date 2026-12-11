@@ -227,6 +227,7 @@ impl CoreState {
         for track in self.playback.take_heal() {
             self.catalog.heal(track, effects);
         }
+        self.catalog.set_official_artists(&self.external.view.artists);
         self.catalog.set_server(&self.settings.view.config.server, now, effects);
         let current = self.playback.view.queue.current().map(|track| track.id);
         self.catalog.track_started(self.playback.view.started, current, effects);

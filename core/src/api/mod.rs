@@ -22,7 +22,7 @@ pub use models::{
     MetaSearch, Page, Quality, SearchResults, SignedUrl, SourceItem, SourceKind, SourcePlaylist,
     SourcePlaylistPage, TopKind, Track, UnmatchedItem, VideoSource,
 };
-pub use releases::{NewRelease, NewReleases, RecordType};
+pub use releases::{ListedArtist, ListedId, NewRelease, NewReleases, Official, RecordType};
 pub use transfer::{Cancel, Progress};
 
 use crate::error::AppError;

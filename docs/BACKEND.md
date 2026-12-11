@@ -125,50 +125,58 @@ share it). Among them the Home's feature and the release shelves put first:
 ### New releases
 
 `GET /v1/releases/new?limit=50&artists=<id>,<id>,…` is the backend's own list of new releases. The client asks it
-with the Home (again at a later visit when the followed artists changed or after 30 minutes, never per frame),
-passing in `artists` up to 40 followed artist ids (UUIDs, comma-separated), the most played first; with no
-followed artist the parameter is left out. The server answers with this envelope (`from`, `to`, `items`); the
-item fields below are what the client reads, not a published schema of the server, hence the defensive
-parsing:
+with the Home (again at a later visit when the followed artists changed or after 30 minutes, never per frame).
+In `artists` it passes up to 40 ids, comma-separated, of the artists the person follows, the most played first:
+each by its catalogue UUID and, right after it, by its official catalogue (Deezer) id when the client knows it
+(from the artist's official sheet opened in this session). The production server matches the official ids today;
+accepting catalogue UUIDs too is requested. With no followed artist the parameter is left out.
+
+The production server answers (`GET /v1/releases/new?limit=3`, 2026-12-11, cover addresses shortened):
 
 ```json
-{
-  "from": "2026-10-16",
-  "to": "2026-12-11",
-  "items": [
-    {
-      "id": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
-      "title": "Banchi di sabbia",
-      "record_type": "single",
-      "artist": {"id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "name": "Marea", "fans": 120400},
-      "cover_url": "https://example.org/cover.jpg",
-      "released_on": "2026-12-04",
-      "original_released_on": null,
-      "track_count": 1
-    }
-  ]
-}
+{"from":"2026-10-16","to":"2026-12-11","items":[
+ {"id":1158800201,"title":"Rien à prouver","artist":{"id":1191615,"name":"Jul"},
+  "cover_url":"https://cdn-images.dzcdn.net/images/cover/…/1000x1000-000000-80-0-0.jpg","released_on":"2026-12-04",
+  "kind":"album","track_count":null,"fans":20485,"artist_fans":11471502,"followed":false},
+ {"id":1158800301,"title":"Bellissima","artist":{"id":1191615,"name":"Jul"},"cover_url":"…",
+  "released_on":"2026-12-03","kind":"single","track_count":null,"fans":108,"artist_fans":11471502,"followed":false}]}
 ```
 
 - The items are the albums, singles and EPs released between `from` and `to` (eight weeks), with full original
-  dates, no reissues and no future dates, sorted: the `artists` passed by the client first, then by the artist's
+  dates, no reissues and no future dates, sorted: the artists passed in `artists` first, then by the artist's
   fans, then the newest.
-- **Parsed defensively** (`core/src/api/releases.rs`): only `id` (or `album_id`, a catalogue album UUID: a single
-  or an EP is an album too, opened on its album page and played as an album), `title` (or `name`) and an artist
-  with a UUID `id` and a `name` (`artist`, or the first good one of `artists`) are required. Everything else is
-  optional: `cover_url` (or `cover`, `image_url`), `released_on` (or `release_date`), `original_released_on`
-  (or `original_release_date`), `record_type` (or `type`, `kind`: `album`, `single`, `ep`; `compilation` and
-  anything unknown read as an album), `fans` on the artist (or on the item, also `artist_fans`), `popularity`
-  (or `rank`), `track_count` (or `nb_tracks`). Unknown fields (`followed`, `label`, …) are ignored; a field of
-  the wrong type is read as absent; an item that lacks a required field is skipped alone, never the whole list;
-  the same album twice keeps the first. A bare array instead of the envelope is accepted; an object without an
-  `items` array is an invalid answer.
+- `id` and `artist.id` are the **official catalogue's numeric ids** (JSON numbers), not catalogue UUIDs. `kind` is
+  `album`, `single` or `ep`; `fans` is the release's fans, `artist_fans` the artist's; `followed` says the artist
+  is one of those passed in `artists`; `track_count` is `null` in the list.
+- **Opening and playing**: such a release is an official album. It opens on the same page as an official album
+  of the search, `GET /v1/meta/albums/{id}` (`{album, tracks}`, the tracks with numeric ids, `duration_ms`,
+  `cover_url`, maybe `released_on`, `popularity`); `GET /v1/catalog/albums/{numeric}` answers 400 and is never
+  asked. Its tracks have no audio until `POST /v1/meta/tracks/{id}/resolve` (which finds the audio and imports the
+  track into the catalogue): «Riproduci» on the Home opens the album and plays it through that same resolve flow
+  as soon as its tracks arrive (`ExternalCmd::PlayRelease`). The artist's name on the Home's hero opens their page
+  through `POST /v1/meta/artists/{id}/open`.
+- **Parsed defensively** (`core/src/api/releases.rs`, tested with the answer above): `id` (or `album_id`) may be
+  a JSON number or a numeric string (an official id, kept with that origin and never mixed with catalogue
+  UUIDs: the feed names such a release by a synthetic UUID of version 0, which no catalogue id can equal) or a
+  UUID string (a catalogue album, opened on its album page and played with `PlayAlbum`). Only `id`, `title` (or
+  `name`) and an artist `name` (`artist`, or the first named one of `artists`) are required; `artist.id` may be
+  a number, a numeric string, a UUID or absent. Everything else is optional: `cover_url` (or `cover`,
+  `image_url`), `released_on` (or `release_date`), `original_released_on`, `kind` (or `record_type`, `type`;
+  anything unknown reads as an album), `fans`, `artist_fans` (or `artist.fans`), `followed` (a boolean, else
+  false), `popularity` (or `rank`), `track_count` (or `nb_tracks`). Unknown fields are ignored; a field of the
+  wrong type is read as absent; an item that lacks a required field is skipped alone, never the whole list; the
+  same id twice keeps the first. A bare array instead of the envelope is accepted; an object without an `items`
+  array is an invalid answer.
 - **Checked again**: the client does not take the list's word for «new». Each item passes the same novelty rule
   as the recent tracks (above); one that fails it (an old classic, a reissue, an undated or future release) is
-  left out of the Home. An item that is also among the recent tracks (the same album id, or the same artist and
-  title) becomes one release with them, and the dates of both sources must agree.
+  left out of the Home. An item that is also among the recent tracks becomes one release with them: same
+  catalogue album id, or (the ids of the two sources never match) the same artist name and title, ignoring case,
+  spaces and punctuation; that release keeps the catalogue's id and tracks, so it plays without resolving, and the
+  dates of both sources must agree.
 - **Ranked by the client**, with the order above, together with the recent tracks; the server's order is not
-  kept.
+  kept. `followed: true` counts as followed. The artist of a release known only from the list has an official id,
+  so the client's own follows and play counts recognise that artist by name. Among equals, `artist_fans`, then the
+  release's popularity, then the release's own `fans` decide.
 - **Optional**: an older server answers `404`; then, or on any error or timeout, the client silently falls back
   to the recent tracks alone (no message, no retry button), and asks again at the next Home visit that
   qualifies.

@@ -250,15 +250,14 @@ impl ApiClient {
         self.get_json("/v1/catalog/tracks", &params).await
     }
 
-    /// The backend's new releases (`GET /v1/releases/new`), with `artists` (the followed ones, the most
-    /// relevant first) put first by the server. At most [`releases::MAX_ARTISTS`] are sent; none, no
-    /// parameter. The body is read defensively ([`NewReleases::parse`]). An older server answers 404: the
-    /// caller falls back to the recent tracks alone.
-    pub async fn new_releases(&self, artists: &[Uuid], limit: u32) -> Result<NewReleases, AppError> {
+    /// The backend's new releases (`GET /v1/releases/new`), with `artists` put first by the server. `artists`
+    /// are ids as text, the most relevant first: catalogue UUIDs and, when known, the official catalogue's
+    /// numbers. At most [`releases::MAX_ARTISTS`] are sent; none, no parameter. The body is read defensively
+    /// ([`NewReleases::parse`]). An older server answers 404: the caller falls back to the recent tracks alone.
+    pub async fn new_releases(&self, artists: &[String], limit: u32) -> Result<NewReleases, AppError> {
         let mut params = vec![("limit", limit.to_string())];
         if !artists.is_empty() {
-            let ids: Vec<String> =
-                artists.iter().take(releases::MAX_ARTISTS).map(|id| id.to_string()).collect();
+            let ids: Vec<&str> = artists.iter().take(releases::MAX_ARTISTS).map(String::as_str).collect();
             params.push(("artists", ids.join(",")));
         }
         let body: serde_json::Value = self.get_json("/v1/releases/new", &params).await?;
@@ -1149,7 +1148,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_releases_send_the_followed_artists_and_read_the_list() {
-        let body = r#"{"from":"2026-10-16","to":"2026-12-11","items":[{"id":"00000000-0000-4000-8000-000000000007","title":"Lucciole","record_type":"single","artist":{"id":"00000000-0000-4000-8000-000000000001","name":"Marea","fans":12},"released_on":"2026-12-08"},{"id":"broken"}]}"#;
+        let body = releases::PRODUCTION_SAMPLE;
         let reply: &'static str = Box::leak(
             format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -1158,17 +1157,18 @@ mod tests {
             .into_boxed_str(),
         );
         let (url, request) = serve_once(reply).await;
-        let artists: Vec<Uuid> = (1..=45).map(Uuid::from_u128).collect();
+        let mut artists: Vec<String> = (1..=44).map(|n| Uuid::from_u128(n).to_string()).collect();
+        artists.insert(1, "1191615".to_owned());
         let list = ApiClient::new(&url).unwrap().new_releases(&artists, 50).await.unwrap();
-        assert_eq!(list.items.len(), 1, "the broken item is skipped alone");
-        assert_eq!(list.items[0].title, "Lucciole");
+        let titles: Vec<&str> = list.items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Rien à prouver", "Bellissima"]);
         let text = String::from_utf8_lossy(&request.await.unwrap()).into_owned();
         let line = text.lines().next().unwrap_or_default();
         assert!(line.starts_with("GET /v1/releases/new?limit=50&artists="), "{line}");
         let sent = line.split("artists=").nth(1).and_then(|rest| rest.split(' ').next()).unwrap_or_default();
         let ids: Vec<&str> = sent.split("%2C").collect();
         assert_eq!(ids.len(), releases::MAX_ARTISTS, "at most 40 artists: {sent}");
-        assert_eq!(ids[0], Uuid::from_u128(1).to_string(), "the most relevant first");
+        assert_eq!(ids[..2], [Uuid::from_u128(1).to_string().as_str(), "1191615"], "in the order given");
     }
 
     #[tokio::test]

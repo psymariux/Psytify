@@ -110,10 +110,10 @@ jobs:
             setup: "true"
           - distro: Fedora
             image: fedora:latest
-            setup: dnf install -y tar gzip findutils gawk
+            setup: command -v tar && command -v gzip && command -v find && command -v awk || dnf install -y tar gzip findutils gawk
           - distro: openSUSE Tumbleweed
             image: opensuse/tumbleweed
-            setup: zypper --non-interactive install tar gzip findutils gawk
+            setup: command -v tar && command -v gzip && command -v find && command -v awk || zypper --non-interactive install tar gzip findutils gawk
           - distro: Void Linux (glibc)
             image: ghcr.io/void-linux/void-glibc-full:latest
             setup: xbps-install -Syu xbps && xbps-install -Sy bash tar gzip findutils gawk

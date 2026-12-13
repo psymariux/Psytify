@@ -310,6 +310,11 @@ package_for_library() {
     libzstd.so.*) pick libzstd libzstd1 zstd libzstd libzstd1 ;;
     libgcc_s.so.*) pick libgcc libgcc-s1 gcc-libs libgcc libgcc_s1 ;;
     libstdc++.so.*) pick libstdc++ libstdc++6 gcc-libs libstdc++ libstdc++6 ;;
+    libglib-2.0.so.* | libgobject-2.0.so.*)
+      suse=${lib%%.so*}
+      suse="${suse//./_}-0"
+      pick glib libglib2.0-0 glib2 glib2 "$suse"
+      ;;
     libgstreamer-1.0.so.* | libgstbase-1.0.so.*)
       pick gstreamer1 libgstreamer1.0-0 gstreamer gstreamer1 libgstreamer-1_0-0
       ;;

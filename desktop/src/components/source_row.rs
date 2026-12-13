@@ -6,7 +6,13 @@
 //! row says «Apro…»; the row does not respond while it lasts (the core ignores a second play anyway).
 //! States as in TrackRow: rest, hover, pressed, focus (inner ring).
 
-use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div,
+};
 use psytify_design::tokens::color::{
     ICON_ACTIVE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
@@ -19,6 +25,13 @@ use super::indicators::{Equalizer, PlayState};
 use super::tile::Cover;
 use crate::md::shape::inset_ring;
 use crate::theme::{TypeStyle, col, dp, fade};
+
+/// How long the pointer rests on a row before [`SourceRow::on_rest`] fires: a pointer sweeping a list does not
+/// ask the server for every row it crosses.
+const REST_DWELL: Duration = Duration::from_millis(250);
+
+/// The pointer has rested on the row.
+pub type OnRest = Rc<dyn Fn(&mut App)>;
 
 /// Width of the row's tail: how much the heart, download and «Altro» take in `TrackRow` (3 x 32 dp).
 const TAIL_W: f32 = 96.0;
@@ -43,11 +56,19 @@ pub struct SourceRow {
     busy: bool,
     preview: Preview,
     on_click: Option<OnClick>,
+    on_rest: Option<OnRest>,
 }
 
 impl SourceRow {
     pub fn new(id: impl Into<ElementId>, data: SourceData) -> Self {
-        Self { id: id.into(), data, busy: false, preview: Preview::Live, on_click: None }
+        Self { id: id.into(), data, busy: false, preview: Preview::Live, on_click: None, on_rest: None }
+    }
+
+    /// Fires once the pointer has rested on the row for [`REST_DWELL`]: the page resolves the result ahead of
+    /// a press (`ExternalCmd::Prefetch`), so the press plays at once.
+    pub fn on_rest(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
+        self.on_rest = Some(Rc::new(handler));
+        self
     }
 
     /// The server is importing this result: loader in place of the index, «Apro…», no click.
@@ -61,7 +82,7 @@ impl SourceRow {
         self
     }
 
-    /// Double click or Enter (as `TrackRow`): imports and plays.
+    /// A click or Enter (as `TrackRow`): imports and plays.
     pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
         self
@@ -147,6 +168,35 @@ impl RenderOnce for SourceRow {
         if let Some(color) = fill {
             row = row.bg(color);
         }
-        with_click(row, if self.busy { None } else { self.on_click })
+        let row = with_click(row, if self.busy { None } else { self.on_click });
+        let Some(on_rest) = self.on_rest.filter(|_| !self.busy) else { return row.into_any_element() };
+        // The row's own hover is `wire`'s: the rest is watched on a wrapper. Each hover change moves the
+        // counter, so a timer started by an earlier hover finds it changed and does nothing.
+        let rest_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "rest".into());
+        let rest = window.use_keyed_state(rest_id.clone(), cx, |_, _| 0u64);
+        div()
+            .id(rest_id)
+            .w_full()
+            .on_hover(move |hovered, _, cx| {
+                let token = rest.update(cx, |n, _| {
+                    *n += 1;
+                    *n
+                });
+                if !*hovered {
+                    return;
+                }
+                let (rest, on_rest) = (rest.clone(), on_rest.clone());
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(REST_DWELL).await;
+                    cx.update(|cx| {
+                        if *rest.read(cx) == token {
+                            on_rest(cx);
+                        }
+                    });
+                })
+                .detach();
+            })
+            .child(row)
+            .into_any_element()
     }
 }

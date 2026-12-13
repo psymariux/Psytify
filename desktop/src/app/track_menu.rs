@@ -78,7 +78,7 @@ impl DownloadItems {
     /// in progress; one in the index (even with a lost file) can be removed.
     pub fn of(track: &Track, downloads: &DownloadsView) -> Self {
         Self {
-            offer: track.downloadable
+            offer: track.can_download()
                 && !downloads.is_busy(track.id)
                 && !downloads.is_offline_ready(track.id),
             remove: downloads.is_saved(track.id),

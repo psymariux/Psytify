@@ -29,9 +29,21 @@
 //! arrives. An upgrade that does not open stops nothing: the version that was playing stays, and the core
 //! retries later.
 //!
-//! **In advance.** With [`VideoCmd::PrepareAhead`] the server prepares the music videos of the track that starts and
-//! of the next [`AHEAD`] (`POST /v1/tracks/{id}/video/prepare`, once per track, with a
-//! limited list of the tracks already asked for).
+//! **In advance.** With the setting on (and unless a frontend turns it off with [`VideoCmd::PrepareAhead`]) the
+//! server prepares the music videos of the track that starts and of the next [`AHEAD`]
+//! (`POST /v1/tracks/{id}/video/prepare`, once per track, with a limited list of the tracks already asked for),
+//! whether or not a frontend shows the video yet: when it opens, the video is already there.
+//!
+//! **Tracks the catalogue says have no video.** `has_video` is only what the catalogue knew when it indexed
+//! the track: the server can still find the music video on YouTube. Those tracks are prepared once too; a
+//! server that accepts (`202`) has one, and the core marks the track (`has_video`) in the queue and in the
+//! library ([`Video::take_found`]), so the frontends offer the video. `404 not_found` means no video: nothing
+//! is shown and nothing is reported.
+//!
+//! **While the server downloads it.** A reply that says "not yet" (`202`), a network error, a `5xx`, a `429`
+//! leave the clip [`ClipState::Loading`] and the address is asked again after [`poll_wait`] (growing), at most
+//! [`MAX_POLLS`] times; only then the clip fails. `404 not_found` is not a failure: the track has no music video
+//! ([`ClipState::Unsuitable`], the frontends keep the cover or the lyrics, no notice).
 //!
 //! **The alignment to the audio.** The sync decisions are pure functions ([`Alignment`]): the
 //! frontend measures its player ([`Measure`]) and applies what comes back ([`Adjust`]); the position
@@ -58,9 +70,16 @@ use crate::state::playback::PlaybackView;
 pub const AHEAD: usize = 2;
 /// Height of the full version: below it, one waits for the server to prepare it.
 pub const FULL_HEIGHT: u32 = 720;
-/// How often it is asked whether the full version is ready, and how many times at most.
+/// How often it is asked whether the full version is ready (see [`upgrade_wait`]), and how many times at most:
+/// six seconds for the first [`QUICK_UPGRADES`], then [`SLOW_UPGRADE_WAIT`]. About three minutes in all: a long
+/// music video takes the server more than a minute to store at 720p.
 pub const UPGRADE_WAIT: Duration = Duration::from_secs(6);
-pub const MAX_UPGRADES: u32 = 10;
+pub const SLOW_UPGRADE_WAIT: Duration = Duration::from_secs(15);
+pub const QUICK_UPGRADES: u32 = 5;
+pub const MAX_UPGRADES: u32 = 16;
+/// How many times the first address is asked again while the server is still preparing it (or the network
+/// fails), before the clip is given up.
+pub const MAX_POLLS: u32 = 6;
 /// Difference tolerated between video and audio before the video is realigned.
 pub const DRIFT: Duration = Duration::from_millis(200);
 /// After a realignment the video is given time to start again.
@@ -71,6 +90,36 @@ pub const MAX_LEAD: Duration = Duration::from_millis(1500);
 pub const SETTLE: Duration = Duration::from_millis(600);
 /// Tracks of which it is remembered that the preparation was asked (discarded: the least recent).
 const PREPARED: usize = 128;
+
+/// The wait before the request for the full version number `done + 1`.
+pub fn upgrade_wait(done: u32) -> Duration {
+    if done < QUICK_UPGRADES { UPGRADE_WAIT } else { SLOW_UPGRADE_WAIT }
+}
+
+/// The wait before asking the first address again, after `done` replies that said "not yet": 2, 4, 8, 15,
+/// 15… seconds.
+pub fn poll_wait(done: u32) -> Duration {
+    Duration::from_secs((2u64 << done.min(3)).min(15))
+}
+
+/// The server says the track has no music video (not even on YouTube): not a failure.
+fn no_video(error: &AppError) -> bool {
+    matches!(error, AppError::Api { status: 404, .. })
+}
+
+/// The server has not finished, or the way to it failed for a moment: worth asking again.
+fn transient(error: &AppError) -> bool {
+    match error {
+        AppError::Network | AppError::Timeout => true,
+        AppError::Api { status, code, .. } => {
+            *status == 202
+                || *status == 429
+                || *status >= 500
+                || matches!(code.as_str(), "upstream_unavailable" | "timeout" | "conflict")
+        }
+        _ => false,
+    }
+}
 
 // ---------- Alignment to the audio: pure functions, of the frontend ----------
 
@@ -263,6 +312,8 @@ pub(crate) enum Timer {
     /// Time to ask whether the full version is ready. Armed only with a clip shown and
     /// still below the full version.
     Upgrade,
+    /// Time to ask the first address again: the server was still preparing it, or the network failed.
+    Poll,
 }
 
 /// The domain's async jobs (network), which the host runs on the runtime.
@@ -275,6 +326,17 @@ pub(crate) enum Job {
     Prepare { api: Result<ApiClient, AppError>, id: Uuid },
 }
 
+/// What the server said to a preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Prepared {
+    /// It accepted: the track has a music video.
+    Found,
+    /// `404`: no music video for this track.
+    Missing,
+    /// Anything else (network, a server error): nothing is learnt.
+    Unknown,
+}
+
 /// The outcome of a [`Job`], which goes back to the domain.
 #[derive(Debug)]
 pub(crate) enum Done {
@@ -282,8 +344,11 @@ pub(crate) enum Done {
         ticket: u64,
         result: Result<SignedUrl, AppError>,
     },
-    /// How the preparation went changes nothing: the server does it or not.
-    Prepared,
+    /// How the preparation of `id` went: a track the catalogue thought without a video may have one.
+    Prepared {
+        id: Uuid,
+        outcome: Prepared,
+    },
 }
 
 /// Where one is with the music video of the track playing.
@@ -362,9 +427,14 @@ pub(crate) struct Video {
     upgrades: u32,
     /// The upgrade timer is armed.
     armed: bool,
+    /// Replies to the first address that said "not yet" for this music video, and whether the timer is armed.
+    polls: u32,
+    polling: bool,
     failures: u64,
     /// Tracks for which the preparation has already been asked, from the least recent.
     prepared: VecDeque<Uuid>,
+    /// Tracks the catalogue had without a video for which the server has found one, for the other domains.
+    found: Vec<Uuid>,
 }
 
 impl Default for Video {
@@ -383,7 +453,8 @@ impl Video {
             shown: false,
             enabled: true,
             facts: None,
-            ahead: false,
+            // The setting decides; a frontend may still turn it off (a window that goes away).
+            ahead: true,
             just_enabled: false,
             started: 0,
             stage: Stage::Idle,
@@ -394,8 +465,11 @@ impl Video {
             retried: false,
             upgrades: 0,
             armed: false,
+            polls: 0,
+            polling: false,
             failures: 0,
             prepared: VecDeque::new(),
+            found: Vec::new(),
         }
     }
 
@@ -449,7 +523,19 @@ impl Video {
                 self.upgrades += 1;
                 self.request(track, true, effects);
             }
+            Timer::Poll => {
+                self.polling = false;
+                let Stage::Loading { track } = self.stage else { return };
+                if self.awaiting.is_none() {
+                    self.request(track, false, effects);
+                }
+            }
         }
+    }
+
+    /// The tracks without `has_video` for which the server has found a music video since the last call.
+    pub(crate) fn take_found(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.found)
     }
 
     pub(crate) fn done(&mut self, done: Done, _now: Instant, effects: &mut Vec<Effect>) {
@@ -467,7 +553,11 @@ impl Video {
                     self.opened(result, effects);
                 }
             }
-            Done::Prepared => {}
+            Done::Prepared { id, outcome } => {
+                if outcome == Prepared::Found && !self.found.contains(&id) {
+                    self.found.push(id);
+                }
+            }
         }
     }
 
@@ -510,6 +600,7 @@ impl Video {
         self.awaiting = None;
         self.retried = false;
         self.upgrades = 0;
+        self.polls = 0;
         if !matches!(self.stage, Stage::Idle) {
             self.set(Stage::Idle);
         }
@@ -519,6 +610,7 @@ impl Video {
     fn open(&mut self, track: Uuid, retried: bool, effects: &mut Vec<Effect>) {
         self.retried = retried;
         self.upgrades = 0;
+        self.polls = 0;
         self.set(Stage::Loading { track });
         self.request(track, false, effects);
     }
@@ -539,6 +631,15 @@ impl Video {
                 let clip = self.clip(signed);
                 self.set(Stage::Ready { track, clip, replaced: None });
                 self.arm(effects);
+            }
+            // No music video for this track: the cover or the lyrics stay, and nobody is told.
+            Err(error) if no_video(&error) => self.set(Stage::Unsuitable { track }),
+            // Still downloading, or a moment without network: it is asked again a little later.
+            Err(error) if transient(&error) && self.polls < MAX_POLLS => {
+                self.polling = true;
+                effects
+                    .push(Effect::Timer { key: TimerKey::Video(Timer::Poll), after: poll_wait(self.polls) });
+                self.polls += 1;
             }
             Err(error) => self.fail(track, error, effects),
         }
@@ -573,7 +674,8 @@ impl Video {
         let (Some(video), Some((id, title, artist, length))) = (&signed.video, &self.facts) else {
             return true;
         };
-        if *id != track {
+        // The first version, served while the server downloads it, carries no title: nothing to judge.
+        if *id != track || !video.described() {
             return true;
         }
         let candidate = Candidate {
@@ -625,12 +727,16 @@ impl Video {
             return;
         }
         self.armed = true;
-        effects.push(Effect::Timer { key: TimerKey::Video(Timer::Upgrade), after: UPGRADE_WAIT });
+        effects
+            .push(Effect::Timer { key: TimerKey::Video(Timer::Upgrade), after: upgrade_wait(self.upgrades) });
     }
 
     fn disarm(&mut self, effects: &mut Vec<Effect>) {
         if std::mem::take(&mut self.armed) {
             effects.push(Effect::CancelTimer(TimerKey::Video(Timer::Upgrade)));
+        }
+        if std::mem::take(&mut self.polling) {
+            effects.push(Effect::CancelTimer(TimerKey::Video(Timer::Poll)));
         }
     }
 
@@ -662,7 +768,8 @@ impl Video {
     // ---------- In advance ----------
 
     /// When a track starts to play (or whoever listens turns the music videos on after one has already
-    /// started) the server prepares the current one and the next ones. Each track once.
+    /// started) the server prepares the current one and the next ones. Each track once, also those the catalogue
+    /// has without a video: the server may find one.
     fn settle_ahead(&mut self, playback: &PlaybackView, effects: &mut Vec<Effect>) {
         let begun = std::mem::replace(&mut self.started, playback.started) != playback.started;
         let enabled = std::mem::take(&mut self.just_enabled);
@@ -671,8 +778,7 @@ impl Video {
         }
         let queue = &playback.queue;
         let ahead = queue.current().into_iter().chain(queue.upcoming().take(AHEAD).map(|(_, track)| track));
-        let ids: Vec<Uuid> =
-            ahead.filter(|track| track.has_video && !track.video_ready).map(|track| track.id).collect();
+        let ids: Vec<Uuid> = ahead.filter(|track| !track.video_ready).map(|track| track.id).collect();
         for id in ids {
             if self.remember(id) {
                 effects.push(Effect::Run(effect::Job::Video(Job::Prepare { api: self.api.clone(), id })));
@@ -704,10 +810,15 @@ impl Job {
                 Done::Url { ticket, result }
             }
             Self::Prepare { api, id } => {
-                if let Ok(api) = api {
-                    let _ = api.prepare_video(id).await;
-                }
-                Done::Prepared
+                let outcome = match api {
+                    Ok(api) => match api.prepare_video(id).await {
+                        Ok(()) => Prepared::Found,
+                        Err(error) if no_video(&error) => Prepared::Missing,
+                        Err(_) => Prepared::Unknown,
+                    },
+                    Err(_) => Prepared::Unknown,
+                };
+                Done::Prepared { id, outcome }
             }
         }
     }
@@ -716,7 +827,7 @@ impl Job {
     pub(crate) fn lost(&self) -> Done {
         match self {
             Self::Url { ticket, .. } => Done::Url { ticket: *ticket, result: Err(AppError::Network) },
-            Self::Prepare { .. } => Done::Prepared,
+            Self::Prepare { id, .. } => Done::Prepared { id: *id, outcome: Prepared::Unknown },
         }
     }
 }
@@ -773,6 +884,8 @@ mod tests {
         /// The upgrade timer is armed, and how many times it has been armed in all.
         upgrade: bool,
         arms: usize,
+        /// The waits of the poll timer armed, since the last reading.
+        polls: Vec<Duration>,
         loads: Vec<(Uuid, u64)>,
     }
 
@@ -788,6 +901,7 @@ mod tests {
                 prepares: Vec::new(),
                 upgrade: false,
                 arms: 0,
+                polls: Vec::new(),
                 loads: Vec::new(),
             }
         }
@@ -812,11 +926,12 @@ mod tests {
                             }
                         }
                         Effect::Timer { key: TimerKey::Video(Timer::Upgrade), after } => {
-                            assert_eq!(after, UPGRADE_WAIT);
+                            assert!(after == UPGRADE_WAIT || after == SLOW_UPGRADE_WAIT);
                             self.upgrade = true;
                             self.arms += 1;
                         }
                         Effect::CancelTimer(TimerKey::Video(Timer::Upgrade)) => self.upgrade = false,
+                        Effect::Timer { key: TimerKey::Video(Timer::Poll), after } => self.polls.push(after),
                         _ => {}
                     }
                 }
@@ -872,6 +987,17 @@ mod tests {
             self.upgrade = false;
             self.now += UPGRADE_WAIT;
             self.feed(Input::Timer(TimerKey::Video(Timer::Upgrade)));
+        }
+
+        /// The poll timer expires.
+        fn fire_poll(&mut self) {
+            self.now += *self.polls.last().expect("il timer di attesa armato");
+            self.feed(Input::Timer(TimerKey::Video(Timer::Poll)));
+        }
+
+        /// The server answers the preparation of `id`.
+        fn prepared(&mut self, id: Uuid, outcome: Prepared) {
+            self.feed(Input::Done(AnyDone::Video(Done::Prepared { id, outcome })));
         }
 
         fn view(&self) -> Arc<VideoView> {
@@ -999,7 +1125,9 @@ mod tests {
         let mut rig = Rig::new();
         rig.play(vec![clip_track(1), clip_track(2)]);
         rig.next();
-        assert!(rig.urls.is_empty() && rig.prepares.is_empty());
+        // The server prepares them (the setting is on), but no address is asked while nobody shows it.
+        assert!(rig.urls.is_empty());
+        assert_eq!(rig.prepares, [id(1), id(2)]);
         assert_eq!(rig.view().state, ClipState::Idle);
         assert_eq!((rig.published(), rig.arms), (0, 0));
     }
@@ -1083,19 +1211,25 @@ mod tests {
     // ---------- From 360p to 720p ----------
 
     #[test]
-    fn the_full_version_is_asked_every_six_seconds_up_to_ten_times() {
+    fn the_full_version_is_asked_with_a_growing_wait_up_to_the_limit() {
+        assert_eq!(upgrade_wait(0), UPGRADE_WAIT);
+        assert_eq!(upgrade_wait(QUICK_UPGRADES - 1), UPGRADE_WAIT);
+        assert_eq!(upgrade_wait(QUICK_UPGRADES), SLOW_UPGRADE_WAIT);
         let mut rig = Rig::showing_360();
         assert_eq!((rig.urls.len(), rig.arms), (1, 1));
         let published = rig.published();
-        // The server does not have the 720p yet: ten questions, and then no more.
+        // The server does not have the 720p yet: MAX_UPGRADES questions, and then no more.
         for asked in 1..=MAX_UPGRADES as usize {
             rig.fire_upgrade();
             assert_eq!(rig.urls.len(), 1 + asked);
             rig.answer_last(Ok(signed(Some(360))));
             assert_eq!(rig.upgrade, asked < MAX_UPGRADES as usize, "dopo {asked} domande");
         }
-        assert_eq!(rig.urls.len(), 11);
-        assert_eq!(rig.arms, 10, "all'apertura e dopo ogni risposta che non basta, tranne l'ultima");
+        assert_eq!(rig.urls.len(), 1 + MAX_UPGRADES as usize);
+        assert_eq!(
+            rig.arms, MAX_UPGRADES as usize,
+            "all'apertura e dopo ogni risposta che non basta, tranne l'ultima"
+        );
         assert_eq!(rig.clip().seq, 1, "il videoclip è sempre lo stesso");
         assert_eq!(rig.published(), published, "nessuna risposta inutile si pubblica");
     }
@@ -1262,11 +1396,25 @@ mod tests {
     }
 
     #[test]
+    fn a_track_the_server_has_no_video_for_keeps_the_cover_without_a_notice() {
+        let mut rig = Rig::new();
+        rig.play(vec![clip_track(1)]);
+        rig.video(VideoCmd::Show(true));
+        let missing = AppError::Api { status: 404, code: "not_found".into(), message: "Non trovato.".into() };
+        rig.answer_last(Err(missing));
+        assert_eq!(rig.state(), ClipState::Unsuitable);
+        assert_eq!(rig.view().failures, 0, "not a failure");
+        assert!(rig.polls.is_empty() && !rig.upgrade, "nothing armed");
+        rig.video(VideoCmd::Show(true));
+        assert_eq!(rig.urls.len(), 1, "not asked again for this track");
+    }
+
+    #[test]
     fn the_server_refusing_the_clip_blocks_it_with_its_error() {
         let mut rig = Rig::new();
         rig.play(vec![clip_track(1)]);
         rig.video(VideoCmd::Show(true));
-        let refusal = AppError::Api { status: 404, code: "not_found".into(), message: "Non trovato.".into() };
+        let refusal = AppError::Api { status: 403, code: "forbidden".into(), message: "No.".into() };
         rig.answer_last(Err(refusal.clone()));
         assert_eq!(rig.state(), ClipState::Failed(refusal));
         assert_eq!(rig.view().failures, 1);
@@ -1316,17 +1464,89 @@ mod tests {
         let mut rig = Rig::new();
         rig.play(vec![clip_track(1)]);
         rig.video(VideoCmd::Show(true));
-        let (_, ticket) = rig.urls[0];
-        let lost = Job::Url { api: Err(AppError::Network), track: id(1), ticket }.lost();
-        rig.feed(Input::Done(AnyDone::Video(lost)));
+        // Each lost reply is asked again after a growing wait; after MAX_POLLS the clip fails.
+        for attempt in 0..=MAX_POLLS {
+            let (_, ticket) = *rig.urls.last().unwrap();
+            let lost = Job::Url { api: Err(AppError::Network), track: id(1), ticket }.lost();
+            rig.feed(Input::Done(AnyDone::Video(lost)));
+            if attempt < MAX_POLLS {
+                assert_eq!(rig.state(), ClipState::Loading, "attempt {attempt}");
+                rig.fire_poll();
+            }
+        }
         assert_eq!(rig.state(), ClipState::Failed(AppError::Network));
-        assert!(matches!(Job::Prepare { api: Err(AppError::Network), id: id(1) }.lost(), Done::Prepared));
+        assert_eq!(rig.urls.len(), 1 + MAX_POLLS as usize);
+        assert!(matches!(
+            Job::Prepare { api: Err(AppError::Network), id: id(1) }.lost(),
+            Done::Prepared { outcome: Prepared::Unknown, .. }
+        ));
+    }
+
+    #[test]
+    fn a_clip_still_being_prepared_is_asked_again_with_a_growing_wait() {
+        assert_eq!((0..6).map(poll_wait).collect::<Vec<_>>(), [2, 4, 8, 15, 15, 15].map(Duration::from_secs));
+        let mut rig = Rig::new();
+        rig.play(vec![clip_track(1)]);
+        rig.video(VideoCmd::Show(true));
+        let preparing = AppError::Api { status: 202, code: "preparing".into(), message: String::new() };
+        rig.answer_last(Err(preparing.clone()));
+        rig.fire_poll();
+        rig.answer_last(Err(AppError::Api {
+            status: 503,
+            code: "upstream_unavailable".into(),
+            message: String::new(),
+        }));
+        assert_eq!(rig.polls, [secs(2), secs(4)]);
+        assert_eq!((rig.state(), rig.view().failures), (ClipState::Loading, 0), "still loading, no notice");
+        rig.fire_poll();
+        rig.answer_last(Ok(signed(Some(360))));
+        assert_eq!(rig.clip().height, Some(360));
+        assert_eq!(rig.urls.len(), 3);
+    }
+
+    #[test]
+    fn leaving_the_track_while_waiting_cancels_the_poll() {
+        let mut rig = Rig::new();
+        rig.play(vec![clip_track(1), clip_track(2)]);
+        rig.video(VideoCmd::Show(true));
+        rig.answer_last(Err(AppError::Timeout));
+        assert_eq!(rig.polls.len(), 1);
+        rig.next();
+        assert_eq!(rig.urls.last().unwrap().0, id(2));
+        let asked = rig.urls.len();
+        // The old timer, if it fires anyway, asks nothing for a track that is no longer loading it.
+        rig.answer_last(Ok(signed(Some(720))));
+        rig.feed(Input::Timer(TimerKey::Video(Timer::Poll)));
+        assert_eq!(rig.urls.len(), asked);
+        assert!(matches!(rig.state(), ClipState::Ready(_)));
+    }
+
+    #[test]
+    fn the_first_version_without_a_title_is_published() {
+        // The live backend's first reply for a video it is still downloading: only the thumbnail.
+        let mut rig = Rig::new();
+        let track = Track { title: "Creep".into(), duration_ms: 238_000, ..clip_track(1) };
+        rig.play(vec![track]);
+        rig.video(VideoCmd::Show(true));
+        let undescribed = SignedUrl {
+            video: Some(Box::new(crate::api::VideoSource {
+                title: String::new(),
+                channel: String::new(),
+                duration_ms: None,
+                still_image: false,
+            })),
+            ..signed(Some(360))
+        };
+        rig.answer_last(Ok(undescribed));
+        assert_eq!(rig.clip().height, Some(360));
+        assert!(rig.upgrade, "the 720p is asked for next");
     }
 
     // ---------- In advance ----------
 
     fn queue_of_clips() -> Vec<Track> {
-        // Track 3 has its music video already ready, 5 does not have one: they are not prepared.
+        // Track 3 has its music video already ready: it is not prepared. 5 has none in the catalogue: it is
+        // prepared too, the server may find it.
         vec![
             clip_track(1),
             clip_track(2),
@@ -1348,17 +1568,19 @@ mod tests {
         // Current 2 (already asked), then 3 (ready) and 4.
         assert_eq!(std::mem::take(&mut rig.prepares), [id(4)]);
         rig.next();
-        assert!(rig.prepares.is_empty(), "3 pronto, 4 già chiesto, 5 senza video");
-        rig.next();
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(5)], "3 pronto, 4 già chiesto, 5 da cercare");
         rig.next();
         assert_eq!(std::mem::take(&mut rig.prepares), [id(6)]);
+        rig.next();
+        assert!(rig.prepares.is_empty());
         assert!(rig.urls.is_empty(), "preparare non è mostrare");
         assert_eq!(rig.published(), 0);
     }
 
     #[test]
-    fn nothing_is_prepared_unless_the_listener_wants_clips() {
+    fn nothing_is_prepared_while_a_frontend_turns_it_off() {
         let mut rig = Rig::new();
+        rig.video(VideoCmd::PrepareAhead(false));
         rig.play(queue_of_clips());
         rig.next();
         assert!(rig.prepares.is_empty());
@@ -1374,7 +1596,33 @@ mod tests {
         rig.next();
         assert!(rig.prepares.is_empty());
         rig.video(VideoCmd::PrepareAhead(true));
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(6)]);
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(5), id(6)]);
+    }
+
+    #[test]
+    fn tracks_start_their_preparation_with_the_setting_alone() {
+        // No frontend has shown a video yet: the clips are prepared anyway, so they are ready when it does.
+        let mut rig = Rig::new();
+        rig.play(queue_of_clips());
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2)]);
+        assert!(rig.urls.is_empty());
+    }
+
+    #[test]
+    fn a_video_found_for_a_track_without_one_marks_it_in_the_queue() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1), track(2), track(3)]);
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2), id(3)]);
+        rig.prepared(id(1), Prepared::Found);
+        rig.prepared(id(2), Prepared::Missing);
+        rig.prepared(id(3), Prepared::Unknown);
+        let has_video: Vec<bool> = rig.snapshot.playback.queue.entries().map(|(_, t)| t.has_video).collect();
+        assert_eq!(has_video, [true, false, false]);
+        assert_eq!(rig.snapshot.playback.queue.current().map(|t| t.id), Some(id(1)), "still playing it");
+        // Now the frontend offers the video: shown, it is asked for.
+        rig.video(VideoCmd::Show(true));
+        assert_eq!(rig.urls.last().map(|(t, _)| *t), Some(id(1)));
+        assert_eq!(rig.loads.len(), 0, "the track did not start again");
     }
 
     #[test]

@@ -295,6 +295,29 @@ impl CoreState {
             self.video.set_server(&self.settings.view.config.server);
             self.video.set_enabled(self.settings.view.config.video_instead_of_lyrics);
             self.video.settle(&self.playback.view, effects);
+            // A track the catalogue had without a music video, for which the server has found one: the copies in
+            // the queue and among the saved say so, and the frontends offer the video.
+            for id in self.video.take_found() {
+                let Some(track) =
+                    self.playback.view.queue.entries().map(|(_, track)| track).find(|track| track.id == id)
+                else {
+                    continue;
+                };
+                if track.has_video {
+                    continue;
+                }
+                let new = crate::api::Track { has_video: true, ..track.clone() };
+                self.library.apply(
+                    crate::command::LibraryCmd::ReplaceTrack { old: id, new: new.clone() },
+                    now,
+                    effects,
+                );
+                self.playback.apply(
+                    crate::command::PlaybackCmd::ReplaceTrack { old: id, new: Box::new(new), restart: false },
+                    now,
+                    effects,
+                );
+            }
         }
     }
 

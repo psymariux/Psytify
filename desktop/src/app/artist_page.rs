@@ -744,6 +744,7 @@ impl ArtistPage {
             Some(
                 SourceRow::new(("artist-popular", position), self.popular.get(position)?.clone())
                     .busy(self.importing(item))
+                    .on_rest(super::track_list::prefetch(&self.core, item))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if plays(event) {
                             this.play(position, cx);

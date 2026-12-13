@@ -215,8 +215,8 @@ impl VideoStage {
         &self.status
     }
 
-    /// The spot that shows the video (or none). The core asks the server for the video only while a
-    /// spot shows it, and prepares those of the next tracks in advance only then.
+    /// The spot that shows the video (or none). The core asks the server for the address only while a
+    /// spot shows it; the preparation of the next tracks follows the window (`life`), not the spot.
     pub fn set_surface(&mut self, surface: Option<Surface>, cx: &mut Context<Self>) {
         if self.surface == surface {
             return;
@@ -225,7 +225,6 @@ impl VideoStage {
         let shown = surface.is_some();
         if shown != self.shown_sent {
             self.shown_sent = shown;
-            self.send(VideoCmd::PrepareAhead(shown), cx);
             self.send(VideoCmd::Show(shown), cx);
         }
         if !shown {

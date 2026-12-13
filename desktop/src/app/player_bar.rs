@@ -6,7 +6,7 @@
 //! Three zones on one row, the centre truly centred:
 //! - left: the 56 dp cover and the title over the artist (a click opens the *In riproduzione* deck), the heart;
 //! - centre: the transport (shuffle, light previous, the dark play pill, light next, repeat; D-020) over the seek
-//!   line with the mono times at its ends. The line is the calm Moonlit wave: it drifts while the track plays
+//!   line with the mono times at its ends. The line is the classic seek line (D-031): straight, it fills while the track plays
 //!   and stands still when paused or with reduced motion;
 //! - right: jam and clip (when there are any), lyrics, queue, the stage, then the volume: a Lucide glyph by level
 //!   (it mutes) and its line.
@@ -20,7 +20,7 @@
 //!
 //! The position is not in the snapshot: `PositionTrack` draws it from the core's clock at every frame, eased when
 //! the core re-anchors, held on a seek's target until the core answers. While the track plays and the bar shows,
-//! each draw asks for the next frame (`keep_running`), so the line, the wave and the times move with the audio,
+//! each draw asks for the next frame (`keep_running`), so the line and the times move with the audio,
 //! not in 250 ms steps; paused, stopped or hidden there is no frame.
 
 use std::collections::HashSet;
@@ -407,12 +407,11 @@ impl PlayerBar {
 impl Render for PlayerBar {
     /// The bar (D-024): `surface-container-low` over the window's black with a hairline on top, `BAR_H` tall, the
     /// whole width of the window. Left the cover, the strong white title over the artist and the heart; centre
-    /// the transport over the wave seek line and its mono times; right the actions and the volume. Lit toggles
+    /// the transport over the classic seek line and its mono times; right the actions and the volume. Lit toggles
     /// are the accent with a dot; the heart stays `text-primary`, filled when liked; every glyph is 20 dp.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         let swap = self.swap_progress(now);
-        let reduced = crate::motion::reduced(cx);
         let scheme = md::scheme();
         let view = Arc::clone(&self.view);
         let active = view.is_active();
@@ -423,8 +422,6 @@ impl Render for PlayerBar {
         keep_running(window, swap.is_some() || (view.is_playing() && !self.hidden));
         let elapsed = self.elapsed_label(position);
         let total = self.now.as_ref().map_or_else(|| SharedString::from("0:00"), |now| now.total.clone());
-        // The wave drifts with the position, so it moves exactly as fast as the audio and only while it plays.
-        let phase = if reduced { 0.0 } else { -position.as_secs_f32() * WAVE_DRIFT };
 
         let queue = &view.queue;
         let playing = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
@@ -530,7 +527,7 @@ impl Render for PlayerBar {
                 )
             });
 
-        // The seek line: the calm wave between the two mono times (D-017, D-024). The release asks the core to
+        // The seek line: the classic line between the two mono times (D-024, D-031). The release asks the core to
         // seek and tells the position it asked for, so the line stays there until the core answers.
         let time = |text: SharedString, end: bool| {
             let cell = div()
@@ -554,8 +551,7 @@ impl Render for PlayerBar {
             .child(
                 div().flex_1().min_w_0().child(
                     ProgressBar::new("bar-seek", fraction)
-                        .wave(phase, md::c(scheme.on_surface_variant))
-                        .wave_scale(WAVE_SCALE)
+                        .classic()
                         .disabled(!active)
                         .label(move |fraction| format::clock(duration.mul_f32(fraction)))
                         .on_change(seeker(self.core.clone(), self.position.asked(), duration)),
@@ -839,10 +835,6 @@ const TIME_W: f32 = 40.0;
 const TEXT_RISE: f32 = 4.0;
 /// The title's widest, so the heart stays beside it and not at the far end of a wide zone.
 const TITLE_MAX_W: f32 = 320.0;
-/// The seek wave's height and stroke against the deck's (`ProgressBar::wave_scale`).
-const WAVE_SCALE: f32 = 0.67;
-/// Radians the wave drifts per second of playing: one ripple every few seconds, as in the deck.
-const WAVE_DRIFT: f32 = 0.9;
 
 #[cfg(test)]
 mod tests {

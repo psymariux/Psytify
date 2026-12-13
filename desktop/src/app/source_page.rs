@@ -353,6 +353,7 @@ impl SourcePage {
                 self.frame.row(
                     SourceRow::new(("source-page-row", ix), self.rows.get(ix)?.clone())
                         .busy(self.external.importing(item.source, &item.id))
+                        .on_rest(super::track_list::prefetch(&self.core, item))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             if plays(event) {
                                 this.play(ix, cx);

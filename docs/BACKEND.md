@@ -75,7 +75,10 @@ The server is not part of this repository.
 - `licence.kind` is one of `owned`, `cc0`, `cc-by`, `cc-by-sa`, `cc-by-nc`, `cc-by-nc-sa`, `cc-by-nd`,
   `cc-by-nc-nd`, `public-domain`, `live-trade`, `licensed-agreement`, `external`. The client shows the
   attribution for every `cc-by*` license.
-- `downloadable` is authoritative: the client never offers a download when it is `false`.
+- `downloadable` says whether the track can be saved offline. The client also offers the download for a track whose
+  `licence.kind` is `external` (owner decision, 2026-12-13; `core/src/api/models.rs`, `Track::can_download`), because
+  copies saved in `config.json` before the server allowed it still carry `false`. A backend that refuses answers
+  `403 not_downloadable` and the download is shown as failed.
 - `created_at` is when the track entered the catalogue (imported, indexed, re-indexed). It orders «Aggiunti di
   recente» and nothing else: the client never reads it as a release date.
 
@@ -102,12 +105,26 @@ The client labels a release «Nuova uscita» only from an **original release dat
 ### Which new release leads the Home
 
 Only releases that pass the rule above are ranked as new (`core/src/feed.rs`, `rank`; the desktop and the phone
-share it). Among them the Home's feature and the release shelves put first:
+share it). The order follows the person's taste, not the service's charts, so one very popular artist the person
+never plays does not lead the Home week after week. Among the new releases:
 
-1. releases by artists the signed-in person follows;
-2. then the artists the person plays most (the play counts the client keeps locally);
-3. then the most popular: the artist's optional `fans`, then the optional `popularity`;
-4. then the newest original release date, then the most recently added.
+1. releases by artists the person follows;
+2. then by the artists the person plays (the play counts the client keeps locally), a play `d` days old
+   weighing `30 / (30 + d)` of a play today; an artist the server marks `followed` (it was passed in `artists`)
+   is in this step too;
+3. then by artists heard next to theirs: featured on the tracks the person plays (`feat.`, `ft.`, `with …` in a
+   title), or featuring one of their artists;
+4. within each of those steps, the closest first (the most weighted plays);
+5. then, for artists the person does not know: the freshest week of original release date first, then the order
+   of magnitude of the artist's optional `fans`, then the newest date, then the exact `fans` and `popularity`;
+6. then the most recently added.
+
+Then two rules keep the Home varied:
+
+- **Spread**: two releases of one artist stay at least six places apart where the others allow it, so one artist
+  never fills the first shelf or the carousel; nothing is dropped.
+- **Rotating lead**: the release shown large (and first in the carousel) turns once a day among the first three
+  new releases of the top step (`feed::lead`): the same day always gives the same lead.
 
 - `artist.fans` (optional, a non-negative integer): how many fans the artist has across the service (the
   official catalogue's count). It is the one popularity both sources share (the recent tracks and the new
@@ -120,16 +137,22 @@ share it). Among them the Home's feature and the release shelves put first:
   (a negative number, an object) is treated as unknown rather than failing the list. The client then ranks by
   the other steps and never treats a missing value as a signal.
 - When no release is new, the Home shows the release of most interest to the person (followed, then played,
-  then popular, then the most recently added) under «Scelto per te», never «Nuova uscita».
+  then heard next to theirs, then popular, then the most recently added) under «Scelto per te», never «Nuova
+  uscita».
 
 ### New releases
 
 `GET /v1/releases/new?limit=50&artists=<id>,<id>,…` is the backend's own list of new releases. The client asks it
 with the Home (again at a later visit when the followed artists changed or after 30 minutes, never per frame).
-In `artists` it passes up to 40 ids, comma-separated, of the artists the person follows, the most played first:
-each by its catalogue UUID and, right after it, by its official catalogue (Deezer) id when the client knows it
-(from the artist's official sheet opened in this session). The production server matches the official ids today;
-accepting catalogue UUIDs too is requested. With no followed artist the parameter is left out.
+In `artists` it passes up to 40 ids, comma-separated, of the person's artists, the most relevant first: the
+followed artists they play (most played first), then up to 12 artists they play without following, then the
+other followed artists, then the rest of the played ones (`feed::release_artists`). Each is sent by its catalogue
+UUID and, right after it, by its official catalogue (Deezer) id when the client knows it (from the artist's
+official sheet opened in this session). The production server matches the official ids today; accepting catalogue
+UUIDs too is requested, and it matters more now that played artists are sent: without it the list stays the
+service's most popular for an artist whose sheet was not opened. With no followed or played artist the parameter is
+left out. Because the server echoes every passed artist as `followed`, «Novità» shows the releases of the artists
+the person follows and of those they play.
 
 The production server answers (`GET /v1/releases/new?limit=3`, 2026-12-11, cover addresses shortened):
 
@@ -206,7 +229,14 @@ The production server answers (`GET /v1/releases/new?limit=3`, 2026-12-11, cover
   client judges it (`core/src/clip_pick.rs`) and shows the video in the cover's place only if it is a music video
   of the track (official video, then live; never a lyric video, an audio upload, a cover, a sped-up or slowed
   version); when it is missing the video is trusted as it comes. The server should prefer the official music
-  video, then a live recording, and send no lyric video at all.
+  video, then a live recording, and send no lyric video at all. Every field of `video` is optional: the first
+  version served while the video is still being downloaded (`/video-file/360`) may carry only a thumbnail, and an
+  object without a `title` is treated as not described (trusted).
+- `video-url` and `video/prepare` for a track without a music video answer `404 not_found`: the client shows the
+  cover or the lyrics and reports nothing. `video/prepare` is also sent for tracks with `has_video: false`; a
+  `2xx` tells the client the track has one after all, and it starts offering the video. `video-url` may answer
+  `202` while the video is prepared: the client asks again after 2, 4, 8, 15… seconds (at most six times), and
+  re-asks every 6 then 15 seconds (about three minutes) until it gets the 720p version.
 
 ## Media and covers
 

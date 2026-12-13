@@ -678,7 +678,7 @@ impl Downloads {
     fn download_one(&mut self, track: Track, quality: DownloadQuality, effects: &mut Vec<Effect>) {
         // The check is here: the phone's player shows the button also for the tracks that cannot be
         // downloaded, and says why.
-        if !track.downloadable {
+        if !track.can_download() {
             self.raise(DownloadsEvent::Refused(Refusal::NotDownloadable));
             return;
         }
@@ -706,7 +706,7 @@ impl Downloads {
 
     /// "Scarica tutto": the tracks that can be downloaded and are not already queued enter at the end.
     fn download_all(&mut self, tracks: &[Track], effects: &mut Vec<Effect>) {
-        if !tracks.iter().any(|track| track.downloadable) {
+        if !tracks.iter().any(Track::can_download) {
             self.raise(DownloadsEvent::Refused(Refusal::NoneDownloadable));
             return;
         }
@@ -714,7 +714,7 @@ impl Downloads {
         let mut added = 0;
         let mut already_saved = 0;
         let mut full = false;
-        for track in tracks.iter().filter(|track| track.downloadable) {
+        for track in tracks.iter().filter(|track| track.can_download()) {
             if self.view.is_busy(track.id) {
                 continue;
             }

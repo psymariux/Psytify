@@ -369,8 +369,7 @@ impl DownloadsPage {
                 .detail(text.detail.clone())
                 .detail_error(text.lost)
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    // As track rows: a click does nothing; double click or Enter plays.
-                    if event.click_count() >= 2 || matches!(event, ClickEvent::Keyboard(_)) {
+                    if super::track_list::plays(event) {
                         this.play(position, cx);
                     }
                 }));

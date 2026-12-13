@@ -838,9 +838,9 @@ impl SearchPage {
                 self.frame.row(
                     SourceRow::new(("source-row", position), self.sources.get(position)?.clone())
                         .busy(busy)
+                        .on_rest(super::track_list::prefetch(&self.core, item))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            // As for tracks: a click does nothing; double click or Enter plays.
-                            if event.click_count() >= 2 || matches!(event, ClickEvent::Keyboard(_)) {
+                            if super::track_list::plays(event) {
                                 this.play_source(position, cx);
                             }
                         })),
@@ -854,7 +854,7 @@ impl SearchPage {
                     SourceRow::new(("archive-row", position), self.archive.get(position)?.clone())
                         .busy(busy)
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            if event.click_count() >= 2 || matches!(event, ClickEvent::Keyboard(_)) {
+                            if super::track_list::plays(event) {
                                 this.play_archive(position, cx);
                             }
                         })),
@@ -894,8 +894,7 @@ impl SearchPage {
                         })));
                     }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        // A click does nothing; double click or Enter plays.
-                        if event.click_count() >= 2 || matches!(event, ClickEvent::Keyboard(_)) {
+                        if super::track_list::plays(event) {
                             this.play(position, cx);
                         }
                     }))

@@ -163,7 +163,7 @@ pub(crate) fn view(menu: &OpenMenu, snapshot: &Snapshot) -> MenuView {
     // The download items of the desktop, decided the same way: a track whose file is in place or
     // that is already on its way is not downloaded again; one in the index can be removed.
     let downloads = &snapshot.downloads;
-    if track.downloadable && !downloads.is_busy(track.id) && !downloads.is_offline_ready(track.id) {
+    if track.can_download() && !downloads.is_busy(track.id) && !downloads.is_offline_ready(track.id) {
         let label = format!("Scarica · {}", downloads.quality.label());
         items.push(item(MenuChoice::Download, &label));
         items.push(item(MenuChoice::ShowQualities, "Scarica in…"));

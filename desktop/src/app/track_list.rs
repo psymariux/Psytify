@@ -56,7 +56,7 @@ pub fn download_state(downloads: &DownloadsView, track: &Track) -> DownloadState
             DownloadState::Done
         };
     }
-    if track.downloadable { DownloadState::Available } else { DownloadState::NotDownloadable }
+    if track.can_download() { DownloadState::Available } else { DownloadState::NotDownloadable }
 }
 
 /// The click command on the download cell: «Riprova» for a failed download (with the quality it
@@ -70,7 +70,7 @@ pub fn download_command(downloads: &DownloadsView, track: &Track) -> DownloadsCm
 
 /// «Scarica tutto» or «Scarica i brani disponibili»; `None` if none can be downloaded.
 pub fn download_all_label(tracks: &[Track]) -> Option<&'static str> {
-    let downloadable = tracks.iter().filter(|t| t.downloadable).count();
+    let downloadable = tracks.iter().filter(|t| t.can_download()).count();
     match downloadable {
         0 => None,
         n if n == tracks.len() => Some("Scarica tutto"),
@@ -102,9 +102,27 @@ pub fn with_links<T: EventEmitter<PageEvent>>(row: TrackRow, track: &Track, cx: 
     }
 }
 
-/// Double click or Enter: the gesture that plays a row (a single click does nothing).
+/// The rest handler of an external row ([`crate::components::source_row::SourceRow::on_rest`]): the core
+/// resolves the result in the background, so a press then plays at once instead of waiting seconds for the
+/// server to turn a catalogue track into a playable one.
+pub fn prefetch(
+    core: &gpui::Entity<crate::core_model::CoreModel>,
+    item: &psytify_core::api::models::SourceItem,
+) -> impl Fn(&mut gpui::App) + 'static {
+    let (core, source, id) = (core.clone(), item.source, item.id.clone());
+    move |cx| {
+        core.read(cx).external(psytify_core::command::ExternalCmd::Prefetch { source, id: id.clone() });
+    }
+}
+
+/// A click anywhere on the row, or Enter: the gesture that plays a row (owner, 2026-12-13: «se clicco, pure se
+/// non proprio preciso sul play, comunque la starta»). The second click of a double click is ignored, so a
+/// habitual double click starts the track once instead of restarting it.
 pub fn plays(event: &ClickEvent) -> bool {
-    event.click_count() >= 2 || matches!(event, ClickEvent::Keyboard(_))
+    match event {
+        ClickEvent::Keyboard(_) => true,
+        _ => event.click_count() == 1,
+    }
 }
 
 #[cfg(test)]

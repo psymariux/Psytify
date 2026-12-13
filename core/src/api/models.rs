@@ -120,6 +120,15 @@ pub struct Track {
 }
 
 impl Track {
+    /// The track can be saved for offline listening. The same rule as the server's (`TrackRow::can_download`,
+    /// owner decision 2026-12-13): `downloadable`, or a track imported from an external source (licence
+    /// `external`). Tracks saved locally before the server changed keep `downloadable: false` in
+    /// `config.json`, so the licence is read too; a backend that still refuses answers `403 not_downloadable`,
+    /// which the download shows as a failure.
+    pub fn can_download(&self) -> bool {
+        self.downloadable || self.licence.kind == "external"
+    }
+
     pub fn duration(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.duration_ms)
     }
@@ -732,8 +741,13 @@ pub struct SignedUrl {
 }
 
 /// What the server tells about the video it serves: the upload's own title and channel, its length.
+/// Every field is optional: while the server is still downloading a music video it serves the first
+/// version straight from the source (`/video-file/360`) with only the thumbnail, no title or channel. A
+/// required `title` made the whole reply unreadable, and the client showed «video non trovato» for every
+/// music video not yet stored on the server. An empty `title` means "not described" ([`Self::described`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct VideoSource {
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub channel: String,
@@ -742,6 +756,13 @@ pub struct VideoSource {
     /// The upload is a still image with the song.
     #[serde(default)]
     pub still_image: bool,
+}
+
+impl VideoSource {
+    /// The server says what the upload is (its title): only then can the client judge it.
+    pub fn described(&self) -> bool {
+        !self.title.trim().is_empty()
+    }
 }
 
 impl std::fmt::Debug for SignedUrl {
@@ -796,6 +817,18 @@ pub mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_external_track_can_be_downloaded_even_when_saved_as_not_downloadable() {
+        let mut track = fixtures::track(1);
+        assert!(!track.can_download(), "cc-by without the server's permission");
+        track.licence.kind = "external".into();
+        assert!(track.can_download(), "the owner's rule: external tracks are downloadable");
+        track.licence.kind = "licensed-agreement".into();
+        assert!(!track.can_download());
+        track.downloadable = true;
+        assert!(track.can_download());
+    }
 
     #[test]
     fn track_parses_documented_example() {
@@ -854,6 +887,27 @@ mod tests {
             video: None,
         };
         assert!(!format!("{url:?}").contains("Signature"));
+    }
+
+    #[test]
+    fn a_video_still_being_downloaded_is_readable() {
+        // The reply of the live backend for a music video not yet stored: no title, no channel.
+        let json = r#"{"kind":"video","url":"/v1/tracks/85463041-ae91-4595-84f3-ad62e758ca64/video-file/360",
+          "expires_at":"2026-12-13T22:21:36.921667054Z","height":360,
+          "video":{"duration_ms":null,"still_image":false,"thumbnail_url":"/v1/cover?url=x"}}"#;
+        let signed: SignedUrl = serde_json::from_str(json).unwrap();
+        assert_eq!(signed.height, Some(360));
+        let video = signed.video.unwrap();
+        assert!(!video.described() && video.duration_ms.is_none());
+    }
+
+    #[test]
+    fn a_stored_video_is_described() {
+        let json = r#"{"kind":"video","url":"/v1/media?t=x","expires_at":"2026-12-13T22:21:12Z","height":720,
+          "video":{"title":"Neima Ezza - SOGNI INFRANTI (Official Video)","channel":"NeimaEzzaVEVO",
+          "duration_ms":158000,"still_image":false}}"#;
+        let signed: SignedUrl = serde_json::from_str(json).unwrap();
+        assert!(signed.video.unwrap().described());
     }
 
     #[test]

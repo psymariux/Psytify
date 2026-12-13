@@ -1,5 +1,5 @@
-//! The drawn pieces of the Moonlit direction (D-017): the gentle line between page and stage, and the hero
-//! title sizes. The line is drawn with GPUI paths as short strokes, so it can fade out at its ends. There is
+//! The drawn pieces of the Moonlit direction (D-017): the quiet seam between page and stage, and the hero
+//! title sizes. The seam is drawn with GPUI paths as short strokes, so it can fade out at its ends. There is
 //! no light or glow (D-019) and no arch or moon around the playing cover (D-021). Geometry is pure and tested;
 //! painting takes the colours from the caller.
 
@@ -88,21 +88,6 @@ pub fn title_step(title: &str, room: f32, steps: &[(f32, f32)]) -> (f32, f32) {
 /// A point in the units of a drawing (scaled and placed by the caller).
 pub type Pt = (f32, f32);
 
-/// `n + 1` points of the cubic Bézier `a b c d`, `a` included. Pure.
-pub fn cubic(a: Pt, b: Pt, c: Pt, d: Pt, n: usize) -> Vec<Pt> {
-    (0..=n)
-        .map(|i| {
-            let t = i as f32 / n.max(1) as f32;
-            let u = 1.0 - t;
-            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            (
-                w[0] * a.0 + w[1] * b.0 + w[2] * c.0 + w[3] * d.0,
-                w[0] * a.1 + w[1] * b.1 + w[2] * c.1 + w[3] * d.1,
-            )
-        })
-        .collect()
-}
-
 /// The longest piece of a faded stroke, in drawing units: a long straight side fades along its length.
 const PIECE: f32 = 8.0;
 
@@ -149,27 +134,24 @@ pub fn stroke_faded(
     }
 }
 
-/// The gentle line between page and stage: a vertical S in a `width` x 900 drawing, centred. Pure.
-pub fn flow_line() -> Vec<Pt> {
-    let mut points = cubic((12.0, 0.0), (0.0, 160.0), (26.0, 260.0), (4.0, 390.0), 24);
-    points.extend(cubic((4.0, 390.0), (-16.0, 520.0), (20.0, 660.0), (6.0, 900.0), 24).into_iter().skip(1));
-    points
-}
-
-/// The opacity of the flow line at `y` of its 900 high drawing: it comes out of nothing and goes back. Pure.
-pub fn flow_fade(y: f32) -> f32 {
+/// The quiet seam between page and stage: one straight vertical hairline that comes out of nothing at the top,
+/// holds through the middle and goes back at the foot, so the stage needs no plane and no hard rule. Its
+/// drawing is 900 units high. Pure.
+pub fn seam_fade(y: f32) -> f32 {
     let t = (y / 900.0).clamp(0.0, 1.0);
-    (t / 0.25).min((1.0 - t) / 0.25).clamp(0.0, 1.0)
+    (t / SEAM_FADE).min((1.0 - t) / SEAM_FADE).clamp(0.0, 1.0)
 }
 
-/// Paints the flow line in `bounds` (its drawing stretched to the height, centred across the width).
-pub fn paint_flow(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
+/// The share of the seam's height over which each end fades in or out.
+const SEAM_FADE: f32 = 0.18;
+
+/// Paints the seam in `bounds`: a 1 dp straight line on the left edge, stretched to the height.
+pub fn paint_seam(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
     let sy = f32::from(bounds.size.height) / 900.0;
-    let sx = f32::from(dp(1.0));
-    let ox = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0 - 6.0 * sx;
+    let x = f32::from(bounds.origin.x) + f32::from(dp(0.5));
     let oy = f32::from(bounds.origin.y);
-    let at = |p: Pt| point(px(ox + p.0 * sx), px(oy + p.1 * sy));
-    stroke_faded(window, &flow_line(), dp(1.0), color, at, |p| flow_fade(p.1));
+    let at = |p: Pt| point(px(x), px(oy + p.1 * sy));
+    stroke_faded(window, &[(0.0, 0.0), (0.0, 900.0)], dp(1.0), color, at, |p| seam_fade(p.1));
 }
 
 #[cfg(test)]
@@ -204,10 +186,11 @@ mod tests {
     }
 
     #[test]
-    fn lines_fade_at_their_ends() {
-        assert_eq!(flow_fade(0.0), 0.0);
-        assert_eq!(flow_fade(450.0), 1.0);
-        assert_eq!(flow_fade(900.0), 0.0);
+    fn the_seam_fades_at_its_ends_and_holds_in_the_middle() {
+        assert_eq!(seam_fade(0.0), 0.0);
+        assert_eq!(seam_fade(450.0), 1.0);
+        assert_eq!(seam_fade(900.0), 0.0);
+        assert!(seam_fade(80.0) > 0.0 && seam_fade(80.0) < 1.0);
     }
 
     #[test]

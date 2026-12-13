@@ -2040,11 +2040,7 @@ impl Shell {
                 .child(self.queue.clone().cached(fill()))
                 .child(spot_overlay(self.spots.queue.clone())),
             SidePanel::Lyrics => div().size_full().child(self.lyrics.clone().cached(fill())),
-            SidePanel::Now => div()
-                .relative()
-                .size_full()
-                .child(self.now_panel.clone().cached(fill()))
-                .child(spot_overlay(self.now_panel.read(cx).eq_spot())),
+            SidePanel::Now => div().relative().size_full().child(self.now_panel.clone().cached(fill())),
         };
         let mut column = div().size_full().flex().flex_col();
         if tab != SidePanel::Now {
@@ -2089,19 +2085,19 @@ impl Shell {
         );
         let mut inner = div().absolute().top_0().bottom_0().left_0().w(dp(full)).overflow_hidden();
         if tab == SidePanel::Now && docked {
-            // The stage is frameless on the page (D-017): no plane, no rule; a gentle line drawn between
-            // page and stage instead.
-            let color = crate::theme::md::alpha(crate::theme::md::scheme().primary, 0.32);
+            // The stage is frameless on the page (D-017): no plane, no hard rule; a straight hairline that
+            // fades in and out at its ends marks the seam (D-030).
+            let color = crate::theme::md::c(crate::theme::md::scheme().outline_variant);
             inner = inner.child(
                 gpui::canvas(
                     |_, _, _| (),
-                    move |bounds, (), window, _| crate::md::moonlit::paint_flow(window, bounds, color),
+                    move |bounds, (), window, _| crate::md::moonlit::paint_seam(window, bounds, color),
                 )
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left_0()
-                .w(dp(40.0)),
+                .w(dp(1.0)),
             );
         } else {
             // The queue and the lyrics keep a plane of their own (flat: no shadow, D-019).

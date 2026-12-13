@@ -1,6 +1,6 @@
 //! The right panel's *In riproduzione*, the desktop's player stage (D-016, restyled by D-017 «Moonlit»):
-//! opened by the shell with the first track, frameless on the page's background. A top bar (the equaliser and
-//! the mono «IN RIPRODUZIONE», the jam mark, more, close); the cover with round corners on its own, flat, with
+//! opened by the shell with the first track, frameless on the page's background. A top bar (the jam mark, more,
+//! close; no equaliser or kicker, D-030, only «NON RIPRODUCIBILE» when the track cannot play); the cover with round corners on its own, flat, with
 //! no light (D-019) and no arch or moon around it (D-021); with a music video on offer the clip takes the
 //! cover's place (D-027), in the same slot, and a small Cover / Video switch sits on it; the title at
 //! page-title size, the artist, a mono meta line (album and place in the queue) and the heart; the wave seek
@@ -14,7 +14,7 @@
 //!
 //! The wave moves at frame rate while the track plays and the panel shows (`PositionTrack`); the card's lyrics
 //! have their own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over
-//! the cover slot's well; the lyrics card is always the lyrics. The equaliser is painted by `Shell` over the cached panel (`components::playing_spot`).
+//! the cover slot's well; the lyrics card is always the lyrics.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -41,9 +41,7 @@ use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
 use crate::components::icon_button::{IconButton, OnStyle};
-use crate::components::indicators::PlayState;
 use crate::components::now_playing::UpNext;
-use crate::components::playing_spot::PlayingSpot;
 use crate::components::progress::{PositionTrack, ProgressBar, fraction_of, seeker};
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
@@ -91,7 +89,7 @@ pub struct NowTrack {
     pub artist_id: Uuid,
     pub cover_url: Option<SharedString>,
     pub has_video: bool,
-    /// The album, under the «IN RIPRODUZIONE» kicker.
+    /// The album, in the mono meta line under the artist.
     pub album: Option<SharedString>,
     pub total: SharedString,
     pub duration: Duration,
@@ -162,8 +160,6 @@ pub struct NowPanel {
     spot: crate::video::stage::Spot,
     /// The jam sign, as in the capsule.
     jam: JamChip,
-    /// The equaliser by the «IN RIPRODUZIONE» label: `Shell` paints it over the cached panel.
-    eq: PlayingSpot,
     /// The playing cover's colours: the seek wave's start (D-017).
     tinted: Tinted,
     /// The deck's height in dp at the last draw (0 before the first): the cover gives way to the lyrics.
@@ -219,7 +215,6 @@ impl NowPanel {
             spot: stage.read(cx).spot(Surface::Panel),
             #[cfg(feature = "video")]
             stage,
-            eq: PlayingSpot::new(),
             tinted: Tinted::new(),
             deck_h: Rc::new(Cell::new(0.0)),
             _subscriptions: subscriptions,
@@ -239,11 +234,6 @@ impl NowPanel {
             self.tinted.follow(url.as_deref(), core, |panel: &mut Self| &mut panel.tinted, cx);
         }
         cx.notify();
-    }
-
-    /// The equaliser spot of the panel, for `Shell`'s layer.
-    pub fn eq_spot(&self) -> PlayingSpot {
-        self.eq.clone()
     }
 
     /// On screen or not: the lyrics' timer and the wave's frames run only while it shows.
@@ -293,8 +283,8 @@ impl NowPanel {
 }
 
 impl Render for NowPanel {
-    /// The Moonlit stage (D-017): frameless on the page. A 48 dp top bar (the equaliser and the mono
-    /// «IN RIPRODUZIONE», more, close); the cover with `HERO` corners on its own, flat (D-019, D-021); the
+    /// The Moonlit stage (D-017): frameless on the page. A 48 dp top bar (the jam mark, more, close;
+    /// no equaliser or kicker, D-030); the cover with `HERO` corners on its own, flat (D-019, D-021); the
     /// title at page-title size, the artist, a mono meta line and the heart in a round button; the wave seek
     /// line over the mono times; the transport around the play pill (D-020); the lyrics card with
     /// «Ingrandisci», which takes the rest of the height (D-022); at the foot «Dopo» as the queue's line and
@@ -302,35 +292,20 @@ impl Render for NowPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "video")]
         self.spot.clear();
-        self.eq.clear();
         let scheme = md::scheme();
         let primary = md::c(scheme.on_surface);
         let secondary = md::c(scheme.on_surface_variant);
         let view = Arc::clone(&self.view);
 
-        let state = match view.state {
-            PlaybackState::Playing => Some(PlayState::Playing),
-            PlaybackState::Loading { .. } => Some(PlayState::Buffering),
-            PlaybackState::Paused => Some(PlayState::Paused),
-            PlaybackState::Stopped | PlaybackState::Error(_) => None,
-        };
-        let kicker = match view.state {
-            PlaybackState::Paused => "IN PAUSA",
-            PlaybackState::Error(_) => "NON RIPRODUCIBILE",
-            _ => "IN RIPRODUZIONE",
-        };
-        let mut label = div().flex_1().min_w_0().flex().items_center().gap(dp(identity::space::S2));
-        if let (Some(state), true) = (state, self.now.is_some()) {
-            label = label.child(self.eq.marker(state));
-        }
-        let label = label.child(
-            div()
-                .min_w_0()
+        // No equaliser and no «IN RIPRODUZIONE» kicker (D-030): the deck is the playing track already, and the
+        // player bar shows play and pause. Only a track that cannot play says so, in the quiet mono kicker.
+        let label = div().flex_1().min_w_0().when(matches!(view.state, PlaybackState::Error(_)), |label| {
+            label
                 .id_type(identity::typography::METADATA)
                 .text_color(secondary)
                 .truncate()
-                .child(kicker),
-        );
+                .child("NON RIPRODUCIBILE")
+        });
         let top_bar = div()
             .h(dp(TOP_BAR_H))
             .flex_none()

@@ -6,6 +6,25 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-14
+
+### Added
+
+- Official-catalogue results are prepared ahead of a press: when the pointer rests on a row for a quarter of a second, the server starts resolving it, so the click plays at once instead of after several seconds.
+- Music videos are prepared for the playing track and the next two whenever videos are on, also for tracks the server had not marked as having one; the 720p version replaces the 360p one as soon as it is ready.
+
+### Changed
+
+- A single click anywhere on a track or result row plays it (it used to take a double click). Enter still plays; a double click starts the track once.
+- The seek line in the *In riproduzione* panel and in the player bar is a classic straight line with a round thumb instead of the wave.
+- New releases follow the listener's taste: followed artists first, then the artists played most (recent plays count more), then artists featured on those tracks; a very popular artist never played no longer leads, one artist cannot fill the first shelf, and the lead release changes every day.
+- Tracks imported from YouTube and Deezer can be saved offline: «Scarica tutto» shows again on playlists, liked songs and albums, with the download on each row and in the menu.
+
+### Fixed
+
+- Linux: no sound on systems without the ALSA bridge to PipeWire. The app played to the first sound card (often the graphics card's HDMI port) and ignored the default output; it now goes through the sound server and follows the default output, Bluetooth headphones included.
+- Music videos reported as not found while the server was still preparing them: such replies are now read correctly and retried until the video is ready; a track without a video keeps its cover with no error.
+
 ## [0.8.1] - 2026-12-13
 
 ### Changed

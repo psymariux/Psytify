@@ -42,7 +42,9 @@ use psytify_design::tokens::motion::ease_out;
 use uuid::Uuid;
 
 use super::SidePanel;
+use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
+use crate::components::control::with_secondary_click;
 use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::progress::{PositionTrack, ProgressBar, fraction_of, seeker};
 use crate::components::tile::Cover;
@@ -67,6 +69,8 @@ pub enum BarEvent {
     OpenArtist(uuid::Uuid),
     /// The jam mark: opens the Jam page.
     OpenJam,
+    /// Right click on the playing track info: opens its track menu.
+    Menu(Box<TrackMenu>),
     /// «Videoclip»: the clip in the media slot, `video` feature only.
     #[cfg(feature = "video")]
     ToggleVideo,
@@ -646,7 +650,12 @@ impl Render for PlayerBar {
                             .into_any_element()
                     }
                 };
-                track = track
+                let info = div()
+                    .id("bar-now")
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(dp(identity::space::S3))
                     .child(cover)
                     .child(
                         div()
@@ -674,8 +683,19 @@ impl Render for PlayerBar {
                                     .child(now.title.clone()),
                             )
                             .child(second),
-                    )
-                    .children(heart_left);
+                    );
+                let menu_track = now.track.clone();
+                let info = with_secondary_click(
+                    info,
+                    Some(std::rc::Rc::new(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(BarEvent::Menu(Box::new(TrackMenu {
+                            track: menu_track.clone(),
+                            at: event.position(),
+                            from_playlist: None,
+                        })));
+                    }))),
+                );
+                track = track.child(info).children(heart_left);
             }
             None => {
                 track = track.child(Cover::new(COVER).radius(identity::shape::SOFT)).child(

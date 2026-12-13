@@ -359,6 +359,7 @@ impl DownloadsPage {
             Row::Saved(position) => {
                 let text = self.saved.get(position)?;
                 let id = text.id;
+                let right_track = self.tracks.get(position).cloned();
                 let mut row = ListRow::new(
                     ("dl-saved", position),
                     RowArt::Cover(text.cover_url.clone()),
@@ -368,6 +369,15 @@ impl DownloadsPage {
                 .soft()
                 .detail(text.detail.clone())
                 .detail_error(text.lost)
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    if let Some(track) = &right_track {
+                        cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                            track: track.clone(),
+                            at: event.position(),
+                            from_playlist: None,
+                        })));
+                    }
+                }))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     if super::track_list::plays(event) {
                         this.play(position, cx);

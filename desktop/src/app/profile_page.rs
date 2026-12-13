@@ -34,7 +34,7 @@ use super::PageEvent;
 use super::album_page::failure;
 use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
-use super::people::{at, friends, plays};
+use super::people::{QuickMenu, at, attach_menu, copy_handle, friends, plays};
 use super::playlist_dialog::DialogRequest;
 use super::track_list::{
     RowText, download_command, download_state, now_playing, plays as row_plays, with_links,
@@ -46,6 +46,7 @@ use crate::components::card::Card;
 use crate::components::frame::{Frame, measure};
 use crate::components::indicators::PlayState;
 use crate::components::list_row::{ListRow, RowArt};
+use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::overlay::EmptyState;
 use crate::components::page_header::{HeaderArt, PageHeader};
 use crate::components::person_row::{PersonRow, Status};
@@ -263,7 +264,15 @@ pub struct ProfilePage {
     list: ListState,
     frame: PageFrame,
     spot: PlayingSpot,
+    menu: QuickMenu<usize>,
     _changes: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MutualQuick {
+    Profile,
+    Invite,
+    Copy,
 }
 
 impl EventEmitter<PageEvent> for ProfilePage {}
@@ -285,6 +294,7 @@ impl ProfilePage {
             list: new_list(0),
             frame: PageFrame::default(),
             spot: PlayingSpot::new(),
+            menu: QuickMenu::new(cx),
             core,
             _changes: changes,
         }
@@ -315,10 +325,48 @@ impl ProfilePage {
             return;
         }
         self.handle = handle.to_owned();
+        self.menu.clear();
         to_top(&self.list);
         let view = self.core.read(cx).social_view();
         self.take(&view);
         cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.close(window, cx);
+        cx.notify();
+    }
+
+    fn mutual_action(&mut self, ix: usize, action: MutualQuick, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.close(window, cx);
+        cx.notify();
+        let Some((handle, _, _)) = self.texts.mutual.get(ix).cloned() else { return };
+        match action {
+            MutualQuick::Profile => cx.emit(PageEvent::OpenProfile(handle)),
+            MutualQuick::Invite => self.core.read(cx).social(SocialCmd::InviteToJam(vec![handle])),
+            MutualQuick::Copy => copy_handle(&handle, cx),
+        }
+    }
+
+    fn mutual_panel(&self, ix: usize, cx: &mut Context<Self>) -> Option<MenuPanel> {
+        self.texts.mutual.get(ix)?;
+        let item =
+            |id: &'static str, label: &'static str, icon: &'static str, action: MutualQuick| {
+                MenuItem::new(id, label).icon(icon).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| this.mutual_action(ix, action, window, cx),
+                ))
+            };
+        Some(
+            MenuPanel::new()
+                .item(item("profile-quick-open", "Apri profilo", sprite::ICON_ACCOUNT, MutualQuick::Profile))
+                .item(item(
+                    "profile-quick-invite",
+                    "Invita nella jam",
+                    sprite::ICON_PEOPLE,
+                    MutualQuick::Invite,
+                ))
+                .item(item("profile-quick-copy", "Copia nome utente", sprite::ICON_COPY, MutualQuick::Copy)),
+        )
     }
 
     /// Takes the new view; `true` if what is shown has changed.
@@ -598,6 +646,10 @@ impl ProfilePage {
                 self.frame.row(
                     PersonRow::new(("profile-mutual", ix), name, Status::Plain(at(&handle)))
                         .avatar(avatar)
+                        .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.menu.open(ix, event.position(), window, cx);
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.emit(PageEvent::OpenProfile(handle.clone()))
                         })),
@@ -660,7 +712,23 @@ impl Render for ProfilePage {
                     cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
                 )
                 .size_full();
-                page.child(div().flex_1().min_h_0().child(list))
+                let page = page.child(div().flex_1().min_h_0().child(list));
+                if let Some((&ix, at)) = self.menu.current()
+                    && let Some(panel) = self.mutual_panel(ix, cx)
+                {
+                    attach_menu(
+                        page,
+                        "profile-menu",
+                        at,
+                        self.menu.focus(),
+                        panel,
+                        Self::close_menu,
+                        window,
+                        cx,
+                    )
+                } else {
+                    page
+                }
             }
         }
     }

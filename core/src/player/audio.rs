@@ -1,4 +1,8 @@
 //! Wrapper for rodio: one audio output open for the whole life of the app and a `Player` per track.
+//!
+//! The position a track reports is the one being heard, not the one being read: the samples the mixer hands
+//! the sound card are heard only after the card's buffer and the sound server's (with Bluetooth headphones on
+//! PipeWire about 270 ms, plus half the 46 ms buffer). Without this the synced lyrics and the progress line ran ahead of the voice.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -6,6 +10,8 @@ use std::time::Duration;
 
 #[cfg(any(test, feature = "test-support"))]
 use rodio::ChannelCount;
+use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::cpal::{self, FromSample, SizedSample};
 use rodio::mixer::Mixer;
 #[cfg(any(test, feature = "test-support"))]
 use rodio::mixer::MixerSource;
@@ -30,10 +36,50 @@ const DETACHED_RATE: SampleRate = match SampleRate::new(44_100) {
     None => SampleRate::MIN,
 };
 
+/// The output to keep alive: if it is destroyed the audio stops.
+enum Device {
+    /// Our own stream on the default card: it measures how late the samples are heard.
+    Timed { _stream: cpal::Stream },
+    /// rodio's, tried on every card when ours does not open; its delay is not known.
+    Rodio { _sink: MixerDeviceSink },
+}
+
+/// A delay larger than this is not believed: a card that reports one is treated as reporting none.
+const MAX_DELAY: Duration = Duration::from_secs(2);
+
+/// How long after being read the samples are heard, shared with the sound card's callback.
+#[derive(Default)]
+struct Delay(AtomicU64);
+
+impl Delay {
+    fn get(&self) -> Duration {
+        Duration::from_micros(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, delay: Duration) {
+        let delay = if delay > MAX_DELAY { Duration::ZERO } else { delay };
+        self.0.store(u64::try_from(delay.as_micros()).unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+/// The delay of one callback that fills `frames` frames at `rate`: the samples of its first frame are heard
+/// `ahead` after the callback; the position stops at the end of the buffer until the next callback, so on
+/// average it is ahead of the ear by `ahead` plus half the buffer.
+fn heard_delay(ahead: Duration, frames: usize, rate: u32) -> Duration {
+    let half = Duration::from_secs_f64(frames as f64 / f64::from(rate.max(1)) / 2.0);
+    ahead + half
+}
+
+/// The point heard when `read` has been read and the samples are heard `delay` later.
+fn heard(read: Duration, delay: Duration) -> Duration {
+    read.saturating_sub(delay)
+}
+
 pub struct AudioOutput {
-    // The output must be kept alive: if it is destroyed the audio stops. `None` for a detached output
-    // (`detached`), with no sound card.
-    _device: Option<MixerDeviceSink>,
+    // `None` for a detached output (`detached`), with no sound card.
+    _device: Option<Device>,
+    /// How late what is read is heard: zero until the card says, and for rodio's output and detached ones.
+    delay: Arc<Delay>,
     /// The mixer each track goes into: the sound card's, or that of a detached output.
     mixer: Mixer,
     /// The mixer's rate: each track is converted to it before rodio, whose converter is linear.
@@ -50,10 +96,38 @@ pub struct AudioOutput {
 
 impl AudioOutput {
     pub fn open() -> Result<Self, AppError> {
+        if let Some(output) = Self::open_timed() {
+            return Ok(output);
+        }
         let device = DeviceSinkBuilder::open_default_sink().map_err(|_| AppError::AudioDevice)?;
         let mixer = device.mixer().clone();
         let rate = device.config().sample_rate();
-        Ok(Self::with_mixer(Some(device), mixer, rate))
+        Ok(Self::with_mixer(Some(Device::Rodio { _sink: device }), mixer, rate))
+    }
+
+    /// The default card with our own stream, set up as rodio sets up its own (the card's format, a buffer of
+    /// about 50 ms) but reading in each callback how late its samples will be heard.
+    fn open_timed() -> Option<Self> {
+        let card = cpal::default_host().default_output_device()?;
+        let supported = card.default_output_config().ok()?;
+        let channels = rodio::ChannelCount::new(supported.channels())?;
+        let rate = SampleRate::new(supported.sample_rate())?;
+        let mut config = supported.config();
+        config.buffer_size = cpal::BufferSize::Fixed(nearest_power_of_two(rate.get() / 20));
+        let (mixer, source) = rodio::mixer::mixer(channels, rate);
+        let delay = Arc::new(Delay::default());
+        let stream = match supported.sample_format() {
+            cpal::SampleFormat::F32 => timed_stream::<f32>(&card, config, source, &delay),
+            cpal::SampleFormat::I16 => timed_stream::<i16>(&card, config, source, &delay),
+            cpal::SampleFormat::I32 => timed_stream::<i32>(&card, config, source, &delay),
+            cpal::SampleFormat::U16 => timed_stream::<u16>(&card, config, source, &delay),
+            cpal::SampleFormat::F64 => timed_stream::<f64>(&card, config, source, &delay),
+            _ => None,
+        }?;
+        stream.play().ok()?;
+        let mut output = Self::with_mixer(Some(Device::Timed { _stream: stream }), mixer, rate);
+        output.delay = delay;
+        Some(output)
     }
 
     /// An output without a sound card, for the tests: the samples do not go to a device but come out of the
@@ -71,9 +145,10 @@ impl AudioOutput {
         (Self::with_mixer(None, mixer, rate), source)
     }
 
-    fn with_mixer(device: Option<MixerDeviceSink>, mixer: Mixer, rate: SampleRate) -> Self {
+    fn with_mixer(device: Option<Device>, mixer: Mixer, rate: SampleRate) -> Self {
         Self {
             _device: device,
+            delay: Arc::default(),
             mixer,
             rate,
             sink: None,
@@ -130,12 +205,13 @@ impl AudioOutput {
         self.seeking.reset();
     }
 
-    /// Position of the track; during a seek, the requested point.
+    /// Position of the track as it is heard; during a seek, the requested point.
     pub fn position(&self) -> Duration {
         if let Some(target) = self.seeking.target() {
             return target;
         }
-        self.fade.as_deref().map_or(Duration::ZERO, FadeControl::position)
+        let read = self.fade.as_deref().map_or(Duration::ZERO, FadeControl::position);
+        heard(read, self.delay.get())
     }
 
     /// Starts the seek and returns at once. A failure is read afterwards with [`Self::take_seek_failure`].
@@ -205,6 +281,48 @@ impl Seeking {
     fn target(&self) -> Option<Duration> {
         self.target.lock().ok().and_then(|target| target.map(|(_, at)| at))
     }
+}
+
+/// A stream on `card` that plays the mixer's samples and records, at each callback, how late they are heard.
+fn timed_stream<T>(
+    card: &cpal::Device,
+    config: cpal::StreamConfig,
+    mut samples: rodio::mixer::MixerSource,
+    delay: &Arc<Delay>,
+) -> Option<cpal::Stream>
+where
+    T: SizedSample + FromSample<rodio::Sample>,
+{
+    let channels = usize::from(config.channels.max(1));
+    let rate = config.sample_rate;
+    let delay = Arc::clone(delay);
+    card.build_output_stream::<T, _, _>(
+        config,
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let stamp = info.timestamp();
+            delay.set(heard_delay(
+                stamp.playback.duration_since(stamp.callback),
+                data.len() / channels,
+                rate,
+            ));
+            for out in data.iter_mut() {
+                *out = T::from_sample(samples.next().unwrap_or(0.0));
+            }
+        },
+        |_| {},
+        None,
+    )
+    .ok()
+}
+
+/// The power of two nearest to `n`, as rodio picks its buffer.
+fn nearest_power_of_two(n: u32) -> u32 {
+    if n <= 1 {
+        return 1;
+    }
+    let next = n.next_power_of_two();
+    let prev = next >> 1;
+    if n - prev <= next - n { prev } else { next }
 }
 
 /// The slider goes from 0 to 1; the ear perceives the volume roughly quadratically.
@@ -301,6 +419,37 @@ mod tests {
         assert!(!output.finished());
         pull(&mut mixer, Duration::from_secs(1));
         assert!(output.finished(), "letti tutti i campioni, il brano è finito");
+    }
+
+    #[test]
+    fn the_position_is_the_one_heard_not_the_one_read() {
+        let (mut output, mut mixer) = AudioOutput::detached();
+        output.play(&StreamBuffer::from_bytes(TONE_FLAC.to_vec()), 1.0).unwrap();
+        // The card hears what it is handed 270 ms later, as Bluetooth headphones through PipeWire do.
+        output.delay.set(Duration::from_millis(270));
+        pull(&mut mixer, Duration::from_millis(200));
+        assert_eq!(output.position(), Duration::ZERO, "nothing read has been heard yet");
+        pull(&mut mixer, Duration::from_millis(1_070));
+        assert!(near(output.position(), Duration::from_secs(1)), "{:?}", output.position());
+    }
+
+    #[test]
+    fn the_delay_counts_half_the_buffer_and_ignores_absurd_values() {
+        // Measured on PipeWire with AirPods: the first frame heard 271 ms after the callback, 2048 frames at 44.1 kHz.
+        let delay = heard_delay(Duration::from_millis(271), 2_048, 44_100);
+        assert!(delay.abs_diff(Duration::from_micros(294_220)) < Duration::from_micros(50), "{delay:?}");
+        let shared = Delay::default();
+        shared.set(Duration::from_secs(30));
+        assert_eq!(shared.get(), Duration::ZERO);
+        assert_eq!(heard(Duration::from_millis(100), Duration::from_millis(300)), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_buffer_is_the_one_rodio_would_pick() {
+        assert_eq!(nearest_power_of_two(44_100 / 20), 2_048);
+        assert_eq!(nearest_power_of_two(48_000 / 20), 2_048);
+        assert_eq!(nearest_power_of_two(96_000 / 20), 4_096);
+        assert_eq!(nearest_power_of_two(1), 1);
     }
 
     #[test]

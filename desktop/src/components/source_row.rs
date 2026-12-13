@@ -20,7 +20,7 @@ use psytify_design::tokens::size::{TRACK_INDEX_W, cover::COVER_XS};
 use psytify_design::tokens::space::{SPACE_3, SPACE_4};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_META, TYPE_NUMERIC, TYPE_TRACK_TITLE};
 
-use super::control::{OnClick, Preview, centered, wire, with_click};
+use super::control::{OnClick, Preview, centered, wire, with_click, with_secondary_click};
 use super::indicators::{Equalizer, PlayState};
 use super::tile::Cover;
 use crate::md::shape::inset_ring;
@@ -57,11 +57,26 @@ pub struct SourceRow {
     preview: Preview,
     on_click: Option<OnClick>,
     on_rest: Option<OnRest>,
+    on_menu: Option<OnClick>,
 }
 
 impl SourceRow {
     pub fn new(id: impl Into<ElementId>, data: SourceData) -> Self {
-        Self { id: id.into(), data, busy: false, preview: Preview::Live, on_click: None, on_rest: None }
+        Self {
+            id: id.into(),
+            data,
+            busy: false,
+            preview: Preview::Live,
+            on_click: None,
+            on_rest: None,
+            on_menu: None,
+        }
+    }
+
+    /// The right button: the page opens the result's track menu where the click was.
+    pub fn on_menu(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(Rc::new(handler));
+        self
     }
 
     /// Fires once the pointer has rested on the row for [`REST_DWELL`]: the page resolves the result ahead of
@@ -168,6 +183,7 @@ impl RenderOnce for SourceRow {
         if let Some(color) = fill {
             row = row.bg(color);
         }
+        let row = with_secondary_click(row, if self.busy { None } else { self.on_menu });
         let row = with_click(row, if self.busy { None } else { self.on_click });
         let Some(on_rest) = self.on_rest.filter(|_| !self.busy) else { return row.into_any_element() };
         // The row's own hover is `wire`'s: the rest is watched on a wrapper. Each hover change moves the

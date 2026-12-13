@@ -39,7 +39,7 @@ use super::media::{Slot, media_slot};
 use super::player_bar::{JamChip, jam_chip};
 use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
-use crate::components::control::{OnClick, Preview, wire, with_click};
+use crate::components::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::now_playing::UpNext;
 use crate::components::progress::{PositionTrack, ProgressBar, fraction_of, seeker};
@@ -467,54 +467,57 @@ impl Render for NowPanel {
         .map(|part| part.to_uppercase())
         .collect::<Vec<_>>()
         .join(" · ");
+        let track_info = with_secondary_click(
+            div()
+                .id("now-info")
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id_type(identity::typography::PAGE_TITLE)
+                        .text_size(dp(identity::typography::PAGE_TITLE.max_size))
+                        .text_color(primary)
+                        .truncate()
+                        .child(now.title.clone()),
+                )
+                .child(
+                    div().flex().min_w_0().pt(dp(identity::space::S1)).child(
+                        div()
+                            .id("now-artist")
+                            .min_w_0()
+                            .id_type(identity::typography::TRACK_TITLE)
+                            .text_size(dp(identity::typography::TRACK_TITLE.max_size))
+                            .text_color(primary)
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(NowEvent::OpenArtist(artist_id))
+                            }))
+                            .child(now.artist.clone()),
+                    ),
+                )
+                .when(!meta.is_empty(), |column| {
+                    column.child(
+                        div()
+                            .pt(dp(identity::space::S1))
+                            .id_type(identity::typography::METADATA)
+                            .text_color(secondary)
+                            .truncate()
+                            .child(SharedString::from(meta)),
+                    )
+                }),
+            Some(Rc::new(cx.listener(|this, event: &ClickEvent, _, cx| this.menu(event, cx)))),
+        );
         let info = div()
             .w(dp(art_w))
             .flex()
             .items_start()
             .gap(dp(identity::space::S3))
             .pt(dp(identity::space::S6))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id_type(identity::typography::PAGE_TITLE)
-                            .text_size(dp(identity::typography::PAGE_TITLE.max_size))
-                            .text_color(primary)
-                            .truncate()
-                            .child(now.title.clone()),
-                    )
-                    .child(
-                        div().flex().min_w_0().pt(dp(identity::space::S1)).child(
-                            div()
-                                .id("now-artist")
-                                .min_w_0()
-                                .id_type(identity::typography::TRACK_TITLE)
-                                .text_size(dp(identity::typography::TRACK_TITLE.max_size))
-                                .text_color(primary)
-                                .truncate()
-                                .cursor_pointer()
-                                .hover(|style| style.underline())
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(NowEvent::OpenArtist(artist_id))
-                                }))
-                                .child(now.artist.clone()),
-                        ),
-                    )
-                    .when(!meta.is_empty(), |column| {
-                        column.child(
-                            div()
-                                .pt(dp(identity::space::S1))
-                                .id_type(identity::typography::METADATA)
-                                .text_color(secondary)
-                                .truncate()
-                                .child(SharedString::from(meta)),
-                        )
-                    }),
-            )
+            .child(track_info)
             .child(div().flex_none().child(heart));
 
         // The seek line: the classic straight line (D-031), the mono times under it.

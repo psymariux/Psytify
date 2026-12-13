@@ -18,7 +18,7 @@ use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
-use super::control::{OnClick, Preview, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::tile::Cover;
 use super::track_row::row_hover_fill;
 use crate::md::shape::inset_ring;
@@ -43,9 +43,16 @@ pub struct PersonRow {
     actions: Vec<AnyElement>,
     preview: Preview,
     on_click: Option<OnClick>,
+    on_menu: Option<OnClick>,
 }
 
 impl PersonRow {
+    /// The right button: the page opens the person's quick actions where the click was.
+    pub fn on_menu(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(std::rc::Rc::new(handler));
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, status: Status) -> Self {
         Self {
             id: id.into(),
@@ -55,6 +62,7 @@ impl PersonRow {
             actions: Vec::new(),
             preview: Preview::Live,
             on_click: None,
+            on_menu: None,
         }
     }
 
@@ -160,6 +168,6 @@ impl RenderOnce for PersonRow {
         } else if v.hover_t > 0.0 {
             row = row.bg(md::alpha(row_hover_fill(false), v.hover_t));
         }
-        with_click(row, self.on_click)
+        with_click(with_secondary_click(row, self.on_menu), self.on_click)
     }
 }

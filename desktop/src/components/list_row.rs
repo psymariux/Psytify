@@ -16,7 +16,7 @@ use gpui::{
 use psytify_design::identity;
 
 use super::badge::{Badge, BadgeKind};
-use super::control::{OnClick, Preview, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::icon_button::IconButton;
 use super::indicators::{DownloadSteps, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
@@ -63,6 +63,7 @@ pub struct ListRow {
     soft: bool,
     preview: Preview,
     on_click: Option<OnClick>,
+    on_menu: Option<OnClick>,
 }
 
 impl ListRow {
@@ -86,6 +87,7 @@ impl ListRow {
             soft: false,
             preview: Preview::Live,
             on_click: None,
+            on_menu: None,
         }
     }
 
@@ -178,6 +180,12 @@ impl ListRow {
     /// The row's gesture: whoever uses it decides whether a click (open) is enough or a double one (play) is needed.
     pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// The right button: opens the row's context menu where the click was.
+    pub fn on_menu(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -348,6 +356,7 @@ impl RenderOnce for ListRow {
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
+        let row = with_secondary_click(row, self.on_menu);
         with_click(row, self.on_click)
     }
 }

@@ -115,6 +115,8 @@ pub struct SourcePage {
     meta: SharedString,
     queued: usize,
     external: Arc<ExternalView>,
+    /// A right click on a result waiting for its track to open the menu.
+    source_menu: super::track_list::SourceMenu,
     list: ListState,
     frame: PageFrame,
     _changes: Subscription,
@@ -137,6 +139,7 @@ impl SourcePage {
             meta: SharedString::default(),
             queued: external.queued(),
             external,
+            source_menu: Default::default(),
             list: new_list(0),
             frame: PageFrame::default(),
             core,
@@ -186,6 +189,9 @@ impl SourcePage {
         }
         let imports_changed = external.imports != self.external.imports;
         self.external = Arc::clone(&external);
+        if let Some(menu) = self.source_menu.arrived(&self.external.links) {
+            cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+        }
         let loading = self.body == Body::Loading;
         let rebuild = self.take(&external);
         if loading && self.body == Body::Items {
@@ -354,6 +360,17 @@ impl SourcePage {
                     SourceRow::new(("source-page-row", ix), self.rows.get(ix)?.clone())
                         .busy(self.external.importing(item.source, &item.id))
                         .on_rest(super::track_list::prefetch(&self.core, item))
+                        .on_menu(cx.listener({
+                            let item = item.clone();
+                            move |this, event: &ClickEvent, _, cx| {
+                                let links = Arc::clone(&this.external.links);
+                                if let Some(menu) =
+                                    this.source_menu.ask(&this.core, &item, event.position(), &links, cx)
+                                {
+                                    cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+                                }
+                            }
+                        }))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             if plays(event) {
                                 this.play(ix, cx);

@@ -269,6 +269,8 @@ pub struct ArtistPage {
     library: Arc<LibraryView>,
     downloads: Arc<DownloadsView>,
     external: Arc<ExternalView>,
+    /// A right click on a result waiting for its track to open the menu.
+    source_menu: super::track_list::SourceMenu,
     now: Option<(Uuid, PlayState)>,
     list: ListState,
     frame: PageFrame,
@@ -316,6 +318,7 @@ impl ArtistPage {
             library: Arc::clone(&snapshot.library),
             downloads: Arc::clone(&snapshot.downloads),
             external: Arc::clone(&snapshot.external),
+            source_menu: Default::default(),
             now: now_playing(&snapshot.playback),
             list: new_list(0),
             frame: PageFrame::default(),
@@ -383,6 +386,9 @@ impl ArtistPage {
         if changed.external && !Arc::ptr_eq(&snapshot.external, &self.external) {
             self.external = Arc::clone(&snapshot.external);
             rebuild |= self.take_extras(&snapshot.external);
+            if let Some(menu) = self.source_menu.arrived(&self.external.links) {
+                cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+            }
             // «Apro…» on the *Popolari* rows while the core imports.
             dirty = true;
         }
@@ -745,6 +751,17 @@ impl ArtistPage {
                 SourceRow::new(("artist-popular", position), self.popular.get(position)?.clone())
                     .busy(self.importing(item))
                     .on_rest(super::track_list::prefetch(&self.core, item))
+                    .on_menu(cx.listener({
+                        let item = item.clone();
+                        move |this, event: &ClickEvent, _, cx| {
+                            let links = Arc::clone(&this.external.links);
+                            if let Some(menu) =
+                                this.source_menu.ask(&this.core, &item, event.position(), &links, cx)
+                            {
+                                cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+                            }
+                        }
+                    }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if plays(event) {
                             this.play(position, cx);

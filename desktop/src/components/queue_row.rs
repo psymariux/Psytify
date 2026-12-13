@@ -13,7 +13,7 @@ use psytify_design::tokens::color::{
 use psytify_design::tokens::space::{SPACE_2, SPACE_3};
 use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_NUMERIC, TYPE_TRACK_TITLE};
 
-use super::control::{OnClick, Preview, centered, wire, with_click};
+use super::control::{OnClick, Preview, centered, wire, with_click, with_secondary_click};
 use super::icon_button::IconButton;
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
@@ -48,6 +48,7 @@ pub struct QueueRow {
     preview: Preview,
     on_play: Option<OnClick>,
     on_remove: Option<OnClick>,
+    on_menu: Option<OnClick>,
 }
 
 impl QueueRow {
@@ -60,6 +61,7 @@ impl QueueRow {
             preview: Preview::Live,
             on_play: None,
             on_remove: None,
+            on_menu: None,
         }
     }
 
@@ -88,6 +90,11 @@ impl QueueRow {
 
     pub fn on_remove(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_remove = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    pub fn on_menu(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -186,6 +193,7 @@ impl RenderOnce for QueueRow {
         if let Some(color) = fill {
             row = row.bg(color);
         }
+        let row = with_secondary_click(row, self.on_menu);
         with_click(row, self.on_play)
     }
 }

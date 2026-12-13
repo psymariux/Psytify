@@ -498,6 +498,8 @@ pub struct SearchPage {
     catalog: Arc<CatalogView>,
     downloads: Arc<DownloadsView>,
     external: Arc<ExternalView>,
+    /// A right click on a result waiting for its track to open the menu.
+    source_menu: super::track_list::SourceMenu,
     liked: Arc<HashSet<Uuid>>,
     /// The playing track and how to show it, for the equaliser on its row.
     now: Option<(Uuid, PlayState)>,
@@ -547,6 +549,7 @@ impl SearchPage {
             catalog: Arc::clone(&snapshot.catalog),
             downloads: Arc::clone(&snapshot.downloads),
             external: Arc::clone(&snapshot.external),
+            source_menu: Default::default(),
             liked: core.read(cx).liked(),
             now: play_state(&snapshot.playback)
                 .and_then(|state| snapshot.playback.queue.current().map(|track| (track.id, state))),
@@ -626,6 +629,9 @@ impl SearchPage {
             // Only the imports change what is seen here: the events and the artist cards do not.
             dirty |= snapshot.external.imports != self.external.imports;
             self.external = Arc::clone(&snapshot.external);
+            if let Some(menu) = self.source_menu.arrived(&self.external.links) {
+                cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+            }
         }
         if changed.playback {
             let now = play_state(&snapshot.playback)
@@ -839,6 +845,16 @@ impl SearchPage {
                     SourceRow::new(("source-row", position), self.sources.get(position)?.clone())
                         .busy(busy)
                         .on_rest(super::track_list::prefetch(&self.core, item))
+                        .on_menu(cx.listener({
+                            let item = item.clone();
+                            move |this, event: &ClickEvent, _, cx| {
+                                let at = event.position();
+                                let links = Arc::clone(&this.external.links);
+                                if let Some(menu) = this.source_menu.ask(&this.core, &item, at, &links, cx) {
+                                    cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+                                }
+                            }
+                        }))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             if super::track_list::plays(event) {
                                 this.play_source(position, cx);
@@ -850,6 +866,9 @@ impl SearchPage {
                 let position = *position;
                 let item = self.catalog.search.discover.ready()?.get(position)?;
                 let busy = self.external.importing_archive(&item.identifier);
+                // Archive items do not open a track menu: `ExternalCmd::Prefetch` resolves only
+                // `Importing::Source` items, while `PlayArchive` imports and plays immediately (and an
+                // Archive item may carry multiple tracks).
                 self.frame.row(
                     SourceRow::new(("archive-row", position), self.archive.get(position)?.clone())
                         .busy(busy)

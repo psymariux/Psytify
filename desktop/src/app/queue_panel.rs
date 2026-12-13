@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    ClickEvent, Context, Entity, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Styled,
-    Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, ScrollStrategy,
+    SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
 };
 use psytify_core::command::PlaybackCmd;
 use psytify_core::player::{PlaybackState, Queue};
@@ -20,6 +20,7 @@ use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5};
 use psytify_design::tokens::type_::{TYPE_HEADING, TYPE_META};
 use uuid::Uuid;
 
+use super::track_menu::TrackMenu;
 use crate::components::button::Button;
 use crate::components::indicators::PlayState;
 use crate::components::overlay::EmptyState;
@@ -51,6 +52,13 @@ struct Added {
     start: Instant,
     positions: Vec<usize>,
 }
+
+/// What the queue panel asks of `Shell`.
+pub enum QueueEvent {
+    Menu(Box<TrackMenu>),
+}
+
+impl EventEmitter<QueueEvent> for QueuePanel {}
 
 pub struct QueuePanel {
     core: Entity<CoreModel>,
@@ -163,6 +171,16 @@ impl QueuePanel {
     fn remove(&self, position: usize, cx: &gpui::App) {
         self.core.read(cx).playback(PlaybackCmd::Remove(position));
     }
+
+    fn menu(&self, position: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+        if let Some((_, track)) = self.queue.entries().find(|&(pos, _)| pos == position) {
+            cx.emit(QueueEvent::Menu(Box::new(TrackMenu {
+                track: track.clone(),
+                at: event.position(),
+                from_playlist: None,
+            })));
+        }
+    }
 }
 
 impl Render for QueuePanel {
@@ -232,6 +250,9 @@ impl Render for QueuePanel {
                                         }))
                                         .on_remove(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                             this.remove(position, cx)
+                                        }))
+                                        .on_menu(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                            this.menu(position, event, cx)
                                         }));
                                     if let Some((current, state)) = this.current
                                         && current == position

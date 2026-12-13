@@ -32,13 +32,14 @@ use psytify_design::{identity, sprite};
 
 use super::PageEvent;
 use super::page_frame::PageFrame;
-use super::people::{line_chars, status};
+use super::people::{QuickMenu, attach_menu, copy_handle, line_chars, status};
 use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
 use crate::components::frame::Frame;
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
+use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::search_field::SearchField;
 use crate::components::section::{PageTitle, note_at, title_meta_at};
@@ -74,6 +75,7 @@ struct MemberLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct InviteLine {
     code: String,
+    handle: String,
     name: SharedString,
     line: SharedString,
 }
@@ -180,6 +182,7 @@ fn model(jam: &JamView, social: &SocialView, dismissed: u64) -> Model {
         .iter()
         .map(|invite| InviteLine {
             code: invite.code.clone(),
+            handle: invite.from_handle.clone(),
             name: invite.from_name.clone().into(),
             line: format!("@{} ti invita in una jam", invite.from_handle).into(),
         })
@@ -331,7 +334,24 @@ pub struct JamPage {
     /// Rows before `right` starts: all of them while the page is narrow.
     split: usize,
     frame: PageFrame,
+    menu: QuickMenu<MenuTarget>,
     _changes: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuTarget {
+    Invite(usize),
+    Friend(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JamQuick {
+    Profile,
+    Copy,
+    Accept,
+    Dismiss,
+    ToggleSelect,
+    InviteNow,
 }
 
 impl EventEmitter<PageEvent> for JamPage {}
@@ -407,6 +427,7 @@ impl JamPage {
             right: ListState::new(0, ListAlignment::Top, px(4.0 * crate::md::ROW_H)),
             split: rows_len,
             frame: PageFrame::default(),
+            menu: QuickMenu::new(cx),
             _changes: changes,
         }
     }
@@ -499,6 +520,7 @@ impl JamPage {
                 self.right.scroll_to(right_top);
             }
         } else {
+            self.menu.clear();
             self.split = self.rows.len();
             self.list.reset(self.rows.len());
             self.right.reset(0);
@@ -591,6 +613,104 @@ impl JamPage {
         cx.emit(PageEvent::Notice(Notice::info("Codice copiato")));
     }
 
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.close(window, cx);
+        cx.notify();
+    }
+
+    fn quick_action(
+        &mut self,
+        target: MenuTarget,
+        action: JamQuick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu.close(window, cx);
+        cx.notify();
+        match target {
+            MenuTarget::Invite(ix) => {
+                let Some(invite) = self.model.invites.get(ix) else { return };
+                let (code, handle) = (invite.code.clone(), invite.handle.clone());
+                match action {
+                    JamQuick::Profile => cx.emit(PageEvent::OpenProfile(handle)),
+                    JamQuick::Copy => copy_handle(&handle, cx),
+                    JamQuick::Accept => self.accept_invite(&code, cx),
+                    JamQuick::Dismiss => self.core.read(cx).social(SocialCmd::DismissInvite(code)),
+                    JamQuick::ToggleSelect | JamQuick::InviteNow => {}
+                }
+            }
+            MenuTarget::Friend(ix) => {
+                let Invitable::Ready(friends) = &self.model.friends else { return };
+                let Some(friend) = friends.get(ix) else { return };
+                let handle = friend.handle.clone();
+                match action {
+                    JamQuick::Profile => cx.emit(PageEvent::OpenProfile(handle)),
+                    JamQuick::Copy => copy_handle(&handle, cx),
+                    JamQuick::ToggleSelect => self.toggle_friend(&handle, cx),
+                    JamQuick::InviteNow => self.core.read(cx).social(SocialCmd::InviteToJam(vec![handle])),
+                    JamQuick::Accept | JamQuick::Dismiss => {}
+                }
+            }
+        }
+    }
+
+    fn quick_panel(&self, target: MenuTarget, cx: &mut Context<Self>) -> Option<MenuPanel> {
+        let item = |id: &'static str, label: &'static str, icon: &'static str, action: JamQuick| {
+            MenuItem::new(id, label).icon(icon).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| this.quick_action(target, action, window, cx),
+            ))
+        };
+        match target {
+            MenuTarget::Invite(ix) => {
+                self.model.invites.get(ix)?;
+                Some(
+                    MenuPanel::new()
+                        .item(item(
+                            "jam-quick-profile",
+                            "Apri profilo",
+                            sprite::ICON_ACCOUNT,
+                            JamQuick::Profile,
+                        ))
+                        .item(item("jam-quick-copy", "Copia nome utente", sprite::ICON_COPY, JamQuick::Copy))
+                        .separator()
+                        .item(item("jam-quick-accept", "Entra", sprite::ICON_CHECK, JamQuick::Accept))
+                        .item(item("jam-quick-dismiss", "Ignora", sprite::ICON_CLOSE, JamQuick::Dismiss)),
+                )
+            }
+            MenuTarget::Friend(ix) => {
+                let Invitable::Ready(friends) = &self.model.friends else { return None };
+                let friend = friends.get(ix)?;
+                let chosen = self.chosen.contains(&friend.handle);
+                let (select_label, select_icon) = if chosen {
+                    ("Togli dalla selezione", sprite::ICON_CLOSE)
+                } else {
+                    ("Scegli", sprite::ICON_CHECK)
+                };
+                Some(
+                    MenuPanel::new()
+                        .item(item(
+                            "jam-quick-profile",
+                            "Apri profilo",
+                            sprite::ICON_ACCOUNT,
+                            JamQuick::Profile,
+                        ))
+                        .item(item("jam-quick-copy", "Copia nome utente", sprite::ICON_COPY, JamQuick::Copy))
+                        .separator()
+                        .item(item("jam-quick-select", select_label, select_icon, JamQuick::ToggleSelect))
+                        .item(
+                            item(
+                                "jam-quick-invite",
+                                "Invita nella jam",
+                                sprite::ICON_PEOPLE,
+                                JamQuick::InviteNow,
+                            )
+                            .disabled(self.model.inviting),
+                        ),
+                )
+            }
+        }
+    }
+
     fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let element = self.row(ix, window, cx);
         // One step per block: a heading or a card starts one.
@@ -627,6 +747,8 @@ impl JamPage {
             }
             Row::Member(ix) => match self.model.members.get(ix) {
                 Some(member) => {
+                    // `psytify_core::jam::Member` carries only `id` and display `name` (no username handle),
+                    // so room members have no profile/copy menu (and `you` is skipped).
                     let line = if member.you { "Tu" } else { "Nella jam" };
                     self.frame.row(PersonRow::new(
                         ("jam-member", ix),
@@ -662,6 +784,10 @@ impl JamPage {
         let Some(invite) = self.model.invites.get(ix) else { return div().into_any_element() };
         let (join, dismiss) = (invite.code.clone(), invite.code.clone());
         let row = PersonRow::new(("jam-invite", ix), invite.name.clone(), Status::Plain(invite.line.clone()))
+            .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.menu.open(MenuTarget::Invite(ix), event.position(), window, cx);
+                cx.notify();
+            }))
             .action(
                 Button::new(("jam-invite-join", ix), "Entra")
                     .secondary()
@@ -688,6 +814,10 @@ impl JamPage {
         self.frame.row(
             PersonRow::new(("jam-friend-row", ix), friend.name.clone(), friend.status.clone())
                 .avatar(friend.avatar.clone())
+                .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.menu.open(MenuTarget::Friend(ix), event.position(), window, cx);
+                    cx.notify();
+                }))
                 .action(button.on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_friend(&handle, cx)),
                 )),
@@ -882,7 +1012,7 @@ impl Render for JamPage {
         // Title and cards share one centred column: a room opens up to two columns, the other stages stay
         // as wide as a form.
         let max_w = if self.model.stage == Stage::Open { WIDE_COLUMN } else { FORM_COLUMN };
-        div().size_full().flex().justify_center().bg(crate::theme::md::window()).child(
+        let page = div().relative().size_full().flex().justify_center().bg(crate::theme::md::window()).child(
             div()
                 .relative()
                 .h_full()
@@ -893,7 +1023,14 @@ impl Render for JamPage {
                 .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
                 .child(self.frame.wrap(title.into_any_element(), 0, window))
                 .child(lists),
-        )
+        );
+        if let Some((&target, at)) = self.menu.current()
+            && let Some(panel) = self.quick_panel(target, cx)
+        {
+            attach_menu(page, "jam-menu", at, self.menu.focus(), panel, Self::close_menu, window, cx)
+        } else {
+            page
+        }
     }
 }
 
@@ -974,6 +1111,7 @@ mod tests {
         }]);
         let model = model(&JamView::default(), &social, 0);
         assert_eq!(rows(&model), vec![Row::InvitesHeading(1), Row::Invite(0), Row::Start]);
+        assert_eq!(model.invites[0].handle, "luca");
         assert_eq!(model.invites[0].line, "@luca ti invita in una jam");
         // Already in a jam the invitations are not shown.
         let model = super::model(&open(&["Psy"], 0), &social, 0);

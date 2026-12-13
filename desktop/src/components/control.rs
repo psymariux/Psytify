@@ -142,6 +142,24 @@ pub fn with_click(element: Stateful<Div>, on_click: Option<OnClick>) -> Stateful
     }
 }
 
+/// The right button opens the element's menu (owner, 2026-12-13: «tasto destro e mi dà le opzioni»): `on_menu`
+/// receives a click at the pointer, so a menu anchored to `ClickEvent::position` opens where the right click was,
+/// exactly as from the «Altro» button. The press stops there: nothing under the element reacts to it.
+pub fn with_secondary_click(element: Stateful<Div>, on_menu: Option<OnClick>) -> Stateful<Div> {
+    let Some(handler) = on_menu else { return element };
+    element.on_mouse_down(MouseButton::Right, move |down, window, cx| {
+        cx.stop_propagation();
+        let up = gpui::MouseUpEvent {
+            button: MouseButton::Right,
+            position: down.position,
+            modifiers: down.modifiers,
+            click_count: down.click_count,
+        };
+        let click = ClickEvent::Mouse(gpui::MouseClickEvent { down: down.clone(), up });
+        handler(&click, window, cx);
+    })
+}
+
 /// Centres the children on both axes.
 pub fn centered<E: Styled + ParentElement + IntoElement>(element: E) -> E {
     element.flex().items_center().justify_center()

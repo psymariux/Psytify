@@ -1,8 +1,10 @@
 //! «Amici» (`Page::Friends`, `PSYTIFY_ART_DIRECTION.md` «Friends»): the title with your username, the search by username (Enter searches,
 //! an empty field clears the results), then one list of 48 dp rows at the frame margins: the people found,
 //! the requests received (Accetta secondary, Rifiuta ghost), those pending (Ritira) and the friends with what
-//! they listen to («Sta ascoltando …» with the live dot). A click on a person opens their profile. While a
-//! request for a person is in flight (`SocialView::pending`) their buttons are off.
+//! they listen to («Sta ascoltando …» with the live dot). A click on a person opens their profile; the right
+//! button opens their quick actions where the click was: «Apri profilo», «Ascolta …» (what a friend is playing
+//! now), «Invita nella jam», «Copia nome utente», then the friendship change the row offers (add, accept, reject,
+//! withdraw, remove). While a request for a person is in flight (`SocialView::pending`) their buttons are off.
 //!
 //! Signed out: Nastro and «Accedi»; without a username: the invitation to choose one in Settings; nobody yet:
 //! the empty crate. At most one Nastro per screen. On opening the page asks for `RefreshFriends`. The page
@@ -25,10 +27,11 @@ use psytify_design::sprite;
 use psytify_design::tokens::space::{SPACE_3, SPACE_9};
 
 use super::page_frame::PageFrame;
-use super::people::{at, status};
+use super::people::{QuickMenu, at, attach_menu, copy_handle, status};
 use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::Frame;
+use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::overlay::EmptyState;
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::search_field::SearchField;
@@ -122,8 +125,12 @@ struct Person {
     avatar: Option<SharedString>,
     status: Status,
     actions: Actions,
+    /// True when the row is the signed-in user themselves (in search results).
+    is_self: bool,
     /// A request for them is in flight: the buttons are off.
     busy: bool,
+    /// What a friend is playing now: «Ascolta anche tu» in their menu.
+    listening: Option<psytify_core::api::Track>,
 }
 
 /// Everything the page shows.
@@ -167,7 +174,7 @@ fn model(view: &SocialView) -> Model {
     };
     let mut model = Model { gate: Gate::Ready, me: format!("Sei @{own}").into(), ..Model::default() };
     let friends = view.friends.ready().map(Arc::as_ref);
-    let add = |model: &mut Model, profile: &Profile, status: Status, actions: Actions| {
+    let add = |model: &mut Model, profile: &Profile, status: Status, actions: Actions, is_self: bool| {
         model.rows.push(Row::Person(model.people.len()));
         model.people.push(Person {
             handle: profile.handle.clone(),
@@ -175,7 +182,9 @@ fn model(view: &SocialView) -> Model {
             avatar: profile.avatar_url.clone().map(Into::into),
             status,
             actions,
+            is_self,
             busy: view.pending.contains(&profile.handle),
+            listening: None,
         });
     };
     match &view.found {
@@ -191,7 +200,7 @@ fn model(view: &SocialView) -> Model {
             }
             for profile in found.iter() {
                 let actions = found_actions(&profile.handle, &own, friends);
-                add(&mut model, profile, Status::Plain(at(&profile.handle)), actions);
+                add(&mut model, profile, Status::Plain(at(&profile.handle)), actions, profile.handle == own);
             }
         }
     }
@@ -200,13 +209,25 @@ fn model(view: &SocialView) -> Model {
             if !friends.incoming.is_empty() {
                 model.rows.push(Row::Heading(Section::Requests, friends.incoming.len()));
                 for profile in &friends.incoming {
-                    add(&mut model, profile, Status::Plain(at(&profile.handle)), Actions::AcceptReject);
+                    add(
+                        &mut model,
+                        profile,
+                        Status::Plain(at(&profile.handle)),
+                        Actions::AcceptReject,
+                        false,
+                    );
                 }
             }
             if !friends.outgoing.is_empty() {
                 model.rows.push(Row::Heading(Section::Waiting, friends.outgoing.len()));
                 for profile in &friends.outgoing {
-                    add(&mut model, profile, Status::Plain("Richiesta inviata".into()), Actions::Withdraw);
+                    add(
+                        &mut model,
+                        profile,
+                        Status::Plain("Richiesta inviata".into()),
+                        Actions::Withdraw,
+                        false,
+                    );
                 }
             }
             let nobody =
@@ -221,7 +242,10 @@ fn model(view: &SocialView) -> Model {
             }
             for friend in &friends.friends {
                 let line = status(&friend.profile.handle, friend.now_playing.as_ref());
-                add(&mut model, &friend.profile, line, Actions::None);
+                add(&mut model, &friend.profile, line, Actions::None, false);
+                if let Some(person) = model.people.last_mut() {
+                    person.listening = friend.now_playing.as_ref().map(|now| now.track.clone());
+                }
             }
         }
         Load::Failed(error) => {
@@ -239,7 +263,20 @@ pub struct FriendsPage {
     search: Entity<SearchField>,
     scroll: UniformListScrollHandle,
     frame: PageFrame,
+    /// The quick actions opened with the right button: whose (`model.people`) and where.
+    menu: QuickMenu<usize>,
     _changes: Subscription,
+}
+
+/// A quick action of a person's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Quick {
+    Profile,
+    Listen,
+    Invite,
+    Copy,
+    /// Send, accept (true) or withdraw, decline, remove (false).
+    Friend(bool),
 }
 
 impl EventEmitter<PageEvent> for FriendsPage {}
@@ -284,6 +321,7 @@ impl FriendsPage {
             search,
             scroll: UniformListScrollHandle::new(),
             frame: PageFrame::default(),
+            menu: QuickMenu::new(cx),
             _changes: changes,
         }
     }
@@ -312,6 +350,100 @@ impl FriendsPage {
         self.core.read(cx).social(SocialCmd::FriendAction { handle: handle.to_owned(), add });
     }
 
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.close(window, cx);
+        cx.notify();
+    }
+
+    /// Runs a quick action on person `ix` and closes the menu.
+    fn quick(&mut self, ix: usize, action: Quick, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.close(window, cx);
+        cx.notify();
+        let Some(person) = self.model.people.get(ix) else { return };
+        let handle = person.handle.clone();
+        match action {
+            Quick::Profile => cx.emit(PageEvent::OpenProfile(handle)),
+            Quick::Listen => {
+                if let Some(track) = person.listening.clone() {
+                    let tracks: Arc<[psytify_core::api::Track]> = Arc::from(vec![track]);
+                    self.core
+                        .read(cx)
+                        .playback(psytify_core::command::PlaybackCmd::Play { tracks, start: 0 });
+                }
+            }
+            Quick::Invite => self.core.read(cx).social(SocialCmd::InviteToJam(vec![handle])),
+            Quick::Copy => copy_handle(&handle, cx),
+            Quick::Friend(add) => self.friend_action(&handle, add, cx),
+        }
+    }
+
+    /// The quick actions of person `ix`, by what the row offers.
+    fn quick_panel(&self, ix: usize, cx: &mut Context<Self>) -> Option<MenuPanel> {
+        let person = self.model.people.get(ix)?;
+        let item = |id: &'static str, label: String, icon: &'static str, action: Quick| {
+            MenuItem::new(id, label)
+                .icon(icon)
+                .disabled(person.busy && matches!(action, Quick::Friend(_)))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| this.quick(ix, action, window, cx)),
+                )
+        };
+        let mut panel = MenuPanel::new().item(item(
+            "quick-profile",
+            "Apri profilo".into(),
+            sprite::ICON_ACCOUNT,
+            Quick::Profile,
+        ));
+        let friend = !person.is_self && matches!(person.actions, Actions::None | Actions::Friends);
+        if let Some(track) = &person.listening {
+            panel = panel.item(item(
+                "quick-listen",
+                format!("Ascolta «{}»", track.title),
+                sprite::ICON_PLAY,
+                Quick::Listen,
+            ));
+        }
+        if friend {
+            panel = panel.item(item(
+                "quick-invite",
+                "Invita nella jam".into(),
+                sprite::ICON_PEOPLE,
+                Quick::Invite,
+            ));
+        }
+        panel = panel.item(item("quick-copy", "Copia nome utente".into(), sprite::ICON_COPY, Quick::Copy));
+        let change = if person.is_self {
+            None
+        } else {
+            match person.actions {
+                Actions::Add => {
+                    Some(("quick-add", "Aggiungi agli amici", sprite::ICON_USER_PLUS, true, false))
+                }
+                Actions::Accept | Actions::AcceptReject => {
+                    Some(("quick-accept", "Accetta la richiesta", sprite::ICON_CHECK, true, false))
+                }
+                Actions::Withdraw | Actions::Sent => {
+                    Some(("quick-withdraw", "Ritira la richiesta", sprite::ICON_CLOSE, false, true))
+                }
+                Actions::None | Actions::Friends => {
+                    Some(("quick-remove", "Rimuovi dagli amici", sprite::ICON_TRASH, false, true))
+                }
+            }
+        };
+        if let Some((id, label, icon, add, destructive)) = change {
+            panel = panel
+                .separator()
+                .item(item(id, label.into(), icon, Quick::Friend(add)).destructive(destructive));
+        }
+        if !person.is_self && matches!(person.actions, Actions::AcceptReject) {
+            panel = panel.item(
+                item("quick-reject", "Rifiuta la richiesta".into(), sprite::ICON_CLOSE, Quick::Friend(false))
+                    .destructive(true),
+            );
+        }
+        Some(panel)
+    }
+
     fn person(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let person = self.model.people.get(ix)?;
         let open = person.handle.clone();
@@ -319,7 +451,11 @@ impl FriendsPage {
             .avatar(person.avatar.clone())
             .on_click(
                 cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenProfile(open.clone()))),
-            );
+            )
+            .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.menu.open(ix, event.position(), window, cx);
+                cx.notify();
+            }));
         let action = |id: &'static str, label: &'static str, add: bool, cx: &mut Context<Self>| {
             let handle = person.handle.clone();
             Button::new((id, ix), label).disabled(person.busy).on_click(
@@ -450,7 +586,14 @@ impl Render for FriendsPage {
         )
         .track_scroll(&self.scroll)
         .size_full();
-        page.child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list))
+        let mut page = page.child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list));
+        if let Some((&ix, at)) = self.menu.current()
+            && let Some(panel) = self.quick_panel(ix, cx)
+        {
+            page =
+                attach_menu(page, "friends-menu", at, self.menu.focus(), panel, Self::close_menu, window, cx);
+        }
+        page
     }
 }
 
@@ -505,6 +648,10 @@ mod tests {
         view.pending = vec!["giulia".to_owned()];
         let model = model(&view);
         assert_eq!(model.me, "Sei @psy");
+        // Only a friend playing something offers «Ascolta» in the right-click menu.
+        let listening: Vec<bool> = model.people.iter().map(|p| p.listening.is_some()).collect();
+        assert_eq!(listening, vec![false, false, false, false, false, false, true]);
+        assert_eq!(model.people[6].listening.as_ref(), Some(&fixtures::track(1)));
         assert_eq!(
             model.rows,
             vec![
@@ -534,6 +681,8 @@ mod tests {
                 Actions::None
             ]
         );
+        let self_flags: Vec<bool> = model.people.iter().map(|p| p.is_self).collect();
+        assert_eq!(self_flags, vec![false, false, true, false, false, false, false]);
         assert!(model.people[3].busy && model.people[4].busy, "una richiesta in volo spegne i pulsanti");
         assert!(
             matches!(model.people[6].status, Status::Live(_)),

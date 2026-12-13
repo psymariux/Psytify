@@ -6,6 +6,22 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Linux install script for any distribution: `curl -fsSL https://raw.githubusercontent.com/psymariux/Psytify/main/install.sh | bash` installs the latest release for the current user, without sudo. It puts the app in `~/.local/share/psytify` and the `psytify` command in `~/.local/bin`, with the icon and an application-menu entry. It refuses any archive that does not match the release's `SHA256SUMS.txt`. It reports missing system libraries with the exact `xbps-install`, `apt`, `pacman`, `dnf` or `zypper` command, and warns clearly on musl systems. `--version vX.Y.Z` picks a release, running it again upgrades, and `--uninstall` removes it (settings are kept).
+- Windows Setup installer (`Psytify-Setup-vX.Y.Z-x64.exe`, Inno Setup). It installs per user without administrator rights, adds a Start Menu entry and an optional Desktop shortcut, and registers an uninstaller in *Settings → Apps*. Newer versions install over the old one.
+- A draft Void Linux template for `xbps-src` (`packaging/void/template`).
+
+### Changed
+
+- The Linux release is now `psytify-vX.Y.Z-linux-x86_64.tar.gz` (binary, desktop entry, icons, licences), built on Ubuntu 22.04 so it needs only glibc 2.35. It runs on Void Linux (glibc), Debian 12, Ubuntu 22.04 and later instead of failing with `GLIBC_2.xx not found`.
+- The checksum file of each release is now `SHA256SUMS.txt` and covers every file of the release.
+- The in-app updater downloads the new Linux archive and the Windows Setup.
+
+### Removed
+
+- The Linux AppImage and the portable Windows `.exe` are no longer published.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

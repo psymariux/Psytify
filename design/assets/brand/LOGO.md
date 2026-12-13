@@ -100,7 +100,7 @@ and the lashes are suggested, not drawn.
 
 - Windows: `design/assets/icons/psytify.ico` is embedded in the executable as icon resource 1 (`desktop/build.rs`,
   `desktop/psytify.rc`); GPUI loads it for the window and the taskbar, Explorer shows it for the file.
-- Linux: the desktop entry, the AppImage and the Arch package use `design/assets/psytify.svg` and
+- Linux: the desktop entry, the release archive (`install.sh`), the Arch package and the Void template use `design/assets/psytify.svg` and
   `design/assets/icons/psytify-256.png`.
 - Tray (Linux and Windows): `design/assets/icons/tray/psytify-{16,20,22,24,32,40,48,64}.png`, rasterised with
   `design/tools/rasterize.js` from `psytify-icon-small.svg` (below 32 px) and `psytify-icon.svg`.

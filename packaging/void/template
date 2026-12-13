@@ -1,0 +1,61 @@
+# Template file for 'psytify'
+#
+# DRAFT for void-packages (xbps-src), not yet built there. To try it:
+#   cp -r packaging/void ~/void-packages/srcpkgs/psytify
+#   cd ~/void-packages && ./xbps-src pkg psytify && xi psytify
+# Before each release: bump `version`, reset `revision=1`, and update `checksum` with
+#   xgensum -f srcpkgs/psytify     (or: sha256sum of the tag's source tarball)
+#
+# Notes for maintainers:
+# - Void's own Rust compiler is used, not rust-toolchain.toml: it must be at least the workspace's
+#   `rust-version` (Cargo.toml) and support edition 2024.
+# - GPUI comes from Zed's git repository (pinned rev in desktop/Cargo.toml): cargo fetches it with the
+#   crates, so the build needs network access, as every cargo build in xbps-src does.
+# - PSYTIFY_BUILD_TAG is left unset on purpose: the in-app updater then stays off, and xbps handles updates.
+#   The backend address can be compiled in with PSYTIFY_DEFAULT_API_URL (see .env.build.example); without
+#   it the user sets it in the app's settings.
+# - Only x86_64 is listed because only x86_64 is tested; musl builds (x86_64-musl) are untested too.
+pkgname=psytify
+version=0.7.0
+revision=1
+archs="x86_64"
+build_style=cargo
+hostmakedepends="pkg-config"
+makedepends="alsa-lib-devel libxkbcommon-devel wayland-devel vulkan-loader-devel fontconfig-devel
+ freetype-devel libxcb-devel libX11-devel libzstd-devel gstreamer1-devel gst-plugins-base1-devel"
+# Linked libraries are found by xbps-src itself (shlibs). These are loaded at run time: the Vulkan loader
+# (a GPU driver is still needed: mesa-vulkan-radeon, mesa-vulkan-intel or nvidia) and the GStreamer
+# plugins the music videos use (playback/app from base, qtdemux and souphttpsrc from good, H.264/AAC from libav).
+depends="vulkan-loader gst-plugins-base1 gst-plugins-good1 gst-libav"
+short_desc="Desktop music player for the Psytify catalogue (GPUI)"
+# Set before submitting to void-packages.
+maintainer="TODO: Name <email>"
+license="AGPL-3.0-only, OFL-1.1"
+homepage="https://github.com/psymariux/Psytify"
+changelog="https://raw.githubusercontent.com/psymariux/Psytify/main/CHANGELOG.md"
+distfiles="https://github.com/psymariux/Psytify/archive/refs/tags/v${version}.tar.gz"
+checksum=0000000000000000000000000000000000000000000000000000000000000000
+wrksrc="Psytify-${version}"
+
+# Only the desktop crate of the workspace (the default would build every member, the phone bindings included).
+do_build() {
+	cargo auditable build --release --locked --target "${RUST_TARGET}" -p psytify
+}
+
+do_check() {
+	cargo auditable test --release --locked --target "${RUST_TARGET}" -p psytify
+}
+
+do_install() {
+	vbin "target/${RUST_TARGET}/release/psytify"
+	vinstall desktop/psytify.desktop 644 usr/share/applications
+	vinstall design/assets/psytify.svg 644 usr/share/icons/hicolor/scalable/apps
+	vinstall design/assets/icons/psytify-256.png 644 usr/share/icons/hicolor/256x256/apps psytify.png
+	vinstall design/assets/icons/psytify-512.png 644 usr/share/icons/hicolor/512x512/apps psytify.png
+	vlicense LICENSE
+	vlicense THIRD_PARTY_NOTICES.md
+	local font
+	for font in design/assets/fonts/*-OFL.txt; do
+		vlicense "${font}" "OFL-$(basename "${font}" -OFL.txt).txt"
+	done
+}

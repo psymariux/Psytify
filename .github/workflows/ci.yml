@@ -84,13 +84,57 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck --severity=warning scripts/*.sh
+      - run: shellcheck --severity=warning scripts/*.sh install.sh
+      # install.sh as a normal user (the runner's), the way people run it.
+      - run: scripts/test-install.sh
+
+  # install.sh on each distro family it supports, offline against fake releases (scripts/test-install.sh): libc and
+  # package-manager detection, checksum refusals, install, upgrade and uninstall. As root in a container, so with
+  # --force (the script's own non-root path is covered by the job above).
+  install-script:
+    name: install.sh on ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Debian 12
+            image: debian:12
+            setup: "true"
+          - distro: Ubuntu 22.04
+            image: ubuntu:22.04
+            setup: "true"
+          - distro: Arch Linux
+            image: archlinux:base
+            setup: "true"
+          - distro: Fedora
+            image: fedora:latest
+            setup: dnf install -y tar gzip findutils gawk
+          - distro: openSUSE Tumbleweed
+            image: opensuse/tumbleweed
+            setup: zypper --non-interactive install tar gzip findutils gawk
+          - distro: Void Linux (glibc)
+            image: ghcr.io/void-linux/void-glibc-full:latest
+            setup: xbps-install -Syu xbps && xbps-install -Sy bash tar gzip findutils gawk
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Tools the installer needs
+        shell: sh
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test install.sh
+        shell: sh
+        run: bash scripts/test-install.sh
 
   # A single check to require in branch protection.
   ci-success:
     name: CI success
     if: always()
-    needs: [quality, test, windows, scripts]
+    needs: [quality, test, windows, scripts, install-script]
     runs-on: ubuntu-latest
     steps:
       - name: Check results

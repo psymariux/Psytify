@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-13
+
 ### Changed
 
 - Desktop *In riproduzione* panel: the equaliser and the «IN RIPRODUZIONE» label are gone from its top bar (only «NON RIPRODUCIBILE» is shown, when a track cannot play), and the wavy line beside it is now a straight, faint hairline that fades at both ends.

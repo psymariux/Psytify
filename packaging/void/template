@@ -16,7 +16,7 @@
 #   it the user sets it in the app's settings.
 # - Only x86_64 is listed because only x86_64 is tested; musl builds (x86_64-musl) are untested too.
 pkgname=psytify
-version=0.7.0
+version=0.8.0
 revision=1
 archs="x86_64"
 build_style=cargo

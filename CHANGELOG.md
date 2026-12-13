@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
 ### Added
 
 - Linux install script for any distribution: `curl -fsSL https://raw.githubusercontent.com/psymariux/Psytify/main/install.sh | bash` installs the latest release for the current user, without sudo. It puts the app in `~/.local/share/psytify` and the `psytify` command in `~/.local/bin`, with the icon and an application-menu entry. It refuses any archive that does not match the release's `SHA256SUMS.txt`. It reports missing system libraries with the exact `xbps-install`, `apt`, `pacman`, `dnf` or `zypper` command, and warns clearly on musl systems. `--version vX.Y.Z` picks a release, running it again upgrades, and `--uninstall` removes it (settings are kept).

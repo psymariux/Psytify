@@ -16,3 +16,7 @@ indent_size = 4
 
 [Makefile]
 indent_style = tab
+
+# void-packages templates are indented with tabs.
+[packaging/void/template]
+indent_style = tab

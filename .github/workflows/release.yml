@@ -1,32 +1,64 @@
 name: Release
 
-# Triggered by a `vX.Y.Z` tag: builds Linux, Windows, the Arch package, the APK and the unsigned iPhone IPA,
-# then publishes the release.
+# Triggered by a `vX.Y.Z` tag: builds the Linux archive (installed by install.sh), the Windows Setup installer, the
+# Arch package, the APK and the unsigned iPhone IPA, then publishes the release with SHA256SUMS.txt over every file.
+#
+# Dry run: a pull request that touches the packaging (or a manual run) builds the Linux archive and the Windows
+# installer and checks the archive on Void and Debian, with the files named v0.0.0-dryrun. Nothing is published:
+# the Arch, Android, iPhone and publish jobs run only for a tag.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/**"
+      - "install.sh"
+      - "desktop/psytify.desktop"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # The release's tag, in the file names and in the app (the updater compares it); a dry run uses a placeholder.
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.0.0-dryrun' }}
 
 jobs:
   linux:
-    name: Linux binary
+    name: Linux archive (glibc 2.35)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Built inside Ubuntu 22.04 (glibc 2.35), not on the runner image, whose newer glibc would make the binary
+    # refuse to start on older systems (`GLIBC_2.xx not found`). A binary linked against 2.35 runs on every x86_64
+    # glibc distro from that version on: Void (glibc), Debian 12, Ubuntu 22.04+, Fedora, openSUSE, Arch.
+    container:
+      image: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # git before the checkout, so that it is a real clone (the archive takes the commit's time from it).
+      - name: System libraries and tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential binutils \
+            pkg-config libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libzstd-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: System libraries
+      # The container has no Rust: rustup without a default toolchain, then `rustup show` installs the one pinned
+      # in rust-toolchain.toml.
+      - name: Rust
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev \
-            libx11-xcb-dev libzstd-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build
@@ -34,36 +66,51 @@ jobs:
           PSYTIFY_DEFAULT_API_URL: ${{ secrets.PSYTIFY_DEFAULT_API_URL }}
           PSYTIFY_DEFAULT_CLERK_ISSUER: ${{ vars.PSYTIFY_DEFAULT_CLERK_ISSUER }}
           PSYTIFY_DEFAULT_DISCORD_APP_ID: ${{ vars.PSYTIFY_DEFAULT_DISCORD_APP_ID }}
-          PSYTIFY_BUILD_TAG: ${{ github.ref_name }}
+          PSYTIFY_BUILD_TAG: ${{ env.RELEASE_TAG }}
         run: cargo build -p psytify --release --locked
-      # One AppImage file: the binary, the desktop entry and the icon. Like the old tarball it uses the system's
-      # libraries (Vulkan, Wayland/X11, ALSA, GStreamer for the video clips). appimagetool is pinned by
-      # version and checksum.
-      - name: Package (AppImage)
+      # The guarantee above, checked: no symbol may need a glibc newer than the container's.
+      - name: Check the glibc requirement (<= 2.35)
         run: |
-          curl -fsSL -o appimagetool \
-            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool" | sha256sum -c -
-          chmod +x appimagetool
-          mkdir -p AppDir/usr/bin
-          cp target/release/psytify AppDir/usr/bin/
-          cp desktop/psytify.desktop AppDir/
-          cp design/assets/icons/psytify-256.png AppDir/psytify.png
-          cp design/assets/icons/psytify-256.png AppDir/.DirIcon
-          mkdir -p AppDir/usr/share/icons/hicolor/scalable/apps AppDir/usr/share/icons/hicolor/256x256/apps
-          cp design/assets/psytify.svg AppDir/usr/share/icons/hicolor/scalable/apps/psytify.svg
-          cp design/assets/icons/psytify-256.png AppDir/usr/share/icons/hicolor/256x256/apps/psytify.png
-          ln -s usr/bin/psytify AppDir/AppRun
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream AppDir \
-            "psytify-${GITHUB_REF_NAME}-linux-x86_64.AppImage"
+          max=$(objdump -T target/release/psytify | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -1)
+          echo "Highest glibc symbol version required: ${max}"
+          if [ "$(printf '%s\n' "$max" 2.35 | sort -V | tail -1)" != "2.35" ]; then
+            echo "::error::the binary requires glibc ${max}, newer than 2.35"
+            exit 1
+          fi
+          echo "Shared libraries (install.sh checks these on the user's system):"
+          objdump -p target/release/psytify | awk '/NEEDED/ { print "  " $2 }'
+      # One folder in the archive, laid out for install.sh and for anyone unpacking it by hand: the binary, the
+      # desktop entry, the hicolor icons and the licences. The system libraries (Vulkan, Wayland/X11, ALSA,
+      # GStreamer) are not bundled, the distro's own are used; the fonts are inside the binary.
+      - name: Package (tar.gz)
+        run: |
+          name="psytify-${RELEASE_TAG}-linux-x86_64"
+          stage="stage/${name}"
+          install -Dm755 target/release/psytify "${stage}/psytify"
+          install -Dm644 desktop/psytify.desktop "${stage}/psytify.desktop"
+          install -Dm644 design/assets/psytify.svg "${stage}/icons/hicolor/scalable/apps/psytify.svg"
+          install -Dm644 design/assets/icons/psytify-256.png "${stage}/icons/hicolor/256x256/apps/psytify.png"
+          install -Dm644 design/assets/icons/psytify-512.png "${stage}/icons/hicolor/512x512/apps/psytify.png"
+          install -Dm644 LICENSE "${stage}/LICENSE"
+          install -Dm644 THIRD_PARTY_NOTICES.md "${stage}/THIRD_PARTY_NOTICES.md"
+          for font in design/assets/fonts/*-OFL.txt; do
+            install -Dm644 "$font" "${stage}/licenses/OFL-$(basename "$font" -OFL.txt).txt"
+          done
+          printf '%s\n' "$RELEASE_TAG" > "${stage}/VERSION"
+          # The same bytes for the same commit: sorted names, a fixed owner, the commit's time.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mtime=$(git log -1 --format=%ct)
+          tar -C stage --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${mtime}" -cf - "$name" \
+            | gzip -n -9 > "${name}.tar.gz"
+          tar -tzvf "${name}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
-          path: psytify-*.AppImage
+          path: psytify-*-linux-x86_64.tar.gz
           if-no-files-found: error
 
   windows:
-    name: Windows binary
+    name: Windows installer
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -77,20 +124,98 @@ jobs:
           PSYTIFY_DEFAULT_API_URL: ${{ secrets.PSYTIFY_DEFAULT_API_URL }}
           PSYTIFY_DEFAULT_CLERK_ISSUER: ${{ vars.PSYTIFY_DEFAULT_CLERK_ISSUER }}
           PSYTIFY_DEFAULT_DISCORD_APP_ID: ${{ vars.PSYTIFY_DEFAULT_DISCORD_APP_ID }}
-          PSYTIFY_BUILD_TAG: ${{ github.ref_name }}
+          PSYTIFY_BUILD_TAG: ${{ env.RELEASE_TAG }}
         run: cargo build -p psytify --release --locked
-      - name: Package
+      # The Setup wizard (`packaging/windows/psytify.iss`): per-user install without admin rights, Start Menu entry,
+      # optional Desktop shortcut, uninstaller in Settings > Apps. Inno Setup comes with the runner image; on an
+      # image without it, Chocolatey installs it.
+      - name: Package (Inno Setup installer)
         shell: pwsh
         run: |
-          Copy-Item target/release/psytify.exe "psytify-$env:GITHUB_REF_NAME-windows-x86_64.exe"
+          function Find-Iscc {
+            Get-ChildItem "${env:ProgramFiles(x86)}", "$env:ProgramFiles" -Filter ISCC.exe -Recurse -Depth 2 `
+              -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          Write-Host "Inno Setup compiler: $iscc"
+          $tag = $env:RELEASE_TAG                 # v1.2.3 or v1.2.3-rc.1: the file name
+          $version = $tag.TrimStart('v')              # 1.2.3-rc.1: shown in the wizard and in Settings
+          $numeric = ($version -split '[-+]')[0]      # 1.2.3: the installer's version resource
+          & $iscc /Qp "/DAppTag=$tag" "/DAppVersion=$version" "/DAppNumericVersion=$numeric" `
+            "/O$env:GITHUB_WORKSPACE\dist" packaging\windows\psytify.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: psytify-*.exe
+          path: dist/Psytify-Setup-*-x64.exe
           if-no-files-found: error
+
+  # The real archive, installed by install.sh on the systems that failed with `GLIBC_2.xx not found` before:
+  # the dynamic loader must find every glibc symbol it needs (system libraries are installed first, as a user would).
+  linux-check:
+    name: Linux archive on ${{ matrix.distro }}
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Void Linux (glibc)
+            image: ghcr.io/void-linux/void-glibc-full:latest
+            setup: >-
+              xbps-install -Syu xbps && xbps-install -Syu && xbps-install -Sy bash tar gzip findutils gawk
+              alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-loader fontconfig freetype gstreamer1
+              gst-plugins-base1
+          - distro: Debian 12
+            image: debian:12
+            setup: >-
+              apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+              libasound2 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libwayland-client0 libvulkan1 libfontconfig1
+              libfreetype6 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Tools and system libraries
+        shell: sh
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: rel
+      - name: Install with install.sh and check the libraries
+        shell: bash
+        run: |
+          (cd rel && sha256sum -- *.tar.gz > SHA256SUMS.txt)
+          # As root in the container, hence --force.
+          bash install.sh --from-dir rel --force 2>&1 | tee install.log
+          bin="$HOME/.local/share/psytify/psytify"
+          test -x "$bin" && test -L "$HOME/.local/bin/psytify" && test -f "$HOME/.local/share/applications/psytify.desktop"
+          ldd "$bin" | tee ldd.log
+          if grep -q 'not found' ldd.log; then
+            echo "::error::the binary does not load on ${{ matrix.distro }}"
+            exit 1
+          fi
+          if grep -q 'will not start' install.log; then
+            echo "::error::install.sh reported missing libraries that were installed"
+            exit 1
+          fi
+          bash install.sh --uninstall
+          test ! -e "$bin"
 
   arch:
     name: Arch Linux package
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
@@ -121,6 +246,7 @@ jobs:
 
   android:
     name: Android APK
+    if: startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/android.yml
     with:
       release: true
@@ -128,12 +254,14 @@ jobs:
 
   ios:
     name: iPhone IPA (unsigned)
+    if: startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/ios.yml
     secrets: inherit
 
   publish:
     name: Publish release
-    needs: [linux, windows, arch, android, ios]
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [linux, linux-check, windows, arch, android, ios]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -145,12 +273,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # SHA256SUMS.txt covers every file of the release; install.sh refuses an archive that does not match it.
+      # Written outside dist/ first, so that it never lists itself.
       - name: Name the APK and the IPA after the release and write checksums
         run: |
           cd dist
           mv psytify.apk "psytify-${GITHUB_REF_NAME}-android.apk"
           mv Psytify-unsigned.ipa "psytify-${GITHUB_REF_NAME}-ios-unsigned.ipa"
-          sha256sum * > SHA256SUMS
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt SHA256SUMS.txt
+          cat SHA256SUMS.txt
           ls -la
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

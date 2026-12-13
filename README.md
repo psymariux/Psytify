@@ -7,7 +7,7 @@
   <a href="https://github.com/psymariux/Psytify/actions/workflows/security.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/security.yml/badge.svg" alt="Security"></a>
   <a href="https://github.com/psymariux/Psytify/actions/workflows/codeql.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-B5A08A?labelColor=0B0B0C" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/platforms-Arch%20Linux%20%C2%B7%20Windows%20%C2%B7%20Android-B5A08A?labelColor=0B0B0C" alt="Platforms">
+  <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20Android-B5A08A?labelColor=0B0B0C" alt="Platforms">
 </p>
 
 **Psytify** is a native music player for the desktop and Android, written in Rust. It is built to
@@ -27,7 +27,7 @@ footprint even while it plays.
 - **Plays everything.** FLAC, WAV, MP3, Ogg Vorbis and AAC/M4A through
   [Symphonia](https://github.com/pdeljanov/Symphonia) and [rodio](https://github.com/RustAudio/rodio),
   with instant seeking while a track is still downloading.
-- **One app, three platforms.** Arch Linux (Wayland and X11), Windows 10/11, and Android with a
+- **One app, three platforms.** Linux (Wayland and X11), Windows 10/11, and Android with a
   layout designed for the phone.
 - **Respects the music.** Every track carries its license; downloads are offered only when the
   license allows them, and lossless sources are preferred.
@@ -75,7 +75,74 @@ Keyboard: <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek ±5 
 > Psytify is a **client**: it needs a compatible backend to browse and play music. See
 > [Backend](#backend) and [Configuration](#configuration).
 
-### Arch Linux
+### Linux (any distribution, x86_64)
+
+One command installs the latest release for your user, without `sudo`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/psymariux/Psytify/main/install.sh | bash
+```
+
+[`install.sh`](install.sh) downloads `psytify-vX.Y.Z-linux-x86_64.tar.gz` from the latest
+[release](https://github.com/psymariux/Psytify/releases), refuses it unless it matches the release's
+`SHA256SUMS.txt`, and installs it under your home: the app in `~/.local/share/psytify`, the `psytify`
+command in `~/.local/bin`, the icon and an application-menu entry (Wayland and X11: GNOME, KDE, Niri,
+Hyprland, …). It then checks the system libraries the app needs and, if any is missing, prints the
+exact install command for your package manager (`xbps-install`, `apt`, `pacman`, `dnf`, `zypper`).
+
+```bash
+# a specific version
+curl -fsSL https://raw.githubusercontent.com/psymariux/Psytify/main/install.sh | bash -s -- --version v0.8.0
+# upgrade: run the one-liner again
+# uninstall (your settings in ~/.config/psytify are kept)
+curl -fsSL https://raw.githubusercontent.com/psymariux/Psytify/main/install.sh | bash -s -- --uninstall
+```
+
+**Requirements.** x86_64 and **glibc 2.35 or newer**: Void Linux (glibc), Debian 12+, Ubuntu 22.04+,
+Fedora 36+, Arch, openSUSE Tumbleweed. The build does not run on musl systems (Void Linux musl,
+Alpine). There, use a glibc container such as distrobox, or build from source. Psytify draws with **Vulkan**, so
+a Vulkan driver for your GPU is needed. The music videos use **GStreamer** with the base, good and libav
+plugins. Most desktop installs already have nearly everything; to install it all at once:
+
+| System | Runtime packages |
+|---|---|
+| Void Linux | `sudo xbps-install -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-loader fontconfig freetype gstreamer1 gst-plugins-base1 gst-plugins-good1 gst-libav` plus `mesa-vulkan-radeon`, `mesa-vulkan-intel` or `nvidia` |
+| Debian / Ubuntu | `sudo apt install libasound2 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libwayland-client0 libvulkan1 libfontconfig1 libfreetype6 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 gstreamer1.0-plugins-good gstreamer1.0-libav mesa-vulkan-drivers` |
+| Arch Linux | `sudo pacman -S --needed alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader fontconfig freetype2 gstreamer gst-plugins-base gst-plugins-good gst-libav` plus `vulkan-radeon`, `vulkan-intel` or `nvidia-utils` |
+| Fedora | `sudo dnf install alsa-lib libxkbcommon libxkbcommon-x11 libxcb libwayland-client vulkan-loader fontconfig freetype gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugin-libav mesa-vulkan-drivers` |
+| openSUSE | `sudo zypper install libasound2 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libwayland-client0 libvulkan1 libfontconfig1 libfreetype6 libgstreamer-1_0-0 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-libav` plus `libvulkan_radeon` or `libvulkan_intel` |
+
+<details>
+<summary>Install by hand, without the script</summary>
+
+```bash
+v=v0.8.0   # the release you want
+curl -fLO "https://github.com/psymariux/Psytify/releases/download/$v/psytify-$v-linux-x86_64.tar.gz"
+curl -fLO "https://github.com/psymariux/Psytify/releases/download/$v/SHA256SUMS.txt"
+sha256sum --check --ignore-missing SHA256SUMS.txt
+tar -xzf "psytify-$v-linux-x86_64.tar.gz"
+"./psytify-$v-linux-x86_64/psytify"
+```
+
+The folder also holds `psytify.desktop` and the hicolor icons for a menu entry.
+</details>
+
+### Windows 10/11
+
+Download `Psytify-Setup-vX.Y.Z-x64.exe` from the latest
+[release](https://github.com/psymariux/Psytify/releases/latest) and run it. The wizard installs Psytify for
+your user only, without administrator rights, in `%LOCALAPPDATA%\Programs\Psytify`. Its first page also
+offers an install for all users. You get a Start Menu entry and, if you tick it, a Desktop shortcut.
+
+- **Upgrade:** run the Setup of the newer version (the in-app update banner downloads it for you). It
+  closes Psytify if it is open and installs over the old version.
+- **Uninstall:** *Settings → Apps → Installed apps → Psytify → Uninstall* (or *Control Panel → Programs*).
+  Your settings in `%APPDATA%\psytify` and your downloaded songs are kept.
+- The installer is not code-signed yet. If SmartScreen says *Windows protected your PC*, choose
+  *More info → Run anyway*. You can check the file first with
+  `Get-FileHash .\Psytify-Setup-vX.Y.Z-x64.exe -Algorithm SHA256` against `SHA256SUMS.txt`.
+
+### Arch Linux (native package)
 
 Build and install the package straight from the source tree:
 
@@ -86,13 +153,20 @@ scripts/arch-package.sh --install
 ```
 
 The script builds `psytify-<version>-x86_64.pkg.tar.zst` in `dist/arch/` and also creates a pacman
-repository database (`psytify.db`) there, ready to host.
+repository database (`psytify.db`) there, ready to host. The same package is attached to every release.
 
-### Prebuilt binaries
+### Void Linux (native package, draft)
 
-Linux and Windows builds, the Arch package and the Android APK are attached to every
-[release](https://github.com/psymariux/Psytify/releases), with `SHA256SUMS` and build-provenance
-attestations (`gh attestation verify <file> --repo psymariux/Psytify`).
+[`packaging/void/template`](packaging/void/template) is a draft `xbps-src` template. Copy it to
+`srcpkgs/psytify/` in a [void-packages](https://github.com/void-linux/void-packages) checkout, fill in the
+checksum, and run `./xbps-src pkg psytify`. Until it is tested there, the `install.sh` one-liner above is the
+supported way on Void (glibc).
+
+### Release files
+
+Every [release](https://github.com/psymariux/Psytify/releases) carries the Linux archive, the Windows Setup,
+the Arch package, the Android APK and the unsigned iPhone IPA. It also carries `SHA256SUMS.txt`, covering
+all of them, and build-provenance attestations (`gh attestation verify <file> --repo psymariux/Psytify`).
 
 ### Android
 

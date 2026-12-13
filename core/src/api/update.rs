@@ -38,14 +38,16 @@ pub fn offer(release: Release, build: Option<&str>) -> Option<Offer> {
     Some(Offer { tag: release.tag, asset })
 }
 
-/// The suffix of this platform's package, as the release workflow names it.
+/// The suffix of this platform's package, as the release workflow names it: the APK, the Windows Setup
+/// installer (`Psytify-Setup-vX.Y.Z-x64.exe`) and the Linux archive that `install.sh` installs
+/// (`psytify-vX.Y.Z-linux-x86_64.tar.gz`).
 fn package_suffix() -> &'static str {
     if cfg!(target_os = "android") {
         "-android.apk"
     } else if cfg!(windows) {
-        "-windows-x86_64.exe"
+        "-x64.exe"
     } else {
-        "-linux-x86_64.AppImage"
+        "-linux-x86_64.tar.gz"
     }
 }
 
@@ -69,8 +71,9 @@ mod tests {
             tag: tag.into(),
             assets: vec![
                 Asset { name: format!("psytify-{tag}-android.apk"), size: 1 },
-                Asset { name: format!("psytify-{tag}-windows-x86_64.exe"), size: 1 },
-                Asset { name: format!("psytify-{tag}-linux-x86_64.AppImage"), size: 1 },
+                Asset { name: format!("Psytify-Setup-{tag}-x64.exe"), size: 1 },
+                Asset { name: format!("psytify-{tag}-linux-x86_64.tar.gz"), size: 1 },
+                Asset { name: "SHA256SUMS.txt".into(), size: 1 },
             ],
         }
     }
@@ -86,10 +89,8 @@ mod tests {
 
     #[test]
     fn only_simple_file_names_are_accepted_for_an_asset() {
-        assert_eq!(
-            safe_asset_name("psytify-v3-linux-x86_64.AppImage"),
-            Some("psytify-v3-linux-x86_64.AppImage")
-        );
+        assert_eq!(safe_asset_name("psytify-v3-linux-x86_64.tar.gz"), Some("psytify-v3-linux-x86_64.tar.gz"));
+        assert_eq!(safe_asset_name("Psytify-Setup-v3-x64.exe"), Some("Psytify-Setup-v3-x64.exe"));
         for bad in ["", "../x", "a/b", "a\\b", ".hidden", "a?b", "a b", &"x".repeat(129)] {
             assert_eq!(safe_asset_name(bad), None, "{bad:?}");
         }

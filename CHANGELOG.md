@@ -6,6 +6,15 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop *In riproduzione* panel: the equaliser and the «IN RIPRODUZIONE» label are gone from its top bar (only «NON RIPRODUCIBILE» is shown, when a track cannot play), and the wavy line beside it is now a straight, faint hairline that fades at both ends.
+- Each release's notes start with a table of every download, the unsigned iPhone `.ipa` included.
+
+### Fixed
+
+- The release build now stops when the tag does not match the app's version. Version 0.8.0 was tagged before its version bump, so its apps reported 0.7.0 and its Arch package was named `psytify-0.7.0-1`.
+
 ## [0.8.0] - 2026-12-13
 
 ### Added

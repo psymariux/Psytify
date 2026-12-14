@@ -1,67 +1,102 @@
-//! «Psytify Wrapped» (`Page::Wrapped`, Expressive intensity): 8 interactive full-canvas story
-//! slides celebrating the listener's year in music, with top segmented progress bar, auto-advance
-//! timer (pausing on hover, manual toggle, or reduced motion), keyboard (`←`, `→`, `Space`, `Esc`)
-//! and side-zone click navigation, Top Track #1 soundtrack playback with Mute/Unmute, and Finale
-//! actions to create the Wrapped playlist or export a PNG poster via `render_wrapped_poster`.
+//! «Psytify Wrapped» (`Page::Wrapped`, Expressive intensity, D-039): the year in listening as a full-canvas
+//! story of nine slides, structured like the streaming services' yearly stories and drawn in Psytify's own
+//! identity (flat background and surface tokens, Geist Sans statements, Geist Mono numbers, the warm accent on
+//! one idea per slide, Lucide icons only).
+//!
+//! Chrome: segmented progress bars that fill over `SLIDE_DURATION` (paused by Space, by the pointer over the
+//! chrome and by reduced motion), the left and right halves of the canvas go back and forth, `←` `→` `Space`
+//! `Esc` on the keyboard, a pause and a mute button and a close button. While the story is open `Shell` hides
+//! the sidebar, the deck and the player bar (`PageEvent::Close` brings them back).
+//!
+//! Slides: intro, minutes, time of day, top artist, top 5 artists, top song, top 5 songs, aura, summary. The
+//! artist and song slides lie on the darkened blurred artwork of their subject (artwork colour is allowed
+//! inside artwork-presenting regions); every other surface is a token. An empty report is one calm slide.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, fill, point,
-    px, size,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render,
+    RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div,
+    img,
 };
-use psytify_core::api::Track;
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
-use psytify_core::snapshot::{PlaybackView, WrappedReport};
-use psytify_core::wrapped::render_wrapped_poster;
+use psytify_core::snapshot::{ListeningAura, PlaybackView, TimeOfDayProfile, WrappedReport};
+use psytify_core::wrapped::{PosterArt, render_wrapped_poster_with};
 use psytify_design::identity;
-use psytify_design::identity::space::{S1, S2, S3, S4, S5, S6, S7};
-use psytify_design::identity::typography::{
-    BODY, DISPLAY, METADATA, NUMERIC, PAGE_TITLE, SECTION_TITLE, TRACK_TITLE,
-};
+use psytify_design::identity::palette;
+use psytify_design::identity::space::{S1, S2, S3, S4, S5, S6, S8};
+use psytify_design::identity::typography::{BODY, DISPLAY, METADATA, NUMERIC};
 use psytify_design::sprite;
 use psytify_design::tokens::motion::ease_out;
 use uuid::Uuid;
 
-use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
-use super::track_menu::TrackMenu;
-use super::{Page, PageEvent};
+use super::PageEvent;
+use super::track_list::now_playing;
 use crate::actions::TogglePlay;
-use crate::components::badge::Badge;
-use crate::components::badge::BadgeKind;
 use crate::components::button::Button;
-use crate::components::card::Card;
-use crate::components::frame::Frame;
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::PlayState;
-use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::tile::Cover;
-use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::anim::request_refresh;
-use crate::md::icons::{self, Icon};
-use crate::md::moonlit::HERO_TITLE;
+use crate::md::icons::{self, Glyph, Icon};
 use crate::md::tint::Tinted;
 use crate::motion;
 use crate::notices::Notice;
-use crate::theme::{IdText, dp, md, r, to_dp};
+use crate::theme::{IdText, dp, md, r, raw, to_dp};
 
 /// Total number of story slides.
-pub const SLIDE_COUNT: usize = 8;
+pub const SLIDE_COUNT: usize = 9;
 /// Auto-advance duration per slide.
-pub const SLIDE_DURATION: Duration = Duration::from_millis(6500);
-/// Refresh step for the progress bar while playing.
+pub const SLIDE_DURATION: Duration = Duration::from_millis(8000);
+/// Refresh step for the progress bars while playing.
 const PROGRESS_STEP_MS: u64 = 33;
-/// Maximum content width inside the expressive story stage.
-const STAGE_MAX_W: f32 = 820.0;
+/// The story's content never gets wider than this, however large the window.
+const STAGE_MAX_W: f32 = 1160.0;
+/// The title bar above the page (`titlebar::TITLE_H`).
+const TITLE_H: f32 = 44.0;
+/// The slide's designed size: at this much room every measure below is 1.0 of itself.
+const DESIGN_W: f32 = 1240.0;
+const DESIGN_H: f32 = 760.0;
+/// How far the story shrinks on a small window, and how far it grows on a large one.
+const SCALE_MIN: f32 = 0.56;
+const SCALE_MAX: f32 = 1.18;
+/// How dark the artwork backdrop lies under the content (`background` over it).
+const BACKDROP_ART: f32 = 0.62;
+const BACKDROP_SCRIM: f32 = 0.58;
 
-/// Next slide index, clamped at the finale. Pure.
+/// The slides, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slide {
+    Intro,
+    Minutes,
+    Moment,
+    Artist,
+    Artists,
+    Song,
+    Songs,
+    Aura,
+    Summary,
+}
+
+const SLIDES: [Slide; SLIDE_COUNT] = [
+    Slide::Intro,
+    Slide::Minutes,
+    Slide::Moment,
+    Slide::Artist,
+    Slide::Artists,
+    Slide::Song,
+    Slide::Songs,
+    Slide::Aura,
+    Slide::Summary,
+];
+
+/// Next slide index, clamped at the summary. Pure.
 pub fn next_slide_index(current: usize) -> usize {
     (current + 1).min(SLIDE_COUNT - 1)
 }
@@ -93,13 +128,14 @@ pub fn scaled_count(target: u64, progress: f32) -> u64 {
     val.min(target)
 }
 
-/// Horizontal ranking bar fraction for artist plays relative to `max_plays` and entrance `progress`. Pure.
+/// Height fraction of a bar for `plays` against the tallest `max_plays`, grown by the entrance `progress`.
+/// An empty bar stays at zero; any other keeps a visible sliver. Pure.
 pub fn bar_fraction(plays: u32, max_plays: u32, progress: f32) -> f32 {
     if max_plays == 0 || plays == 0 {
         return 0.0;
     }
     let ratio = (f64::from(plays) / f64::from(max_plays)).clamp(0.0, 1.0) as f32;
-    (ratio * progress.clamp(0.0, 1.0)).clamp(0.04, 1.0)
+    (ratio * progress.clamp(0.0, 1.0)).clamp(0.03, 1.0)
 }
 
 /// Formats peak listening hour (`0..=23`) as `"22:00"`, or `"—"` when absent. Pure.
@@ -110,22 +146,150 @@ pub fn format_peak_hour(hour: Option<u8>) -> String {
     }
 }
 
-/// Formats total minutes as `"42 h 15 min"` / `"35 min"`. Pure.
-pub fn format_hours_minutes(minutes: u64) -> String {
-    format::total(minutes.saturating_mul(60_000))
+/// `1234567` as `1.234.567` (Italian grouping). Pure.
+pub fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(digit);
+    }
+    out
 }
 
-/// Subtle header/kicker for each slide. Pure.
-pub fn slide_kicker(slide: usize, year: u32) -> SharedString {
-    match slide {
-        0 => format!("PSYTIFY WRAPPED · {year}").into(),
-        1 => "01 · IL TUO TEMPO".into(),
-        2 => "02 · ARTISTA #1".into(),
-        3 => "03 · TOP 5 ARTISTI".into(),
-        4 => "04 · IL TUO INNO".into(),
-        5 => "05 · TOP 5 BRANI".into(),
-        6 => "06 · AURA E QUALITÀ".into(),
-        _ => format!("07 · RIEPILOGO {year}").into(),
+/// What the minutes come to, in the unit that reads best: days from a full day on, else hours and minutes.
+/// «1,7 giorni», «12 giorni», «5 h 20 min». Pure.
+pub fn span_of_music(minutes: u64) -> String {
+    if minutes >= 24 * 60 {
+        #[allow(clippy::cast_precision_loss)]
+        let days = minutes as f64 / (24.0 * 60.0);
+        if days >= 10.0 {
+            format!("{} giorni", days.round() as u64)
+        } else {
+            format!("{days:.1} giorni").replace('.', ",")
+        }
+    } else {
+        format::total(minutes.saturating_mul(60_000))
+    }
+}
+
+/// A part of the day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    Morning,
+    Afternoon,
+    Evening,
+    Night,
+}
+
+impl Period {
+    pub const ALL: [Self; 4] = [Self::Morning, Self::Afternoon, Self::Evening, Self::Night];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Morning => "Mattina",
+            Self::Afternoon => "Pomeriggio",
+            Self::Evening => "Sera",
+            Self::Night => "Notte",
+        }
+    }
+
+    /// «Ascolti di più …».
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::Morning => "di mattina",
+            Self::Afternoon => "nel pomeriggio",
+            Self::Evening => "di sera",
+            Self::Night => "di notte",
+        }
+    }
+
+    /// The hours it covers, as the report counts them.
+    pub fn hours(self) -> &'static str {
+        match self {
+            Self::Morning => "06–12",
+            Self::Afternoon => "12–18",
+            Self::Evening => "18–22",
+            Self::Night => "22–06",
+        }
+    }
+
+    fn glyph(self) -> Glyph {
+        match self {
+            Self::Morning => icons::SUNRISE,
+            Self::Afternoon => icons::SUN,
+            Self::Evening => icons::SUNSET,
+            Self::Night => icons::MOON,
+        }
+    }
+
+    /// The period of an hour (`0..=23`), with the report's boundaries.
+    pub fn of_hour(hour: u8) -> Self {
+        match hour {
+            6..=11 => Self::Morning,
+            12..=17 => Self::Afternoon,
+            18..=21 => Self::Evening,
+            _ => Self::Night,
+        }
+    }
+}
+
+/// How many plays the profile counts in `period`. Pure.
+pub fn period_plays(profile: &TimeOfDayProfile, period: Period) -> u32 {
+    match period {
+        Period::Morning => profile.morning_plays,
+        Period::Afternoon => profile.afternoon_plays,
+        Period::Evening => profile.evening_plays,
+        Period::Night => profile.night_plays,
+    }
+}
+
+/// The part of the day with the most plays (the earlier one on a tie); with no counts, the peak hour's. Pure.
+pub fn peak_period(profile: &TimeOfDayProfile) -> Option<Period> {
+    let best = Period::ALL
+        .iter()
+        .copied()
+        .rev()
+        .max_by_key(|&period| period_plays(profile, period))
+        .filter(|&period| period_plays(profile, period) > 0);
+    best.or_else(|| profile.peak_hour.filter(|&hour| hour < 24).map(Period::of_hour))
+}
+
+/// The Lucide glyph of an aura.
+fn aura_glyph(aura: ListeningAura) -> Glyph {
+    match aura {
+        ListeningAura::AudiofiloPuro => icons::HEADPHONES,
+        ListeningAura::Nottambulo => icons::MOON,
+        ListeningAura::Mattiniero => icons::SUNRISE,
+        ListeningAura::EsploratoreSonoro => icons::ALBUM,
+        ListeningAura::FanDevoto => icons::FAVORITE_BORDER,
+        ListeningAura::RitmoQuotidiano => icons::GRAPHIC_EQ,
+    }
+}
+
+/// The page-wide colours, all identity tokens.
+#[derive(Clone, Copy)]
+struct Ink {
+    text: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    line: Hsla,
+    surface: Hsla,
+    raised: Hsla,
+}
+
+impl Ink {
+    fn new() -> Self {
+        Self {
+            text: raw(palette::TEXT_PRIMARY),
+            muted: raw(palette::TEXT_SECONDARY),
+            accent: raw(palette::ACCENT_WARM),
+            line: raw(palette::BORDER),
+            surface: raw(palette::SURFACE),
+            raised: raw(palette::SURFACE_ELEVATED),
+        }
     }
 }
 
@@ -133,10 +297,7 @@ pub struct WrappedPage {
     core: Entity<CoreModel>,
     report: Arc<WrappedReport>,
     playback: Arc<PlaybackView>,
-    downloads: Arc<psytify_core::snapshot::DownloadsView>,
-    liked: Arc<std::collections::HashSet<Uuid>>,
     now: Option<(Uuid, PlayState)>,
-    top_texts: Vec<RowText>,
     slide: usize,
     slide_started: Instant,
     slide_elapsed: Duration,
@@ -144,10 +305,12 @@ pub struct WrappedPage {
     manual_paused: bool,
     hover_paused: bool,
     soundtrack_started: bool,
-    playlist_created: bool,
     saving_poster: bool,
-    tinted: Tinted,
-    frame: Frame,
+    /// The blurred artwork behind the artist slides and behind the song slides.
+    tint_artist: Tinted,
+    tint_track: Tinted,
+    /// How the slide's designed measures scale to this window (set at every draw).
+    scale: f32,
     spot: PlayingSpot,
     focus: FocusHandle,
     focus_on_enter: bool,
@@ -171,15 +334,10 @@ impl WrappedPage {
         let changes =
             cx.subscribe(&core, |this, core, changed: &Changed, cx| this.refresh(&core, *changed, cx));
         let snapshot = core.read(cx).snapshot();
-        let report = Arc::clone(&snapshot.wrapped);
-        let top_texts = report.top_tracks.iter().take(5).map(|t| RowText::of(&t.track)).collect();
         let mut page = Self {
             now: now_playing(&snapshot.playback),
             playback: Arc::clone(&snapshot.playback),
-            downloads: Arc::clone(&snapshot.downloads),
-            liked: core.read(cx).liked(),
-            report,
-            top_texts,
+            report: Arc::clone(&snapshot.wrapped),
             slide: 0,
             slide_started: Instant::now(),
             slide_elapsed: Duration::ZERO,
@@ -187,31 +345,51 @@ impl WrappedPage {
             manual_paused: false,
             hover_paused: false,
             soundtrack_started: false,
-            playlist_created: false,
             saving_poster: false,
-            tinted: Tinted::new(),
-            frame: Frame::default(),
+            tint_artist: Tinted::new(),
+            tint_track: Tinted::new(),
+            scale: 1.0,
             spot: PlayingSpot::new(),
             focus: cx.focus_handle(),
             focus_on_enter: false,
             core,
             _changes: changes,
         };
-        page.follow_cover(cx);
+        page.follow_covers(cx);
         page
     }
 
     /// Called by `Shell` when opening the Wrapped page.
     pub fn enter(&mut self, _rise: bool, cx: &mut Context<Self>) {
+        let snapshot = self.core.read(cx).snapshot();
+        self.report = Arc::clone(&snapshot.wrapped);
+        self.playback = Arc::clone(&snapshot.playback);
+        self.now = now_playing(&self.playback);
         self.core.read(cx).library(LibraryCmd::RefreshWrapped);
         self.reset_story();
+        self.follow_covers(cx);
         self.focus_on_enter = true;
         self.soundtrack_started = false;
         self.maybe_start_soundtrack(cx);
+        #[cfg(feature = "fixtures")]
+        self.open_fixture_slide();
         cx.notify();
     }
 
-    /// Restarts the story from Slide 1.
+    /// Screenshots only: `PSYTIFY_WRAPPED_SLIDE=N` (1-based) opens the story on that slide, held still;
+    /// `PSYTIFY_WRAPPED_EMPTY=1` shows the empty report.
+    #[cfg(feature = "fixtures")]
+    fn open_fixture_slide(&mut self) {
+        let wanted =
+            std::env::var("PSYTIFY_WRAPPED_SLIDE").ok().and_then(|value| value.trim().parse::<usize>().ok());
+        if let Some(number) = wanted {
+            self.slide = number.clamp(1, SLIDE_COUNT) - 1;
+            self.manual_paused = true;
+            self.last_tick = None;
+        }
+    }
+
+    /// Restarts the story from the first slide.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.reset_story();
         self.maybe_start_soundtrack(cx);
@@ -227,21 +405,12 @@ impl WrappedPage {
         self.manual_paused = false;
     }
 
-    fn set_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
-        if frame != self.frame {
-            self.frame = frame;
-            cx.notify();
-        }
-    }
-
     fn refresh(&mut self, core: &Entity<CoreModel>, changed: Changed, cx: &mut Context<Self>) {
         let snapshot = core.read(cx).snapshot();
         let mut dirty = false;
-
         if !Arc::ptr_eq(&snapshot.wrapped, &self.report) {
             self.report = Arc::clone(&snapshot.wrapped);
-            self.top_texts = self.report.top_tracks.iter().take(5).map(|t| RowText::of(&t.track)).collect();
-            self.follow_cover(cx);
+            self.follow_covers(cx);
             self.maybe_start_soundtrack(cx);
             dirty = true;
         }
@@ -250,30 +419,18 @@ impl WrappedPage {
             self.now = now_playing(&self.playback);
             dirty = true;
         }
-        if changed.downloads && !Arc::ptr_eq(&snapshot.downloads, &self.downloads) {
-            self.downloads = Arc::clone(&snapshot.downloads);
-            dirty = true;
-        }
-        if changed.library {
-            let liked = core.read(cx).liked();
-            if !Arc::ptr_eq(&liked, &self.liked) {
-                self.liked = liked;
-                dirty = true;
-            }
-        }
         if dirty {
             cx.notify();
         }
     }
 
-    fn follow_cover(&mut self, cx: &mut Context<Self>) {
-        let cover = self
-            .report
-            .top_artists
-            .first()
-            .and_then(|a| a.cover_url.as_deref())
-            .or_else(|| self.report.top_tracks.first().and_then(|t| t.track.cover_url.as_deref()));
-        self.tinted.follow(cover, &self.core, |this| &mut this.tinted, cx);
+    /// The artist slides lie on the top artist's artwork, the song slides on the top song's.
+    fn follow_covers(&mut self, cx: &mut Context<Self>) {
+        let artist = self.report.top_artists.first().and_then(|a| a.cover_url.clone());
+        let track = self.report.top_tracks.first().and_then(|t| t.track.cover_url.clone());
+        let artist = artist.or_else(|| track.clone());
+        self.tint_artist.follow(artist.as_deref(), &self.core, |this| &mut this.tint_artist, cx);
+        self.tint_track.follow(track.as_deref(), &self.core, |this| &mut this.tint_track, cx);
     }
 
     fn maybe_start_soundtrack(&mut self, cx: &mut Context<Self>) {
@@ -309,13 +466,11 @@ impl WrappedPage {
     }
 
     fn next_slide(&mut self, cx: &mut Context<Self>) {
-        let next = next_slide_index(self.slide);
-        self.go_to_slide(next, cx);
+        self.go_to_slide(next_slide_index(self.slide), cx);
     }
 
     fn prev_slide(&mut self, cx: &mut Context<Self>) {
-        let prev = prev_slide_index(self.slide);
-        self.go_to_slide(prev, cx);
+        self.go_to_slide(prev_slide_index(self.slide), cx);
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -326,6 +481,10 @@ impl WrappedPage {
 
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         self.core.read(cx).playback(PlaybackCmd::ToggleMute);
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PageEvent::Close);
     }
 
     fn create_wrapped_playlist(&mut self, cx: &mut Context<Self>) {
@@ -341,7 +500,6 @@ impl WrappedPage {
             tracks,
             pending: Vec::new(),
         });
-        self.playlist_created = true;
         cx.emit(PageEvent::Notice(Notice::info(format!("Playlist «{name}» creata in Libreria."))));
         cx.notify();
     }
@@ -356,16 +514,39 @@ impl WrappedPage {
         let report = Arc::clone(&self.report);
         let filename = format!("psytify-wrapped-{}.png", report.year);
         let default_dir = psytify_core::config::downloads_dir();
+        // The artwork of the summary: the top artist and the top five songs, asked of the core now.
+        let core = self.core.read(cx);
+        let artist_art =
+            report.top_artists.first().and_then(|a| a.cover_url.clone()).and_then(|u| core.artwork(u));
+        let track_art: Vec<_> = report
+            .top_tracks
+            .iter()
+            .take(5)
+            .map(|t| t.track.cover_url.clone().and_then(|u| core.artwork(u)))
+            .collect();
 
         cx.spawn(async move |this, cx| {
-            let png_result = cx.background_spawn(async move { render_wrapped_poster(&report) }).await;
+            let artist = match artist_art {
+                Some(answer) => answer.await.ok().flatten(),
+                None => None,
+            };
+            let mut tracks = Vec::with_capacity(track_art.len());
+            for answer in track_art {
+                tracks.push(match answer {
+                    Some(answer) => answer.await.ok().flatten(),
+                    None => None,
+                });
+            }
+            let art = PosterArt { artist, tracks };
+            let png_result =
+                cx.background_spawn(async move { render_wrapped_poster_with(&report, &art) }).await;
             let bytes = match png_result {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     this.update(cx, |page, cx| {
                         page.saving_poster = false;
                         cx.emit(PageEvent::Notice(Notice::error(format!(
-                            "Impossibile creare il poster: {err}"
+                            "Impossibile creare l'immagine: {err}"
                         ))));
                         cx.notify();
                     })
@@ -403,7 +584,7 @@ impl WrappedPage {
                 page.saving_poster = false;
                 match outcome {
                     Ok(Some(path)) => cx.emit(PageEvent::Notice(Notice::info(format!(
-                        "Poster salvato in {}",
+                        "Immagine salvata in {}",
                         path.display()
                     )))),
                     Ok(None) => {}
@@ -418,8 +599,10 @@ impl WrappedPage {
         .detach();
     }
 
+    /// A tap on a song of the story: the song plays, or pauses if it is the one playing.
     fn play_track_at(&self, ix: usize, cx: &App) {
-        let tracks: Arc<[Track]> = self.report.top_tracks.iter().take(5).map(|t| t.track.clone()).collect();
+        let tracks: Arc<[psytify_core::api::Track]> =
+            self.report.top_tracks.iter().take(5).map(|t| t.track.clone()).collect();
         let Some(track) = tracks.get(ix) else {
             return;
         };
@@ -441,812 +624,854 @@ impl WrappedPage {
         ease_out(t)
     }
 
-    fn top_bar(&self, progress: f32, paused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
+    /// A measure of the design, scaled to the window.
+    fn s(&self, value: f32) -> f32 {
+        value * self.scale
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Chrome
+
+    /// The segmented progress bars, the edition label and the buttons.
+    fn chrome(&self, progress: f32, paused: bool, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
         let segments = (0..SLIDE_COUNT).map(|ix| {
             let fill_t = segment_fill(ix, self.slide, progress);
-            let bar_color =
-                if ix <= self.slide { md::c(scheme.primary) } else { md::alpha(scheme.on_surface, 0.16) };
             div()
                 .id(("wrapped-seg", ix))
                 .flex_1()
                 .h(dp(4.0))
                 .rounded(r(identity::shape::PILL))
-                .bg(md::alpha(scheme.on_surface, 0.14))
+                .bg(ink.line)
                 .overflow_hidden()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.go_to_slide(ix, cx);
-                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_slide(ix, cx)))
                 .child(
-                    div().h_full().w(gpui::relative(fill_t)).rounded(r(identity::shape::PILL)).bg(bar_color),
+                    div().h_full().w(gpui::relative(fill_t)).rounded(r(identity::shape::PILL)).bg(ink.text),
                 )
         });
 
         let pause_icon = if paused { sprite::ICON_PLAY } else { sprite::ICON_PAUSE };
-        let pause_tip = if paused { "Riprendi avanzamento" } else { "Metti in pausa" };
+        let pause_tip = if paused { "Riprendi" } else { "Pausa" };
         let mute_icon = if self.playback.muted { sprite::ICON_MUTE } else { sprite::ICON_VOLUME };
         let mute_tip = if self.playback.muted { "Riattiva audio" } else { "Disattiva audio" };
 
         let controls = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(dp(S4))
+            .gap(dp(S2))
+            .child(
+                IconButton::new("wrapped-pause", pause_icon)
+                    .soft()
+                    .tooltip(pause_tip, Some("Spazio"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pause(cx))),
+            )
+            .child(
+                IconButton::new("wrapped-mute", mute_icon)
+                    .soft()
+                    .tooltip(mute_tip, None)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_mute(cx))),
+            )
+            .child(
+                IconButton::new("wrapped-close", sprite::ICON_CLOSE)
+                    .soft()
+                    .tooltip("Chiudi", Some("Esc"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
+            );
+
+        div()
+            .id("wrapped-chrome")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(dp(S3))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
+                if this.hover_paused != *hovering {
+                    this.hover_paused = *hovering;
+                    this.last_tick =
+                        if *hovering || this.manual_paused { None } else { Some(Instant::now()) };
+                    cx.notify();
+                }
+            }))
+            .child(div().w_full().flex().items_center().gap(dp(S1 + 2.0)).children(segments))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id_type(METADATA)
+                            .text_color(ink.muted)
+                            .child(format!("PSYTIFY WRAPPED · {}", self.report.year)),
+                    )
+                    .child(controls),
+            )
+            .into_any_element()
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Type
+
+    /// A Geist Sans statement of `size` dp (before the window scale).
+    fn statement(&self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+        let size = self.s(size);
+        div()
+            .id_type(DISPLAY)
+            .text_size(dp(size))
+            .line_height(dp(size * 1.06))
+            .text_color(color)
+            .child(text.into())
+    }
+
+    /// Geist Mono at `size` dp: numbers and metadata.
+    fn mono(&self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+        let size = self.s(size);
+        div()
+            .id_type(NUMERIC)
+            .text_size(dp(size))
+            .line_height(dp(size * 1.15))
+            .text_color(color)
+            .child(text.into())
+    }
+
+    /// A large grouped number in Geist Mono: the grouping dots are tightened to a third of a cell, so a
+    /// monospaced «2.460» reads as one number and not as two.
+    fn big_number(&self, text: &str, size: f32, color: Hsla, dot: Hsla) -> Div {
+        let cell = self.s(size) * 0.6;
+        let mut row = div().flex().items_baseline();
+        for ch in text.chars() {
+            row = if ch == '.' {
+                row.child(div().ml(dp(-cell * 0.15)).mr(dp(-cell * 0.2)).child(self.mono(
+                    ".",
+                    size * 0.7,
+                    dot,
+                )))
+            } else {
+                row.child(self.mono(ch.to_string(), size, color))
+            };
+        }
+        row
+    }
+
+    /// Running text in Geist Sans at `size` dp.
+    fn body_text(&self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+        let size = self.s(size);
+        div()
+            .id_type(BODY)
+            .text_size(dp(size))
+            .line_height(dp(size * 1.4))
+            .text_color(color)
+            .child(text.into())
+    }
+
+    /// The small mono line above a slide's statement, with its Lucide glyph.
+    fn kicker(&self, glyph: Glyph, text: impl Into<SharedString>, ink: Ink) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(dp(S2))
+            .child(Icon::new(glyph, ink.accent).size(self.s(18.0).max(14.0)))
+            .child(self.mono(text, 13.0, ink.accent))
+    }
+
+    /// A slide's frame: `left` and `right` side by side, wrapping under each other on a narrow window.
+    fn split(&self, left: Div, right: Div) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_start()
+            .gap_x(dp(self.s(S8 + S6)))
+            .gap_y(dp(self.s(S6)))
+            .child(left)
+            .child(right)
+    }
+
+    // ---------------------------------------------------------------------------------------------------
+    // Slides
+
+    fn render_slide(&self, slide: Slide, enter_t: f32, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        match slide {
+            Slide::Intro => self.slide_intro(ink, cx),
+            Slide::Minutes => self.slide_minutes(enter_t, ink),
+            Slide::Moment => self.slide_moment(enter_t, ink),
+            Slide::Artist => self.slide_artist(enter_t, ink),
+            Slide::Artists => self.slide_artists(ink),
+            Slide::Song => self.slide_song(enter_t, ink),
+            Slide::Songs => self.slide_songs(ink, cx),
+            Slide::Aura => self.slide_aura(enter_t, ink),
+            Slide::Summary => self.slide_summary(ink, cx),
+        }
+    }
+
+    /// 1. Intro.
+    fn slide_intro(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let year = self.report.year;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S5)))
+            .child(
+                div().child(self.statement(format!("Il tuo {year}"), 128.0, ink.text)).child(self.statement(
+                    "in musica",
+                    128.0,
+                    ink.text,
+                )),
+            )
+            .child(div().max_w(dp(self.s(560.0))).child(self.body_text(
+                "Un anno di ascolti, raccontato in poche schermate.",
+                22.0,
+                ink.muted,
+            )))
+            .child(
+                div()
+                    .pt(dp(self.s(S4)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("wrapped-start", "Inizia")
+                            .primary()
+                            .large()
+                            .icon(sprite::ICON_PLAY)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next_slide(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 2. Minutes listened.
+    fn slide_minutes(&self, enter_t: f32, ink: Ink) -> AnyElement {
+        let report = &self.report;
+        let minutes = thousands(scaled_count(report.total_minutes, enter_t));
+        let stat = |label: &str, value: u64| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(dp(S1))
+                .child(self.mono(thousands(scaled_count(value, enter_t)), 30.0, ink.text))
+                .child(self.mono(label.to_uppercase(), 12.0, ink.muted))
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .child(self.kicker(icons::CLOCK, "01 · IL TUO TEMPO", ink))
+            .child(self.body_text("Quest'anno hai ascoltato", 28.0, ink.muted))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(dp(self.s(S4)))
+                    .flex_wrap()
+                    .child(self.big_number(&minutes, 196.0, ink.text, ink.muted))
+                    .child(div().pb(dp(self.s(S6))).child(self.statement("minuti", 48.0, ink.text))),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(dp(S3))
-                    .child(
-                        IconButton::new("wrapped-back", sprite::ICON_CHEVRON_LEFT)
-                            .soft()
-                            .tooltip("Torna indietro", Some("Esc"))
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(PageEvent::Up(Page::Home));
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id_type(METADATA)
-                            .text_color(md::c(scheme.primary))
-                            .child(slide_kicker(self.slide, self.report.year)),
-                    ),
+                    .child(Icon::new(icons::HEADPHONES, ink.accent).size(self.s(30.0).max(20.0)))
+                    .child(self.statement(
+                        format!("= {} di musica", span_of_music(report.total_minutes)),
+                        34.0,
+                        ink.accent,
+                    )),
             )
             .child(
                 div()
+                    .mt(dp(self.s(S6)))
+                    .pt(dp(self.s(S5)))
+                    .border_t_1()
+                    .border_color(ink.line)
                     .flex()
-                    .items_center()
-                    .gap(dp(S2))
-                    .child(
-                        div()
-                            .id_type(NUMERIC)
-                            .text_color(md::c(scheme.on_surface_variant))
-                            .pr(dp(S2))
-                            .child(format!("{} / {SLIDE_COUNT}", self.slide + 1)),
-                    )
-                    .child(
-                        IconButton::new("wrapped-prev", sprite::ICON_CHEVRON_LEFT)
-                            .soft()
-                            .disabled(self.slide == 0)
-                            .tooltip("Slide precedente", Some("←"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.prev_slide(cx))),
-                    )
-                    .child(
-                        IconButton::new("wrapped-pause", pause_icon)
-                            .soft()
-                            .selected(paused)
-                            .tooltip(pause_tip, Some("Spazio"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pause(cx))),
-                    )
-                    .child(
-                        IconButton::new("wrapped-mute", mute_icon)
-                            .soft()
-                            .selected(self.playback.muted)
-                            .tooltip(mute_tip, None)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_mute(cx))),
-                    )
-                    .child(
-                        IconButton::new("wrapped-next", sprite::ICON_CHEVRON_RIGHT)
-                            .soft()
-                            .disabled(self.slide + 1 >= SLIDE_COUNT)
-                            .tooltip("Slide successiva", Some("→"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next_slide(cx))),
-                    ),
-            );
-
-        div()
-            .w_full()
-            .max_w(dp(STAGE_MAX_W))
-            .flex()
-            .flex_col()
-            .gap(dp(S4))
-            .child(div().w_full().flex().items_center().gap(dp(S2)).children(segments))
-            .child(controls)
-            .into_any_element()
-    }
-
-    fn render_slide(&self, enter_t: f32, cx: &mut Context<Self>) -> AnyElement {
-        match self.slide {
-            0 => self.slide_intro(enter_t, cx),
-            1 => self.slide_total_time(enter_t),
-            2 => self.slide_top_artist(enter_t, cx),
-            3 => self.slide_top_5_artists(enter_t, cx),
-            4 => self.slide_top_track(enter_t, cx),
-            5 => self.slide_top_5_tracks(cx),
-            6 => self.slide_aura_quality(enter_t),
-            _ => self.slide_finale(cx),
-        }
-    }
-
-    /// Slide 1: Intro ("Il tuo Psytify Wrapped 2026", animated entrance).
-    fn slide_intro(&self, enter_t: f32, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let accent = md::c(scheme.primary);
-        let year = self.report.year;
-        let ring_canvas = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                paint_concentric_emblem(window, bounds, accent, enter_t);
-            },
-        )
-        .size(dp(180.0));
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_center()
-            .gap(dp(S5))
-            .child(
-                div()
-                    .relative()
-                    .size(dp(180.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ring_canvas)
-                    .child(Icon::new(icons::INSIGHTS, accent).size(42.0)),
-            )
-            .child(div().id_type(METADATA).text_color(accent).child(format!("EDIZIONE {year}")))
-            .child(
-                div()
-                    .id_type(DISPLAY)
-                    .text_size(dp(HERO_TITLE))
-                    .line_height(dp(60.0))
-                    .text_color(md::c(scheme.on_surface))
-                    .child(format!("Il tuo Psytify Wrapped {year}")),
-            )
-            .child(div().max_w(dp(520.0)).id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(
-                "I brani che ti hanno accompagnato, gli artisti più vicini e le tue atmosfere dell'anno.",
-            ))
-            .child(
-                div().pt(dp(S3)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
-                    Button::new("wrapped-start-btn", "Scopri il tuo anno")
-                        .primary()
-                        .large()
-                        .icon(sprite::ICON_CHEVRON_RIGHT)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next_slide(cx))),
-                ),
+                    .gap(dp(self.s(S8)))
+                    .child(stat("Ascolti", report.total_plays))
+                    .child(stat("Brani diversi", report.unique_tracks as u64))
+                    .child(stat("Artisti", report.unique_artists as u64)),
             )
             .into_any_element()
     }
 
-    /// Slide 2: Total Listening Time.
-    fn slide_total_time(&self, enter_t: f32) -> AnyElement {
-        let scheme = md::scheme();
-        let minutes = scaled_count(self.report.total_minutes, enter_t);
-        let plays = scaled_count(self.report.total_plays, enter_t);
-        let tracks = scaled_count(self.report.unique_tracks as u64, enter_t);
-        let artists = scaled_count(self.report.unique_artists as u64, enter_t);
-        let hours_text = format_hours_minutes(self.report.total_minutes);
+    /// 3. The part of the day that is yours, with the four parts as a bar chart.
+    fn slide_moment(&self, enter_t: f32, ink: Ink) -> AnyElement {
+        let profile = &self.report.time_profile;
+        let peak = peak_period(profile);
+        let max = Period::ALL.iter().map(|&p| period_plays(profile, p)).max().unwrap_or(0);
+        let total: u32 = Period::ALL.iter().map(|&p| period_plays(profile, p)).sum();
+        let chart_h = self.s(260.0);
+        let col_w = self.s(104.0);
 
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_center()
-            .gap(dp(S6))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(dp(S2))
-                    .child(
+        let columns = Period::ALL.iter().map(|&period| {
+            let plays = period_plays(profile, period);
+            let is_peak = peak == Some(period);
+            let fraction = bar_fraction(plays, max, enter_t);
+            let tone = if is_peak { ink.accent } else { ink.muted };
+            let share = if total == 0 { 0 } else { (u64::from(plays) * 100 / u64::from(total)) as u32 };
+            div()
+                .w(dp(col_w))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(dp(S2))
+                .child(self.mono(format!("{share}%"), 15.0, if is_peak { ink.text } else { ink.muted }))
+                .child(
+                    div().h(dp(chart_h)).w_full().flex().items_end().child(
                         div()
-                            .id_type(NUMERIC)
-                            .text_size(dp(64.0))
-                            .line_height(dp(72.0))
-                            .text_color(md::c(scheme.on_surface))
-                            .child(format!("{minutes} min")),
-                    )
-                    .child(
-                        div()
-                            .id_type(SECTION_TITLE)
-                            .text_color(md::c(scheme.primary))
-                            .child(format!("Pari a {hours_text} di musica")),
+                            .w_full()
+                            .h(dp(chart_h * fraction))
+                            .rounded_t(r(identity::shape::S))
+                            .bg(if is_peak { ink.accent } else { ink.raised }),
                     ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .grid()
-                    .grid_cols(3)
-                    .gap(dp(S4))
-                    .child(stat_card("Ascolti totali", plays.to_string()))
-                    .child(stat_card("Brani diversi", tracks.to_string()))
-                    .child(stat_card("Artisti unici", artists.to_string())),
-            )
-            .into_any_element()
-    }
-
-    /// Slide 3: Top Artist #1.
-    fn slide_top_artist(&self, enter_t: f32, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let Some(artist) = self.report.top_artists.first() else {
-            return slide_placeholder("Nessun artista registrato quest'anno.");
-        };
-
-        let artist_id = artist.id;
-        let can_open = !artist_id.is_nil();
-        let plays_text = format!("{} ascolti · {}% del tuo anno", artist.plays, artist.share_percent);
-        let portrait_side = 196.0;
-        let accent = md::c(scheme.primary);
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_center()
-            .gap(dp(S5))
-            .child(
-                div()
-                    .relative()
-                    .size(dp(portrait_side + 24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                paint_halo_ring(window, bounds, accent, enter_t);
-                            },
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(
-                        Cover::new(portrait_side)
-                            .circle()
-                            .url(artist.cover_url.clone().map(SharedString::from)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(dp(S2))
-                    .child(
-                        div()
-                            .id_type(DISPLAY)
-                            .text_color(md::c(scheme.on_surface))
-                            .child(artist.name.clone()),
-                    )
-                    .child(div().id_type(NUMERIC).text_color(md::c(scheme.primary)).child(plays_text))
-                    .children(artist.top_track.as_ref().map(|track| {
-                        div()
-                            .id_type(BODY)
-                            .text_color(md::c(scheme.on_surface_variant))
-                            .child(format!("Brano più ascoltato: {track}"))
-                    })),
-            )
-            .children(can_open.then(|| {
-                div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
-                    Button::new("wrapped-open-top-artist", "Apri pagina artista")
-                        .secondary()
-                        .icon(sprite::ICON_ACCOUNT)
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(PageEvent::Open(Page::Artist(artist_id)));
-                        })),
                 )
-            }))
-            .into_any_element()
+                .child(div().pt(dp(S1)).child(Icon::new(period.glyph(), tone).size(self.s(26.0).max(18.0))))
+                .child(self.body_text(period.label(), 15.0, if is_peak { ink.text } else { ink.muted }))
+                .child(self.mono(period.hours(), 11.0, ink.muted))
+        });
+
+        let (phrase, glyph) = match peak {
+            Some(period) => (period.phrase(), period.glyph()),
+            None => ("in ogni momento", icons::CLOCK),
+        };
+        let left = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .max_w(dp(self.s(560.0)))
+            .child(self.kicker(glyph, "02 · IL TUO MOMENTO", ink))
+            .child(self.body_text("Ascolti di più", 28.0, ink.muted))
+            .child(self.statement(phrase, 96.0, ink.accent))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(dp(S2))
+                    .child(Icon::new(icons::CLOCK, ink.muted).size(self.s(18.0).max(14.0)))
+                    .child(self.mono(
+                        format!("Il picco alle {}", format_peak_hour(profile.peak_hour)),
+                        16.0,
+                        ink.text,
+                    )),
+            );
+        let right = div().flex().items_end().gap(dp(self.s(S5))).children(columns);
+        self.split(left, right).into_any_element()
     }
 
-    /// Slide 4: Top 5 Artists (circular portraits + animated horizontal bar ranking).
-    fn slide_top_5_artists(&self, enter_t: f32, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let top5: Vec<_> = self.report.top_artists.iter().take(5).collect();
-        if top5.is_empty() {
-            return slide_placeholder("Ascolta qualche artista per vedere la tua classifica.");
+    /// 4. The top artist.
+    fn slide_artist(&self, enter_t: f32, ink: Ink) -> AnyElement {
+        let Some(artist) = self.report.top_artists.first() else {
+            return self.empty_slide(ink);
+        };
+        let side = self.s(380.0);
+        let plays = thousands(scaled_count(u64::from(artist.plays), enter_t));
+        let left = div()
+            .flex_none()
+            .child(Cover::new(side).circle().url(artist.cover_url.clone().map(SharedString::from)));
+        let mut right = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .max_w(dp(self.s(620.0)))
+            .child(self.kicker(icons::TROPHY, "03 · ARTISTA N.1", ink))
+            .child(self.body_text("Il tuo artista n.1", 28.0, ink.muted))
+            .child(self.statement(artist.name.clone(), 92.0, ink.text))
+            .child(
+                div().flex().items_baseline().gap(dp(S3)).child(self.mono(plays, 40.0, ink.accent)).child(
+                    self.body_text(
+                        format!("ascolti · {}% del tuo anno", artist.share_percent),
+                        20.0,
+                        ink.muted,
+                    ),
+                ),
+            );
+        if let Some(track) = &artist.top_track {
+            right = right.child(self.body_text(
+                format!("Il brano che hai amato di più: {track}"),
+                18.0,
+                ink.muted,
+            ));
         }
-        let max_plays = top5.first().map_or(1, |a| a.plays.max(1));
+        self.split(left, right).into_any_element()
+    }
 
-        let rows = top5.into_iter().enumerate().map(|(ix, artist)| {
-            let frac = bar_fraction(artist.plays, max_plays, enter_t);
-            let artist_id = artist.id;
-            let can_open = !artist_id.is_nil();
-            let mut row = div()
-                .id(("wrapped-top-artist", ix))
+    /// 5. The five artists.
+    fn slide_artists(&self, ink: Ink) -> AnyElement {
+        if self.report.top_artists.is_empty() {
+            return self.empty_slide(ink);
+        }
+        let row_h = self.s(84.0);
+        let portrait = self.s(64.0);
+        let rows = self.report.top_artists.iter().take(5).enumerate().map(|(ix, artist)| {
+            div()
                 .w_full()
-                .px(dp(S4))
-                .py(dp(S3))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::alpha(scheme.on_surface, if ix == 0 { 0.07 } else { 0.04 }))
+                .h(dp(row_h))
                 .flex()
                 .items_center()
-                .gap(dp(S4))
+                .gap(dp(self.s(S5)))
+                .border_b_1()
+                .border_color(ink.line)
+                .child(div().w(dp(self.s(56.0))).child(self.mono(
+                    format!("{:02}", ix + 1),
+                    24.0,
+                    if ix == 0 { ink.accent } else { ink.muted },
+                )))
+                .child(Cover::new(portrait).circle().url(artist.cover_url.clone().map(SharedString::from)))
+                .child(div().flex_1().min_w_0().truncate().child(self.statement(
+                    artist.name.clone(),
+                    if ix == 0 { 34.0 } else { 28.0 },
+                    ink.text,
+                )))
+                .child(self.mono(format!("{} ascolti", thousands(u64::from(artist.plays))), 14.0, ink.muted))
+        });
+        let left = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .max_w(dp(self.s(420.0)))
+            .child(self.kicker(icons::LYRICS, "04 · I TUOI ARTISTI", ink))
+            .child(self.statement("I tuoi artisti più ascoltati", 64.0, ink.text));
+        let right = div()
+            .w(dp(self.s(620.0)))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(ink.line)
+            .children(rows);
+        self.split(left, right).into_any_element()
+    }
+
+    /// 6. The top song.
+    fn slide_song(&self, enter_t: f32, ink: Ink) -> AnyElement {
+        let Some(top) = self.report.top_tracks.first() else {
+            return self.empty_slide(ink);
+        };
+        let side = self.s(380.0);
+        let plays = thousands(scaled_count(u64::from(top.plays), enter_t));
+        let left = div().flex_none().child(
+            Cover::new(side)
+                .radius(identity::shape::TILE)
+                .url(top.track.cover_url.clone().map(SharedString::from)),
+        );
+        let playing = self.now.is_some_and(|(id, state)| id == top.track.id && state == PlayState::Playing);
+        let mut right = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .max_w(dp(self.s(620.0)))
+            .child(self.kicker(icons::MUSIC_NOTE, "05 · BRANO N.1", ink))
+            .child(self.body_text("La tua canzone n.1", 28.0, ink.muted))
+            .child(self.statement(top.track.title.clone(), 80.0, ink.text))
+            .child(self.body_text(top.track.artist.name.clone(), 30.0, ink.muted))
+            .child(
+                div().flex().items_baseline().gap(dp(S3)).child(self.mono(plays, 40.0, ink.accent)).child(
+                    self.body_text(
+                        format!("ascolti · {}", format::total(u64::from(top.minutes) * 60_000)),
+                        20.0,
+                        ink.muted,
+                    ),
+                ),
+            );
+        if playing {
+            right = right.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(dp(S2))
+                    .child(Icon::new(icons::GRAPHIC_EQ, ink.accent).size(self.s(18.0).max(14.0)))
+                    .child(self.mono("IN RIPRODUZIONE", 12.0, ink.accent)),
+            );
+        }
+        self.split(left, right).into_any_element()
+    }
+
+    /// 7. The five songs.
+    fn slide_songs(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        if self.report.top_tracks.is_empty() {
+            return self.empty_slide(ink);
+        }
+        let row_h = self.s(84.0);
+        let cover = self.s(60.0);
+        let rows = self.report.top_tracks.iter().take(5).enumerate().map(|(ix, item)| {
+            let current = self.now.is_some_and(|(id, _)| id == item.track.id);
+            div()
+                .id(("wrapped-song", ix))
+                .w_full()
+                .h(dp(row_h))
+                .flex()
+                .items_center()
+                .gap(dp(self.s(S5)))
+                .border_b_1()
+                .border_color(ink.line)
+                .cursor_pointer()
+                .hover(|style| style.bg(md::alpha(palette::TEXT_PRIMARY, 0.04)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_track_at(ix, cx)))
+                .child(div().w(dp(self.s(56.0))).child(self.mono(
+                    format!("{:02}", ix + 1),
+                    24.0,
+                    if ix == 0 || current { ink.accent } else { ink.muted },
+                )))
                 .child(
-                    div()
-                        .w(dp(28.0))
-                        .id_type(NUMERIC)
-                        .text_color(if ix == 0 {
-                            md::c(scheme.primary)
-                        } else {
-                            md::c(scheme.on_surface_variant)
-                        })
-                        .child(format!("#{:02}", ix + 1)),
+                    Cover::new(cover)
+                        .radius(identity::shape::S)
+                        .url(item.track.cover_url.clone().map(SharedString::from)),
                 )
-                .child(Cover::new(44.0).circle().url(artist.cover_url.clone().map(SharedString::from)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(dp(S2))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(dp(S3))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .id_type(TRACK_TITLE)
-                                        .text_color(md::c(scheme.on_surface))
-                                        .child(artist.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .id_type(NUMERIC)
-                                        .text_color(md::c(scheme.on_surface_variant))
-                                        .child(format!(
-                                            "{} ascolti · {}%",
-                                            artist.plays, artist.share_percent
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(dp(6.0))
-                                .rounded(r(identity::shape::PILL))
-                                .bg(md::alpha(scheme.on_surface, 0.10))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(frac))
-                                        .rounded(r(identity::shape::PILL))
-                                        .bg(if ix == 0 {
-                                            md::c(scheme.primary)
-                                        } else {
-                                            md::alpha(scheme.primary, 0.72)
-                                        }),
-                                ),
-                        ),
-                );
-            if can_open {
-                row = row
-                    .cursor_pointer()
-                    .hover(|s| s.bg(md::alpha(scheme.on_surface, 0.10)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(PageEvent::Open(Page::Artist(artist_id)));
-                    }));
-            }
-            row
+                        .child(div().truncate().child(self.statement(
+                            item.track.title.clone(),
+                            if ix == 0 { 30.0 } else { 26.0 },
+                            ink.text,
+                        )))
+                        .child(div().truncate().child(self.body_text(
+                            item.track.artist.name.clone(),
+                            15.0,
+                            ink.muted,
+                        ))),
+                )
+                .child(self.mono(format!("{} ascolti", thousands(u64::from(item.plays))), 14.0, ink.muted))
         });
-
-        div()
-            .w_full()
+        let left = div()
             .flex()
             .flex_col()
-            .gap(dp(S3))
-            .child(
-                div()
-                    .id_type(PAGE_TITLE)
-                    .text_color(md::c(scheme.on_surface))
-                    .pb(dp(S2))
-                    .child("I tuoi 5 artisti dell'anno"),
-            )
-            .children(rows)
-            .into_any_element()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .max_w(dp(self.s(420.0)))
+            .child(self.kicker(icons::QUEUE_MUSIC, "06 · I TUOI BRANI", ink))
+            .child(self.statement("I tuoi brani più ascoltati", 64.0, ink.text));
+        let right = div()
+            .w(dp(self.s(660.0)))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(ink.line)
+            .children(rows);
+        self.split(left, right).into_any_element()
     }
 
-    /// Slide 5: Top Track #1 ("Il tuo inno", hero cover, plays, minutes).
-    fn slide_top_track(&self, enter_t: f32, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let Some(entry) = self.report.top_tracks.first() else {
-            return slide_placeholder("Nessun brano registrato quest'anno.");
+    /// 8. The listening aura, with what the year added up to.
+    fn slide_aura(&self, enter_t: f32, ink: Ink) -> AnyElement {
+        let report = &self.report;
+        let cell = |glyph: Glyph, value: String, label: &str| {
+            div()
+                .w(dp(self.s(250.0)))
+                .pt(dp(self.s(S4)))
+                .border_t_1()
+                .border_color(ink.line)
+                .flex()
+                .flex_col()
+                .gap(dp(S2))
+                .child(Icon::new(glyph, ink.muted).size(self.s(22.0).max(16.0)))
+                .child(self.mono(value, 52.0, ink.text))
+                .child(self.mono(label.to_uppercase(), 12.0, ink.muted))
         };
-        let track = &entry.track;
-        let is_playing = self.now.is_some_and(|(id, st)| id == track.id && st == PlayState::Playing);
-        let cover_side = 216.0;
-        let _ = enter_t;
-
-        div()
-            .w_full()
+        let left = div()
             .flex()
             .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .max_w(dp(self.s(580.0)))
+            .child(self.kicker(aura_glyph(report.aura), "07 · LA TUA AURA", ink))
+            .child(self.body_text("La tua aura d'ascolto", 28.0, ink.muted))
+            .child(self.statement(report.aura.label(), 96.0, ink.accent))
+            .child(self.body_text(report.aura.description(), 22.0, ink.muted));
+        let right = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(dp(self.s(S6)))
+            .gap_y(dp(self.s(S6)))
+            .w(dp(self.s(540.0)))
+            .max_w_full()
+            .child(cell(
+                icons::SPEAKER,
+                format!("{}%", scaled_count(u64::from(report.lossless_percent), enter_t)),
+                "Lossless",
+            ))
+            .child(cell(
+                icons::GROUPS,
+                thousands(scaled_count(report.unique_artists as u64, enter_t)),
+                "Artisti",
+            ))
+            .child(cell(
+                icons::MUSIC_NOTE,
+                thousands(scaled_count(report.unique_tracks as u64, enter_t)),
+                "Brani diversi",
+            ))
+            .child(cell(icons::HEADPHONES, thousands(scaled_count(report.total_plays, enter_t)), "Ascolti"));
+        self.split(left, right).into_any_element()
+    }
+
+    /// 9. The summary: a shareable card and what to do with it.
+    fn slide_summary(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let report = &self.report;
+        let card_w = self.s(600.0);
+        let artists = report.top_artists.iter().take(5).enumerate().map(|(ix, artist)| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(dp(S3))
+                .h(dp(self.s(38.0)))
+                .child(div().w(dp(self.s(22.0))).child(self.mono(
+                    format!("{}", ix + 1),
+                    13.0,
+                    if ix == 0 { ink.accent } else { ink.muted },
+                )))
+                .child(div().flex_1().min_w_0().truncate().child(self.body_text(
+                    artist.name.clone(),
+                    15.0,
+                    ink.text,
+                )))
+        });
+        let tracks = report.top_tracks.iter().take(5).enumerate().map(|(ix, item)| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(dp(S3))
+                .h(dp(self.s(38.0)))
+                .child(
+                    Cover::new(self.s(30.0))
+                        .radius(identity::shape::XS)
+                        .url(item.track.cover_url.clone().map(SharedString::from)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().child(self.body_text(
+                            item.track.title.clone(),
+                            14.0,
+                            ink.text,
+                        )))
+                        .child(div().truncate().child(self.body_text(
+                            item.track.artist.name.clone(),
+                            11.0,
+                            ink.muted,
+                        ))),
+                )
+                .child(self.mono(format!("{}", ix + 1), 12.0, ink.muted))
+        });
+        let top = report.top_artists.first();
+        let hero = div()
+            .w_full()
+            .flex()
             .items_center()
-            .text_center()
-            .gap(dp(S5))
-            .child(div().id_type(METADATA).text_color(md::c(scheme.primary)).child("IL TUO INNO"))
+            .gap(dp(self.s(S5)))
             .child(
-                Cover::new(cover_side)
-                    .radius(identity::shape::HERO)
-                    .url(track.cover_url.clone().map(SharedString::from)),
+                Cover::new(self.s(132.0))
+                    .radius(identity::shape::TILE)
+                    .url(top.and_then(|a| a.cover_url.clone()).map(SharedString::from)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(S1))
+                    .child(self.mono("ARTISTA N.1", 11.0, ink.muted))
+                    .child(div().truncate().child(self.statement(
+                        top.map_or("—".to_owned(), |a| a.name.clone()),
+                        34.0,
+                        ink.text,
+                    )))
+                    .child(self.mono(
+                        top.map_or(String::new(), |a| {
+                            format!("{} ascolti · {}%", thousands(u64::from(a.plays)), a.share_percent)
+                        }),
+                        13.0,
+                        ink.muted,
+                    )),
+            );
+        let column_head = |text: &str| self.mono(text.to_owned(), 11.0, ink.accent);
+        let card = div()
+            .w(dp(card_w))
+            .max_w_full()
+            .flex_none()
+            .p(dp(self.s(S5 + S1)))
+            .flex()
+            .flex_col()
+            .gap(dp(self.s(S5)))
+            .rounded(r(identity::shape::HERO))
+            .border_1()
+            .border_color(ink.line)
+            .bg(ink.surface)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(self.mono(format!("PSYTIFY WRAPPED · {}", report.year), 12.0, ink.accent))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(dp(S2))
+                            .child(Icon::new(aura_glyph(report.aura), ink.muted).size(self.s(16.0).max(13.0)))
+                            .child(self.mono(report.aura.label().to_uppercase(), 11.0, ink.muted)),
+                    ),
+            )
+            .child(hero)
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(dp(S3))
+                    .child(self.big_number(&thousands(report.total_minutes), 64.0, ink.text, ink.muted))
+                    .child(div().pb(dp(self.s(S2))).child(self.body_text(
+                        format!("minuti · {}", span_of_music(report.total_minutes)),
+                        16.0,
+                        ink.muted,
+                    ))),
             )
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(dp(S2))
+                    .gap(dp(self.s(S5)))
                     .child(
                         div()
-                            .id_type(DISPLAY)
-                            .text_color(md::c(scheme.on_surface))
-                            .child(track.title.clone()),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().pb(dp(S2)).child(column_head("TOP ARTISTI")))
+                            .children(artists),
                     )
                     .child(
                         div()
-                            .id_type(SECTION_TITLE)
-                            .text_color(md::c(scheme.on_surface_variant))
-                            .child(track.artist.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .id_type(NUMERIC)
-                            .text_color(md::c(scheme.primary))
-                            .child(format!("{} ascolti · {} min totali", entry.plays, entry.minutes)),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().pb(dp(S2)).child(column_head("TOP BRANI")))
+                            .children(tracks),
                     ),
-            )
-            .child(
-                div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
-                    Button::new(
-                        "wrapped-play-anthem",
-                        if is_playing { "Metti in pausa" } else { "Riproduci inno" },
-                    )
-                    .primary()
-                    .large()
-                    .icon(if is_playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.play_track_at(0, cx);
-                    })),
-                ),
-            )
-            .into_any_element()
-    }
+            );
 
-    /// Slide 6: Top 5 Tracks (playable rows with covers & play counts).
-    fn slide_top_5_tracks(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let top5: Vec<_> = self.report.top_tracks.iter().take(5).collect();
-        if top5.is_empty() {
-            return slide_placeholder("Ascolta qualche brano per scoprire i tuoi preferiti.");
-        }
-
-        let wide = self.frame.inner >= 640.0;
-        let rows = top5.into_iter().enumerate().filter_map(|(ix, entry)| {
-            let text = self.top_texts.get(ix)?;
-            let track = &entry.track;
-            let data = TrackData {
-                index: u32::try_from(ix + 1).unwrap_or(u32::MAX),
-                title: text.title.clone(),
-                artist: text.artist.clone(),
-                album: format!("{} ascolti", entry.plays).into(),
-                duration: text.duration.clone(),
-                liked: self.liked.contains(&track.id),
-                download: download_state(&self.downloads, track),
-                available: true,
-                cover_url: text.cover_url.clone(),
-            };
-            let liked_track = track.clone();
-            let dl_track = track.clone();
-            let menu_track = track.clone();
-            let mut row = TrackRow::new(("wrapped-top-track", ix), data)
-                .soft()
-                .show_album(wide)
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    if plays(event) {
-                        this.play_track_at(ix, cx);
-                    }
-                }))
-                .on_like(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.core.read(cx).library(LibraryCmd::ToggleLike(liked_track.clone()));
-                }))
-                .on_download(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.core.read(cx).downloads(download_command(&this.downloads, &dl_track));
-                }))
-                .on_more(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                    cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
-                        track: menu_track.clone(),
-                        at: event.position(),
-                        from_playlist: None,
-                    })));
-                }));
-            row = with_links(row, track, cx);
-            if let Some((id, state)) = self.now
-                && id == track.id
-            {
-                row = row.playing_at(state, &self.spot);
-            }
-            Some(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(row))
-        });
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(dp(S2))
-            .child(
-                div()
-                    .id_type(PAGE_TITLE)
-                    .text_color(md::c(scheme.on_surface))
-                    .pb(dp(S2))
-                    .child("I 5 brani più ascoltati"),
-            )
-            .children(rows)
-            .into_any_element()
-    }
-
-    /// Slide 7: Listening Aura & Audio Quality.
-    fn slide_aura_quality(&self, enter_t: f32) -> AnyElement {
-        let scheme = md::scheme();
-        let aura = self.report.aura;
-        let peak = format_peak_hour(self.report.time_profile.peak_hour);
-        let period = self.report.time_profile.period_label();
-        let offline_label = format!(
-            "{} · {}",
-            format::tracks(self.report.offline_tracks),
-            format::size(self.report.offline_bytes)
-        );
-        let lossless_pct = self.report.lossless_percent;
-        let accent = md::c(scheme.primary);
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(dp(S5))
-            .child(
-                Card::new().soft().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(dp(S5))
-                        .child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .size(dp(84.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, (), window, _| {
-                                            paint_concentric_emblem(window, bounds, accent, enter_t);
-                                        },
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                )
-                                .child(Icon::new(icons::GRAPHIC_EQ, accent).size(28.0)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(dp(S2))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(dp(S2))
-                                        .child(Badge::new("AURA D'ASCOLTO", BadgeKind::Quality)),
-                                )
-                                .child(
-                                    div()
-                                        .id_type(PAGE_TITLE)
-                                        .text_color(md::c(scheme.on_surface))
-                                        .child(aura.label()),
-                                )
-                                .child(
-                                    div()
-                                        .id_type(BODY)
-                                        .text_color(md::c(scheme.on_surface_variant))
-                                        .child(aura.description()),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .grid()
-                    .grid_cols(3)
-                    .gap(dp(S4))
-                    .child(
-                        Card::new().soft().child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(dp(S2))
-                                .child(
-                                    div()
-                                        .id_type(METADATA)
-                                        .text_color(md::c(scheme.on_surface_variant))
-                                        .child("QUALITÀ LOSSLESS FLAC"),
-                                )
-                                .child(
-                                    div()
-                                        .id_type(PAGE_TITLE)
-                                        .text_color(md::c(scheme.on_surface))
-                                        .child(format!("{lossless_pct}%")),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(dp(6.0))
-                                        .rounded(r(identity::shape::PILL))
-                                        .bg(md::alpha(scheme.on_surface, 0.10))
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(gpui::relative(
-                                                    (f32::from(lossless_pct) / 100.0) * enter_t,
-                                                ))
-                                                .rounded(r(identity::shape::PILL))
-                                                .bg(accent),
-                                        ),
-                                ),
-                        ),
-                    )
-                    .child(stat_card(&format!("Ora di punta ({period})"), peak))
-                    .child(stat_card("Raccolta offline", offline_label)),
-            )
-            .into_any_element()
-    }
-
-    /// Slide 8: Finale Summary Poster Card + actions.
-    fn slide_finale(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let top_artist = self.report.top_artists.first().map_or("—", |a| a.name.as_str());
-        let top_track = self.report.top_tracks.first().map_or("—", |t| t.track.title.as_str());
-        let top_cover = self
-            .report
-            .top_tracks
-            .first()
-            .and_then(|t| t.track.cover_url.clone())
-            .or_else(|| self.report.top_artists.first().and_then(|a| a.cover_url.clone()));
-
-        let poster_card = Card::new().soft().child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(dp(S5))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(dp(S4))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(dp(S1))
-                                .child(
-                                    div()
-                                        .id_type(METADATA)
-                                        .text_color(md::c(scheme.primary))
-                                        .child(format!("PSYTIFY WRAPPED {}", self.report.year)),
-                                )
-                                .child(
-                                    div()
-                                        .id_type(PAGE_TITLE)
-                                        .text_color(md::c(scheme.on_surface))
-                                        .child("Il tuo riepilogo dell'anno"),
-                                ),
-                        )
-                        .child(
-                            Cover::new(72.0)
-                                .radius(identity::shape::TILE)
-                                .url(top_cover.map(SharedString::from)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .grid()
-                        .grid_cols(2)
-                        .gap(dp(S4))
-                        .child(poster_row("Artista #1", top_artist))
-                        .child(poster_row("Brano #1", top_track))
-                        .child(poster_row(
-                            "Tempo d'ascolto",
-                            &format!(
-                                "{} min ({})",
-                                self.report.total_minutes,
-                                format_hours_minutes(self.report.total_minutes)
-                            ),
-                        ))
-                        .child(poster_row(
-                            "Aura e fedeltà",
-                            &format!(
-                                "{} · {}% Lossless",
-                                self.report.aura.label(),
-                                self.report.lossless_percent
-                            ),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(dp(S2))
-                        .child(div().id_type(METADATA).text_color(md::c(scheme.on_surface_variant)).child(
-                            format!(
-                                "{} ASCOLTI · {} BRANI · {} ARTISTI",
-                                self.report.total_plays,
-                                self.report.unique_tracks,
-                                self.report.unique_artists
-                            ),
-                        ))
-                        .child(
-                            div()
-                                .id_type(METADATA)
-                                .text_color(md::c(scheme.primary))
-                                .child("MUSIC.PSYMARIUX.DEV"),
-                        ),
-                ),
-        );
-
-        let playlist_label = if self.playlist_created { "Playlist creata" } else { "Crea Playlist Wrapped" };
+        let button_w = self.s(280.0);
         let actions = div()
-            .w_full()
+            .w(dp(button_w))
+            .max_w_full()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
+            .flex_col()
+            .items_start()
             .gap(dp(S3))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.statement("Il tuo riepilogo", 44.0, ink.text))
+            .child(self.body_text(
+                "Salvalo come playlist, condividilo come immagine o riascolta tutto da capo.",
+                16.0,
+                ink.muted,
+            ))
             .child(
-                Button::new("wrapped-create-playlist", playlist_label)
-                    .primary()
-                    .large()
-                    .icon(if self.playlist_created { sprite::ICON_CHECK } else { sprite::ICON_PLUS })
-                    .disabled(self.playlist_created)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.create_wrapped_playlist(cx);
-                    })),
-            )
-            .child(
-                Button::new("wrapped-save-poster", "Salva Poster (PNG)")
-                    .secondary()
-                    .large()
-                    .icon(sprite::ICON_DOWNLOAD)
-                    .loading(self.saving_poster)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.save_poster_png(cx);
-                    })),
-            )
-            .child(Button::new("wrapped-replay", "Rivedi").ghost().large().on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    this.reset(cx);
-                },
-            )));
+                div()
+                    .pt(dp(S2))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(S3))
+                    .child(
+                        Button::new("wrapped-playlist", "Salva come playlist")
+                            .primary()
+                            .large()
+                            .icon(icons::ICON_PLAYLIST_ADD)
+                            .width(button_w)
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.create_wrapped_playlist(cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("wrapped-export", "Esporta immagine")
+                            .secondary()
+                            .large()
+                            .icon(icons::ICON_IMAGE_DOWN)
+                            .width(button_w)
+                            .loading(self.saving_poster)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_poster_png(cx))),
+                    )
+                    .child(
+                        Button::new("wrapped-replay", "Riascolta")
+                            .ghost()
+                            .large()
+                            .icon(icons::ICON_RESTART)
+                            .width(button_w)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx))),
+                    ),
+            );
+        self.split(div().child(card), actions).into_any_element()
+    }
 
-        div().w_full().flex().flex_col().gap(dp(S5)).child(poster_card).child(actions).into_any_element()
+    /// The report has nothing to tell yet: one calm slide.
+    fn empty_slide(&self, ink: Ink) -> AnyElement {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(dp(self.s(S4)))
+            .child(Icon::new(icons::HEADPHONES, ink.muted).size(self.s(40.0).max(24.0)))
+            .child(div().max_w(dp(self.s(820.0))).child(self.statement("Ascolta un po' di musica e torna qui", 88.0, ink.text)))
+            .child(div().max_w(dp(self.s(560.0))).child(self.body_text(
+                "Il tuo Wrapped si costruisce con gli ascolti dell'anno: niente numeri finché non ce ne sono.",
+                20.0,
+                ink.muted,
+            )))
+            .into_any_element()
+    }
+
+    /// The darkened blurred artwork behind a slide: the picture, then the page ground over it.
+    fn backdrop(&self, slide: Slide, enter_t: f32, window: &mut Window) -> Option<AnyElement> {
+        let blurred: Option<Arc<RenderImage>> = match slide {
+            Slide::Artist | Slide::Artists => self.tint_artist.backdrop(),
+            Slide::Song | Slide::Songs => self.tint_track.backdrop(),
+            _ => None,
+        };
+        let _ = window;
+        let blurred = blurred?;
+        let ground = md::window();
+        let mut scrim = ground;
+        scrim.a = BACKDROP_SCRIM;
+        let mut picture_alpha = BACKDROP_ART * enter_t;
+        picture_alpha = picture_alpha.clamp(0.0, 1.0);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .child(
+                    img(blurred)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(picture_alpha),
+                )
+                .child(div().absolute().top_0().left_0().size_full().bg(scrim))
+                .into_any_element(),
+        )
     }
 }
 
@@ -1257,12 +1482,21 @@ impl Render for WrappedPage {
             self.focus_on_enter = false;
             window.focus(&self.focus, cx);
         }
-
-        let scheme = md::scheme();
+        let ink = Ink::new();
         let now = Instant::now();
         let paused = self.is_paused(cx);
+        let empty = self.report.is_empty() || fixture_empty();
+        let _ = self.tint_artist.tint(window);
+        let _ = self.tint_track.tint(window);
 
-        if !self.report.is_empty() && !paused && self.slide + 1 < SLIDE_COUNT {
+        // The slide's designed size scaled to the window under the title bar.
+        let (view_w, view_h) = (to_dp(window.viewport_size().width), to_dp(window.viewport_size().height));
+        let margin = psytify_design::tokens::size::frame_margin(view_w);
+        let room_w = (view_w - 2.0 * margin).min(STAGE_MAX_W);
+        let room_h = view_h - TITLE_H - 96.0;
+        self.scale = (room_w / DESIGN_W).min(room_h / DESIGN_H).clamp(SCALE_MIN, SCALE_MAX);
+
+        if !empty && !paused && self.slide + 1 < SLIDE_COUNT {
             if let Some(last) = self.last_tick {
                 self.slide_elapsed = self.slide_elapsed.saturating_add(now.saturating_duration_since(last));
             }
@@ -1281,15 +1515,14 @@ impl Render for WrappedPage {
         if enter_t < 1.0 {
             window.request_animation_frame();
         }
-
-        let slide_progress = if self.slide + 1 >= SLIDE_COUNT {
+        let progress = if self.slide + 1 >= SLIDE_COUNT {
             1.0
         } else {
             (self.slide_elapsed.as_secs_f32() / SLIDE_DURATION.as_secs_f32()).clamp(0.0, 1.0)
         };
 
-        let tint = self.tinted.tint(window);
-        let wash = md::alpha(tint.glow, 0.22);
+        let slide = if empty { Slide::Intro } else { SLIDES[self.slide.min(SLIDE_COUNT - 1)] };
+        let navigable = !empty && slide != Slide::Summary;
 
         let mut root = div()
             .id("wrapped-page")
@@ -1297,8 +1530,7 @@ impl Render for WrappedPage {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
+            .overflow_hidden()
             .bg(md::window())
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 this.toggle_pause(cx);
@@ -1319,232 +1551,113 @@ impl Render for WrappedPage {
                         cx.stop_propagation();
                     }
                     "escape" => {
-                        cx.emit(PageEvent::Up(Page::Home));
+                        this.close(cx);
                         cx.stop_propagation();
                     }
                     _ => {}
                 },
-            ))
-            .child(
-                canvas(
-                    {
-                        let entity = cx.entity().downgrade();
-                        let current = self.frame;
-                        move |bounds, window, cx| {
-                            let next =
-                                Frame::of(to_dp(bounds.size.width), to_dp(window.viewport_size().width));
-                            if next != current {
-                                cx.defer(move |cx| {
-                                    entity.update(cx, |this, cx| this.set_frame(next, cx)).ok();
-                                });
-                            }
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
+            ));
 
-        if self.report.is_empty() {
-            return root
-                .items_center()
-                .justify_center()
-                .px(dp(self.frame.margin))
+        if !empty && let Some(backdrop) = self.backdrop(slide, enter_t, window) {
+            root = root.child(backdrop);
+        }
+
+        // The two halves of the canvas go back and forth; the chrome and the slide's own buttons sit over them.
+        if navigable {
+            root = root
                 .child(
-                    EmptyState::crate_(
-                        "Ascolta qualche brano per sbloccare il tuo Wrapped!",
-                        "Quando inizi ad ascoltare la tua musica preferita, qui troverai il racconto completo del tuo anno.",
-                    )
-                    .action(
-                        Button::new("wrapped-empty-home", "Esplora la Home")
-                            .primary()
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(PageEvent::Open(Page::Home));
-                            })),
-                    ),
+                    div()
+                        .id("wrapped-zone-prev")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(gpui::relative(0.5))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.prev_slide(cx))),
+                )
+                .child(
+                    div()
+                        .id("wrapped-zone-next")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(gpui::relative(0.5))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next_slide(cx))),
                 );
         }
 
-        // Subtle cover-derived expressive wash over the dark canvas.
-        root = root.child(div().absolute().top_0().left_0().size_full().bg(wash));
-
-        // Left & right click zones for effortless story navigation.
-        let left_zone = div()
-            .id("wrapped-zone-prev")
-            .absolute()
-            .top(dp(96.0))
-            .bottom(dp(36.0))
-            .left_0()
-            .w(gpui::relative(0.18))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.prev_slide(cx)));
-
-        let right_zone = div()
-            .id("wrapped-zone-next")
-            .absolute()
-            .top(dp(96.0))
-            .bottom(dp(36.0))
-            .right_0()
-            .w(gpui::relative(0.18))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next_slide(cx)));
-
-        let rise_dp = (1.0 - enter_t) * 14.0;
+        let rise = (1.0 - enter_t) * identity::motion::ENTER_RISE;
         let body = div()
-            .id("wrapped-story-card")
-            .w_full()
-            .max_w(dp(STAGE_MAX_W))
+            .id("wrapped-body")
             .flex_1()
             .min_h_0()
+            .w_full()
+            .max_w(dp(STAGE_MAX_W))
             .flex()
             .flex_col()
             .justify_center()
             .relative()
-            .top(dp(rise_dp))
+            .top(dp(rise))
             .opacity(enter_t)
-            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
-                this.hover_paused = *hovering;
-                if *hovering {
-                    this.last_tick = None;
-                } else if !this.manual_paused {
-                    this.last_tick = Some(Instant::now());
-                }
-                cx.notify();
-            }))
-            .child(self.render_slide(enter_t, cx));
+            .child(if empty { self.empty_slide(ink) } else { self.render_slide(slide, enter_t, ink, cx) });
 
-        let hint = div()
-            .id_type(METADATA)
-            .text_color(md::c(scheme.on_surface_variant))
-            .child("← / → CAMBIA SLIDE · SPAZIO PAUSA · ESC CHIUDI");
-
-        root.child(
+        let chrome = if empty {
+            // Nothing to count: only the edition and the way out.
             div()
-                .relative()
-                .size_full()
-                .px(dp(self.frame.margin))
-                .py(dp(S5))
+                .w_full()
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_between()
-                .gap(dp(S4))
-                .child(self.top_bar(slide_progress, paused, cx))
-                .child(body)
-                .child(hint),
-        )
-        .child(left_zone)
-        .child(right_zone)
-    }
-}
-
-fn stat_card(label: &str, value: String) -> AnyElement {
-    let scheme = md::scheme();
-    Card::new()
-        .soft()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .text_center()
-                .gap(dp(S1))
-                .child(div().id_type(PAGE_TITLE).text_color(md::c(scheme.on_surface)).child(value))
                 .child(
                     div()
                         .id_type(METADATA)
-                        .text_color(md::c(scheme.on_surface_variant))
-                        .child(label.to_uppercase()),
-                ),
-        )
-        .into_any_element()
-}
-
-fn poster_row(label: &str, value: &str) -> AnyElement {
-    let scheme = md::scheme();
-    div()
-        .flex()
-        .flex_col()
-        .gap(dp(S1))
-        .p(dp(S3))
-        .rounded(r(identity::shape::M))
-        .bg(md::alpha(scheme.on_surface, 0.04))
-        .child(
-            div().id_type(METADATA).text_color(md::c(scheme.on_surface_variant)).child(label.to_uppercase()),
-        )
-        .child(
-            div()
-                .id_type(TRACK_TITLE)
-                .text_color(md::c(scheme.on_surface))
-                .truncate()
-                .child(value.to_owned()),
-        )
-        .into_any_element()
-}
-
-fn slide_placeholder(msg: &str) -> AnyElement {
-    div()
-        .w_full()
-        .py(dp(S7))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().id_type(BODY).text_color(md::c(md::scheme().on_surface_variant)).child(msg.to_owned()))
-        .into_any_element()
-}
-
-fn paint_concentric_emblem(window: &mut Window, bounds: Bounds<Pixels>, accent: Hsla, progress: f32) {
-    let side = f32::from(bounds.size.width.min(bounds.size.height));
-    let cx0 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0;
-    let cy0 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
-    let rings = [(0.46, 0.28), (0.36, 0.45), (0.25, 0.72)];
-    for (scale, alpha) in rings {
-        let r_px = side * scale * (0.85 + 0.15 * progress.clamp(0.0, 1.0));
-        let diam = px(r_px * 2.0);
-        let box_bounds = Bounds::centered_at(point(px(cx0), px(cy0)), size(diam, diam));
-        let mut color = accent;
-        color.a *= alpha;
-        window.paint_quad(gpui::outline(box_bounds, color, gpui::BorderStyle::Solid).corner_radii(px(r_px)));
-    }
-    let core_r = side * 0.14;
-    let mut core_bg = accent;
-    core_bg.a *= 0.14;
-    window.paint_quad(
-        fill(Bounds::centered_at(point(px(cx0), px(cy0)), size(px(core_r * 2.0), px(core_r * 2.0))), core_bg)
-            .corner_radii(px(core_r)),
-    );
-}
-
-fn paint_halo_ring(window: &mut Window, bounds: Bounds<Pixels>, accent: Hsla, progress: f32) {
-    let side = f32::from(bounds.size.width.min(bounds.size.height));
-    let cx0 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0;
-    let cy0 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
-    let radius = side * 0.48;
-    let mut track = accent;
-    track.a *= 0.22;
-    let diam = px(radius * 2.0);
-    window.paint_quad(
-        gpui::outline(
-            Bounds::centered_at(point(px(cx0), px(cy0)), size(diam, diam)),
-            track,
-            gpui::BorderStyle::Solid,
-        )
-        .corner_radii(px(radius)),
-    );
-    let sweep = 350.0 * progress.clamp(0.0, 1.0);
-    if sweep > 2.0 {
-        let at = |deg: f32| {
-            let rad = deg.to_radians();
-            point(px(cx0 + radius * rad.cos()), px(cy0 + radius * rad.sin()))
+                        .text_color(ink.muted)
+                        .child(format!("PSYTIFY WRAPPED · {}", self.report.year)),
+                )
+                .child(
+                    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                        IconButton::new("wrapped-close", sprite::ICON_CLOSE)
+                            .soft()
+                            .tooltip("Chiudi", Some("Esc"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            self.chrome(progress, paused, ink, cx)
         };
-        let mut path = PathBuilder::stroke(px(2.5));
-        path.move_to(at(-90.0));
-        path.arc_to(point(px(radius), px(radius)), px(0.0), sweep > 180.0, true, at(-90.0 + sweep));
-        if let Ok(path) = path.build() {
-            window.paint_path(path, accent);
-        }
+
+        root.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .px(dp(margin))
+                .pt(dp(S4))
+                .pb(dp(S5))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(dp(S4))
+                .child(div().w_full().max_w(dp(STAGE_MAX_W)).child(chrome))
+                .child(body),
+        )
     }
+}
+
+/// Screenshots only: `PSYTIFY_WRAPPED_EMPTY=1` shows the empty report whatever the data.
+#[cfg(feature = "fixtures")]
+fn fixture_empty() -> bool {
+    std::env::var_os("PSYTIFY_WRAPPED_EMPTY").is_some()
+}
+
+#[cfg(not(feature = "fixtures"))]
+fn fixture_empty() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -1557,6 +1670,7 @@ mod tests {
         assert_eq!(prev_slide_index(3), 2);
         assert_eq!(next_slide_index(0), 1);
         assert_eq!(next_slide_index(SLIDE_COUNT - 1), SLIDE_COUNT - 1);
+        assert_eq!(SLIDES.len(), SLIDE_COUNT);
     }
 
     #[test]
@@ -1576,6 +1690,7 @@ mod tests {
         assert_eq!(bar_fraction(0, 10, 1.0), 0.0);
         assert!((bar_fraction(5, 10, 1.0) - 0.5).abs() < 1e-6);
         assert_eq!(bar_fraction(10, 10, 1.0), 1.0);
+        assert!(bar_fraction(1, 1000, 1.0) >= 0.03);
     }
 
     #[test]
@@ -1584,5 +1699,41 @@ mod tests {
         assert_eq!(format_peak_hour(Some(4)), "04:00");
         assert_eq!(format_peak_hour(Some(25)), "—");
         assert_eq!(format_peak_hour(None), "—");
+    }
+
+    #[test]
+    fn numbers_group_in_threes_with_dots() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1.000");
+        assert_eq!(thousands(2_460), "2.460");
+        assert_eq!(thousands(1_234_567), "1.234.567");
+    }
+
+    #[test]
+    fn minutes_read_as_days_from_a_full_day() {
+        assert_eq!(span_of_music(2_460), "1,7 giorni");
+        assert_eq!(span_of_music(1_440), "1,0 giorni");
+        assert_eq!(span_of_music(20_000), "14 giorni");
+        assert_eq!(span_of_music(320), format::total(320 * 60_000));
+    }
+
+    #[test]
+    fn the_peak_period_is_the_busiest_one_or_the_peak_hours() {
+        let profile =
+            TimeOfDayProfile { evening_plays: 9, night_plays: 4, morning_plays: 4, ..Default::default() };
+        assert_eq!(peak_period(&profile), Some(Period::Evening));
+        // A tie goes to the earlier part of the day.
+        let tie = TimeOfDayProfile { morning_plays: 5, night_plays: 5, ..Default::default() };
+        assert_eq!(peak_period(&tie), Some(Period::Morning));
+        // No counts: the hour decides; no hour: nothing is claimed.
+        let hour = TimeOfDayProfile { peak_hour: Some(23), ..Default::default() };
+        assert_eq!(peak_period(&hour), Some(Period::Night));
+        assert_eq!(peak_period(&TimeOfDayProfile::default()), None);
+        assert_eq!(Period::of_hour(5), Period::Night);
+        assert_eq!(Period::of_hour(6), Period::Morning);
+        assert_eq!(Period::of_hour(12), Period::Afternoon);
+        assert_eq!(Period::of_hour(18), Period::Evening);
+        assert_eq!(Period::of_hour(22), Period::Night);
     }
 }

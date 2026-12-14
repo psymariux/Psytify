@@ -127,7 +127,7 @@ pub fn vibe_glyph(vibe: DjVibe) -> Glyph {
     match vibe {
         DjVibe::Auto => icons::INSIGHTS,
         DjVibe::Energia => icons::BOLT,
-        DjVibe::Notturno => icons::BEDTIME,
+        DjVibe::Notturno => icons::MOON,
         DjVibe::Classici => icons::HISTORY,
         DjVibe::Scoperta => icons::EXPLORE,
         DjVibe::Focus => icons::CENTER_FOCUS,

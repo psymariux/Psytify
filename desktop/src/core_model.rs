@@ -237,6 +237,7 @@ impl CoreModel {
         snapshot.external = views.external;
         snapshot.dj = views.dj;
         snapshot.mixes = link.stage.mixes();
+        snapshot.wrapped = views.wrapped;
         if let Some(downloads) = link.stage.downloads(&snapshot.downloads) {
             snapshot.downloads = Arc::new(downloads);
         }
@@ -283,6 +284,7 @@ impl CoreModel {
         next.external = views.external;
         next.dj = views.dj;
         next.mixes = link.stage.mixes();
+        next.wrapped = views.wrapped;
         if let Some(downloads) = link.stage.downloads(&next.downloads) {
             next.downloads = Arc::new(downloads);
         }

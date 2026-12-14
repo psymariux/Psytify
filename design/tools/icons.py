@@ -6,9 +6,9 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 `npm pack lucide-static@1.89.0 && tar -xzf lucide-static-1.89.0.tgz` gives `package/`.
 
 Writes
-  design/assets/icons/lucide/<key>.svg                                the 91 desktop icons, painted as an alpha mask
+  design/assets/icons/lucide/<key>.svg                                the 98 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
-  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 122 Android `SimpIcons.<Name>` icons;
+  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 129 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
   android-app/.../ui/icon/PsytifyWord.kt                              the wordmark's letters and tittle as two ImageVectors.
 
@@ -174,7 +174,6 @@ MAP = {
     "keyboard": ("keyboard", S),
     # the DJ's vibes and transport (D-038): Energia, Notturno, Scoperta, Focus, and stop
     "bolt": ("zap", S),
-    "bedtime": ("moon", S),
     "explore": ("compass", S),
     "center_focus": ("focus", S),
     "stop": ("square", F),
@@ -186,6 +185,14 @@ MAP = {
     "access_alarm": ("alarm-clock", S),
     "av_timer": ("timer", S),
     "calendar_today": ("calendar", S),
+    # Wrapped (D-039): the year's story names its numbers and its times of day with these
+    "clock": ("clock", S),
+    "sunrise": ("sunrise", S),
+    "sun": ("sun", S),
+    "sunset": ("sunset", S),
+    "moon": ("moon", S),
+    "trophy": ("trophy", S),
+    "image_down": ("image-down", S),
     "comment_outline": ("message-square", S),
     "add_photo_alternate": ("image-plus", S),
     # a playlist's own image: choose or change it, take it away (D-026)
@@ -193,17 +200,17 @@ MAP = {
 }
 
 # Present on one platform only (the rest are on both).
-DESKTOP_ONLY = {"bedtime", "bolt", "center_focus", "crop_square", "explore", "grid_view", "keyboard", "palette", "stop"}
+DESKTOP_ONLY = {"bolt", "center_focus", "crop_square", "explore", "grid_view", "keyboard", "palette", "stop"}
 ANDROID_ONLY = {
     "access_alarm", "auto_graph", "calendar_today", "comment_outline", "done",
     "download_for_offline_outlined", "fast_forward", "fast_rewind", "forward5", "help", "ios_share",
     "keyboard_double_arrow_down", "keyboard_double_arrow_left", "keyboard_double_arrow_right",
     "keyboard_double_arrow_up", "mic_off", "movie_off", "music_cast", "music_off", "receipt_long", "replay",
-    "replay5", "restart_alt", "rss_feed", "select_all", "send", "smartphone", "speed", "subtitles",
+    "replay5", "rss_feed", "select_all", "send", "smartphone", "speed", "subtitles",
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 91, 122
+EXPECT_DESKTOP, EXPECT_ANDROID = 98, 129
 
 
 def pascal(key):

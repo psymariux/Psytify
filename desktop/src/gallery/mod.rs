@@ -23,7 +23,7 @@ use crate::components::search_field::SearchField;
 use crate::components::track_row::{TrackRow, sample};
 use crate::components::{Button, Preview};
 use crate::theme::{col, dp};
-use crate::titlebar::{TitleBarState, title_bar, window_frame};
+use crate::titlebar::{AccountChip, TitleBarState, TitleUtility, title_bar, window_frame};
 
 /// Length of the test track in seconds (the seek simulates a 3:30 track).
 pub const DEMO_SECONDS: f32 = 210.0;
@@ -168,6 +168,13 @@ impl Render for Gallery {
                 history: crate::titlebar::HistoryButtons::none(),
                 on_close: std::rc::Rc::new(|_, cx| cx.quit()),
                 on_sidebar: None,
+                active: TitleUtility::None,
+                unread_news: 0,
+                account: AccountChip::Hidden,
+                on_news: None,
+                on_about: None,
+                on_settings: None,
+                on_account: None,
             },
             window,
             cx,

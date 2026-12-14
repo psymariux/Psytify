@@ -1,29 +1,32 @@
-//! Client-side title bar (CSD decorations, Wayland and X11): mark, pixel wordmark,
-//! history (Indietro and Avanti, lit only if there is a step), search, the account (the avatar in the circle
-//! pixel, «Accedi» or «Accesso in corso…»; nothing if the sign-in is not configured), window controls, plus the
-//! window's resize edges.
-//! `mark` at rest and `mark_play` (lime) while it plays: the mark is the playback light.
+//! Client-side title bar (CSD decorations, Wayland and X11): mark, history (Indietro and Avanti, lit only
+//! if there is a step), drag region, top-right utility cluster (Novità with unread count, Informazioni,
+//! Impostazioni, and the account pill), vertical separator, window controls, plus the window's resize edges.
 
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Div, Entity, HitboxBehavior, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Point, ResizeEdge, SharedString, Size, StatefulInteractiveElement,
     Styled, Window, WindowControlArea, canvas, div, point, px,
 };
-use psytify_design::sprite;
 use psytify_design::tokens::color::{SURFACE_CHROME, TEXT_TERTIARY};
 use psytify_design::tokens::size::ICON_BUTTON;
 use psytify_design::tokens::size::cover::AVATAR_S;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_META;
+use psytify_design::{identity, sprite};
 
 use crate::app::window_mode::{self, Button};
 use crate::components::IconButton;
+use crate::components::badge::{Badge, BadgeKind};
+use crate::components::control::{OnClick, Preview, wire, with_click};
+use crate::components::navigation::{SOFT_HOVER, SOFT_PRESSED, SOFT_SELECTED};
 use crate::components::search_field::SearchField;
 use crate::components::separator::Separator;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
+use crate::md::icons::{self, Glyph, Icon};
+use crate::md::shape::inset_ring;
 use crate::theme::md;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{IdText, TypeStyle, col, dp, geist_weight, r};
 
 /// Thickness in dp of the resize band along the edges.
 const RESIZE_BAND: f32 = 5.0;
@@ -128,6 +131,18 @@ pub enum AccountChip {
     SignedIn { avatar: Option<SharedString>, name: SharedString },
 }
 
+/// Which top-right utility item is active (if any).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleUtility {
+    #[default]
+    None,
+    News,
+    About,
+    Settings,
+    Profile,
+    SignIn,
+}
+
 /// State that the bar shows.
 pub struct TitleBarState {
     pub search: Entity<SearchField>,
@@ -136,6 +151,20 @@ pub struct TitleBarState {
     pub on_close: OnClose,
     /// Ctrl+B: the sidebar between expanded and rail.
     pub on_sidebar: Option<OnClose>,
+    /// Active top-right utility item (lights up Novità, Informazioni, Impostazioni, or the account pill).
+    pub active: TitleUtility,
+    /// Unread releases count shown as a badge on Novità.
+    pub unread_news: usize,
+    /// Account chip shown in the top-right utility cluster.
+    pub account: AccountChip,
+    /// Opens Novità (`Page::News`).
+    pub on_news: Option<OnClose>,
+    /// Opens Informazioni (`Page::Settings(Some(Section::About))`).
+    pub on_about: Option<OnClose>,
+    /// Opens Impostazioni (`Page::Settings(None)`).
+    pub on_settings: Option<OnClose>,
+    /// Opens the user's profile or sign-in.
+    pub on_account: Option<OnClose>,
 }
 
 /// The account to the right of the search (also in the gallery).
@@ -192,20 +221,217 @@ pub fn title_bar(state: TitleBarState, window: &mut Window, cx: &mut App) -> Any
 }
 
 /// Height of the title bar: the background strip above the planes.
-pub const TITLE_H: f32 = 36.0;
+pub const TITLE_H: f32 = 44.0;
 
 /// Where the Psytify mark sits in the title bar: its left edge and its side, dp. The opening animation lands there.
 pub const MARK_LEFT: f32 = 20.0;
 pub const MARK_SIDE: f32 = 16.0;
+
+const UTILITY_BUTTON: f32 = 32.0;
+const UTILITY_GLYPH: f32 = 18.0;
+const UTILITY_AVATAR: f32 = 28.0;
 
 /// A small window or history button of the title bar (28 dp).
 fn bar_button(id: &'static str, icon: &'static str, tip: &'static str, keys: Option<&str>) -> IconButton {
     IconButton::new(id, icon).size(28.0).tooltip(tip, keys)
 }
 
+fn to_on_click(handler: Option<OnClose>) -> Option<OnClick> {
+    handler.map(|h| {
+        std::rc::Rc::new(move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| h(window, cx))
+            as OnClick
+    })
+}
+
+/// A 32 dp circular utility action in the title bar's top-right cluster (Novità, Informazioni, Impostazioni).
+#[allow(clippy::too_many_arguments)]
+fn utility_button(
+    id: &'static str,
+    glyph: Glyph,
+    tip: &'static str,
+    active: bool,
+    badge: Option<usize>,
+    handler: Option<OnClose>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let scheme = md::scheme();
+    let wired = wire(&gpui::ElementId::Name(id.into()), handler.is_none(), Preview::Live, window, cx);
+    let v = wired.visual;
+    let fill = if v.pressed {
+        Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+    } else if active {
+        Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
+    } else if v.hover_t > 0.0 {
+        Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
+    } else {
+        None
+    };
+    let color = md::c(if active || v.hover_t > 0.5 || v.pressed {
+        scheme.on_surface
+    } else {
+        scheme.on_surface_variant
+    });
+    let mut button = wired
+        .element
+        .relative()
+        .flex_none()
+        .size(dp(UTILITY_BUTTON))
+        .rounded(r(identity::shape::ROUND))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(glyph, color).size(UTILITY_GLYPH))
+        .child(inset_ring(identity::shape::ROUND, wired.focus.clone(), v.force_ring));
+    if let Some(fill) = fill {
+        button = button.bg(fill);
+    }
+    let button = with_tooltip(with_click(button, to_on_click(handler)), tip, None);
+    let Some(count) = badge.filter(|c| *c > 0) else {
+        return button.into_any_element();
+    };
+    div()
+        .relative()
+        .flex_none()
+        .child(button)
+        .child(
+            div()
+                .absolute()
+                .top(dp(-2.0))
+                .right(dp(-2.0))
+                .child(Badge::new(count.min(99).to_string(), BadgeKind::Count)),
+        )
+        .into_any_element()
+}
+
+/// Top-right Moonlit account pill: circular 28 dp avatar + user name, «Accedi», or spinner while signing in.
+fn account_pill(
+    chip: AccountChip,
+    active: bool,
+    on_account: Option<OnClose>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let scheme = md::scheme();
+    match chip {
+        AccountChip::Hidden => None,
+        AccountChip::Working => {
+            let pill = div()
+                .id("title-account-working")
+                .flex_none()
+                .h(dp(UTILITY_BUTTON))
+                .px(dp(identity::space::S3))
+                .rounded(r(identity::shape::PILL))
+                .bg(md::alpha(scheme.on_surface, SOFT_HOVER))
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S2))
+                .child(
+                    crate::md::progress::Spinner::new()
+                        .side(identity::space::ICON_SMALL)
+                        .color(md::c(scheme.on_surface_variant)),
+                )
+                .child(
+                    div()
+                        .id_type(identity::typography::SECONDARY_BODY)
+                        .text_color(md::c(scheme.on_surface_variant))
+                        .child("Accesso…"),
+                );
+            Some(with_tooltip(pill, "Accesso in corso…", None).into_any_element())
+        }
+        AccountChip::SignedOut => {
+            let wired = wire(
+                &gpui::ElementId::Name("title-account".into()),
+                on_account.is_none(),
+                Preview::Live,
+                window,
+                cx,
+            );
+            let v = wired.visual;
+            let fill = if v.pressed {
+                md::alpha(scheme.on_surface, SOFT_PRESSED)
+            } else if active {
+                md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t)
+            } else if v.hover_t > 0.0 {
+                md::alpha(scheme.on_surface, SOFT_HOVER + SOFT_HOVER * v.hover_t)
+            } else {
+                md::alpha(scheme.on_surface, SOFT_HOVER)
+            };
+            let pill = wired
+                .element
+                .relative()
+                .flex_none()
+                .h(dp(UTILITY_BUTTON))
+                .px(dp(identity::space::S3))
+                .rounded(r(identity::shape::PILL))
+                .bg(fill)
+                .flex()
+                .items_center()
+                .gap(dp(6.0))
+                .child(Icon::new(icons::PERSON, md::c(scheme.on_surface)).size(identity::space::ICON_SMALL))
+                .child(
+                    div()
+                        .id_type(identity::typography::SECONDARY_BODY)
+                        .font_weight(geist_weight(500))
+                        .text_color(md::c(scheme.on_surface))
+                        .child("Accedi"),
+                )
+                .child(inset_ring(identity::shape::PILL, wired.focus.clone(), v.force_ring));
+            Some(
+                with_tooltip(with_click(pill, to_on_click(on_account)), "Accedi a Psytify", None)
+                    .into_any_element(),
+            )
+        }
+        AccountChip::SignedIn { avatar, name } => {
+            let wired = wire(
+                &gpui::ElementId::Name("title-account".into()),
+                on_account.is_none(),
+                Preview::Live,
+                window,
+                cx,
+            );
+            let v = wired.visual;
+            let fill = if v.pressed {
+                md::alpha(scheme.on_surface, SOFT_PRESSED)
+            } else if active {
+                md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t)
+            } else if v.hover_t > 0.0 {
+                md::alpha(scheme.on_surface, SOFT_HOVER + SOFT_HOVER * v.hover_t)
+            } else {
+                md::alpha(scheme.on_surface, SOFT_HOVER)
+            };
+            let pill = wired
+                .element
+                .relative()
+                .flex_none()
+                .h(dp(UTILITY_BUTTON))
+                .pl(dp(2.0))
+                .pr(dp(identity::space::S3))
+                .rounded(r(identity::shape::PILL))
+                .bg(fill)
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S2))
+                .child(Cover::new(UTILITY_AVATAR).url(avatar).circle())
+                .child(
+                    div()
+                        .max_w(dp(160.0))
+                        .id_type(identity::typography::SECONDARY_BODY)
+                        .font_weight(geist_weight(500))
+                        .text_color(md::c(scheme.on_surface))
+                        .truncate()
+                        .child(name.clone()),
+                )
+                .child(inset_ring(identity::shape::PILL, wired.focus.clone(), v.force_ring));
+            let tip = SharedString::from(format!("Il tuo profilo · {name}"));
+            Some(with_tooltip(with_click(pill, to_on_click(on_account)), tip, None).into_any_element())
+        }
+    }
+}
+
 /// The title bar's row, [`TITLE_H`] high, flat on the background (D-013): the 16 dp Psytify mark and the
-/// history at the start, the window controls at the end, no centred name (the OS title keeps it). `Shell`
-/// keeps it in a cached view.
+/// history at the start, the top-right utility cluster (Novità, Informazioni, Impostazioni, account pill),
+/// a subtle vertical separator and the window controls at the end. `Shell` keeps it in a cached view.
 pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div {
     let on_close = state.on_close;
     let history = |id, icon, label, keys, handler: Option<OnClose>| {
@@ -215,9 +441,9 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
             None => button,
         }
     };
-    // The empty stretch between the history and the window buttons moves the window. It must not sit under
-    // the buttons: on Windows a drag area answers `HTCAPTION` to the system hit test, which would swallow
-    // their clicks. Windows ignores `start_window_move` and moves through `WindowControlArea::Drag`
+    // The empty stretch between the history and the utility cluster moves the window. It must not sit under
+    // any interactive button: on Windows a drag area answers `HTCAPTION` to the system hit test, which would
+    // swallow clicks. Windows ignores `start_window_move` and moves through `WindowControlArea::Drag`
     // (double click maximises and restores natively). Linux and macOS start the move only once the pointer
     // moves with the button down: starting it at the press hands the pointer to the window manager, which
     // swallows the second press of a double click, so a maximized window could never be restored that way.
@@ -248,6 +474,51 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
             }
         });
     let _ = (state.search, state.playing, state.on_sidebar);
+    let news_on = state.active == TitleUtility::News;
+    let about_on = state.active == TitleUtility::About;
+    let settings_on = state.active == TitleUtility::Settings;
+    let account_on = match state.account {
+        AccountChip::SignedOut => state.active == TitleUtility::SignIn,
+        AccountChip::SignedIn { .. } => state.active == TitleUtility::Profile,
+        AccountChip::Hidden | AccountChip::Working => false,
+    };
+    let cluster = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(dp(6.0))
+        .child(utility_button(
+            "title-news",
+            icons::NOTIFICATIONS,
+            "Novità",
+            news_on,
+            Some(state.unread_news),
+            state.on_news,
+            window,
+            cx,
+        ))
+        .child(utility_button(
+            "title-about",
+            icons::INFO,
+            "Informazioni",
+            about_on,
+            None,
+            state.on_about,
+            window,
+            cx,
+        ))
+        .child(utility_button(
+            "title-settings",
+            icons::SETTINGS,
+            "Impostazioni",
+            settings_on,
+            None,
+            state.on_settings,
+            window,
+            cx,
+        ))
+        .children(account_pill(state.account, account_on, state.on_account, window, cx));
+    let divider = div().flex_none().h(dp(18.0)).mx(dp(4.0)).child(Separator::vertical());
     div()
         .relative()
         .w_full()
@@ -263,6 +534,8 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
         .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
         .child(drag)
+        .child(cluster)
+        .child(divider)
         .child(
             bar_button("win-min", sprite::ICON_MINIMIZE, "Riduci a icona", None)
                 .on_click(|_, window, _| window.minimize_window()),

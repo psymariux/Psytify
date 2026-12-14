@@ -8,21 +8,27 @@ struct ProfileScreen: View {
     @EnvironmentObject private var store: CoreStore
 
     var body: some View {
-        Form {
-            content
-            Section {
-                Text("Accesso con Google, GitHub e Discord, amici, jam, scaricati e impostazioni.")
-                    .role(PsytifyText.secondaryBody, PsytifyPalette.textSecondary)
-                    .listRowBackground(PsytifyScheme.surfaceContainer)
-            } header: {
-                Text("Presto disponibile")
+        if store.core != nil, let account = store.account, account.state == .signedIn, !account.needsProfile, let handle = account.handle {
+            PageList(route: .profile(handle: handle))
+                .navigationTitle("Profilo")
+                .navigationBarTitleDisplayMode(.large)
+        } else {
+            Form {
+                content
+                Section {
+                    Text("Accesso con Google, GitHub e Discord, amici, jam, scaricati e impostazioni.")
+                        .role(PsytifyText.secondaryBody, PsytifyPalette.textSecondary)
+                        .listRowBackground(PsytifyScheme.surfaceContainer)
+                } header: {
+                    Text("Presto disponibile")
+                }
             }
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background(PsytifyPalette.background)
+            .navigationTitle("Profilo")
+            .navigationBarTitleDisplayMode(.large)
         }
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .background(PsytifyPalette.background)
-        .navigationTitle("Profilo")
-        .navigationBarTitleDisplayMode(.large)
     }
 
     @ViewBuilder

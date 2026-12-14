@@ -77,6 +77,7 @@ import dev.psytify.app.ui.icon.AddPhotoAlternate
 import dev.psytify.app.ui.icon.HideImage
 import dev.psytify.app.ui.icon.ArrowBackIosNew
 import dev.psytify.app.ui.icon.CheckCircle
+import dev.psytify.app.ui.icon.Close
 import dev.psytify.app.ui.icon.Delete
 import dev.psytify.app.ui.icon.DownloadForOffline
 import dev.psytify.app.ui.icon.Edit
@@ -292,7 +293,21 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.SIGN_OUT -> SimpIcons.Logout
     PageAction.VERIFY -> SimpIcons.CheckCircle
     PageAction.RETRY -> SimpIcons.Refresh
-    PageAction.FOLLOW, PageAction.RELATION, PageAction.OPEN_ARTIST -> null
+    PageAction.FOLLOW,
+    PageAction.RELATION,
+    PageAction.OPEN_ARTIST,
+    PageAction.CLEAR_HISTORY,
+    PageAction.CANCEL_BATCH,
+    PageAction.REMOVE_TRACKS,
+    PageAction.CANCEL_ALL,
+    PageAction.REMOVE_ALL,
+    -> null
+}
+
+private fun HeaderButton.pillIcon(): ImageVector? = when (action) {
+    PageAction.CANCEL_BATCH, PageAction.CANCEL_ALL -> SimpIcons.Close
+    PageAction.REMOVE_TRACKS, PageAction.REMOVE_ALL -> SimpIcons.Delete
+    else -> null
 }
 
 /** The primary action as the pill, the others as round buttons after it; a labelled one as a soft pill. */
@@ -321,7 +336,7 @@ private fun HeaderActions(buttons: List<HeaderButton>, onAction: (PageAction) ->
 private fun HeaderAction(button: HeaderButton, onAction: (PageAction) -> Unit) {
     val icon = button.icon()
     if (icon == null) {
-        PillButton(button.label, onClick = { onAction(button.action) }, filled = false, enabled = button.enabled)
+        PillButton(button.label, onClick = { onAction(button.action) }, icon = button.pillIcon(), filled = false, enabled = button.enabled)
         return
     }
     val colors = MaterialTheme.colorScheme

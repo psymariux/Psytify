@@ -411,6 +411,12 @@ pub(crate) enum AudioOp {
     Equalizer(eq::Settings),
     /// Reads the position, whether the track has ended and whether a seek has failed.
     Poll,
+    /// Plays DJ voice bytes on the secondary mixer channel with music ducking.
+    PlayVoice(Vec<u8>),
+    /// Stops DJ voice playback and restores music volume.
+    StopVoice,
+    /// Polls whether the DJ voice channel is still playing.
+    PollVoice,
 }
 
 /// What the audio output answers.
@@ -425,6 +431,8 @@ pub(crate) enum AudioFact {
         finished: bool,
         seek_failed: bool,
     },
+    VoiceStarted(Result<(), AppError>),
+    VoicePlaying(bool),
 }
 
 /// Runs `op` on the output `audio` (absent if there is no sound card). It is here because the
@@ -464,6 +472,14 @@ pub(crate) fn run_audio(audio: &mut Option<AudioOutput>, op: AudioOp) -> Option<
             finished: audio.finished(),
             seek_failed: audio.take_seek_failure(),
         }),
+        (AudioOp::PlayVoice(bytes), Some(audio)) => Some(AudioFact::VoiceStarted(audio.play_voice(bytes))),
+        (AudioOp::PlayVoice(_), None) => Some(AudioFact::VoiceStarted(Err(AppError::AudioDevice))),
+        (AudioOp::StopVoice, Some(audio)) => {
+            audio.stop_voice();
+            None
+        }
+        (AudioOp::PollVoice, Some(audio)) => Some(AudioFact::VoicePlaying(audio.is_voice_playing())),
+        (AudioOp::PollVoice, None) => Some(AudioFact::VoicePlaying(false)),
         (_, None) => None,
     }
 }
@@ -775,6 +791,21 @@ impl Playback {
         effects: &mut Vec<Effect>,
     ) {
         if self.system.set_discord(presence, app_id, effects) {
+            self.system.sync(&self.view, now, effects);
+        }
+    }
+
+    /// Updates the backend URL, active Jam, and DJ state used for Discord Rich Presence metadata.
+    pub(crate) fn set_discord_context(
+        &mut self,
+        api_base_url: &str,
+        jam_code: Option<&str>,
+        jam_members: usize,
+        dj_active: bool,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        if self.system.set_discord_context(api_base_url, jam_code, jam_members, dj_active) {
             self.system.sync(&self.view, now, effects);
         }
     }
@@ -1122,6 +1153,7 @@ impl Playback {
             AudioFact::Polled { position, finished, seek_failed } => {
                 self.polled(position, finished, seek_failed, now, effects);
             }
+            AudioFact::VoiceStarted(_) | AudioFact::VoicePlaying(_) => {}
         }
         self.sync(now, effects);
     }

@@ -149,6 +149,7 @@ fn activity(now: Option<NowPlaying>) -> Activity {
             id: Uuid::from_u128(0xF1C5_1000 + ix as u128),
             name: name.to_owned(),
             plays,
+            cover_url: None,
         })
         .collect(),
     }

@@ -279,4 +279,44 @@ Owner request (2026-12-14): redesign *Cerca* so artists, albums, playlists, and 
 
 Alternatives: keep per-page `QuickMenu` overlays for cards (rejected: `Shell`'s unified `OpenMenu` popup already manages outside-click dismissal, Escape, `Z_MENU` layering, and exit motion). Palette and fonts unchanged (D-002, D-003).
 
+## D-033 (2026-12-14) Larger NowPanel cover and video slot
+Owner request (2026-12-14): give the right *In riproduzione* deck artwork and music video slot generous presence on standard/wide desktop windows instead of shrinking it into a small square to fit lyrics above the fold.
+
+- **Deck width (`design/src/m3/space.rs`)**: `NOW_PANEL_SHARE` raised from `0.30` to `0.32` and `NOW_PANEL_MAX` raised from `400.0` to `432.0` dp so standard/wide windows give the deck 380–432 dp while keeping `MIN_PAGE_W` (560 dp) intact for docked mode.
+- **Stage slot (`desktop/src/app/now_panel.rs`)**: `STAGE_ART_MAX` raised from `320.0` to `400.0` dp, `STAGE_COVER_MIN` raised from `160.0` to `240.0` dp, and `STAGE_SIDE` / `GUTTER` tightened from `S6` (32 dp) to `S4` (16 dp) so cover, track info, seek bar, and lyrics share a 400 dp column. `stage_cover(art_w, deck_h)` no longer subtracts `LYRICS_MIN` from `deck_h` because `#now-scroll` handles vertical scrolling cleanly, only shrinking on very short decks down to `STAGE_COVER_MIN`. The `Cover | Video` pill toggle stays anchored in the top-right corner of the slot (`media_slot`).
+
+Alternatives: shrinking the cover dynamically to fit all lyrics without scrolling (rejected: collapsed the cover to 160–240 dp on standard laptop heights). Palette and fonts unchanged (D-002, D-003).
+
+## D-034 (2026-12-14) Top-right header utility cluster (`titlebar.rs`, `sidebar.rs`, `chrome.rs`)
+Owner request (2026-12-14): keep the left sidebar focused on navigation and library, and move account profile, notifications, info, and settings to a clean top-right header utility cluster.
+
+- **Sidebar (`desktop/src/app/sidebar.rs`)**: removed `sidebar_foot()` (account row, bell, settings gear) from both the expanded sidebar and the 72 dp rail.
+- **Title bar (`desktop/src/titlebar.rs`, `desktop/src/app/chrome.rs`)**: bumped `TITLE_H` from `36.0` to `44.0` dp (`intro::dock` derives its Y coordinate from `TITLE_H` automatically) and added a top-right utility cluster strictly outside `WindowControlArea::Drag`, separated from the `min / max / close` window controls by an 18 dp vertical hairline (`Separator::vertical()`):
+  1. **Novità** (`icons::NOTIFICATIONS`, 32 dp round target) with unread count badge (`BadgeKind::Count`, `unread_news > 0`) and `SOFT_SELECTED` wash when `current == Page::News`.
+  2. **Informazioni** (`icons::INFO`, 32 dp round target) opening `Page::Settings(Some(Section::About))`.
+  3. **Impostazioni** (`icons::SETTINGS`, 32 dp round target) opening `Page::Settings(None)`.
+  4. **Account Pill** (`identity::shape::PILL`, 32 dp height): 28 dp circular `Cover` avatar + display name in Geist Sans (`SECONDARY_BODY`, 500 weight), or `"Accedi"` when signed out, or spinner `"Accesso…"` while signing in; tooltip `"Il tuo profilo · {name}"`, Moonlit `SOFT_HOVER` / `SOFT_SELECTED` washes.
+- **Cache invalidation (`desktop/src/app/chrome.rs`)**: `ChromeKey::TitleBar` now tracks `current: Page`, `unread_news: usize`, and `account: AccountChip`.
+
+Alternatives: keeping the utility buttons in the sidebar foot and duplicating the account in the title bar (rejected: cluttered the library column and duplicated entry points). Palette and fonts unchanged (D-002, D-003).
+
+## D-035 (2026-12-14) Circular Top Artists cards, deduplicated recent listens, and simplified Credits
+Owner request (2026-12-14): present *Artisti più ascoltati* on the profile page with circular portraits and rank badges, ensure *Ascolti recenti* never shows duplicate track rows, and streamline *Informazioni* credits.
+
+- **Profile Top Artists (`desktop/src/app/profile_page.rs`)**: replaced plain `Row::Artist(ix)` list rows with `Row::TopArtistsGrid`, a wrapping responsive shelf of 168 dp cards featuring 148 dp circular `Cover::new(148.0).circle()` portraits (populated from `TopArtist.cover_url` with fallback from recent listens / now playing), `#01` mono rank pill (`METADATA`, `accent-warm` on `#01`), centered `TRACK_TITLE` name, `METADATA` `text-secondary` play count, Moonlit `SOFT_HOVER` / `SOFT_PRESSED` wash, and click-to-open `Page::Artist(id)`.
+- **Recent listens & Wrapped entry (`desktop/src/app/profile_page.rs`)**: `Texts::of` defensively deduplicates `open.recent` by `track.id` preserving newest-first order (keeping `plan`, row rendering, and `play_recent` aligned on the deduplicated slice). Added `"Il tuo Wrapped"` primary action button in `ProfilePage::header` for `Relation::Me` (`open_wrapped` hook for Stage 2 `Page::Wrapped`).
+- **Credits & Lossless detail (`desktop/src/app/settings_page.rs`)**: simplified `CREDITS` to `("Autore", "PsyMariux")` and `("Licenza", "GNU Affero General Public License v3.0 (AGPL-3.0-only)")`, and updated `quality_detail(Quality::Lossless)` to reference Internet Archive and compatible lossless sources.
+
+Status: `psytify-design` changes verified via `cargo fmt`, `cargo clippy -p psytify-design --all-targets -- -D warnings`, and `cargo test -p psytify-design`; `desktop` chrome/profile/now-panel changes await Stage 2 wiring in `desktop/src/app/mod.rs`, `desktop/src/app/nav.rs`, `desktop/src/gallery/mod.rs`, and `TopArtist.cover_url` in `core`.
+
+## D-036 (2026-12-14) Expressive Wrapped & Interactive DJ + Balanced Personal Mixes
+Owner request (2026-12-14): deliver a native GPUI Wrapped 2026 story, an AI/neural-voiced Interactive DJ mode, and Personalized Mixes while preserving the Design Constitution's three-intensity discipline (`PSYTIFY_DESIGN_CONSTITUTION.md` §2).
+
+- **Wrapped (`desktop/src/app/wrapped_page.rs`) — Expressive intensity**: full-canvas 8-slide interactive story with segmented progress bar, keyboard/click navigation, `DISPLAY` mono listening metrics, circular top artist portraits, listening aura & lossless stats, soundtrack playback, and finale poster export (`render_wrapped_poster`) / playlist creation (`LibraryCmd::CreatePlaylist`).
+- **Interactive DJ (`desktop/src/app/dj_page.rs`) — Expressive intensity**: native GPUI `canvas`-painted concentric DJ Orb in `accent-warm` with subtle cover-derived light, pulsing cleanly on real `Speaking`/`Playing` state and static under `reduce_motion`; live Italian caption card, vibe pills (`Auto`, `Energia`, `Notturno`, `Classici`, `Scoperta`, `Focus`), voice selector (`Diego`, `Isabella`, `Giuseppe`), mute toggle, and current set tracklist.
+- **Personal Mixes (`desktop/src/app/mixes_page.rs`) — Balanced intensity**: editorial grid of `PersonalMix` cards (Daily Mixes, Scoperta, Energia, Notturno, Classici, Artist Mixes) with 2x2 `Collage` mosaics, kind badges, and a full tracklist detail view supporting playback, shuffle, batch download/cancellation, playlist saving, and regeneration.
+
+Status: architectural & intensity decision recorded alongside desktop implementation; full crate link and visual verification follow Stage 2 integration.
+
+
 Status: implemented on desktop (`components/tile.rs`, `components/card.rs`, `app/mod.rs`, `app/search_page.rs`, `app/stage_view.rs`, `app/now_panel.rs`, `app/home_page.rs`, `app/library_page.rs`, `app/artist_page.rs`). Checked: `cargo fmt`, `cargo clippy -p psytify --all-targets -- -D warnings` (with and without the default `video` feature) and `cargo test -p psytify` (331 passed). Checked visually: one screenshot of the Search page with the `catalog` fixture (query «mare», deck open, narrow window: filter chips, stacked *Risultato migliore* card, *Brani* list); the artist and album shelves below the fold, the wide two-column hero, the right-click menus and the automatic full-screen clip were not looked at live. Android is unchanged.

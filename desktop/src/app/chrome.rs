@@ -30,6 +30,9 @@ pub enum Key {
         forward: bool,
         /// (maximized, full screen): the window button changes with it.
         mode: (bool, bool),
+        current: Page,
+        unread_news: usize,
+        account: AccountChip,
     },
     Sidebar {
         current: Page,

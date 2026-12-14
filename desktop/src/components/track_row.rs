@@ -134,7 +134,7 @@ impl TrackRow {
         self
     }
 
-    /// Download: downloads the track (only if its state allows it: available or failed).
+    /// Download: downloads, cancels, retries, or removes the track (any state except `NotDownloadable`).
     pub fn on_download(
         mut self,
         handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -302,10 +302,7 @@ impl RenderOnce for TrackRow {
         // always. If it cannot be downloaded, the space stays.
         let download_visible = hot || !matches!(self.data.download, DownloadState::Available);
         let download = if download_visible {
-            let clickable = matches!(
-                self.data.download,
-                DownloadState::Available | DownloadState::Error | DownloadState::Lost
-            );
+            let clickable = !matches!(self.data.download, DownloadState::NotDownloadable);
             let indicator =
                 DownloadIndicator::new(SharedString::from(format!("{id}-dl")), self.data.download);
             let slot = div().w(dp(action)).flex().justify_center();
@@ -315,6 +312,7 @@ impl RenderOnce for TrackRow {
                         div()
                             .id(SharedString::from(format!("{id}-dl-hit")))
                             .cursor_pointer()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |event, window, cx| {
                                 cx.stop_propagation();
                                 handler(event, window, cx);

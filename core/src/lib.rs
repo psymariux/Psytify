@@ -14,6 +14,7 @@ pub mod config;
 // Compiled everywhere: its status type is in the core's views; the IPC thread only runs off Android.
 #[allow(dead_code)]
 pub mod discord;
+pub mod dj;
 mod effect;
 pub mod error;
 pub mod feed;
@@ -23,6 +24,7 @@ pub mod jam;
 #[cfg(target_os = "linux")]
 pub mod launch;
 pub mod media;
+pub mod mixes;
 pub mod novelty;
 pub mod offline;
 pub mod platform;
@@ -35,6 +37,7 @@ pub mod system_motion;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod update_install;
+pub mod wrapped;
 /// The side of the music video that the frontends use directly: the audio sync rules, pure,
 /// to apply to their player (the rest, which video and when, is `VideoCmd` and `VideoView`).
 #[cfg(feature = "video")]

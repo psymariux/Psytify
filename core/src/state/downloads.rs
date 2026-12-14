@@ -70,6 +70,11 @@ pub enum DownloadsCmd {
     /// Removes from the queue a track waiting, stops one in progress (its temporary file disappears),
     /// or removes one failed from the list.
     Cancel(Uuid),
+    /// Cancels all queued, preparing, downloading, and failed items, aborting active transfers and clearing
+    /// any active batch.
+    CancelAll,
+    /// Cancels every queued, preparing, downloading, or failed item whose track id is in the list.
+    CancelBatch(Arc<[Uuid]>),
     /// Retries a failed download.
     Retry(Uuid),
     /// Changes the download quality.
@@ -77,6 +82,10 @@ pub enum DownloadsCmd {
     /// Removes a track from the device: the index entry disappears at once, the file if it is still
     /// the downloaded one.
     Remove(Uuid),
+    /// Removes all matching saved tracks from the device.
+    RemoveTracks(Arc<[Uuid]>),
+    /// Removes all saved tracks from the device.
+    RemoveAll,
     /// Checks the downloaded files thoroughly (existence, weight and SHA-256): those that are not in order
     /// are marked, those back in order are freed. At startup the core only does the quick check.
     Verify,
@@ -261,6 +270,10 @@ pub enum DownloadsEvent {
         failed: usize,
         last_error: Option<AppError>,
     },
+    /// One or more queued/active/failed downloads were cancelled via `CancelAll` or `CancelBatch`.
+    BatchCancelled {
+        cancelled: usize,
+    },
     Refused(Refusal),
     /// A new release to offer. `notify` says to warn even outside the app (on the phone):
     /// only from the periodic check and once per release.
@@ -292,6 +305,10 @@ pub enum DownloadsEvent {
     RemoveFailed {
         title: String,
         error: AppError,
+    },
+    /// Multiple tracks were removed from the device via `RemoveTracks` or `RemoveAll`.
+    RemovedMany {
+        count: usize,
     },
     /// The thorough check of the files has finished: how many tracks, and how many are not in order.
     Verified {
@@ -436,6 +453,8 @@ pub(crate) enum Job {
     Verify { entries: Vec<(Uuid, LocalFile, String)>, deep: bool },
     /// Removes from disk the file of a track removed from the index, if it still weighs `size`.
     Remove { path: PathBuf, size: u64, title: String },
+    /// Removes from disk the files of multiple tracks removed from the index.
+    RemoveMany(Vec<(PathBuf, u64)>),
     /// Opens the downloads folder in the file manager.
     OpenFolder(PathBuf),
     /// Opens the update package's folder in the file manager.
@@ -469,6 +488,9 @@ pub(crate) enum Done {
     Removed {
         title: String,
         result: Result<bool, AppError>,
+    },
+    RemovedMany {
+        count: usize,
     },
     FolderOpened(bool),
     UpdateRevealed(bool),
@@ -679,6 +701,8 @@ impl Downloads {
             DownloadsCmd::DownloadAs(track, quality) => self.download_one(*track, quality, effects),
             DownloadsCmd::DownloadAll(tracks) => self.download_all(&tracks, effects),
             DownloadsCmd::Cancel(id) => self.cancel(id, effects),
+            DownloadsCmd::CancelAll => self.cancel_all(effects),
+            DownloadsCmd::CancelBatch(ids) => self.cancel_batch(&ids, effects),
             DownloadsCmd::Retry(id) => self.retry(id, effects),
             DownloadsCmd::SetQuality(quality) => {
                 if self.view.quality != quality {
@@ -687,6 +711,8 @@ impl Downloads {
                 }
             }
             DownloadsCmd::Remove(id) => self.remove(id, effects),
+            DownloadsCmd::RemoveTracks(ids) => self.remove_many(&ids, effects),
+            DownloadsCmd::RemoveAll => self.remove_all(effects),
             DownloadsCmd::Verify => self.verify(true, effects),
             DownloadsCmd::OpenFolder => Self::run(effects, Job::OpenFolder(self.dirs.downloads.clone())),
             DownloadsCmd::CheckUpdate(kind) => self.check_update(kind, effects),
@@ -868,6 +894,62 @@ impl Downloads {
         self.pump(effects);
     }
 
+    fn cancel_all(&mut self, effects: &mut Vec<Effect>) {
+        let cancelled = self.view.items.len();
+        let had_batch = self.view.batch.is_some();
+        if cancelled == 0 && !had_batch {
+            return;
+        }
+        for (_, slot) in self.slots.drain() {
+            slot.cancel.cancel();
+        }
+        if cancelled > 0 {
+            self.view_mut().items.make_mut().clear();
+        }
+        if had_batch {
+            self.view_mut().batch = None;
+        }
+        self.batch_error = None;
+        self.stop_ticking_if_idle(effects);
+        if cancelled > 0 {
+            self.raise(DownloadsEvent::BatchCancelled { cancelled });
+        }
+    }
+
+    fn cancel_batch(&mut self, ids: &[Uuid], effects: &mut Vec<Effect>) {
+        if ids.is_empty() || self.view.items.is_empty() {
+            return;
+        }
+        let targets: HashSet<Uuid> = ids.iter().copied().collect();
+        let mut cancelled = 0usize;
+        let mut batched_busy = 0usize;
+        for item in self.view.items.iter() {
+            if targets.contains(&item.track.id) {
+                cancelled += 1;
+                if item.batched && item.is_busy() {
+                    batched_busy += 1;
+                }
+            }
+        }
+        if cancelled == 0 {
+            return;
+        }
+        for id in &targets {
+            if let Some(slot) = self.slots.remove(id) {
+                slot.cancel.cancel();
+            }
+        }
+        self.view_mut().items.make_mut().retain(|item| !targets.contains(&item.track.id));
+        if batched_busy > 0
+            && let Some(batch) = self.view_mut().batch.as_mut()
+        {
+            batch.total = batch.total.saturating_sub(batched_busy);
+        }
+        self.raise(DownloadsEvent::BatchCancelled { cancelled });
+        self.stop_ticking_if_idle(effects);
+        self.pump(effects);
+    }
+
     fn retry(&mut self, id: Uuid, effects: &mut Vec<Effect>) {
         let Some(item) = self.view.item(id).filter(|item| !item.is_busy()) else { return };
         let (track, quality) = (Arc::clone(&item.track), item.quality);
@@ -961,6 +1043,11 @@ impl Downloads {
                 Ok(kept_file) => self.raise(DownloadsEvent::Removed { title, kept_file }),
                 Err(error) => self.raise(DownloadsEvent::RemoveFailed { title, error }),
             },
+            Done::RemovedMany { count } => {
+                if count > 0 {
+                    self.raise(DownloadsEvent::RemovedMany { count });
+                }
+            }
             Done::FolderOpened(opened) => {
                 if !opened {
                     self.raise(DownloadsEvent::FolderNotOpened);
@@ -1077,6 +1164,47 @@ impl Downloads {
             effects,
             Job::Remove { path: saved.path, size: saved.size, title: saved.track.title.clone() },
         );
+    }
+
+    fn remove_many(&mut self, ids: &[Uuid], effects: &mut Vec<Effect>) {
+        if ids.is_empty() || self.view.saved.is_empty() {
+            return;
+        }
+        let targets: HashSet<Uuid> = ids.iter().copied().collect();
+        let files: Vec<(PathBuf, u64)> = self
+            .view
+            .saved
+            .iter()
+            .filter(|entry| targets.contains(&entry.track.id))
+            .map(|entry| (entry.path.clone(), entry.size))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let view = self.view_mut();
+        view.saved.make_mut().retain(|entry| !targets.contains(&entry.track.id));
+        if view.lost.iter().any(|lost| targets.contains(&lost.id)) {
+            view.lost.make_mut().retain(|lost| !targets.contains(&lost.id));
+        }
+        self.persist = true;
+        self.reindex();
+        Self::run(effects, Job::RemoveMany(files));
+    }
+
+    fn remove_all(&mut self, effects: &mut Vec<Effect>) {
+        if self.view.saved.is_empty() {
+            return;
+        }
+        let files: Vec<(PathBuf, u64)> =
+            self.view.saved.iter().map(|entry| (entry.path.clone(), entry.size)).collect();
+        let view = self.view_mut();
+        view.saved.make_mut().clear();
+        if !view.lost.is_empty() {
+            view.lost.make_mut().clear();
+        }
+        self.persist = true;
+        self.reindex();
+        Self::run(effects, Job::RemoveMany(files));
     }
 
     /// Checks the index's files outside the reducer. `deep` reads the content too: the user asks for it;
@@ -1373,6 +1501,13 @@ impl Job {
                 let result = remove_saved(&path, size).await;
                 Done::Removed { title, result }
             }
+            Self::RemoveMany(files) => {
+                let count = files.len();
+                for (path, size) in files {
+                    let _ = remove_saved(&path, size).await;
+                }
+                Done::RemovedMany { count }
+            }
             Self::OpenFolder(dir) => Done::FolderOpened(open_folder(dir).await),
             // The folder is already there (the package is in it): if it has gone meanwhile, it is
             // recreated empty and opened all the same, as the downloads one is.
@@ -1403,6 +1538,7 @@ impl Job {
             Self::Remove { title, .. } => {
                 Done::Removed { title: title.clone(), result: Err(AppError::Io("job lost".into())) }
             }
+            Self::RemoveMany(files) => Done::RemovedMany { count: files.len() },
             Self::OpenFolder(_) => Done::FolderOpened(false),
             Self::RevealUpdate(_) => Done::UpdateRevealed(false),
         }
@@ -2545,5 +2681,54 @@ mod tests {
         );
         assert_eq!(state.settings.view.config.downloaded.len(), 1);
         assert!(state.downloads.view.is_saved(id(1)));
+    }
+
+    #[test]
+    fn cancel_all_and_cancel_batch_abort_active_slots_and_clear_queue() {
+        let mut rig = Rig::new();
+        let tracks: Arc<[Track]> = vec![track(1), track(2), track(3), track(4)].into();
+        let effects = rig.cmd(DownloadsCmd::DownloadAll(tracks));
+        let active_cancels: Vec<Cancel> = jobs(effects)
+            .into_iter()
+            .filter_map(|job| match job {
+                Job::Track { cancel, .. } => Some(cancel),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(active_cancels.len(), BATCH_PARALLEL);
+        assert_eq!(rig.view().items.len(), 4);
+        assert_eq!(rig.view().batch.map(|b| b.total), Some(4));
+
+        // Cancel two tracks (one active, one queued) via CancelBatch.
+        rig.cmd(DownloadsCmd::CancelBatch(Arc::from([id(1), id(3)])));
+        assert!(active_cancels[0].is_cancelled());
+        assert!(!active_cancels[1].is_cancelled());
+        assert_eq!(rig.view().items.len(), 2);
+        assert_eq!(rig.view().batch.map(|b| b.total), Some(2));
+        assert!(rig.events().contains(&DownloadsEvent::BatchCancelled { cancelled: 2 }));
+
+        // Cancel remaining via CancelAll.
+        rig.cmd(DownloadsCmd::CancelAll);
+        assert!(active_cancels[1].is_cancelled());
+        assert!(rig.view().items.is_empty());
+        assert!(rig.view().batch.is_none());
+        assert_eq!(rig.events().last(), Some(&DownloadsEvent::BatchCancelled { cancelled: 2 }));
+    }
+
+    #[test]
+    fn remove_tracks_and_remove_all_clear_saved_entries() {
+        let mut rig = rig_with_saved(&[1, 2, 3]);
+        let effects = rig.cmd(DownloadsCmd::RemoveTracks(Arc::from([id(1), id(3)])));
+        assert!(matches!(jobs(effects).as_slice(), [Job::RemoveMany(files)] if files.len() == 2));
+        assert_eq!(rig.view().saved.len(), 1);
+        assert!(rig.view().is_saved(id(2)));
+        rig.done(Done::RemovedMany { count: 2 });
+        assert_eq!(rig.events(), [DownloadsEvent::RemovedMany { count: 2 }]);
+
+        let effects = rig.cmd(DownloadsCmd::RemoveAll);
+        assert!(matches!(jobs(effects).as_slice(), [Job::RemoveMany(files)] if files.len() == 1));
+        assert!(rig.view().saved.is_empty());
+        rig.done(Done::RemovedMany { count: 1 });
+        assert_eq!(rig.events().last(), Some(&DownloadsEvent::RemovedMany { count: 1 }));
     }
 }

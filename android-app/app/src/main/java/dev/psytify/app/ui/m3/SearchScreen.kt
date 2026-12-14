@@ -7,10 +7,17 @@
 package dev.psytify.app.ui.m3
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.psytify.app.rust.Row as PageRow
 import dev.psytify.app.rust.importablePlaylist
 import dev.psytify.app.rust.playableVideo
+import dev.psytify.app.rust.searchExploreGenres
 import dev.psytify.app.ui.icon.PlaylistAdd
 
 import androidx.compose.animation.AnimatedContent
@@ -102,6 +109,9 @@ fun SearchScreen(
     val focus = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val list = rememberLazyListState()
+    val view by page.view.collectAsStateWithLifecycle()
+    val chips = view?.rows?.firstOrNull() as? PageRow.Chips
+    val genres = remember { searchExploreGenres() }
     var barHeightPx by remember { mutableIntStateOf(0) }
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     var placeholder by remember { mutableIntStateOf(0) }
@@ -122,6 +132,8 @@ fun SearchScreen(
             onMenu = onMenu,
             modifier = Modifier.fillMaxSize(),
             state = list,
+            chipsInHeader = true,
+            hideEmpty = query.isEmpty(),
             top = {
                 item(key = "search-bar-space") { Spacer(Modifier.height(with(density) { barHeightPx.toDp() })) }
                 // A pasted playlist link: the import comes before the results, as on the desktop.
@@ -167,11 +179,37 @@ fun SearchScreen(
                     }
                 }
                 if (query.isEmpty()) {
-                    item(key = "search-intro") {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = PhoneGutter).padding(top = PsytifyLayout.S6, bottom = PsytifyLayout.S5)) {
-                            Text("Tutto quello che ti serve", style = PsytifyText.SECTION_TITLE, color = MaterialTheme.colorScheme.onSurface)
-                            Spacer(Modifier.height(PsytifyLayout.S1))
-                            Text("Cerca brani, artisti, album e playlist", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    item(key = "search-explore") {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PhoneGutter)
+                                .padding(top = PsytifyLayout.S4, bottom = PsytifyLayout.S2),
+                        ) {
+                            SectionTitle("Esplora")
+                            Spacer(Modifier.height(PsytifyLayout.S3))
+                            Column(verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S2)) {
+                                genres.chunked(2).forEach { pair ->
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
+                                    ) {
+                                        pair.forEach { genre ->
+                                            ExploreGenreCard(
+                                                genre = genre,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    focus.clearFocus()
+                                                    onQuery(genre)
+                                                },
+                                            )
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -252,7 +290,35 @@ fun SearchScreen(
                     windowInsets = WindowInsets(0),
                     content = {},
                 )
+                if (query.isNotEmpty() && chips != null) {
+                    val version = view?.version ?: 0UL
+                    LazyRow(
+                        Modifier.fillMaxWidth().padding(top = PsytifyLayout.S2),
+                        contentPadding = PaddingValues(horizontal = PhoneGutter),
+                        horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
+                    ) {
+                        itemsIndexed(chips.chips) { i, chip ->
+                            Chip(isSelected = chip.on, text = chip.label) { page.handle.chip(version, 0u, i.toUInt()) }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ExploreGenreCard(genre: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .clip(MoonShapes.Tile)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = PsytifyLayout.S4, vertical = PsytifyLayout.S3 + 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S3),
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+        Text(genre, style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }

@@ -90,12 +90,22 @@ fn search_sections_follow_the_order_of_the_other_frontends() {
         lists: vec![release(1, "album"), release(2, "playlist")],
     };
     let core = searched(Ok(results), meta);
-    let page = search::build(&core.snapshot());
+    let page = search::build(&core.snapshot(), &Ui::default());
     assert_eq!(page.status, PageStatus::Ready);
     let rows = kinds(&page);
+    assert_eq!(rows[0], "c 6", "filter chips row first");
+    assert_eq!(rows[1], "# Risultato migliore");
+    assert_eq!(rows[2], "i Low");
     let heading = |title: &str| rows.iter().position(|row| row == &format!("# {title}")).unwrap();
-    let order =
-        ["Artisti", "Catalogo ufficiale", "Album", "Playlist", "Già nel catalogo", "Da Internet Archive"];
+    let order = [
+        "Risultato migliore",
+        "Artisti",
+        "Catalogo ufficiale",
+        "Album",
+        "Playlist",
+        "Già nel catalogo",
+        "Da Internet Archive",
+    ];
     let positions: Vec<usize> = order.iter().map(|title| heading(title)).collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{rows:#?}");
     let official = rows.iter().filter(|row| row.starts_with("t Official")).count();
@@ -123,30 +133,114 @@ fn search_sections_follow_the_order_of_the_other_frontends() {
 #[test]
 fn search_states_without_rows() {
     let idle = LocalCore::new(Config::default(), 1);
-    assert!(matches!(search::build(&idle.snapshot()).status, PageStatus::Empty { .. }));
+    assert!(matches!(search::build(&idle.snapshot(), &Ui::default()).status, PageStatus::Empty { .. }));
 
     let mut loading = LocalCore::new(Config::default(), 1);
     loading.send(Command::Catalog(CatalogCmd::Search("low".into())));
-    assert_eq!(search::build(&loading.snapshot()).status, PageStatus::Loading);
+    assert_eq!(search::build(&loading.snapshot(), &Ui::default()).status, PageStatus::Loading);
 
     let failed =
         searched(Err(AppError::Network), MetaSearch { tracks: vec![], artists: vec![], lists: vec![] });
-    let page = search::build(&failed.snapshot());
+    let page = search::build(&failed.snapshot(), &Ui::default());
     // Archive failed too: its note is a row, so the page shows it rather than a bare error.
     assert_eq!(page.status, PageStatus::Ready);
     let empty =
         searched(Ok(SearchResults::default()), MetaSearch { tracks: vec![], artists: vec![], lists: vec![] });
-    let page = search::build(&empty.snapshot());
+    let page = search::build(&empty.snapshot(), &Ui::default());
     assert!(kinds(&page).iter().any(|row| row == "# Da Internet Archive"));
 }
 
 #[test]
-fn past_searches_are_rows_that_search_again() {
+fn past_searches_are_rows_that_search_again_and_can_be_cleared() {
     let mut core = LocalCore::new(Config::default(), 1);
     core.send(Command::library(LibraryCmd::RememberSearch("daft punk".into())));
-    let page = search::build(&core.snapshot());
+    let page = search::build(&core.snapshot(), &Ui::default());
     assert_eq!(kinds(&page), ["# Ricerche recenti", "i daft punk"]);
     assert!(matches!(&page.targets[1], Target::Search(query) if query == "daft punk"));
+    assert!(page.actions.iter().any(|(action, _)| *action == PageAction::ClearHistory));
+    let dismiss = page.row_actions.iter().find(|(row, action, _)| *row == 1 && *action == RowAction::Dismiss);
+    assert!(matches!(
+        dismiss,
+        Some((_, _, Target::Send(Command::Library(cmd)))) if matches!(**cmd, LibraryCmd::ForgetSearch(Some(ref q)) if q == "daft punk")
+    ));
+    let clear = page.actions.iter().find(|(action, _)| *action == PageAction::ClearHistory);
+    assert!(matches!(
+        clear,
+        Some((_, Target::Send(Command::Library(cmd)))) if matches!(**cmd, LibraryCmd::ForgetSearch(None))
+    ));
+    assert_eq!(
+        crate::search_explore_genres(),
+        ["Hip-Hop", "Rock", "Pop", "Elettronica", "Indie", "Jazz", "Italiano", "Lo-Fi"]
+    );
+}
+
+#[test]
+fn search_filter_chips_filter_sections_and_lossless() {
+    let mut lossy = track(2);
+    lossy.audio_format = "m4a".into();
+    let results = SearchResults { tracks: vec![track(1), lossy], ..SearchResults::default() };
+    let meta = MetaSearch {
+        tracks: vec![source(1)],
+        artists: vec![MetaArtist { id: 9, name: "Low".into(), image_url: None, fans: 100 }],
+        lists: vec![release(1, "album"), release(2, "playlist")],
+    };
+    let mut core = LocalCore::new(Config::default(), 1);
+    core.send(Command::Catalog(CatalogCmd::SearchInput("low".into())));
+    core.fire_search();
+    let jobs = core.take_jobs();
+    let ticket = |want: fn(&PendingJob) -> Option<u64>| jobs.iter().find_map(want).unwrap();
+    let search_t =
+        ticket(|job| if let PendingJob::Search { ticket, .. } = job { Some(*ticket) } else { None });
+    let discover_t =
+        ticket(|job| if let PendingJob::Discover { ticket, .. } = job { Some(*ticket) } else { None });
+    let official_t =
+        ticket(|job| if let PendingJob::Meta { ticket, .. } = job { Some(*ticket) } else { None });
+    core.searched(search_t, Ok(results));
+    core.meta_searched(official_t, Ok(meta));
+    let item = |id: &str, lossless: bool| psytify_core::api::DiscoverItem {
+        identifier: id.into(),
+        title: format!("Archive {id}"),
+        creator: None,
+        year: None,
+        licence: "cc0".into(),
+        lossless,
+        cover_url: None,
+    };
+    core.discovered(
+        discover_t,
+        Ok(psytify_core::api::DiscoverPage {
+            items: vec![item("a1", true), item("a2", false)],
+            libraries: Vec::new(),
+        }),
+    );
+
+    let snapshot = core.snapshot();
+    // Chip 5 is Lossless: only Track 1 (flac) and Archive a1 (lossless: true).
+    let lossless = search::build(&snapshot, &Ui { chip: 5, ..Ui::default() });
+    assert_eq!(lossless.status, PageStatus::Ready);
+    assert_eq!(
+        kinds(&lossless),
+        ["c 6", "# Già nel catalogo", "t Track 1", "# Da Internet Archive", "t Archive a1"]
+    );
+    // Chip 4 is Playlists: only official playlists.
+    let playlists = search::build(&snapshot, &Ui { chip: 4, ..Ui::default() });
+    assert_eq!(kinds(&playlists), ["c 6", "# Playlist", "i Release 2"]);
+    // Chip 3 is Albums: only albums.
+    let albums = search::build(&snapshot, &Ui { chip: 3, ..Ui::default() });
+    assert_eq!(kinds(&albums), ["c 6", "# Album", "i Release 1"]);
+
+    // When a filter matches nothing, «Mostra tutto» resets the chip.
+    let no_playlists = searched(
+        Ok(SearchResults { tracks: vec![track(1)], ..SearchResults::default() }),
+        MetaSearch::default(),
+    );
+    let empty_filter = search::build(&no_playlists.snapshot(), &Ui { chip: 4, ..Ui::default() });
+    assert_eq!(empty_filter.status, PageStatus::Ready);
+    assert_eq!(
+        kinds(&empty_filter),
+        ["c 6", "- Nessuna playlist trovata per questa ricerca.", "a Mostra tutto"]
+    );
+    assert!(matches!(empty_filter.targets.last(), Some(Target::ResetFilter)));
 }
 
 fn album_track(n: u128, album: u128) -> Track {
@@ -587,6 +681,12 @@ fn downloads_page_shows_the_queue_then_the_device_with_their_buttons() {
     core.send(Command::Downloads(DownloadsCmd::Download(Box::new(free(1)))));
     core.send(Command::Downloads(DownloadsCmd::Download(Box::new(free(2)))));
     assert!(page.take(&core.snapshot()));
+    let header = page.built.header.clone().unwrap();
+    assert_eq!(header.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Annulla tutto"]);
+    assert!(matches!(
+        page.built.actions.iter().find(|(action, _)| *action == PageAction::CancelAll),
+        Some((_, Target::Send(Command::Downloads(DownloadsCmd::CancelAll))))
+    ));
     let rows = kinds(&page.built);
     assert_eq!(rows[0], "# In corso");
     assert!(rows[1].starts_with("d Track 1 ") && rows[2].starts_with("d Track 2 "));
@@ -614,12 +714,16 @@ fn downloads_page_shows_the_queue_then_the_device_with_their_buttons() {
     let header = page.built.header.clone().unwrap();
     assert_eq!(header.meta, "1 brano · 2,0 MB");
     let labels: Vec<&str> = header.buttons.iter().map(|button| button.label.as_str()).collect();
-    assert_eq!(labels, ["Riproduci", "Casuale", "Controlla i file"]);
+    assert_eq!(labels, ["Riproduci", "Casuale", "Controlla i file", "Annulla tutto", "Rimuovi tutto"]);
+    assert!(matches!(
+        page.built.actions.iter().find(|(action, _)| *action == PageAction::RemoveAll),
+        Some((_, Target::Send(Command::Downloads(DownloadsCmd::RemoveAll))))
+    ));
     assert!(page.track_at(3).is_some(), "a saved track has its «Altro» sheet");
 }
 
 #[test]
-fn track_rows_carry_the_download_mark_and_lists_offer_download_all() {
+fn track_rows_carry_the_download_mark_and_lists_offer_download_cancel_and_remove() {
     use psytify_core::command::DownloadsCmd;
 
     use crate::downloads::DownloadMark;
@@ -641,20 +745,39 @@ fn track_rows_carry_the_download_mark_and_lists_offer_download_all() {
     let header = page.built.header.clone().unwrap();
     assert!(header.buttons.iter().any(|button| button.label == "Scarica tutto"));
 
-    // «Scarica tutto»: two at a time, the count on the button while this list downloads.
+    // «Scarica tutto»: two at a time, the «Annulla (done/total)» button while this list downloads.
     let tap = page.built.actions.iter().find(|(action, _)| *action == PageAction::DownloadAll);
     let Some((_, Target::Send(all))) = tap.cloned() else { panic!("no download all") };
     core.send(all);
     assert!(page.take(&core.snapshot()));
     assert_eq!(marks(&page), [DownloadMark::Downloading, DownloadMark::Downloading]);
     let header = page.built.header.clone().unwrap();
-    assert!(header.buttons.iter().any(|button| button.label == "0/2" && button.on));
+    assert!(header.buttons.iter().any(|button| button.action == PageAction::CancelBatch
+        && button.label == "Annulla (0/2)"
+        && button.on));
+    let cancel_batch = page.built.actions.iter().find(|(action, _)| *action == PageAction::CancelBatch);
+    assert!(
+        matches!(cancel_batch, Some((_, Target::Send(Command::Downloads(DownloadsCmd::CancelBatch(ids))))) if ids.len() == 2)
+    );
 
     core.downloaded(Uuid::from_u128(1), Ok(delivered(1)));
     core.send(Command::Downloads(DownloadsCmd::Cancel(Uuid::from_u128(2))));
     assert!(page.take(&core.snapshot()));
     // The newest like first: Track 2 (cancelled), then Track 1 (saved).
     assert_eq!(marks(&page), [DownloadMark::None, DownloadMark::Saved]);
+
+    // When all downloadable tracks are saved, the header offers «Rimuovi download».
+    core.send(Command::Downloads(DownloadsCmd::Download(Box::new(free(2)))));
+    core.downloaded(Uuid::from_u128(2), Ok(delivered(2)));
+    assert!(page.take(&core.snapshot()));
+    let header = page.built.header.clone().unwrap();
+    assert!(header.buttons.iter().any(|button| button.action == PageAction::RemoveTracks
+        && button.label == "Rimuovi download"
+        && button.on));
+    let remove_tracks = page.built.actions.iter().find(|(action, _)| *action == PageAction::RemoveTracks);
+    assert!(
+        matches!(remove_tracks, Some((_, Target::Send(Command::Downloads(DownloadsCmd::RemoveTracks(ids))))) if ids.len() == 2)
+    );
 }
 
 mod social {

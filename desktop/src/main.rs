@@ -41,7 +41,7 @@ enum Mode {
     Gallery,
 }
 
-const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--lyrics] [--video] [--focus] [--no-intro] [--play-first-official] [--page PAGE] [--fixture NAME]\n\n\
+const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--lyrics] [--video] [--focus] [--no-intro] [--play-first-official] [--page PAGE] [--fixture NAME] [psytify://...]\n\n\
     Without arguments it opens the app.\n\
     --gallery        opens the component gallery (no core, no network)\n\
     --search TEXT    opens the search already filled in and runs it\n\
@@ -57,7 +57,7 @@ const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--ly
                      (to try the «Apro…» state without touching anything)\n\
     --page PAGE      opens home, news, search, library, liked, downloads, playlist (the library's first),\n\
                      album (the first saved album), artist (the first followed artist), settings, signin,\n\
-                     friends, profile (your own) or jam\n\
+                     friends, profile (your own), jam, wrapped, dj or mixes\n\
     --fixture NAME   only with the `fixtures` feature: fake social, jam or update data in place of the\n\
                      core's (signin-form, signin-success, signin-code, signin-waiting, signin-error, signin-busy, social,\n\
                      social-own, social-private, social-empty, jam-invites, jam-connecting, jam-host,\n\
@@ -107,10 +107,101 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
+            other if other.starts_with("psytify://") => {
+                let link =
+                    app::parse_deep_link(other).ok_or_else(|| format!("link psytify non valido: {other}"))?;
+                launch.deep_link = Some(link);
+            }
             other => return Err(format!("argomento sconosciuto: {other} (prova --help)")),
         }
     }
     Ok(if gallery { Mode::Gallery } else { Mode::App(launch) })
+}
+
+#[cfg(unix)]
+fn deep_link_socket_path() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
+        && !dir.trim().is_empty()
+    {
+        return std::path::PathBuf::from(dir).join("psytify.sock");
+    }
+    std::env::temp_dir().join("psytify.sock")
+}
+
+#[cfg(unix)]
+fn try_forward_deep_link(link: &app::DeepLink) -> bool {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let path = deep_link_socket_path();
+    let Ok(mut stream) = UnixStream::connect(&path) else {
+        return false;
+    };
+    let uri = link.to_uri();
+    stream.write_all(uri.as_bytes()).is_ok() && stream.write_all(b"\n").is_ok() && stream.flush().is_ok()
+}
+
+#[cfg(unix)]
+fn install_deep_link_listener(cx: &mut App) {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let path = deep_link_socket_path();
+    let listener = match UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            if UnixStream::connect(&path).is_ok() {
+                // Another live instance owns the socket.
+                return;
+            }
+            let _ = std::fs::remove_file(&path);
+            let Ok(listener) = UnixListener::bind(&path) else {
+                return;
+            };
+            listener
+        }
+        Err(_) => return,
+    };
+
+    let cleanup_path = path.clone();
+    cx.on_app_quit(move |_| {
+        let _ = std::fs::remove_file(&cleanup_path);
+        async {}
+    })
+    .detach();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = std::thread::Builder::new().name("psytify-ipc".to_owned()).spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.take(2048));
+            if reader.read_line(&mut line).is_ok()
+                && let Some(link) = app::parse_deep_link(&line)
+                && tx.send(link).is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    cx.spawn(async move |cx| {
+        while let Some(link) = rx.recv().await {
+            cx.update(|cx| {
+                cx.activate(true);
+                for win in cx.windows() {
+                    if let Some(shell_win) = win.downcast::<app::Shell>() {
+                        let link = link.clone();
+                        let _ = shell_win.update(cx, |shell, window, cx| {
+                            window.activate_window();
+                            shell.handle_deep_link(link, cx);
+                        });
+                        break;
+                    }
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 fn main() {
@@ -121,6 +212,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    #[cfg(unix)]
+    if let Mode::App(ref launch) = mode
+        && let Some(ref link) = launch.deep_link
+        && try_forward_deep_link(link)
+    {
+        return;
+    }
     // First of all: on Linux it is relaunched once with a lighter environment (malloc arenas, driver
     // Vulkan). See `core/src/launch.rs`.
     #[cfg(target_os = "linux")]
@@ -195,7 +293,12 @@ fn main() {
                 // what the system asks changes.
                 app::settings_page::follow_motion(&core, cx);
                 // The main window, the system tray and closing to it.
-                life::install(core, launch, cx)
+                let res = life::install(core, launch, cx);
+                #[cfg(unix)]
+                if res.is_ok() {
+                    install_deep_link_listener(cx);
+                }
+                res
             }
         };
         if let Err(error) = opened {
@@ -284,5 +387,30 @@ mod tests {
     #[test]
     fn an_unknown_argument_is_refused() {
         assert!(parse_args(args(&["--nope"])).is_err());
+    }
+
+    #[test]
+    fn discord_deep_links_are_parsed_from_cli_arguments() {
+        let id = uuid::Uuid::from_u128(42);
+        let listen = parse_args(args(&[&format!("psytify://listen?track={id}&t=1700000000000")]));
+        assert_eq!(
+            listen,
+            Ok(Mode::App(app::Launch {
+                deep_link: Some(app::DeepLink::Listen {
+                    track_id: id,
+                    seek: app::DeepLinkSeek::StartedAtEpochMs(1_700_000_000_000),
+                }),
+                ..app::Launch::default()
+            }))
+        );
+        let jam = parse_args(args(&["psytify://jam/ABCD12"]));
+        assert_eq!(
+            jam,
+            Ok(Mode::App(app::Launch {
+                deep_link: Some(app::DeepLink::Jam { code: "ABCD12".to_owned() }),
+                ..app::Launch::default()
+            }))
+        );
+        assert!(parse_args(args(&["psytify://listen?track=bad"])).is_err());
     }
 }

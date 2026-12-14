@@ -20,6 +20,7 @@ mod artist_page;
 mod chrome;
 mod collection_page;
 mod cover_dialog;
+mod dj_page;
 mod downloads_page;
 mod friends_page;
 mod home_page;
@@ -28,6 +29,7 @@ mod jam_page;
 mod library_page;
 mod lyrics_view;
 mod media;
+mod mixes_page;
 mod nav;
 mod news_page;
 mod now_panel;
@@ -48,6 +50,7 @@ mod track_list;
 mod track_menu;
 mod update_banner;
 pub mod window_mode;
+mod wrapped_page;
 
 pub use nav::{Page, PageArg};
 
@@ -62,11 +65,11 @@ use gpui::{
     MouseButton, NavigationDirection, ParentElement, Render, StatefulInteractiveElement, StyleRefinement,
     Styled, Subscription, Window, deferred, div,
 };
-use psytify_core::api::SourcePlaylist;
-use psytify_core::command::{CatalogCmd, DownloadsCmd, ExternalCmd, LibraryCmd, PlaybackCmd};
+use psytify_core::api::{SourcePlaylist, Track};
+use psytify_core::command::{CatalogCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd};
 use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
-use psytify_core::snapshot::{Account, PlaybackView, SocialView};
+use psytify_core::snapshot::{Account, PlaybackView, Snapshot, SocialView};
 use psytify_design::sprite;
 use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, MOTION_PANEL, TOAST_HOLD_MS};
 use psytify_design::tokens::size::BP_RAIL;
@@ -87,18 +90,22 @@ use crate::core_model::{Changed, CoreModel};
 use crate::motion::{Appear, Tween};
 use crate::notices::{Notice, Pushed, Seen, Toasts};
 use crate::theme::{Ap, dp, to_dp};
-use crate::titlebar::{AccountChip, HistoryButtons, OnClose, TitleBarState, title_row, window_frame};
+use crate::titlebar::{
+    AccountChip, HistoryButtons, OnClose, TitleBarState, TitleUtility, title_row, window_frame,
+};
 use crate::zoom::ZoomPref;
 use album_page::AlbumPage;
 use artist_page::ArtistPage;
 use chrome::{Chrome, Key as ChromeKey, Part};
 use collection_page::{Collection, CollectionPage};
+use dj_page::DjPage;
 use downloads_page::DownloadsPage;
 use friends_page::FriendsPage;
 use home_page::HomePage;
 use jam_page::JamPage;
 use library_page::LibraryPage;
 use lyrics_view::{Look, LyricsView};
+use mixes_page::MixesPage;
 use nav::{History, PersonKey, SourceKey};
 use news_page::NewsPage;
 use now_panel::{NowEvent, NowPanel};
@@ -117,6 +124,7 @@ use track_menu::{
     like_item, playlist_items, quality_items,
 };
 use update_banner::{BANNER_H, Place, UpdateBanner, update_line};
+use wrapped_page::WrappedPage;
 
 #[cfg(feature = "video")]
 use crate::actions::ToggleVideoFocus;
@@ -251,6 +259,9 @@ struct Spots {
     album: PlayingSpot,
     artist: PlayingSpot,
     profile: PlayingSpot,
+    dj: PlayingSpot,
+    mixes: PlayingSpot,
+    wrapped: PlayingSpot,
     queue: PlayingSpot,
 }
 
@@ -297,6 +308,139 @@ struct OpenMenu {
 /// The playlist list in the menu scrolls beyond ten entries.
 const MENU_LIST_MAX_H: f32 = 10.0 * psytify_design::tokens::size::MENU_ITEM_H;
 
+/// Target seek position encoded in a `psytify://listen` Discord Listen-Along link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeepLinkSeek {
+    /// Elapsed position since track start (`at=<pos_ms>`).
+    PositionMs(u64),
+    /// Wall-clock UTC epoch when playback started (`t=<start_epoch_ms>`).
+    StartedAtEpochMs(u64),
+}
+
+/// Parsed `psytify://` deep link from Discord Rich Presence or desktop launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeepLink {
+    Listen { track_id: uuid::Uuid, seek: DeepLinkSeek },
+    Jam { code: String },
+}
+
+impl DeepLink {
+    /// Formats this deep link back into a canonical `psytify://` URI.
+    pub fn to_uri(&self) -> String {
+        match self {
+            Self::Listen { track_id, seek: DeepLinkSeek::PositionMs(ms) } => {
+                format!("psytify://listen?track={track_id}&at={ms}")
+            }
+            Self::Listen { track_id, seek: DeepLinkSeek::StartedAtEpochMs(epoch_ms) } => {
+                format!("psytify://listen?track={track_id}&t={epoch_ms}")
+            }
+            Self::Jam { code } => format!("psytify://jam/{code}"),
+        }
+    }
+}
+
+/// Parses `psytify://listen?track=<uuid>&t=<start_epoch_ms>` (or `at=<pos_ms>`) and `psytify://jam/<code>`.
+pub fn parse_deep_link(raw: &str) -> Option<DeepLink> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("psytify://")?;
+    let (path, query) = match rest.split_once('?') {
+        Some((p, q)) => (p.trim_matches('/'), q),
+        None => (rest.trim_matches('/'), ""),
+    };
+    if let Some(code) = path.strip_prefix("jam/") {
+        let code = code.split('/').next().unwrap_or("").trim();
+        if !code.is_empty() {
+            return Some(DeepLink::Jam { code: code.to_owned() });
+        }
+        return None;
+    }
+    if path == "jam" {
+        for pair in query.split('&').filter(|s| !s.is_empty()) {
+            if let Some((key, val)) = pair.split_once('=')
+                && matches!(key, "code" | "jam")
+                && !val.trim().is_empty()
+            {
+                return Some(DeepLink::Jam { code: val.trim().to_owned() });
+            }
+        }
+        return None;
+    }
+    if path != "listen" && !path.is_empty() {
+        return None;
+    }
+    let mut track_id = None;
+    let mut at_ms = None;
+    let mut start_epoch_ms = None;
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let Some((key, val)) = pair.split_once('=') else { continue };
+        let val = val.trim();
+        match key {
+            "jam" if !val.is_empty() => return Some(DeepLink::Jam { code: val.to_owned() }),
+            "track" => track_id = uuid::Uuid::parse_str(val).ok(),
+            "at" => at_ms = val.parse::<u64>().ok(),
+            "t" => start_epoch_ms = val.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    let track_id = track_id?;
+    let seek = match (at_ms, start_epoch_ms) {
+        (Some(ms), _) => DeepLinkSeek::PositionMs(ms),
+        (None, Some(epoch_ms)) => DeepLinkSeek::StartedAtEpochMs(epoch_ms),
+        (None, None) => DeepLinkSeek::PositionMs(0),
+    };
+    Some(DeepLink::Listen { track_id, seek })
+}
+
+fn resolve_deep_seek(seek: DeepLinkSeek, now_epoch_ms: u64, duration_ms: u64) -> Duration {
+    let raw_ms = match seek {
+        DeepLinkSeek::PositionMs(ms) => ms,
+        DeepLinkSeek::StartedAtEpochMs(start_ms) => now_epoch_ms.saturating_sub(start_ms),
+    };
+    let clamped_ms = if duration_ms > 0 { raw_ms.min(duration_ms) } else { raw_ms };
+    Duration::from_millis(clamped_ms)
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn find_track_in_snapshot(snapshot: &Snapshot, id: uuid::Uuid) -> Option<Track> {
+    if let Some((_, track)) = snapshot.playback.queue.entries().find(|(_, t)| t.id == id) {
+        return Some(track.clone());
+    }
+    if let Some(track) = snapshot.library.liked.iter().find(|t| t.id == id) {
+        return Some(track.clone());
+    }
+    if let Some(track) = snapshot.library.recent.iter().find(|t| t.id == id) {
+        return Some(track.clone());
+    }
+    for playlist in snapshot.library.playlists.iter() {
+        if let Some(track) = playlist.tracks.iter().find(|t| t.id == id) {
+            return Some(track.clone());
+        }
+    }
+    if let Some(tracks) = snapshot.catalog.home.recent.ready()
+        && let Some(track) = tracks.iter().find(|t| t.id == id)
+    {
+        return Some(track.clone());
+    }
+    if let Some(tracks) = snapshot.catalog.home.alphabetical.ready()
+        && let Some(track) = tracks.iter().find(|t| t.id == id)
+    {
+        return Some(track.clone());
+    }
+    for mix in snapshot.mixes.iter() {
+        if let Some(track) = mix.tracks.iter().find(|t| t.id == id) {
+            return Some(track.clone());
+        }
+    }
+    snapshot.dj.set_tracks.iter().find(|t| t.id == id).cloned()
+}
+
 /// How to open the app (from the command line): a search already launched and the queue panel open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
@@ -313,6 +457,8 @@ pub struct Launch {
     pub play_first_official: bool,
     /// The page to open (`--page`): for screenshots and measurements, where nothing is touched.
     pub page: Option<PageArg>,
+    /// A `psytify://` deep link passed on launch (Discord Listen-Along / Jam).
+    pub deep_link: Option<DeepLink>,
     /// The social test data (`--fixture`, only with the `fixtures` feature).
     #[cfg(feature = "fixtures")]
     pub fixture: Option<String>,
@@ -380,6 +526,9 @@ pub struct Shell {
     friends_page: Entity<FriendsPage>,
     profile_page: Entity<ProfilePage>,
     jam_page: Entity<JamPage>,
+    dj_page: Entity<DjPage>,
+    mixes_page: Entity<MixesPage>,
+    wrapped_page: Entity<WrappedPage>,
     library_page: Entity<LibraryPage>,
     /// «Brani che ti piacciono» and the playlists: one view that changes the collection.
     collection_page: Entity<CollectionPage>,
@@ -416,6 +565,8 @@ pub struct Shell {
     toast_last: Option<(u64, Notice)>,
     /// The playlist just created: it opens when the core publishes it.
     pending_playlist: Option<uuid::Uuid>,
+    /// Pending Discord Listen-Along seek applied once the target track begins playing (`started > min_started`).
+    pending_deep_seek: Option<(uuid::Uuid, DeepLinkSeek, u64)>,
     /// The open «Altro» menu: the track, the panel and the playlists (id and name) taken on opening.
     menu: Option<OpenMenu>,
     /// Downloads queued or in progress: the number on the «Scaricati» entry of the sidebar.
@@ -550,6 +701,9 @@ impl Shell {
         let friends_page = cx.new(|cx| FriendsPage::new(core.clone(), cx));
         let profile_page = cx.new(|cx| ProfilePage::new(core.clone(), cx));
         let jam_page = cx.new(|cx| JamPage::new(core.clone(), cx));
+        let dj_page = cx.new(|cx| DjPage::new(core.clone(), cx));
+        let mixes_page = cx.new(|cx| MixesPage::new(core.clone(), cx));
+        let wrapped_page = cx.new(|cx| WrappedPage::new(core.clone(), cx));
         let library_page = cx.new(|cx| LibraryPage::new(core.clone(), cx));
         let collection_page = cx.new(|cx| CollectionPage::new(core.clone(), cx));
         let album_page = cx.new(|cx| AlbumPage::new(core.clone(), cx));
@@ -563,6 +717,9 @@ impl Shell {
             album: album_page.read(cx).spot(),
             artist: artist_page.read(cx).spot(),
             profile: profile_page.read(cx).spot(),
+            dj: dj_page.read(cx).spot(),
+            mixes: mixes_page.read(cx).spot(),
+            wrapped: wrapped_page.read(cx).spot(),
             queue: queue.read(cx).spot(),
         };
         let focus = cx.focus_handle();
@@ -608,6 +765,9 @@ impl Shell {
             friends_page,
             profile_page,
             jam_page,
+            dj_page,
+            mixes_page,
+            wrapped_page,
             library_page,
             collection_page,
             album_page,
@@ -629,6 +789,7 @@ impl Shell {
             toast_exit: crate::motion::Exit::default(),
             toast_last: None,
             pending_playlist: None,
+            pending_deep_seek: None,
             menu: None,
             busy_downloads: snapshot.downloads.busy_count(),
             unread_news: snapshot.library.unread_news,
@@ -808,6 +969,21 @@ impl Shell {
             |this, _, event: &PageEvent, window, cx| this.page_event(event, window, cx),
         ));
         shell._subscriptions.push(cx.subscribe_in(
+            &shell.dj_page,
+            window,
+            |this, _, event: &PageEvent, window, cx| this.page_event(event, window, cx),
+        ));
+        shell._subscriptions.push(cx.subscribe_in(
+            &shell.mixes_page,
+            window,
+            |this, _, event: &PageEvent, window, cx| this.page_event(event, window, cx),
+        ));
+        shell._subscriptions.push(cx.subscribe_in(
+            &shell.wrapped_page,
+            window,
+            |this, _, event: &PageEvent, window, cx| this.page_event(event, window, cx),
+        ));
+        shell._subscriptions.push(cx.subscribe_in(
             &shell.sign_in_page,
             window,
             |this, _, event: &PageEvent, window, cx| this.page_event(event, window, cx),
@@ -890,7 +1066,54 @@ impl Shell {
             let message = format!("Il core non è partito: {message}");
             shell.notify(Notice::error(message), cx);
         }
+        if let Some(link) = launch.deep_link {
+            shell.handle_deep_link(link, cx);
+        }
         shell
+    }
+
+    /// Handles a `psytify://` deep link from launch arguments or the single-instance Unix socket.
+    pub fn handle_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
+        match link {
+            DeepLink::Jam { code } => {
+                self.core.read(cx).jam(JamCmd::Join { code, name: String::new() });
+                self.show(Page::Jam, cx);
+            }
+            DeepLink::Listen { track_id, seek } => {
+                let snapshot = self.core.read(cx).snapshot();
+                if let Some(track) = find_track_in_snapshot(&snapshot, track_id) {
+                    self.play_deep_link_track(track, seek, cx);
+                    return;
+                }
+                let Some(rx) = self.core.read(cx).track(track_id) else {
+                    self.notify(Notice::error("Core non disponibile per caricare il brano."), cx);
+                    return;
+                };
+                self.notify(Notice::info("Caricamento brano…"), cx);
+                cx.spawn(async move |this, cx| match rx.await {
+                    Ok(Ok(track)) => {
+                        let _ = this.update(cx, |shell, cx| shell.play_deep_link_track(track, seek, cx));
+                    }
+                    Ok(Err(err)) => {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.notify(Notice::error(format!("Brano non disponibile: {err}")), cx);
+                        });
+                    }
+                    Err(_) => {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.notify(Notice::error("Richiesta brano annullata."), cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn play_deep_link_track(&mut self, track: Track, seek: DeepLinkSeek, cx: &mut Context<Self>) {
+        let min_started = self.core.read(cx).snapshot().playback.started;
+        self.pending_deep_seek = Some((track.id, seek, min_started));
+        self.core.read(cx).playback(PlaybackCmd::Play { tracks: Arc::from([track]), start: 0 });
     }
 
     /// What to do when the core publishes: notices and the mark. The views update by themselves.
@@ -937,6 +1160,20 @@ impl Shell {
             // A track with or without a clip moves the clip's place.
             #[cfg(feature = "video")]
             self.sync_panels(cx);
+            if let Some((target_id, seek, min_started)) = self.pending_deep_seek
+                && let Some(current) = snapshot.playback.queue.current()
+                && current.id == target_id
+            {
+                if snapshot.playback.is_playing() && snapshot.playback.started > min_started {
+                    self.pending_deep_seek = None;
+                    let target = resolve_deep_seek(seek, now_epoch_ms(), current.duration_ms);
+                    if !target.is_zero() {
+                        core.read(cx).playback(PlaybackCmd::SeekTo(target));
+                    }
+                } else if matches!(snapshot.playback.state, PlaybackState::Error(_)) {
+                    self.pending_deep_seek = None;
+                }
+            }
         }
         // The setting, or the server's video turning out unsuitable, changes what the lyrics areas show.
         #[cfg(feature = "video")]
@@ -1248,7 +1485,9 @@ impl Shell {
                 }
             }
             Page::Settings(section) => self.settings_page.update(cx, |page, cx| page.show(section, cx)),
-            Page::Search | Page::Library | Page::Downloads | Page::Jam => {}
+            Page::Mixes => self.mixes_page.update(cx, |page, cx| page.show_grid(cx)),
+            Page::Mix(ix) => self.mixes_page.update(cx, |page, cx| page.show_mix(ix, cx)),
+            Page::Search | Page::Library | Page::Downloads | Page::Jam | Page::Dj | Page::Wrapped => {}
         }
         self.enter_page(current, rise, cx);
         cx.notify();
@@ -1270,6 +1509,9 @@ impl Shell {
             Page::Friends => self.friends_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Profile(_) => self.profile_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Jam => self.jam_page.update(cx, |page, cx| page.enter(rise, cx)),
+            Page::Dj => self.dj_page.update(cx, |page, cx| page.enter(rise, cx)),
+            Page::Mixes | Page::Mix(_) => self.mixes_page.update(cx, |page, cx| page.enter(rise, cx)),
+            Page::Wrapped => self.wrapped_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Settings(_) => self.settings_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::SignIn => self.sign_in_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Home => {}
@@ -2201,6 +2443,9 @@ impl Shell {
                 back: self.history.can_back(),
                 forward: self.history.can_forward(),
                 mode: self.mode,
+                current: self.history.current(),
+                unread_news: self.unread_news,
+                account: self.account.clone(),
             },
             Part::Sidebar => ChromeKey::Sidebar {
                 current: self.history.current(),
@@ -2226,21 +2471,59 @@ impl Shell {
         }
     }
 
+    fn title_utility(&self) -> TitleUtility {
+        match self.history.current() {
+            Page::News => TitleUtility::News,
+            Page::Settings(Some(nav::Section::About)) => TitleUtility::About,
+            Page::Settings(_) => TitleUtility::Settings,
+            Page::Profile(key)
+                if self.own_handle.as_deref().is_some_and(|handle| PersonKey::of(handle) == key) =>
+            {
+                TitleUtility::Profile
+            }
+            Page::SignIn => TitleUtility::SignIn,
+            _ => TitleUtility::None,
+        }
+    }
+
     /// The elements of the title bar or the sidebar, for their cached view (`Chrome`).
     fn chrome(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match part {
             Part::TitleBar => {
+                let shell = cx.entity().downgrade();
+                let open = |page: Page| {
+                    let shell = shell.clone();
+                    Some(std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                        shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
+                    }) as OnClose)
+                };
+                let on_account = match self.account {
+                    AccountChip::Hidden | AccountChip::Working => None,
+                    AccountChip::SignedOut | AccountChip::SignedIn { .. } => {
+                        let shell = shell.clone();
+                        Some(std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                            shell.update(cx, |shell, cx| shell.account_clicked(cx)).ok();
+                        }) as OnClose)
+                    }
+                };
                 let state = TitleBarState {
                     search: self.search.clone(),
                     playing: self.playing,
                     history: self.history_buttons(cx),
                     on_close: Self::close_handler(),
                     on_sidebar: Some({
-                        let shell = cx.entity().downgrade();
+                        let shell = shell.clone();
                         std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
                             shell.update(cx, |shell, cx| shell.toggle_sidebar(window, cx)).ok();
                         })
                     }),
+                    active: self.title_utility(),
+                    unread_news: self.unread_news,
+                    account: self.account.clone(),
+                    on_news: open(Page::News),
+                    on_about: open(Page::Settings(Some(nav::Section::About))),
+                    on_settings: open(Page::Settings(None)),
+                    on_account,
                 };
                 title_row(state, window, cx).into_any_element()
             }
@@ -2489,6 +2772,9 @@ impl Shell {
             Page::Profile(_) => &self.spots.profile,
             Page::Album(_) => &self.spots.album,
             Page::Artist(_) => &self.spots.artist,
+            Page::Dj => &self.spots.dj,
+            Page::Mixes | Page::Mix(_) => &self.spots.mixes,
+            Page::Wrapped => &self.spots.wrapped,
             Page::Library
             | Page::News
             | Page::Source(_)
@@ -2544,6 +2830,9 @@ impl Shell {
             Page::Friends => column(self.friends_page.clone().cached(fill()).into_any_element(), 840.0),
             Page::Profile(_) => self.profile_page.clone().cached(fill()).into_any_element(),
             Page::Jam => self.jam_page.clone().cached(fill()).into_any_element(),
+            Page::Dj => self.dj_page.clone().cached(fill()).into_any_element(),
+            Page::Mixes | Page::Mix(_) => self.mixes_page.clone().cached(fill()).into_any_element(),
+            Page::Wrapped => self.wrapped_page.clone().cached(fill()).into_any_element(),
         }
     }
 }
@@ -3019,5 +3308,41 @@ mod tests {
         assert_eq!(focus_video_state(true, false, true), (true, false));
         assert_eq!(focus_video_state(false, true, true), (true, false));
         assert_eq!(focus_video_state(false, true, false), (false, false));
+    }
+
+    #[test]
+    fn deep_links_parse_listen_and_jam_urls() {
+        let id = uuid::Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        assert_eq!(
+            parse_deep_link(&format!("psytify://listen?track={id}&t=1700000000000")),
+            Some(DeepLink::Listen { track_id: id, seek: DeepLinkSeek::StartedAtEpochMs(1_700_000_000_000) })
+        );
+        assert_eq!(
+            parse_deep_link(&format!("psytify://listen?track={id}&at=45000")),
+            Some(DeepLink::Listen { track_id: id, seek: DeepLinkSeek::PositionMs(45_000) })
+        );
+        assert_eq!(
+            parse_deep_link("psytify://jam/ABCD12"),
+            Some(DeepLink::Jam { code: "ABCD12".to_owned() })
+        );
+        assert_eq!(
+            parse_deep_link("psytify://listen?jam=XYZ999"),
+            Some(DeepLink::Jam { code: "XYZ999".to_owned() })
+        );
+        assert_eq!(parse_deep_link("psytify://listen?track=not-a-uuid"), None);
+        assert_eq!(parse_deep_link("https://example.com/listen"), None);
+    }
+
+    #[test]
+    fn deep_link_seek_computes_elapsed_and_clamps_to_duration() {
+        assert_eq!(
+            resolve_deep_seek(DeepLinkSeek::StartedAtEpochMs(10_000), 25_000, 120_000),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            resolve_deep_seek(DeepLinkSeek::StartedAtEpochMs(10_000), 500_000, 120_000),
+            Duration::from_secs(120)
+        );
+        assert_eq!(resolve_deep_seek(DeepLinkSeek::PositionMs(30_000), 0, 20_000), Duration::from_secs(20));
     }
 }

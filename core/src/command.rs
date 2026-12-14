@@ -2,6 +2,7 @@
 //! its own enum, declared in its module of the state: a new domain adds variants only there,
 //! never here.
 
+pub use crate::dj::{DjCmd, DjVibe, DjVoice};
 #[cfg(feature = "video")]
 pub use crate::state::video::VideoCmd;
 pub use crate::state::{
@@ -28,6 +29,7 @@ pub enum Command {
     Downloads(DownloadsCmd),
     Social(SocialCmd),
     Jam(JamCmd),
+    Dj(DjCmd),
     #[cfg(feature = "video")]
     Video(VideoCmd),
 }

@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+pub use crate::dj::{DjPhase, DjVibe, DjView, DjVoice};
+pub use crate::mixes::{MixKind, PersonalMix};
 pub use crate::offline::{LocalFile, Lost, LostReason, SavedTrack};
 #[cfg(feature = "video")]
 pub use crate::state::video::{Clip, ClipState, VideoView};
@@ -26,6 +28,7 @@ pub use crate::state::{
         SocialRaised, SocialView,
     },
 };
+pub use crate::wrapped::{ListeningAura, TimeOfDayProfile, WrappedArtist, WrappedReport, WrappedTrack};
 
 /// The state of the core seen from outside, at a given instant.
 #[derive(Debug, Clone, Default)]
@@ -41,6 +44,9 @@ pub struct Snapshot {
     pub downloads: Arc<DownloadsView>,
     pub social: Arc<SocialView>,
     pub jam: Arc<JamView>,
+    pub dj: Arc<DjView>,
+    pub wrapped: Arc<WrappedReport>,
+    pub mixes: Arc<[PersonalMix]>,
     #[cfg(feature = "video")]
     pub video: Arc<VideoView>,
 }
@@ -56,6 +62,9 @@ pub struct DomainVersions {
     pub downloads: u64,
     pub social: u64,
     pub jam: u64,
+    pub dj: u64,
+    pub wrapped: u64,
+    pub mixes: u64,
     #[cfg(feature = "video")]
     pub video: u64,
 }

@@ -429,6 +429,7 @@ impl DownloadsPage {
 
     fn title(&self, cx: &mut Context<Self>) -> PageTitle {
         let has_saved = !self.tracks.is_empty();
+        let has_active = self.view.busy_count() > 0;
         let mut title = PageTitle::screen("Scaricati")
             .plain()
             .margin(self.frame.margin())
@@ -454,7 +455,14 @@ impl DownloadsPage {
                         })),
                 );
         }
-        title
+        if has_active {
+            title = title.action(
+                Button::new("dl-cancel-all", "Annulla tutto").secondary().icon(sprite::ICON_CLOSE).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::CancelAll, cx)),
+                ),
+            );
+        }
+        title = title
             .action(
                 Button::new("dl-folder", "Apri cartella").secondary().on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::OpenFolder, cx)),
@@ -466,7 +474,15 @@ impl DownloadsPage {
                     .loading(self.view.verifying)
                     .disabled(self.view.verifying || !has_saved)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::Verify, cx))),
-            )
+            );
+        if has_saved {
+            title = title.action(
+                Button::new("dl-remove-all", "Rimuovi tutto").secondary().icon(sprite::ICON_TRASH).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::RemoveAll, cx)),
+                ),
+            );
+        }
+        title
     }
 }
 

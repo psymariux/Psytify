@@ -131,7 +131,7 @@ impl Seen {
             let from = self.downloads;
             for raised in snapshot.downloads.events.iter().filter(|raised| raised.seq > from) {
                 self.downloads = self.downloads.max(raised.seq);
-                heard.notices.push(downloads_notice(&raised.event));
+                heard.notices.extend(downloads_notice(&raised.event));
             }
         }
         if changed.social {
@@ -176,12 +176,17 @@ fn catalog_notice(event: &CatalogEvent) -> Option<Notice> {
 }
 
 /// The same texts as the earlier client.
-fn downloads_notice(event: &DownloadsEvent) -> Notice {
-    match event {
+fn downloads_notice(event: &DownloadsEvent) -> Option<Notice> {
+    Some(match event {
         DownloadsEvent::Saved(done) => Notice::info(saved_message(done)),
         DownloadsEvent::Failed { error, .. } => Notice::error(format!("Download non riuscito. {error}")),
         DownloadsEvent::BatchFinished { done, failed, last_error } => {
             batch_summary(*done, *failed, last_error.as_ref())
+        }
+        DownloadsEvent::BatchCancelled { cancelled: 0 } => return None,
+        DownloadsEvent::BatchCancelled { cancelled: 1 } => Notice::info("1 download annullato"),
+        DownloadsEvent::BatchCancelled { cancelled } => {
+            Notice::info(format!("{cancelled} download annullati"))
         }
         DownloadsEvent::Refused(refusal) => Notice::info(refusal_message(*refusal)),
         DownloadsEvent::UpdateOffered { tag, .. } => {
@@ -207,6 +212,9 @@ fn downloads_notice(event: &DownloadsEvent) -> Notice {
         DownloadsEvent::RemoveFailed { title, error } => Notice::error(format!(
             "«{title}» non è più nei download, ma il file non si è cancellato. {error}"
         )),
+        DownloadsEvent::RemovedMany { count: 0 } => return None,
+        DownloadsEvent::RemovedMany { count: 1 } => Notice::info("1 brano tolto dal dispositivo"),
+        DownloadsEvent::RemovedMany { count } => Notice::info(format!("{count} brani tolti dal dispositivo")),
         DownloadsEvent::Verified { checked, lost: 0 } => {
             Notice::info(format!("Controllati {checked} brani: i file sono tutti a posto"))
         }
@@ -217,7 +225,7 @@ fn downloads_notice(event: &DownloadsEvent) -> Notice {
         DownloadsEvent::UpdateFolderNotOpened => {
             Notice::error("Non riesco ad aprire la cartella dell'aggiornamento")
         }
-    }
+    })
 }
 
 /// Where the file ended up and, if the quality is not the one asked for, which one arrived.
@@ -341,6 +349,9 @@ mod tests {
             downloads: true,
             social: true,
             jam: true,
+            dj: true,
+            wrapped: true,
+            mixes: true,
             #[cfg(feature = "video")]
             video: true,
         }
@@ -520,10 +531,30 @@ mod tests {
         assert_eq!(batch_summary(2, 1, None), Notice::error("Scaricati 2 brani su 3"));
         assert_eq!(
             downloads_notice(&DownloadsEvent::Removed { title: "Sera".into(), kept_file: false }),
-            Notice::info("«Sera» tolto dal dispositivo")
+            Some(Notice::info("«Sera» tolto dal dispositivo"))
         );
-        assert!(downloads_notice(&DownloadsEvent::Verified { checked: 4, lost: 1 }).error);
-        assert!(!downloads_notice(&DownloadsEvent::Verified { checked: 4, lost: 0 }).error);
+        assert_eq!(downloads_notice(&DownloadsEvent::BatchCancelled { cancelled: 0 }), None);
+        assert_eq!(
+            downloads_notice(&DownloadsEvent::BatchCancelled { cancelled: 1 }),
+            Some(Notice::info("1 download annullato"))
+        );
+        assert_eq!(
+            downloads_notice(&DownloadsEvent::BatchCancelled { cancelled: 3 }),
+            Some(Notice::info("3 download annullati"))
+        );
+        assert_eq!(downloads_notice(&DownloadsEvent::RemovedMany { count: 0 }), None);
+        assert_eq!(
+            downloads_notice(&DownloadsEvent::RemovedMany { count: 1 }),
+            Some(Notice::info("1 brano tolto dal dispositivo"))
+        );
+        assert_eq!(
+            downloads_notice(&DownloadsEvent::RemovedMany { count: 4 }),
+            Some(Notice::info("4 brani tolti dal dispositivo"))
+        );
+        assert!(downloads_notice(&DownloadsEvent::Verified { checked: 4, lost: 1 }).is_some_and(|n| n.error));
+        assert!(
+            downloads_notice(&DownloadsEvent::Verified { checked: 4, lost: 0 }).is_some_and(|n| !n.error)
+        );
     }
 
     #[test]

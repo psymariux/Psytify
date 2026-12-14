@@ -18,22 +18,22 @@ use gpui::{
 };
 use psytify_core::api::{Album, Track};
 use psytify_core::catalog::Load;
-use psytify_core::command::{CatalogCmd, DownloadsCmd, LibraryCmd, PlaybackCmd, Resource};
+use psytify_core::command::{CatalogCmd, LibraryCmd, PlaybackCmd, Resource};
 use psytify_core::config::SavedAlbum;
 use psytify_core::snapshot::{CatalogView, DownloadsView, LibraryView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY};
 use psytify_design::tokens::size::TRACK_INDEX_W;
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::{SPACE_1, SPACE_3, SPACE_5, SPACE_8};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META, TYPE_NUMERIC};
+use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::track_list::{
-    RowText, batch_label, download_all_label, download_command, download_state, now_playing, plays,
-    with_links,
+    HeaderDownloadAction, RowText, all_downloaded, batch_label, download_all_label, download_command,
+    download_state, now_playing, plays, with_links,
 };
 use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
@@ -135,6 +135,7 @@ pub struct AlbumPage {
     credits: Vec<SharedString>,
     download_label: Option<&'static str>,
     batch: Option<SharedString>,
+    all_saved: bool,
     saved: bool,
     liked: Arc<HashSet<Uuid>>,
     library: Arc<LibraryView>,
@@ -172,6 +173,7 @@ impl AlbumPage {
             credits: Vec::new(),
             download_label: None,
             batch: batch_label(&snapshot.downloads),
+            all_saved: false,
             saved: false,
             liked: core.read(cx).liked(),
             library: Arc::clone(&snapshot.library),
@@ -236,8 +238,10 @@ impl AlbumPage {
         if changed.downloads && !Arc::ptr_eq(&snapshot.downloads, &self.downloads) {
             self.downloads = Arc::clone(&snapshot.downloads);
             let batch = batch_label(&self.downloads);
-            if batch != self.batch {
+            let all_saved = all_downloaded(&self.downloads, &self.tracks);
+            if batch != self.batch || all_saved != self.all_saved {
                 self.batch = batch;
+                self.all_saved = all_saved;
                 remeasure_header(&self.list);
             }
             dirty = true;
@@ -303,6 +307,7 @@ impl AlbumPage {
         self.quality = quality(&self.tracks);
         self.credits = credits(&self.tracks);
         self.download_label = download_all_label(&self.tracks);
+        self.all_saved = all_downloaded(&self.downloads, &self.tracks);
         self.saved = self.is_saved();
         self.rows = plan(self.tracks.len(), self.credits.len());
         set_rows(&self.list, self.rows.len());
@@ -387,22 +392,15 @@ impl AlbumPage {
                     cx.emit(PageEvent::ToggleSaveAlbum(Box::new(saved.clone())))
                 })),
         );
-        match (&self.batch, self.download_label) {
-            // While the batch downloads, the count replaces the icon.
-            (Some(count), _) => {
-                header = header
-                    .action(div().type_role(TYPE_NUMERIC).text_color(col(TEXT_PRIMARY)).child(count.clone()))
-            }
-            (None, Some(label)) => {
-                header = header.action(
-                    hero_button("album-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.core.read(cx).downloads(DownloadsCmd::DownloadAll(Arc::clone(&this.tracks)));
-                        }),
-                    ),
-                )
-            }
-            (None, None) => {}
+        if let Some(dl_action) = HeaderDownloadAction::new(
+            "album",
+            self.core.clone(),
+            Arc::clone(&self.tracks),
+            &self.downloads,
+            self.batch.clone(),
+            self.download_label,
+        ) {
+            header = header.action(dl_action);
         }
         header
     }

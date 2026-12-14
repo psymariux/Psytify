@@ -76,8 +76,8 @@ pub enum NowEvent {
 
 impl EventEmitter<NowEvent> for NowPanel {}
 
-/// The panel's side margin (`identity::space::S5`): cover, texts, seek and sections share the left edge.
-const GUTTER: f32 = identity::space::S5;
+/// The panel's side margin (`identity::space::S4`): cover, texts, seek and sections share the left edge.
+const GUTTER: f32 = identity::space::S4;
 
 /// The playing track's texts, ready made.
 #[derive(Clone, Debug, PartialEq)]
@@ -658,26 +658,27 @@ impl Render for NowPanel {
 /// The stage cover's side for a deck `panel_w` dp wide: the deck less `STAGE_SIDE` at each side, at most
 /// `STAGE_ART_MAX`. Pure.
 pub fn stage_art(panel_w: f32) -> f32 {
-    (panel_w - 2.0 * STAGE_SIDE).clamp(160.0, STAGE_ART_MAX)
+    (panel_w - 2.0 * STAGE_SIDE).clamp(STAGE_COVER_MIN, STAGE_ART_MAX)
 }
 
-/// The stage cover's side in a column `art_w` dp wide on a deck `deck_h` dp tall: the column's width, but on a
-/// short deck it gives way so the lyrics card keeps `LYRICS_MIN` (D-022); never under `STAGE_COVER_MIN`. Pure.
+/// The stage cover's side in a column `art_w` dp wide on a deck `deck_h` dp tall: fills `art_w` cleanly
+/// while `#now-scroll` handles vertical scroll, giving way only on very short decks down to `STAGE_COVER_MIN`. Pure.
 pub fn stage_cover(art_w: f32, deck_h: f32) -> f32 {
-    art_w.min(deck_h - BESIDE_COVER).max(STAGE_COVER_MIN.min(art_w))
+    let available = (deck_h - BESIDE_COVER).max(STAGE_COVER_MIN);
+    art_w.min(available).max(STAGE_COVER_MIN.min(art_w))
 }
 
 /// The largest stage cover.
-const STAGE_ART_MAX: f32 = 320.0;
+const STAGE_ART_MAX: f32 = 400.0;
 /// The smallest the cover gives way to.
-const STAGE_COVER_MIN: f32 = 160.0;
+const STAGE_COVER_MIN: f32 = 240.0;
 /// The lyrics card's least height: «TESTO» and about four verses.
 const LYRICS_MIN: f32 = 192.0;
-/// Everything on the deck but the cover, at its least: the top bar, the room above the cover, title, seek, the
-/// lyrics card at `LYRICS_MIN`, the foot and the bottom room.
-const BESIDE_COVER: f32 = TOP_BAR_H + STAGE_TOP + 116.0 + 56.0 + 8.0 + LYRICS_MIN + 52.0 + 16.0;
+/// Above-the-fold elements other than the cover and scrollable lyrics (top bar, title/info, seek, padding)
+/// so the artwork/video fills `art_w` cleanly on normal windows while `#now-scroll` handles vertical scroll.
+const BESIDE_COVER: f32 = TOP_BAR_H + STAGE_TOP + 116.0 + 56.0 + 16.0;
 /// The least room beside the stage cover.
-const STAGE_SIDE: f32 = identity::space::S6;
+const STAGE_SIDE: f32 = identity::space::S4;
 /// The room between the top bar and the cover.
 const STAGE_TOP: f32 = identity::space::S2;
 
@@ -798,21 +799,21 @@ mod tests {
 
     #[test]
     fn the_stage_cover_keeps_its_side_room_and_its_cap() {
-        assert!((stage_art(468.0) - STAGE_ART_MAX).abs() < f32::EPSILON);
+        assert!((stage_art(432.0) - STAGE_ART_MAX).abs() < f32::EPSILON);
         assert!((stage_art(320.0) - (320.0 - 2.0 * STAGE_SIDE)).abs() < f32::EPSILON);
-        assert!((stage_art(100.0) - 160.0).abs() < f32::EPSILON);
+        assert!((stage_art(100.0) - STAGE_COVER_MIN).abs() < f32::EPSILON);
     }
 
     #[test]
-    fn the_cover_gives_way_to_the_lyrics_on_a_short_deck() {
+    fn the_cover_fills_art_width_on_normal_decks_and_clamps_on_very_short_ones() {
         assert!(
-            (stage_cover(320.0, 2000.0) - 320.0).abs() < f32::EPSILON,
-            "a tall deck keeps the full cover"
+            (stage_cover(400.0, 740.0) - 400.0).abs() < f32::EPSILON,
+            "a standard deck keeps the full 400 dp cover while #now-scroll handles lyrics"
         );
-        let short = stage_cover(320.0, 700.0);
-        assert!((STAGE_COVER_MIN..320.0).contains(&short), "{short}");
-        assert!((short - (700.0 - BESIDE_COVER)).abs() < f32::EPSILON);
-        assert!((stage_cover(320.0, 300.0) - STAGE_COVER_MIN).abs() < f32::EPSILON, "never under the least");
+        let short = stage_cover(400.0, 560.0);
+        assert!((STAGE_COVER_MIN..400.0).contains(&short), "{short}");
+        assert!((short - (560.0 - BESIDE_COVER)).abs() < f32::EPSILON);
+        assert!((stage_cover(400.0, 300.0) - STAGE_COVER_MIN).abs() < f32::EPSILON, "never under the least");
         assert!((stage_cover(150.0, 300.0) - 150.0).abs() < f32::EPSILON, "never wider than the column");
     }
 

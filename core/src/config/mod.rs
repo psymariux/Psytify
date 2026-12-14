@@ -144,6 +144,12 @@ pub fn toggle_like(liked: &mut Vec<Track>, track: Track) -> bool {
     }
 }
 
+/// Deduplicates `tracks` by `id`, keeping the first (newest) occurrence.
+pub fn dedup_tracks(tracks: &mut Vec<Track>) {
+    let mut seen = std::collections::HashSet::with_capacity(tracks.len());
+    tracks.retain(|t| seen.insert(t.id));
+}
+
 /// Records a listen: the track goes to the top and does not appear twice.
 pub fn remember_listen(recent: &mut Vec<Track>, track: &Track) {
     recent.retain(|t| t.id != track.id);
@@ -428,6 +434,7 @@ impl CoreConfig {
             playlist.name = clean_name(&playlist.name);
         }
         playlists.truncate(MAX_PLAYLISTS);
+        dedup_tracks(self.recent.make_mut());
         self.recent.make_mut().truncate(MAX_RECENT);
         self.followed.make_mut().truncate(taste::MAX_FOLLOWED);
         self.saved_albums.make_mut().truncate(taste::MAX_SAVED_ALBUMS);

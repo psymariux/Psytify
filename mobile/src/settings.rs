@@ -43,18 +43,8 @@ pub(crate) const CLIP_KEY: &str = "phone_clip";
 const BAND_LABELS: [&str; eq::BANDS] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
 /// Credits and rights: title and text.
-const CREDITS: [(&str, &str); 4] = [
-    ("Caratteri", "Geist e Geist Mono, con licenza SIL Open Font License 1.1."),
-    ("Icone e Nastro", "Disegnati per Psytify sulla griglia dei pixel d'arte."),
-    (
-        "Marchi di accesso",
-        "GitHub, Google e Discord da Simple Icons (CC0); i marchi restano dei loro titolari.",
-    ),
-    (
-        "Diritti",
-        "Ogni brano del catalogo ha fonte e licenza documentate dal server: si scarica solo se la licenza lo permette.",
-    ),
-];
+const CREDITS: [(&str, &str); 2] =
+    [("Autore", "PsyMariux"), ("Licenza", "GNU Affero General Public License v3.0 (AGPL-3.0-only)")];
 
 /// «Riduci il movimento»: «Completo» is the default (nothing saved reads as it); a saved choice is kept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
@@ -563,6 +553,16 @@ mod tests {
             "the default is Complete"
         );
         assert_eq!(shown.bands.len(), eq::BANDS);
+        assert_eq!(
+            shown.credits,
+            vec![
+                Credit { title: "Autore".into(), text: "PsyMariux".into() },
+                Credit {
+                    title: "Licenza".into(),
+                    text: "GNU Affero General Public License v3.0 (AGPL-3.0-only)".into(),
+                },
+            ]
+        );
 
         send(&mut core, SettingsAction::Quality { index: 1 });
         send(&mut core, SettingsAction::Autoplay { on: !shown.autoplay });

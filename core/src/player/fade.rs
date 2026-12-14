@@ -7,7 +7,7 @@
 //! counting that silence, so the position comes from the frames actually read.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rodio::source::SeekError;
@@ -22,20 +22,47 @@ pub const HEADROOM: f32 = 0.841_395;
 
 /// Length of a fade: short enough to feel immediate, long enough not to click.
 pub const FADE: Duration = Duration::from_millis(8);
+/// Music volume multiplier while the DJ voice channel is speaking (~22%).
+pub const DUCK_TARGET: f32 = 0.22;
+/// Duration of the smooth duck / restore ramp.
+pub const DUCK_FADE: Duration = Duration::from_millis(160);
 
 const PLAYING: u8 = 0;
 const PAUSED: u8 = 1;
 const STOPPING: u8 = 2;
 
 /// Shared between the output (which asks) and the audio thread (which ramps).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FadeControl {
     target: AtomicU8,
     /// Position of the last frame read, in nanoseconds.
     position: AtomicU64,
+    /// Whether the DJ voice channel is currently speaking (ducks music to [`DUCK_TARGET`]).
+    ducked: Arc<AtomicBool>,
+    /// Current duck multiplier as `f32::to_bits`, updated on each audio frame.
+    duck_gain_bits: AtomicU32,
+}
+
+impl Default for FadeControl {
+    fn default() -> Self {
+        Self::with_duck(Arc::new(AtomicBool::new(false)))
+    }
 }
 
 impl FadeControl {
+    pub fn with_duck(ducked: Arc<AtomicBool>) -> Self {
+        let initial = if ducked.load(Ordering::Acquire) { DUCK_TARGET } else { 1.0 };
+        Self {
+            target: AtomicU8::new(PLAYING),
+            position: AtomicU64::new(0),
+            ducked,
+            duck_gain_bits: AtomicU32::new(initial.to_bits()),
+        }
+    }
+
+    pub fn duck_factor(&self) -> f32 {
+        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed))
+    }
     pub fn pause(&self) {
         self.target.store(PAUSED, Ordering::Release);
     }
@@ -61,6 +88,8 @@ pub struct Faded<S> {
     rate: u64,
     gain: f32,
     step: f32,
+    duck_gain: f32,
+    duck_step: f32,
     /// Channel of the next sample, and whether the current frame is silence not read from the input.
     channel: u16,
     silent: bool,
@@ -74,7 +103,10 @@ impl<S: Source<Item = f32>> Faded<S> {
         let channels = input.channels().get();
         let rate = u64::from(input.sample_rate().get());
         let step = 1.0 / (FADE.as_secs_f32() * rate as f32).max(1.0);
+        let duck_step = (1.0 - DUCK_TARGET) / (DUCK_FADE.as_secs_f32() * rate as f32).max(1.0);
+        let duck_gain = if control.ducked.load(Ordering::Acquire) { DUCK_TARGET } else { 1.0 };
         control.position.store(0, Ordering::Release);
+        control.duck_gain_bits.store(duck_gain.to_bits(), Ordering::Relaxed);
         Self {
             input,
             control,
@@ -82,6 +114,8 @@ impl<S: Source<Item = f32>> Faded<S> {
             rate,
             gain: 1.0,
             step,
+            duck_gain,
+            duck_step,
             channel: 0,
             silent: false,
             base: Duration::ZERO,
@@ -114,12 +148,19 @@ impl<S: Source<Item = f32>> Iterator for Faded<S> {
                 self.frames += 1;
                 self.publish();
             }
+            let want_duck = self.control.ducked.load(Ordering::Acquire);
+            self.duck_gain = if want_duck {
+                (self.duck_gain - self.duck_step).max(DUCK_TARGET)
+            } else {
+                (self.duck_gain + self.duck_step).min(1.0)
+            };
+            self.control.duck_gain_bits.store(self.duck_gain.to_bits(), Ordering::Relaxed);
         }
         self.channel = (self.channel + 1) % self.channels.max(1);
         if self.silent {
             return Some(0.0);
         }
-        Some(self.input.next()? * self.gain * HEADROOM)
+        Some(self.input.next()? * self.gain * self.duck_gain * HEADROOM)
     }
 }
 

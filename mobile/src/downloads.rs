@@ -239,6 +239,11 @@ pub(crate) fn notice(event: &DownloadsEvent) -> Option<(String, bool)> {
         DownloadsEvent::UpdateFailed(why) => error(format!("Download non riuscito: {why}")),
         // A phone has no file manager to open: the core never raises these here.
         DownloadsEvent::FolderNotOpened | DownloadsEvent::UpdateFolderNotOpened => None,
+        DownloadsEvent::BatchCancelled { cancelled: 0 } | DownloadsEvent::RemovedMany { count: 0 } => None,
+        DownloadsEvent::BatchCancelled { cancelled: 1 } => info("1 download annullato".to_owned()),
+        DownloadsEvent::BatchCancelled { cancelled } => info(format!("{cancelled} download annullati")),
+        DownloadsEvent::RemovedMany { count: 1 } => info("1 brano tolto dal dispositivo".to_owned()),
+        DownloadsEvent::RemovedMany { count } => info(format!("{count} brani tolti dal dispositivo")),
     }
 }
 
@@ -411,6 +416,15 @@ mod tests {
         assert_eq!(notice(&DownloadsEvent::UpToDate), Some(("Hai già l'ultima versione".into(), false)));
         assert!(notice(&DownloadsEvent::UpdateSaved("/data/updates/p.apk".into())).is_some_and(|n| !n.1));
         assert_eq!(notice(&DownloadsEvent::UpdateFolderNotOpened), None);
+        assert_eq!(notice(&DownloadsEvent::BatchCancelled { cancelled: 0 }), None);
+        assert_eq!(
+            notice(&DownloadsEvent::BatchCancelled { cancelled: 3 }),
+            Some(("3 download annullati".into(), false))
+        );
+        assert_eq!(
+            notice(&DownloadsEvent::RemovedMany { count: 2 }),
+            Some(("2 brani tolti dal dispositivo".into(), false))
+        );
     }
 
     #[test]

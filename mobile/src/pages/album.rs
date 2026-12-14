@@ -134,8 +134,9 @@ fn header(album: &Album, tracks: &[Track], saved: bool) -> Header {
 }
 
 /// «Scarica tutto» for `tracks`, as the phone layout: there whenever the list has tracks (if
-/// none can be kept, the core says why); «Scarica i brani disponibili» when only some can; the count
-/// of the batch while this list's tracks download.
+/// none can be kept, the core says why); «Scarica i brani disponibili» when only some can; «Annulla»
+/// with the batch progress while this list's tracks download; «Rimuovi download» once every
+/// downloadable track is already saved on the device.
 pub(super) fn download_all(
     page: &mut Built,
     tracks: &Arc<[Track]>,
@@ -146,15 +147,36 @@ pub(super) fn download_all(
     }
     let marks = Marks::of(view);
     let running = tracks.iter().any(|track| marks.busy(track.id));
-    let downloadable = tracks.iter().filter(|track| track.can_download()).count();
-    let label = match view.batch_progress() {
-        Some((done, total)) if running => format!("{done}/{total}"),
-        _ if downloadable == tracks.len() => "Scarica tutto".to_owned(),
-        _ => "Scarica i brani disponibili".to_owned(),
+    if running {
+        let ids: Arc<[Uuid]> = tracks.iter().map(|track| track.id).collect();
+        let label = match view.batch_progress() {
+            Some((done, total)) => format!("Annulla ({done}/{total})"),
+            None => "Annulla download".to_owned(),
+        };
+        page.action(
+            PageAction::CancelBatch,
+            Target::Send(Command::Downloads(DownloadsCmd::CancelBatch(ids))),
+        );
+        return Some(button(PageAction::CancelBatch, &label, false, true));
+    }
+    let downloadable: Vec<Uuid> =
+        tracks.iter().filter(|track| track.can_download()).map(|track| track.id).collect();
+    if !downloadable.is_empty() && downloadable.iter().all(|id| marks.mark(*id) == DownloadMark::Saved) {
+        let ids: Arc<[Uuid]> = Arc::from(downloadable);
+        page.action(
+            PageAction::RemoveTracks,
+            Target::Send(Command::Downloads(DownloadsCmd::RemoveTracks(ids))),
+        );
+        return Some(button(PageAction::RemoveTracks, "Rimuovi download", false, true));
+    }
+    let label = if downloadable.len() == tracks.len() {
+        "Scarica tutto".to_owned()
+    } else {
+        "Scarica i brani disponibili".to_owned()
     };
     let all = DownloadsCmd::DownloadAll(Arc::clone(tracks));
     page.action(PageAction::DownloadAll, Target::Send(Command::Downloads(all)));
-    Some(button(PageAction::DownloadAll, &label, false, running))
+    Some(button(PageAction::DownloadAll, &label, false, false))
 }
 
 pub(super) fn button(action: PageAction, label: &str, primary: bool, on: bool) -> HeaderButton {

@@ -6,6 +6,7 @@
 //! pages); the friends in common. For someone who is not a friend, the activity is private. On one's
 //! own profile the header has «Esci». The core keeps one open profile (`SocialView::open`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use psytify_core::Command;
@@ -104,7 +105,7 @@ fn listened(page: &mut Built, activity: &Activity, recent: &Arc<[Track]>) {
         for (rank, artist) in activity.top_artists.iter().enumerate() {
             let row = Row::Item {
                 key: format!("artist:{}", artist.id),
-                art: Art::Round { url: None },
+                art: Art::Round { url: artist.cover_url.clone() },
                 title: format!("{}. {}", rank + 1, artist.name),
                 detail: plays(artist.plays),
                 state: RowState::Idle,
@@ -113,11 +114,13 @@ fn listened(page: &mut Built, activity: &Activity, recent: &Arc<[Track]>) {
         }
     }
     page.heading("recent", "Ascolti recenti", String::new());
-    if recent.is_empty() {
+    let mut seen = HashSet::with_capacity(recent.len());
+    let deduped: Arc<[Track]> = recent.iter().filter(|track| seen.insert(track.id)).cloned().collect();
+    if deduped.is_empty() {
         page.note("no-listens", "Ancora nessun ascolto.".to_owned(), Tone::Plain);
     }
-    for index in 0..recent.len() {
-        push_track(page, "recent", recent, index);
+    for index in 0..deduped.len() {
+        push_track(page, "recent", &deduped, index);
     }
 }
 
@@ -227,7 +230,12 @@ mod tests {
         let activity = Activity {
             now_playing: Some(NowPlaying { track: listened.clone(), position_ms: 0, paused: false }),
             recent: vec![Listen { track: listened, listened_at: "2026-11-27T10:00:00Z".into() }],
-            top_artists: vec![TopArtist { id: Uuid::nil(), name: "Onde".into(), plays: 3 }],
+            top_artists: vec![TopArtist {
+                id: Uuid::nil(),
+                name: "Onde".into(),
+                plays: 3,
+                cover_url: Some("https://cdn.example.test/onde.jpg".into()),
+            }],
         };
         core.user_opened("ada", Ok(page(Relation::Me, Some(activity))));
         let built = build("ada", &core.snapshot());
@@ -250,6 +258,10 @@ mod tests {
             titles,
             ["Sta ascoltando", "Track 1", "Artisti più ascoltati", "1. Onde", "Ascolti recenti", "Track 1"]
         );
+        assert!(matches!(
+            &built.rows[3],
+            Row::Item { art: Art::Round { url: Some(url) }, .. } if url == "https://cdn.example.test/onde.jpg"
+        ));
         assert_eq!(build("bea", &core.snapshot()).status, PageStatus::Loading, "another profile is not this");
     }
 
@@ -261,5 +273,31 @@ mod tests {
         let built = build("ada", &core.snapshot());
         assert!(built.actions.iter().all(|(action, _)| *action != PageAction::SignOut));
         assert!(matches!(built.rows.as_slice(), [Row::Note { .. }]));
+    }
+
+    #[test]
+    fn recent_listens_are_deduplicated_preserving_order() {
+        let mut core = signed_in();
+        core.send(Command::Social(SocialCmd::OpenProfile("ada".into())));
+        let activity = Activity {
+            now_playing: None,
+            recent: vec![
+                Listen { track: track(1), listened_at: "2026-11-27T10:03:00Z".into() },
+                Listen { track: track(2), listened_at: "2026-11-27T10:02:00Z".into() },
+                Listen { track: track(1), listened_at: "2026-11-27T10:01:00Z".into() },
+            ],
+            top_artists: Vec::new(),
+        };
+        core.user_opened("ada", Ok(page(Relation::Me, Some(activity))));
+        let built = build("ada", &core.snapshot());
+        let recent_titles: Vec<&str> = built
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Track { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recent_titles, ["Track 1", "Track 2"]);
     }
 }

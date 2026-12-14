@@ -22,10 +22,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::api::ApiClient;
+use crate::api::wrapped::ServerWrapped;
 use crate::command::{Command, SettingsCmd};
-use crate::config::Config;
-use crate::effect::{Done, Effect, TimerKey};
+use crate::config::{self, Config};
+use crate::dj;
+use crate::effect::{self, Done, Effect, TimerKey};
+use crate::mixes::{self, PersonalMix};
 use crate::snapshot::{DomainVersions, Snapshot};
+use crate::wrapped::{self, WrappedReport};
 
 /// What makes the state move.
 #[derive(Debug)]
@@ -66,6 +71,14 @@ pub(crate) struct CoreState {
     pub(crate) downloads: downloads::Downloads,
     pub(crate) social: social::Social,
     pub(crate) jam: jam::Jam,
+    pub(crate) dj: dj::Dj,
+    pub(crate) wrapped: Arc<WrappedReport>,
+    pub(crate) mixes: Arc<[PersonalMix]>,
+    server_wrapped: Option<ServerWrapped>,
+    wrapped_dirty: bool,
+    last_library_for_derived: Option<Arc<library::LibraryView>>,
+    last_downloads_for_derived: Option<Arc<downloads::DownloadsView>>,
+    last_mix_seed: u64,
     #[cfg(feature = "video")]
     pub(crate) video: video::Video,
 }
@@ -91,6 +104,11 @@ impl CoreState {
         );
         let social = social::Social::new(config.core.clerk_app(), config.core.server.clone());
         let jam = jam::Jam::new(config.core.server.clone());
+        let dj = dj::Dj::new(config.core.server.clone(), seed, crate::config::taste::now_secs());
+        let wrapped = Arc::new(wrapped::compute_wrapped(&library.view, &downloads.view, None));
+        let mixes: Arc<[PersonalMix]> = Arc::from(mixes::build_personal_mixes(&library.view, seed));
+        let last_library_for_derived = Some(Arc::clone(&library.view));
+        let last_downloads_for_derived = Some(Arc::clone(&downloads.view));
         #[cfg(feature = "video")]
         let video = video::Video::new(config.core.server.clone());
         Self {
@@ -102,6 +120,14 @@ impl CoreState {
             downloads,
             social,
             jam,
+            dj,
+            wrapped,
+            mixes,
+            server_wrapped: None,
+            wrapped_dirty: false,
+            last_library_for_derived,
+            last_downloads_for_derived,
+            last_mix_seed: seed,
             #[cfg(feature = "video")]
             video,
         }
@@ -149,6 +175,17 @@ impl CoreState {
                 Command::Downloads(command) => self.downloads.apply(command, now, &mut effects),
                 Command::Social(command) => self.social.apply(command, now, &mut effects),
                 Command::Jam(command) => self.jam.apply(command, now, &mut effects),
+                Command::Dj(command) => self.dj.apply(
+                    command,
+                    dj::DjContext {
+                        library: &self.library.view,
+                        downloads: &self.downloads.view,
+                        display_name: self.social.display_name(),
+                        session: self.social.session_clone(),
+                    },
+                    now,
+                    &mut effects,
+                ),
                 #[cfg(feature = "video")]
                 Command::Video(command) => self.video.apply(command, now, &mut effects),
             },
@@ -160,10 +197,15 @@ impl CoreState {
                 TimerKey::External(timer) => self.external.fire(timer, now, &mut effects),
                 TimerKey::Downloads(timer) => self.downloads.fire(timer, now, &mut effects),
                 TimerKey::Social(timer) => self.social.fire(timer, now, &mut effects),
+                TimerKey::Dj(timer) => self.dj.fire(timer, now, &mut effects),
                 #[cfg(feature = "video")]
                 TimerKey::Video(timer) => self.video.fire(timer, now, &mut effects),
             },
-            Input::Audio(fact) => self.playback.audio(fact, now, &mut effects),
+            Input::Audio(fact) => match fact {
+                playback::AudioFact::VoiceStarted(result) => self.dj.voice_started(result, &mut effects),
+                playback::AudioFact::VoicePlaying(playing) => self.dj.voice_playing(playing, &mut effects),
+                other => self.playback.audio(other, now, &mut effects),
+            },
             Input::Media(event) => self.playback.media(event, now, &mut effects),
             Input::Jam(event) => self.jam.event(event),
             Input::SystemMotion(motion) => self.settings.system_motion(motion),
@@ -177,6 +219,13 @@ impl CoreState {
                 Done::Downloads(done) => self.downloads.done(done, now, &mut effects),
                 Done::Social(done) => self.social.done(done, now, &mut effects),
                 Done::Jam(done) => self.jam.done(done, now, &mut effects),
+                Done::Dj(done) => self.dj.done(done, now, &mut effects),
+                Done::Wrapped(result) => {
+                    if let Ok(server) = result {
+                        self.server_wrapped = Some(server);
+                        self.wrapped_dirty = true;
+                    }
+                }
                 #[cfg(feature = "video")]
                 Done::Video(done) => self.video.done(done, now, &mut effects),
             },
@@ -247,6 +296,30 @@ impl CoreState {
         self.playback.set_feed(&self.library.view.feed);
         let config = &self.settings.view.config;
         self.playback.set_discord(config.discord_presence, &config.discord_app_id, now, effects);
+        // The DJ: reacts to playback changes and pushes set queues to playback.
+        self.dj.set_server(&self.settings.view.config.server);
+        for command in self.dj.take_playback() {
+            self.playback.apply(command, now, effects);
+        }
+        let dj_ctx = dj::DjContext {
+            library: &self.library.view,
+            downloads: &self.downloads.view,
+            display_name: self.social.display_name(),
+            session: self.social.session_clone(),
+        };
+        self.dj.observe_playback(&self.playback.view, &dj_ctx, now, effects);
+        for command in self.dj.take_playback() {
+            self.playback.apply(command, now, effects);
+        }
+        let api_base = config::api_url(self.settings.view.config.server.as_deref());
+        self.playback.set_discord_context(
+            &api_base,
+            self.jam.view.code.as_deref(),
+            self.jam.view.members.len(),
+            self.dj.view.is_active(),
+            now,
+            effects,
+        );
         // The jam: reads playback and the profile. What it asks of playback (the group,
         // the alignment) applies at once, and only afterwards the room receives the local state,
         // already aligned. The frontend does not act as go-between.
@@ -287,6 +360,44 @@ impl CoreState {
         self.playback.set_saved(&self.downloads.view.saved);
         if self.downloads.take_persist() {
             self.settings.store_downloads(self.downloads.fields(), effects);
+        }
+        if self.library.take_wrapped_refresh()
+            && let Some(session) = self.social.session_clone()
+        {
+            let api = ApiClient::new(&config::api_url(self.settings.view.config.server.as_deref()));
+            effects.push(Effect::Run(effect::Job::Wrapped { api, session }));
+        }
+        if matches!(self.social.view.account, social::Account::SignedOut) && self.server_wrapped.is_some() {
+            self.server_wrapped = None;
+            self.wrapped_dirty = true;
+        }
+        let lib_same =
+            self.last_library_for_derived.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &self.library.view));
+        let dl_same = self
+            .last_downloads_for_derived
+            .as_ref()
+            .is_some_and(|prev| Arc::ptr_eq(prev, &self.downloads.view));
+        if !lib_same || !dl_same || std::mem::take(&mut self.wrapped_dirty) {
+            let next = wrapped::compute_wrapped(
+                &self.library.view,
+                &self.downloads.view,
+                self.server_wrapped.as_ref(),
+            );
+            if *self.wrapped != next {
+                self.wrapped = Arc::new(next);
+            }
+            self.last_downloads_for_derived = Some(Arc::clone(&self.downloads.view));
+        }
+        let mix_seed = self.library.mix_seed();
+        if !lib_same || self.last_mix_seed != mix_seed {
+            let next = mixes::build_personal_mixes(&self.library.view, mix_seed);
+            if *self.mixes != *next {
+                self.mixes = Arc::from(next);
+            }
+            self.last_mix_seed = mix_seed;
+        }
+        if !lib_same {
+            self.last_library_for_derived = Some(Arc::clone(&self.library.view));
         }
         // The music video, last: it reads playback already settled (the track playing, the queue,
         // the track that has just started) and asks nothing of any other domain.
@@ -334,6 +445,9 @@ impl CoreState {
             downloads: Arc::clone(&self.downloads.view),
             social: Arc::clone(&self.social.view),
             jam: Arc::clone(&self.jam.view),
+            dj: Arc::clone(&self.dj.view),
+            wrapped: Arc::clone(&self.wrapped),
+            mixes: Arc::clone(&self.mixes),
             #[cfg(feature = "video")]
             video: Arc::clone(&self.video.view),
         }
@@ -353,6 +467,9 @@ impl CoreState {
         changed |= bump(&previous.downloads, &self.downloads.view, &mut versions.downloads);
         changed |= bump(&previous.social, &self.social.view, &mut versions.social);
         changed |= bump(&previous.jam, &self.jam.view, &mut versions.jam);
+        changed |= bump(&previous.dj, &self.dj.view, &mut versions.dj);
+        changed |= bump(&previous.wrapped, &self.wrapped, &mut versions.wrapped);
+        changed |= bump(&previous.mixes, &self.mixes, &mut versions.mixes);
         #[cfg(feature = "video")]
         {
             changed |= bump(&previous.video, &self.video.view, &mut versions.video);
@@ -362,7 +479,7 @@ impl CoreState {
 }
 
 /// Grows `version` if the current view is not the published one. Says whether it has changed.
-fn bump<T>(published: &Arc<T>, current: &Arc<T>, version: &mut u64) -> bool {
+fn bump<T: ?Sized>(published: &Arc<T>, current: &Arc<T>, version: &mut u64) -> bool {
     if Arc::ptr_eq(published, current) {
         return false;
     }

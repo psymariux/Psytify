@@ -1,11 +1,13 @@
 //! Access to the backend: HTTP client, models and flows that combine several requests.
 
 pub mod client;
+pub mod dj;
 pub mod models;
 pub mod releases;
 pub mod social;
 pub mod transfer;
 pub mod update;
+pub mod wrapped;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

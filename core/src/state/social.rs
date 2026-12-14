@@ -745,6 +745,14 @@ impl Social {
         self.session.clone().filter(|_| self.view.account.profile().is_some())
     }
 
+    pub(crate) fn session_clone(&self) -> Option<Session> {
+        self.session.clone()
+    }
+
+    pub(crate) fn display_name(&self) -> Option<&str> {
+        self.view.account.profile().map(|p| p.display_name.as_str())
+    }
+
     // ---------- Commands ----------
 
     pub(crate) fn apply(&mut self, command: SocialCmd, now: Instant, effects: &mut Vec<Effect>) {
@@ -1344,6 +1352,36 @@ impl Social {
             self.sync_playlists(&session, library, effects);
         }
         self.session = Some(session);
+        self.enrich_open_profile(&library.followed);
+    }
+
+    fn enrich_open_profile(&mut self, followed: &[config::taste::FollowedArtist]) {
+        let Some((_, Load::Ready(profile))) = &self.view.open else { return };
+        let Some(activity) = profile.page.activity.as_ref() else { return };
+        let needs = activity.top_artists.iter().any(|artist| {
+            artist.cover_url.is_none()
+                && followed.iter().any(|f| {
+                    f.cover_url.is_some() && (f.id == artist.id || f.name.eq_ignore_ascii_case(&artist.name))
+                })
+        });
+        if !needs {
+            return;
+        }
+        let Some((_, Load::Ready(profile))) = &mut self.view_mut().open else { return };
+        let profile = Arc::make_mut(profile);
+        if let Some(activity) = profile.page.activity.as_mut() {
+            for artist in &mut activity.top_artists {
+                if artist.cover_url.is_none() {
+                    artist.cover_url = followed
+                        .iter()
+                        .find(|f| {
+                            f.cover_url.is_some()
+                                && (f.id == artist.id || f.name.eq_ignore_ascii_case(&artist.name))
+                        })
+                        .and_then(|f| f.cover_url.clone());
+                }
+            }
+        }
     }
 
     fn wanted(playback: &PlaybackView, share: bool, now: Instant) -> Wanted {
@@ -1571,6 +1609,36 @@ impl Social {
     }
 }
 
+/// Deduplicates `recent` listens by `track.id` (newest-first) and enriches missing `TopArtist.cover_url`
+/// from `now_playing` or `recent` tracks.
+pub(crate) fn build_open_profile(mut page: UserPage) -> OpenProfile {
+    let mut recent = Vec::new();
+    if let Some(activity) = page.activity.as_mut() {
+        let mut seen = HashSet::with_capacity(activity.recent.len());
+        activity.recent.retain(|listen| seen.insert(listen.track.id));
+        recent = activity.recent.iter().map(|listen| listen.track.clone()).collect();
+        let cover_for = |artist_id: Uuid, artist_name: &str| -> Option<String> {
+            activity
+                .now_playing
+                .as_ref()
+                .map(|np| &np.track)
+                .into_iter()
+                .chain(recent.iter())
+                .find(|t| {
+                    t.cover_url.is_some()
+                        && (t.artist.id == artist_id || t.artist.name.eq_ignore_ascii_case(artist_name))
+                })
+                .and_then(|t| t.cover_url.clone())
+        };
+        for artist in &mut activity.top_artists {
+            if artist.cover_url.is_none() {
+                artist.cover_url = cover_for(artist.id, &artist.name);
+            }
+        }
+    }
+    OpenProfile { page, recent: Arc::from(recent) }
+}
+
 /// An operation that wants the token: it asks the session for it (renewing it if expired), then calls.
 async fn with_token<T, F, Fut>(
     session: Session,
@@ -1703,12 +1771,7 @@ impl Job {
                 let wanted = handle.clone();
                 let result = with_token(session, api, move |api, token| async move {
                     let page = api.user_page(&token, &wanted).await?;
-                    let recent: Vec<Track> = page
-                        .activity
-                        .as_ref()
-                        .map(|a| a.recent.iter().map(|l| l.track.clone()).collect())
-                        .unwrap_or_default();
-                    Ok(Box::new(OpenProfile { page, recent: Arc::from(recent) }))
+                    Ok(Box::new(build_open_profile(page)))
                 })
                 .await;
                 Done::ProfileLoaded { handle, result }
@@ -3179,5 +3242,60 @@ mod tests {
         // Once 30s passes, both RefreshFriends and Poll resume.
         rig.elapse(FRIENDS_RATE_LIMIT_COOLDOWN - POLL);
         assert_eq!(works(&rig.cmd(SocialCmd::RefreshFriends)), [SocialWork::Friends]);
+    }
+
+    #[test]
+    fn open_profile_dedups_recent_and_enriches_artist_covers() {
+        use crate::api::models::ArtistRef;
+        use crate::api::social::{Activity, Listen, TopArtist};
+
+        let artist_id = Uuid::from_u128(99);
+        let mut t1 = crate::api::models::fixtures::track(1);
+        t1.artist = ArtistRef::new(artist_id, "Marea");
+        t1.cover_url = Some("https://cdn.example/marea.jpg".into());
+        let mut t2 = crate::api::models::fixtures::track(2);
+        t2.cover_url = None;
+        let followed_id = Uuid::from_u128(100);
+        let page = UserPage {
+            profile: Profile { handle: "bea".into(), display_name: "Bea".into(), avatar_url: None },
+            relation: Relation::Friend,
+            friend_count: 1,
+            mutual_friends: vec![],
+            playlists: vec![],
+            activity: Some(Activity {
+                now_playing: None,
+                recent: vec![
+                    Listen { track: t1.clone(), listened_at: "2026-12-14T10:00:00Z".into() },
+                    Listen { track: t2.clone(), listened_at: "2026-12-14T09:00:00Z".into() },
+                    Listen { track: t1.clone(), listened_at: "2026-12-14T08:00:00Z".into() },
+                ],
+                top_artists: vec![
+                    TopArtist { id: artist_id, name: "Marea".into(), plays: 5, cover_url: None },
+                    TopArtist { id: followed_id, name: "Sale".into(), plays: 3, cover_url: None },
+                ],
+            }),
+        };
+        let open = build_open_profile(page);
+        assert_eq!(open.recent.iter().map(|t| t.id).collect::<Vec<_>>(), [t1.id, t2.id]);
+        let top = &open.page.activity.as_ref().unwrap().top_artists;
+        assert_eq!(top[0].cover_url.as_deref(), Some("https://cdn.example/marea.jpg"));
+        assert_eq!(top[1].cover_url, None);
+
+        let (mut rig, _) = Rig::signed_in(true);
+        rig.cmd(SocialCmd::OpenProfile("bea".into()));
+        rig.done(Done::ProfileLoaded { handle: "bea".into(), result: Ok(Box::new(open)) });
+        let library = LibraryView {
+            followed: vec![config::taste::FollowedArtist {
+                id: followed_id,
+                name: "Sale".into(),
+                cover_url: Some("https://cdn.example/sale.jpg".into()),
+            }]
+            .into(),
+            ..LibraryView::default()
+        };
+        rig.social.sync(&PlaybackView::default(), &library, rig.now, &mut Vec::new());
+        let Some((_, Load::Ready(enriched))) = &rig.view().open else { panic!("profile ready") };
+        let top = &enriched.page.activity.as_ref().unwrap().top_artists;
+        assert_eq!(top[1].cover_url.as_deref(), Some("https://cdn.example/sale.jpg"));
     }
 }

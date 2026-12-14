@@ -41,6 +41,9 @@ pub struct Changed {
     pub downloads: bool,
     pub social: bool,
     pub jam: bool,
+    pub dj: bool,
+    pub wrapped: bool,
+    pub mixes: bool,
     #[cfg(feature = "video")]
     pub video: bool,
 }
@@ -57,6 +60,9 @@ impl Changed {
             downloads: old.downloads != new.downloads,
             social: old.social != new.social,
             jam: old.jam != new.jam,
+            dj: old.dj != new.dj,
+            wrapped: old.wrapped != new.wrapped,
+            mixes: old.mixes != new.mixes,
             #[cfg(feature = "video")]
             video: old.video != new.video,
         }
@@ -71,7 +77,10 @@ impl Changed {
             || self.external
             || self.downloads
             || self.social
-            || self.jam;
+            || self.jam
+            || self.dj
+            || self.wrapped
+            || self.mixes;
         #[cfg(feature = "video")]
         let any = any || self.video;
         any
@@ -470,6 +479,14 @@ impl CoreModel {
         self.core.as_ref().map(|core| core.artwork_side(url, side))
     }
 
+    /// Fetches a single track by ID on the core's runtime (used for Discord Listen-Along deep links).
+    pub fn track(
+        &self,
+        id: Uuid,
+    ) -> Option<oneshot::Receiver<Result<psytify_core::api::Track, psytify_core::error::AppError>>> {
+        self.core.as_ref().map(|core| core.track(id))
+    }
+
     /// Decodes a picked image for the preview ([`Core::preview_image`]). `None` if the core is no longer there.
     pub fn preview_image(
         &self,
@@ -527,8 +544,11 @@ mod tests {
             downloads: 6,
             social: 7,
             jam: 8,
+            dj: 9,
+            wrapped: 10,
+            mixes: 11,
             #[cfg(feature = "video")]
-            video: 9,
+            video: 12,
             ..DomainVersions::default()
         }
     }
@@ -544,15 +564,18 @@ mod tests {
     #[test]
     fn each_domain_is_reported_alone_and_wakes_the_models_listeners() {
         let old = versions();
-        let cases: [(DomainVersions, Changed); 8] = [
-            (DomainVersions { settings: 10, ..old }, Changed { settings: true, ..Changed::default() }),
-            (DomainVersions { library: 10, ..old }, Changed { library: true, ..Changed::default() }),
-            (DomainVersions { playback: 10, ..old }, Changed { playback: true, ..Changed::default() }),
-            (DomainVersions { catalog: 10, ..old }, Changed { catalog: true, ..Changed::default() }),
-            (DomainVersions { external: 10, ..old }, Changed { external: true, ..Changed::default() }),
-            (DomainVersions { downloads: 10, ..old }, Changed { downloads: true, ..Changed::default() }),
-            (DomainVersions { social: 10, ..old }, Changed { social: true, ..Changed::default() }),
-            (DomainVersions { jam: 10, ..old }, Changed { jam: true, ..Changed::default() }),
+        let cases: [(DomainVersions, Changed); 11] = [
+            (DomainVersions { settings: 20, ..old }, Changed { settings: true, ..Changed::default() }),
+            (DomainVersions { library: 20, ..old }, Changed { library: true, ..Changed::default() }),
+            (DomainVersions { playback: 20, ..old }, Changed { playback: true, ..Changed::default() }),
+            (DomainVersions { catalog: 20, ..old }, Changed { catalog: true, ..Changed::default() }),
+            (DomainVersions { external: 20, ..old }, Changed { external: true, ..Changed::default() }),
+            (DomainVersions { downloads: 20, ..old }, Changed { downloads: true, ..Changed::default() }),
+            (DomainVersions { social: 20, ..old }, Changed { social: true, ..Changed::default() }),
+            (DomainVersions { jam: 20, ..old }, Changed { jam: true, ..Changed::default() }),
+            (DomainVersions { dj: 20, ..old }, Changed { dj: true, ..Changed::default() }),
+            (DomainVersions { wrapped: 20, ..old }, Changed { wrapped: true, ..Changed::default() }),
+            (DomainVersions { mixes: 20, ..old }, Changed { mixes: true, ..Changed::default() }),
         ];
         for (new, expected) in cases {
             let changed = Changed::between(&old, &new);

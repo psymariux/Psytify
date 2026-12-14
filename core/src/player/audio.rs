@@ -4,18 +4,18 @@
 //! the sound card are heard only after the card's buffer and the sound server's (with Bluetooth headphones on
 //! PipeWire about 270 ms, plus half the 46 ms buffer). Without this the synced lyrics and the progress line ran ahead of the voice.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(any(test, feature = "test-support"))]
 use rodio::ChannelCount;
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, SizedSample};
 use rodio::mixer::Mixer;
 #[cfg(any(test, feature = "test-support"))]
 use rodio::mixer::MixerSource;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate};
+use rodio::source::SeekError;
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 
 use super::decoder::SymphoniaSource;
 use super::eq::{EqControl, Equalized, Settings};
@@ -85,6 +85,13 @@ pub struct AudioOutput {
     /// The mixer's rate: each track is converted to it before rodio, whose converter is linear.
     rate: SampleRate,
     sink: Option<Arc<Player>>,
+    /// Dedicated DJ voice player mixed alongside `sink`.
+    voice_sink: Option<Arc<Player>>,
+    /// Shared flag telling `FadeControl` when voice audio is actively playing so music ducks smoothly.
+    voice_active: Arc<AtomicBool>,
+    voice_gen: Arc<AtomicU64>,
+    /// Last user music volume (0..=1), stored as `f32::to_bits`.
+    user_volume_bits: AtomicU32,
     /// Pause, resume and stop of the track playing, with a short fade, and its position.
     fade: Option<Arc<FadeControl>>,
     /// Seek in progress, off the interface's thread: `Player::try_seek` waits for the audio thread to run it,
@@ -152,6 +159,10 @@ impl AudioOutput {
             mixer,
             rate,
             sink: None,
+            voice_sink: None,
+            voice_active: Arc::new(AtomicBool::new(false)),
+            voice_gen: Arc::new(AtomicU64::new(0)),
+            user_volume_bits: AtomicU32::new(1.0f32.to_bits()),
             fade: None,
             seeking: Arc::default(),
             eq: EqControl::new(Settings::default()),
@@ -166,15 +177,61 @@ impl AudioOutput {
     /// waits for the bytes not yet downloaded.
     pub fn play(&mut self, stream: &StreamBuffer, volume: f32) -> Result<(), AppError> {
         self.stop();
+        self.user_volume_bits.store(volume.to_bits(), Ordering::Relaxed);
         let sink = Player::connect_new(&self.mixer);
         sink.set_volume(amplitude(volume));
         let eq = Arc::clone(&self.eq);
         let source = SymphoniaSource::open(Box::new(stream.reader())).map_err(|_| AppError::AudioDecode)?;
-        let fade = Arc::new(FadeControl::default());
+        let fade = Arc::new(FadeControl::with_duck(Arc::clone(&self.voice_active)));
         sink.append(Faded::new(Resampled::new(Equalized::new(source, eq), self.rate), Arc::clone(&fade)));
         self.sink = Some(Arc::new(sink));
         self.fade = Some(fade);
         Ok(())
+    }
+
+    /// Plays DJ voice audio (`MP3`/encoded bytes) on a dedicated `Player` mixed into `AudioOutput.mixer`,
+    /// smoothly ducking the music channel while voice is active and smoothly restoring it when done.
+    pub fn play_voice(&mut self, bytes: Vec<u8>) -> Result<(), AppError> {
+        self.stop_voice();
+        let source = SymphoniaSource::open(Box::new(std::io::Cursor::new(bytes)))
+            .map_err(|_| AppError::AudioDecode)?;
+        let generation = self.voice_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        self.voice_active.store(true, Ordering::Release);
+        let voice = Player::connect_new(&self.mixer);
+        let user_vol = f32::from_bits(self.user_volume_bits.load(Ordering::Relaxed));
+        voice.set_volume(amplitude(user_vol));
+        let guarded = VoiceGuard {
+            inner: Resampled::new(source, self.rate),
+            generation,
+            active: Arc::clone(&self.voice_active),
+            current_gen: Arc::clone(&self.voice_gen),
+        };
+        voice.append(guarded);
+        self.voice_sink = Some(Arc::new(voice));
+        Ok(())
+    }
+
+    /// Stops any active DJ voice playback and smoothly restores music volume to 100% of user volume.
+    pub fn stop_voice(&mut self) {
+        self.voice_gen.fetch_add(1, Ordering::AcqRel);
+        self.voice_active.store(false, Ordering::Release);
+        if let Some(sink) = self.voice_sink.take() {
+            match Arc::try_unwrap(sink) {
+                Ok(player) => player.detach(),
+                Err(sink) => sink.stop(),
+            }
+        }
+    }
+
+    /// Returns `true` while the DJ voice `Player` still has samples to output.
+    pub fn is_voice_playing(&self) -> bool {
+        self.voice_active.load(Ordering::Acquire)
+            && self.voice_sink.as_deref().is_some_and(|player| !player.empty())
+    }
+
+    /// Current music ducking multiplier (`1.0` normal, `~0.22` while voice speaks).
+    pub fn duck_factor(&self) -> f32 {
+        self.fade.as_deref().map_or(1.0, FadeControl::duck_factor)
     }
 
     pub fn pause(&self) {
@@ -232,14 +289,75 @@ impl AudioOutput {
     }
 
     pub fn set_volume(&self, volume: f32) {
+        self.user_volume_bits.store(volume.to_bits(), Ordering::Relaxed);
+        let amp = amplitude(volume);
         if let Some(sink) = &self.sink {
-            sink.set_volume(amplitude(volume));
+            sink.set_volume(amp);
+        }
+        if let Some(voice) = &self.voice_sink {
+            voice.set_volume(amp);
         }
     }
 
     /// The loaded track has ended.
     pub fn finished(&self) -> bool {
         self.sink.as_deref().is_some_and(Player::empty)
+    }
+}
+
+/// Clears `active` when the voice source finishes or is dropped, provided `generation` is still current.
+struct VoiceGuard<S> {
+    inner: S,
+    generation: u64,
+    active: Arc<AtomicBool>,
+    current_gen: Arc<AtomicU64>,
+}
+
+impl<S> VoiceGuard<S> {
+    fn clear_if_current(&self) {
+        if self.current_gen.load(Ordering::Acquire) == self.generation {
+            self.active.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl<S> Drop for VoiceGuard<S> {
+    fn drop(&mut self) {
+        self.clear_if_current();
+    }
+}
+
+impl<S: Iterator<Item = f32>> Iterator for VoiceGuard<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.inner.next();
+        if sample.is_none() {
+            self.clear_if_current();
+        }
+        sample
+    }
+}
+
+impl<S: Source<Item = f32>> Source for VoiceGuard<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)
     }
 }
 
@@ -460,5 +578,48 @@ mod tests {
         output.stop();
         assert_eq!(output.position(), Duration::ZERO);
         assert!(!output.finished(), "senza brano non c'è niente di finito");
+    }
+
+    #[test]
+    fn voice_channel_smoothly_ducks_music_and_restores_after_completion() {
+        let (mut output, mut mixer) = AudioOutput::detached();
+        output.play(&StreamBuffer::from_bytes(TONE_FLAC.to_vec()), 1.0).unwrap();
+        pull(&mut mixer, Duration::from_millis(200));
+        assert!(!output.is_voice_playing());
+        assert!((output.duck_factor() - 1.0).abs() < 0.01);
+
+        // Start a 1-second voice clip: music ducks smoothly to ~22%.
+        output.play_voice(high_tone_wav()).unwrap();
+        assert!(output.is_voice_playing());
+        pull(&mut mixer, Duration::from_millis(300));
+        assert!(output.is_voice_playing());
+        assert!(
+            (output.duck_factor() - crate::player::fade::DUCK_TARGET).abs() < 0.02,
+            "duck factor should reach ~0.22 while voice speaks, got {}",
+            output.duck_factor()
+        );
+
+        // Once the 1s voice finishes and ramp completes, music restores smoothly to 100%.
+        pull(&mut mixer, Duration::from_millis(1_100));
+        assert!(!output.is_voice_playing());
+        assert!(
+            (output.duck_factor() - 1.0).abs() < 0.02,
+            "duck factor should restore to 1.0 after voice finishes, got {}",
+            output.duck_factor()
+        );
+    }
+
+    #[test]
+    fn stopping_voice_early_restores_music_volume() {
+        let (mut output, mut mixer) = AudioOutput::detached();
+        output.play(&StreamBuffer::from_bytes(TONE_FLAC.to_vec()), 0.8).unwrap();
+        output.play_voice(high_tone_wav()).unwrap();
+        pull(&mut mixer, Duration::from_millis(250));
+        assert!(output.duck_factor() < 0.30);
+
+        output.stop_voice();
+        assert!(!output.is_voice_playing());
+        pull(&mut mixer, Duration::from_millis(250));
+        assert!((output.duck_factor() - 1.0).abs() < 0.02);
     }
 }

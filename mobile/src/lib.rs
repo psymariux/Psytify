@@ -706,6 +706,11 @@ impl PsytifyCore {
         self.inner.send(Command::Catalog(CatalogCmd::SearchInput(text)));
     }
 
+    /// Removes `query` from search history, or clears all recent searches when `None`.
+    pub fn forget_search(&self, query: Option<String>) {
+        self.inner.send(Command::library(LibraryCmd::ForgetSearch(query)));
+    }
+
     /// Up to `limit` entries (at most [`queue::MAX_PAGE`]) of the queue in listening order, from
     /// `offset`, as last published.
     pub fn queue_page(&self, offset: u32, limit: u32) -> QueuePage {
@@ -1034,6 +1039,12 @@ pub fn shared_video_link(text: String) -> Option<String> {
     text.split_whitespace()
         .find(|word| psytify_core::import_link::video_link(word).is_some())
         .map(str::to_owned)
+}
+
+/// Quick genre and mood chips shown on the idle search screen («Esplora»).
+#[uniffi::export]
+pub fn search_explore_genres() -> Vec<String> {
+    pages::search::EXPLORE_GENRES.iter().map(|genre| (*genre).to_owned()).collect()
 }
 
 /// Physical pixels per art pixel at this display density (`psytify_design::scale::art_px`): sprites

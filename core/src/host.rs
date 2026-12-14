@@ -238,6 +238,20 @@ impl Core {
         answer
     }
 
+    /// Fetches a track by `id` from the backend off the frontend's thread (used for deep links).
+    pub fn track(&self, id: uuid::Uuid) -> oneshot::Receiver<Result<crate::api::Track, AppError>> {
+        let (done, answer) = oneshot::channel();
+        let api = self.cover_client();
+        self.runtime.spawn(async move {
+            let result = match api {
+                Some(api) => api.track(id).await,
+                None => Err(AppError::Network),
+            };
+            let _ = done.send(result);
+        });
+        answer
+    }
+
     /// The cover client for the backend chosen now in the settings.
     fn cover_client(&self) -> Option<ApiClient> {
         let snapshot = self.snapshot();
@@ -528,6 +542,13 @@ impl Integrations {
                         now.cover_url.as_deref(),
                         now.position,
                         now.duration,
+                    )
+                    .with_metadata(
+                        now.track_id,
+                        now.audio_format,
+                        now.quality_label,
+                        now.listen_url,
+                        now.mode_label,
                     )
                 }));
             }

@@ -1,20 +1,19 @@
-//! «Mix per te» (`Page::Mixes`, Balanced intensity): editorial grid of all personalized
-//! `PersonalMix` collections (Daily Mix 1-3, Scoperta, Energia, Notturno, I Tuoi Classici,
-//! Artist Mixes) with 2x2 cover mosaics & kind badges, plus a full detail view (`show_mix(ix)`)
-//! with tracklist, Play, Shuffle, «Scarica tutto» (with CancelBatch / RemoveTracks),
-//! «Salva come Playlist», and «Rigenera».
+//! A personal mix's page (`Page::Mix(ix)`, Balanced intensity), opened from a card of the Home's *Creati per
+//! te* shelf (D-037): the mix's own artwork large, the tracklist, Play, Shuffle, «Scarica tutto» (with
+//! CancelBatch / RemoveTracks), «Salva come Playlist» and «Rigenera». There is no page of all the mixes: the
+//! Home is where they live, and Back returns to it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ListState,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::mixes::PersonalMix;
 use psytify_core::snapshot::{DownloadsView, PlaybackView};
-use psytify_design::identity::space::{S4, S5, S6};
+use psytify_design::identity::space::S5;
 use psytify_design::identity::typography::BODY;
 use psytify_design::sprite;
 use uuid::Uuid;
@@ -28,13 +27,12 @@ use super::track_list::{
 use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
 use crate::components::button::Button;
-use crate::components::frame::{Frame, TileGrid};
+use crate::components::frame::Frame;
 use crate::components::indicators::PlayState;
 use crate::components::overlay::EmptyState;
-use crate::components::page_header::{HeaderArt, PageHeader, hero_button, mosaic_urls};
+use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{PageTitle, note_at};
-use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -44,24 +42,21 @@ use crate::theme::{IdText, dp, md};
 /// Minimum inner width (dp) to show the album column in the Mix detail tracklist.
 const ALBUM_COLUMN_MIN: f32 = 640.0;
 
-/// Resolves up to 4 distinct cover URLs for a mix's 2x2 mosaic. Pure.
-pub fn mix_mosaic(mix: &PersonalMix) -> Vec<SharedString> {
-    if !mix.covers.is_empty() {
-        mix.covers.iter().take(4).cloned().map(SharedString::from).collect()
-    } else {
-        mosaic_urls(mix.tracks.iter().map(|t| t.cover_url.as_deref()))
-    }
+/// The lead picture of a mix, drawn full bleed on its card and on its page: the first of `covers` (the lead
+/// artist's portrait when the library knows one, else the first cover), or the first track's cover. Pure.
+pub fn mix_lead(mix: &PersonalMix) -> Option<SharedString> {
+    mix.covers
+        .iter()
+        .map(String::as_str)
+        .chain(mix.tracks.iter().filter_map(|track| track.cover_url.as_deref()))
+        .find(|url| !url.trim().is_empty())
+        .map(|url| SharedString::from(url.to_owned()))
 }
 
 /// Formats the metadata line for the Mix detail header (`"20 brani · 1 h 12 min"`). Pure.
 pub fn mix_meta(mix: &PersonalMix) -> SharedString {
     let total_ms: u64 = mix.tracks.iter().map(|t| t.duration_ms).sum();
     format!("{} · {}", format::tracks(mix.tracks.len()), format::total(total_ms)).into()
-}
-
-/// Formats the summary metadata line for the grid header (`"8 mix personalizzati"`). Pure.
-pub fn mixes_summary(count: usize) -> SharedString {
-    if count == 1 { "1 mix personalizzato".into() } else { format!("{count} mix personalizzati").into() }
 }
 
 /// Resolves the selected index after `mixes` changes, preserving the selected mix ID if present. Pure.
@@ -91,7 +86,8 @@ pub struct MixesPage {
     batch: Option<SharedString>,
     selected: Option<usize>,
     selected_id: Option<String>,
-    mosaics: Vec<Vec<SharedString>>,
+    /// The mix a launch or a link asked for before the mixes were there.
+    wanted: Option<usize>,
     detail_texts: Vec<RowText>,
     detail_meta: SharedString,
     detail_download_label: Option<&'static str>,
@@ -113,7 +109,6 @@ impl MixesPage {
             cx.subscribe(&core, |this, core, changed: &Changed, cx| this.refresh(&core, *changed, cx));
         let snapshot = core.read(cx).snapshot();
         let mixes = Arc::clone(&snapshot.mixes);
-        let mosaics = mixes.iter().map(mix_mosaic).collect();
         let mut page = Self {
             now: now_playing(&snapshot.playback),
             batch: batch_label(&snapshot.downloads),
@@ -123,7 +118,7 @@ impl MixesPage {
             mixes,
             selected: None,
             selected_id: None,
-            mosaics,
+            wanted: None,
             detail_texts: Vec::new(),
             detail_meta: SharedString::default(),
             detail_download_label: None,
@@ -144,7 +139,12 @@ impl MixesPage {
 
     /// Opens the detail view for mix index `ix` (if valid).
     pub fn show_mix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.wanted = Some(ix);
         let Some(mix) = self.mixes.get(ix) else {
+            self.selected = None;
+            self.selected_id = None;
+            self.rebuild_detail();
+            cx.notify();
             return;
         };
         self.selected = Some(ix);
@@ -152,16 +152,6 @@ impl MixesPage {
         self.rebuild_detail();
         to_top(&self.list);
         cx.notify();
-    }
-
-    /// Returns from the Mix detail view to the editorial Mix grid.
-    pub fn show_grid(&mut self, cx: &mut Context<Self>) {
-        if self.selected.is_some() {
-            self.selected = None;
-            self.selected_id = None;
-            self.rebuild_detail();
-            cx.notify();
-        }
     }
 
     fn set_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
@@ -177,8 +167,8 @@ impl MixesPage {
 
         if !Arc::ptr_eq(&snapshot.mixes, &self.mixes) {
             self.mixes = Arc::clone(&snapshot.mixes);
-            self.mosaics = self.mixes.iter().map(mix_mosaic).collect();
-            self.selected = resolve_selection(&self.mixes, self.selected_id.as_deref(), self.selected);
+            self.selected = resolve_selection(&self.mixes, self.selected_id.as_deref(), self.selected)
+                .or_else(|| self.wanted.filter(|&ix| ix < self.mixes.len()));
             self.selected_id = self.selected.and_then(|ix| self.mixes.get(ix)).map(|m| m.id.clone());
             self.rebuild_detail();
             dirty = true;
@@ -270,94 +260,39 @@ impl MixesPage {
         cx.emit(PageEvent::Notice(Notice::info("Mix personalizzati rigenerati.")));
     }
 
-    fn render_grid(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let margin = self.frame.margin();
-        let grid = self.frame.frame.grid;
-        let columns = grid.columns.max(1);
-
-        let title = PageTitle::screen("Mix per te")
-            .plain()
-            .margin(margin)
-            .meta(mixes_summary(self.mixes.len()))
-            .detail("Daily Mix, scoperte, energia, atmosfere notturne, classici e selezioni dedicate ai tuoi artisti.")
-            .action(
-                Button::new("mixes-regen-all", "Rigenera")
-                    .secondary()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.regenerate(cx);
-                    })),
-            );
-
-        if self.mixes.is_empty() {
-            return div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(self.frame.wrap(title.into_any_element(), 0, window))
-                .child(
-                    div().flex_1().flex().justify_center().pt(dp(64.0 + S5)).child(
-                        EmptyState::crate_(
-                            "Nessun mix disponibile",
-                            "Ascolta qualche brano o salva i tuoi artisti preferiti per generare i tuoi mix.",
-                        )
-                        .action(
-                            Button::new("mixes-empty-home", "Vai alla Home").primary().on_click(cx.listener(
-                                |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(PageEvent::Open(Page::Home));
-                                },
-                            )),
-                        ),
-                    ),
-                )
-                .into_any_element();
-        }
-
-        let mut rows = Vec::new();
-        for start in (0..self.mixes.len()).step_by(columns) {
-            let end = (start + columns).min(self.mixes.len());
-            let mut tiles: Vec<AnyElement> = Vec::with_capacity(columns);
-            for ix in start..end {
-                let mix = &self.mixes[ix];
-                let mosaic = self.mosaics.get(ix).cloned().unwrap_or_default();
-                let tracks = Arc::clone(&mix.tracks);
-                let tile = AlbumTile::new(("mix-card", ix), mix.title.clone(), mix.subtitle.clone())
-                    .side(grid.tile)
-                    .mosaic(mosaic)
-                    .badge(mix.kind.badge())
-                    .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.core
-                            .read(cx)
-                            .playback(PlaybackCmd::Play { tracks: Arc::clone(&tracks), start: 0 });
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.show_mix(ix, cx);
-                    }));
-                tiles.push(tile.into_any_element());
-            }
-            while tiles.len() < columns {
-                tiles.push(div().w(dp(grid.tile + 2.0 * TILE_PAD)).flex_none().into_any_element());
-            }
-            let row_el = TileGrid::row((margin - TILE_PAD).max(0.0), tiles);
-            rows.push(self.frame.wrap(row_el.into_any_element(), 1 + rows.len(), window));
-        }
-
+    /// The page of a mix that is not there (the mixes regenerated or not built yet).
+    fn missing(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let title = PageTitle::screen("Mix").plain().margin(self.frame.margin());
         div()
-            .id("mixes-grid-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .pb(dp(S6))
+            .w_full()
             .flex()
             .flex_col()
-            .gap(dp(S4))
             .child(self.frame.wrap(title.into_any_element(), 0, window))
-            .children(rows)
+            .child(
+                div().flex_1().flex().justify_center().pt(dp(64.0 + S5)).child(
+                    EmptyState::crate_(
+                        "Questo mix non c'è più",
+                        "I mix si aggiornano con i tuoi ascolti: ritrova quelli di oggi nella Home.",
+                    )
+                    .action(
+                        Button::new("mix-missing-home", "Vai alla Home").primary().on_click(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Home))),
+                        ),
+                    ),
+                ),
+            )
             .into_any_element()
     }
 
     fn detail_header(&self, mix: &PersonalMix, cx: &mut Context<Self>) -> AnyElement {
         let ix = self.selected.unwrap_or(0);
-        let mosaic = self.mosaics.get(ix).cloned().unwrap_or_default();
-        let mut header = PageHeader::new(HeaderArt::Mosaic(mosaic), mix.kind.badge(), mix.title.clone())
+        let art = HeaderArt::Mix {
+            cover: mix_lead(mix),
+            number: ix + 1,
+            kind: mix.kind.badge().into(),
+            name: mix.title.clone().into(),
+        };
+        let mut header = PageHeader::new(art, mix.kind.badge(), mix.title.clone())
             .margin(self.frame.margin())
             .hero()
             .room(self.frame.frame.inner)
@@ -412,15 +347,7 @@ impl MixesPage {
             },
         )));
 
-        let back_row = div().w_full().px(dp(self.frame.margin())).pt(dp(S4)).flex().items_center().child(
-            Button::new("mix-back-grid", "Tutti i mix").ghost().icon(sprite::ICON_CHEVRON_LEFT).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.show_grid(cx);
-                }),
-            ),
-        );
-
-        div().w_full().flex().flex_col().child(back_row).child(header).into_any_element()
+        div().w_full().flex().flex_col().child(header).into_any_element()
     }
 
     fn detail_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -519,7 +446,7 @@ impl Render for MixesPage {
             .size_full();
             page.child(div().flex_1().min_h_0().child(list_el))
         } else {
-            page.child(div().flex_1().min_h_0().child(self.render_grid(window, cx)))
+            page.child(div().flex_1().min_h_0().child(self.missing(window, cx)))
         }
     }
 }
@@ -550,26 +477,31 @@ mod tests {
     }
 
     #[test]
-    fn mix_mosaic_prefers_explicit_covers_and_falls_back_to_tracks() {
-        let with_covers = sample_mix("daily-1", MixKind::Daily, vec!["a", "b", "c", "d", "e"]);
-        assert_eq!(mix_mosaic(&with_covers).len(), 4);
+    fn the_lead_is_the_first_cover_then_the_first_track_cover() {
+        let with_covers = sample_mix("daily-1", MixKind::Daily, vec!["portrait", "b"]);
+        assert_eq!(mix_lead(&with_covers).as_deref(), Some("portrait"));
 
         let without_covers = sample_mix("energy", MixKind::Energy, vec![]);
-        assert_eq!(
-            mix_mosaic(&without_covers),
-            vec![
-                SharedString::from("https://example.com/1.jpg"),
-                SharedString::from("https://example.com/2.jpg"),
-            ]
+        assert_eq!(mix_lead(&without_covers).as_deref(), Some("https://example.com/1.jpg"));
+
+        let mut bare = sample_mix("night", MixKind::Night, vec![" "]);
+        bare.tracks = Arc::from(
+            bare.tracks
+                .iter()
+                .cloned()
+                .map(|mut t| {
+                    t.cover_url = None;
+                    t
+                })
+                .collect::<Vec<_>>(),
         );
+        assert_eq!(mix_lead(&bare), None, "a blank address is no picture: the typographic card");
     }
 
     #[test]
-    fn mix_meta_and_summary_format_correctly() {
+    fn mix_meta_formats_the_count_and_the_time() {
         let mix = sample_mix("night", MixKind::Night, vec![]);
         assert_eq!(mix_meta(&mix).as_ref(), "2 brani · 5 min");
-        assert_eq!(mixes_summary(1).as_ref(), "1 mix personalizzato");
-        assert_eq!(mixes_summary(6).as_ref(), "6 mix personalizzati");
     }
 
     #[test]

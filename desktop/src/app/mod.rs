@@ -200,12 +200,30 @@ pub struct ContextMenu {
 /// Target of an artist, album, or playlist context menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContextMenuKind {
-    ServerArtist { id: uuid::Uuid, name: String, cover_url: Option<String> },
-    OfficialArtist { meta_id: u64, name: String },
-    ServerAlbum { album: SavedAlbum },
-    OfficialRelease { playlist: SourcePlaylist },
-    LibraryPlaylist { id: uuid::Uuid, name: String },
+    ServerArtist {
+        id: uuid::Uuid,
+        name: String,
+        cover_url: Option<String>,
+    },
+    OfficialArtist {
+        meta_id: u64,
+        name: String,
+    },
+    ServerAlbum {
+        album: SavedAlbum,
+    },
+    OfficialRelease {
+        playlist: SourcePlaylist,
+    },
+    LibraryPlaylist {
+        id: uuid::Uuid,
+        name: String,
+    },
     LikedPlaylist,
+    /// A personal mix of the Home's *Creati per te* (`ix` into `Snapshot::mixes`).
+    PersonalMix {
+        ix: usize,
+    },
 }
 
 /// What a page asks of `Shell`: open another page or a dialog (which sits above the whole
@@ -1485,7 +1503,6 @@ impl Shell {
                 }
             }
             Page::Settings(section) => self.settings_page.update(cx, |page, cx| page.show(section, cx)),
-            Page::Mixes => self.mixes_page.update(cx, |page, cx| page.show_grid(cx)),
             Page::Mix(ix) => self.mixes_page.update(cx, |page, cx| page.show_mix(ix, cx)),
             Page::Search | Page::Library | Page::Downloads | Page::Jam | Page::Dj | Page::Wrapped => {}
         }
@@ -1510,7 +1527,7 @@ impl Shell {
             Page::Profile(_) => self.profile_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Jam => self.jam_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Dj => self.dj_page.update(cx, |page, cx| page.enter(rise, cx)),
-            Page::Mixes | Page::Mix(_) => self.mixes_page.update(cx, |page, cx| page.enter(rise, cx)),
+            Page::Mix(_) => self.mixes_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Wrapped => self.wrapped_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::Settings(_) => self.settings_page.update(cx, |page, cx| page.enter(rise, cx)),
             Page::SignIn => self.sign_in_page.update(cx, |page, cx| page.enter(rise, cx)),
@@ -1925,6 +1942,62 @@ impl Shell {
                         "Copia titolo",
                         sprite::ICON_COPY,
                         Box::new(move |this, _, cx| this.copy_text_with_notice(copy_title.clone(), cx)),
+                    ))
+            }
+            ContextMenuKind::PersonalMix { ix } => {
+                let ix = *ix;
+                MenuPanel::new()
+                    .item(item(
+                        "ctx-open-mix",
+                        "Apri mix",
+                        sprite::ICON_LIST,
+                        Box::new(move |this, _, cx| this.show(Page::Mix(ix), cx)),
+                    ))
+                    .item(item(
+                        "ctx-play-mix",
+                        "Riproduci",
+                        sprite::ICON_PLAY,
+                        Box::new(move |this, _, cx| {
+                            if let Some(mix) = this.core.read(cx).snapshot().mixes.get(ix) {
+                                this.core.read(cx).playback(PlaybackCmd::Play {
+                                    tracks: Arc::clone(&mix.tracks),
+                                    start: 0,
+                                });
+                            }
+                        }),
+                    ))
+                    .item(item(
+                        "ctx-shuffle-mix",
+                        "Riproduci in ordine casuale",
+                        sprite::ICON_SHUFFLE,
+                        Box::new(move |this, _, cx| {
+                            if let Some(mix) = this.core.read(cx).snapshot().mixes.get(ix) {
+                                this.core
+                                    .read(cx)
+                                    .playback(PlaybackCmd::ShufflePlay(Arc::clone(&mix.tracks)));
+                            }
+                        }),
+                    ))
+                    .separator()
+                    .item(item(
+                        "ctx-save-mix",
+                        "Salva come playlist",
+                        sprite::ICON_PLUS,
+                        Box::new(move |this, _, cx| {
+                            let snapshot = this.core.read(cx).snapshot();
+                            if let Some(mix) = snapshot.mixes.get(ix) {
+                                this.core.read(cx).library(LibraryCmd::CreatePlaylist {
+                                    id: uuid::Uuid::new_v4(),
+                                    name: mix.title.clone(),
+                                    tracks: mix.tracks.to_vec(),
+                                    pending: Vec::new(),
+                                });
+                                this.notify(
+                                    Notice::info(format!("Mix salvato come playlist «{}».", mix.title)),
+                                    cx,
+                                );
+                            }
+                        }),
                     ))
             }
             ContextMenuKind::LikedPlaylist => MenuPanel::new()
@@ -2773,7 +2846,7 @@ impl Shell {
             Page::Album(_) => &self.spots.album,
             Page::Artist(_) => &self.spots.artist,
             Page::Dj => &self.spots.dj,
-            Page::Mixes | Page::Mix(_) => &self.spots.mixes,
+            Page::Mix(_) => &self.spots.mixes,
             Page::Wrapped => &self.spots.wrapped,
             Page::Library
             | Page::News
@@ -2831,7 +2904,7 @@ impl Shell {
             Page::Profile(_) => self.profile_page.clone().cached(fill()).into_any_element(),
             Page::Jam => self.jam_page.clone().cached(fill()).into_any_element(),
             Page::Dj => self.dj_page.clone().cached(fill()).into_any_element(),
-            Page::Mixes | Page::Mix(_) => self.mixes_page.clone().cached(fill()).into_any_element(),
+            Page::Mix(_) => self.mixes_page.clone().cached(fill()).into_any_element(),
             Page::Wrapped => self.wrapped_page.clone().cached(fill()).into_any_element(),
         }
     }

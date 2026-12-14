@@ -18,6 +18,7 @@ pub mod indicators;
 pub mod like_button;
 pub mod list_row;
 pub mod menu;
+pub mod mix_card;
 pub mod navigation;
 pub mod now_playing;
 pub mod overlay;

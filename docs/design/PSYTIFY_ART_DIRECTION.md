@@ -89,7 +89,7 @@ Each entry: layout, signature detail, lime on that screen.
 greeting line (`TYPE_META`). Then, in order and only when they have data: *Riprendi*: a 2-column grid of up to 8
 compact rows (cover 48 + title), like a quick-access panel. *Nuove uscite*: a dated release log, a dense list
 grouped by day (`TYPE_LABEL` date headers, rows with cover 32, artist, title, type badge), the Zed/foobar touch
-that replaces the shelf. *Dai tuoi artisti*, *Mix per te*, *Ascoltati di recente*: one row of tiles each, cut to
+that replaces the shelf. *Dai tuoi artisti*, *Creati per te* (the personal mixes, D-037), *Ascoltati di recente*: one row of tiles each, cut to
 the columns that fit, "Vedi tutto" opens the full grid (no horizontal scrolling). Mix tiles show a 2 x 2 mosaic of
 real covers, never color blocks. *Il tuo ascolto*: a card with three stats in `TYPE_NUMERIC_PIXEL` (hours, tracks,
 top artist). Lime: the `eq` on whatever is playing, nothing else.

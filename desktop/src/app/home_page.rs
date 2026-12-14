@@ -9,7 +9,9 @@
 //!    the album or the track's menu).
 //! 3. *Riprendi*: liked tracks, the first playlists and the last listens as large tiles, each with a mono meta
 //!    line and, for a set, a thin line of how much of it you have heard.
-//! 4. The shelves below the fold: *Uscite recenti*, news of your artists, the artists, mixes, your most played
+//! 4. *Creati per te*: the personal mixes (`MixCard`: the lead picture full bleed under an editorial label
+//!    band; D-037), then the DJ and Wrapped spotlight.
+//! 5. The shelves below the fold: *Uscite recenti*, news of your artists, the artists, your most played
 //!    (rows), recent listens, the catalogue's albums, *Il tuo ascolto* (three figures) and *Dalla A alla Z*.
 //!
 //! When the three catalogue loads fail for the same reason, one error block under the top row says it once.
@@ -45,7 +47,7 @@ use psytify_design::tokens::size::TILE_GAP;
 use uuid::Uuid;
 
 use self::parts::figures;
-use super::mixes_page::mix_mosaic;
+use super::mixes_page::mix_lead;
 use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
@@ -56,6 +58,7 @@ use crate::components::card::Card;
 use crate::components::frame::{Frame, TileGrid};
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
+use crate::components::mix_card::MixCard;
 use crate::components::page_header::mosaic_urls;
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{Note as StatusNote, note_at, title_at};
@@ -217,7 +220,6 @@ fn plan(shape: Shape) -> Vec<Row> {
     if shape.shortcuts > 0 {
         rows.extend([Row::Heading(Head::Resume), Row::Resume]);
     }
-    rows.push(Row::Spotlight);
     let shelf = |rows: &mut Vec<Row>, kind: Kind| {
         let count = shape.count(kind);
         let columns = shape.columns.max(1);
@@ -241,10 +243,12 @@ fn plan(shape: Shape) -> Vec<Row> {
         }
         Status::Ready => shelf(rows, kind),
     };
+    // *Creati per te* comes right after *Riprendi*, as the Daily Mix shelf of a streaming Home does (D-037).
+    shelf(&mut rows, Kind::Mixes);
+    rows.push(Row::Spotlight);
     catalogue(&mut rows, Kind::Releases, shape.recent, Note::RecentFailed, Note::RecentEmpty);
     shelf(&mut rows, Kind::News);
     shelf(&mut rows, Kind::Artists);
-    shelf(&mut rows, Kind::Mixes);
     if shape.top > 0 {
         rows.push(Row::Heading(Head::Top));
         rows.extend((0..shape.top).map(Row::Top));
@@ -422,9 +426,9 @@ impl Feature {
     }
 }
 
-/// A mix, ready: the mosaic, badge, the name and who is in it.
+/// A mix, ready: the lead picture, badge, the name and who is in it.
 struct MixText {
-    mosaic: Vec<SharedString>,
+    cover: Option<SharedString>,
     badge: &'static str,
     title: SharedString,
     subtitle: SharedString,
@@ -668,7 +672,7 @@ impl HomePage {
             .personal_mixes
             .iter()
             .map(|mix| MixText {
-                mosaic: mix_mosaic(mix),
+                cover: mix_lead(mix),
                 badge: mix.kind.badge(),
                 title: mix.title.clone().into(),
                 subtitle: mix.subtitle.clone().into(),
@@ -1167,7 +1171,7 @@ impl HomePage {
             Kind::News => "Novità dai tuoi artisti".into(),
             Kind::Artists if self.library.feed.artists_are_yours => "I tuoi artisti".into(),
             Kind::Artists => "Artisti nel catalogo".into(),
-            Kind::Mixes => "I tuoi Mix".into(),
+            Kind::Mixes => "Creati per te".into(),
             Kind::Listened => "Ascoltati di recente".into(),
             Kind::Albums => "Album".into(),
             Kind::Alphabetical => "Dalla A alla Z".into(),
@@ -1312,11 +1316,6 @@ impl HomePage {
                     .ghost()
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::News)))),
             );
-        } else if kind == Kind::Mixes {
-            shelf = shelf.on_show_all(
-                "Mostra tutto",
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Mixes))),
-            );
         } else {
             shelf = shelf.on_show_all(
                 "Mostra tutto",
@@ -1395,15 +1394,22 @@ impl HomePage {
             Kind::Mixes => {
                 let mix = self.mixes.get(position)?;
                 let tracks = Arc::clone(&self.personal_mixes.get(position)?.tracks);
-                AlbumTile::new(id, mix.title.clone(), mix.subtitle.clone())
-                    .mosaic(mix.mosaic.clone())
-                    .badge(mix.badge)
+                let card = MixCard::new(id, position + 1, mix.badge, mix.title.clone(), mix.subtitle.clone())
+                    .side(self.frame.grid.tile)
+                    .cover_url(mix.cover.clone())
                     .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.play_tracks(&tracks, 0, cx);
                     }))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::Open(Page::Mix(position)));
                     }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::PersonalMix { ix: position },
+                            at: event.position(),
+                        })));
+                    }));
+                return Some(card.into_any_element());
             }
             Kind::Listened | Kind::Alphabetical => {
                 let tracks = if kind == Kind::Listened { &self.listened } else { &self.alphabetical_tracks };
@@ -1886,11 +1892,11 @@ mod tests {
                 Row::Feature,
                 Row::Heading(Head::Resume),
                 Row::Resume,
+                Row::Shelf(Kind::Mixes),
                 Row::Spotlight,
                 Row::Shelf(Kind::Releases),
                 Row::Shelf(Kind::News),
                 Row::Shelf(Kind::Artists),
-                Row::Shelf(Kind::Mixes),
                 Row::Heading(Head::Top),
                 Row::Top(0),
                 Row::Top(1),

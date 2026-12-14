@@ -403,6 +403,8 @@ impl WrappedPage {
         self.slide_elapsed = Duration::ZERO;
         self.last_tick = Some(now);
         self.manual_paused = false;
+        // The pointer may have left the chrome by the Close button, whose hover-out never arrives.
+        self.hover_paused = false;
     }
 
     fn refresh(&mut self, core: &Entity<CoreModel>, changed: Changed, cx: &mut Context<Self>) {
@@ -744,11 +746,7 @@ impl WrappedPage {
         let mut row = div().flex().items_baseline();
         for ch in text.chars() {
             row = if ch == '.' {
-                row.child(div().ml(dp(-cell * 0.15)).mr(dp(-cell * 0.2)).child(self.mono(
-                    ".",
-                    size * 0.7,
-                    dot,
-                )))
+                row.child(div().ml(dp(-cell * 0.22)).mr(dp(-cell * 0.22)).child(self.mono(".", size, dot)))
             } else {
                 row.child(self.mono(ch.to_string(), size, color))
             };
@@ -870,7 +868,7 @@ impl WrappedPage {
                     .items_end()
                     .gap(dp(self.s(S4)))
                     .flex_wrap()
-                    .child(self.big_number(&minutes, 196.0, ink.text, ink.muted))
+                    .child(self.big_number(&minutes, 196.0, ink.text, ink.text))
                     .child(div().pb(dp(self.s(S6))).child(self.statement("minuti", 48.0, ink.text))),
             )
             .child(
@@ -1337,7 +1335,7 @@ impl WrappedPage {
                     .flex()
                     .items_end()
                     .gap(dp(S3))
-                    .child(self.big_number(&thousands(report.total_minutes), 64.0, ink.text, ink.muted))
+                    .child(self.big_number(&thousands(report.total_minutes), 64.0, ink.text, ink.text))
                     .child(div().pb(dp(self.s(S2))).child(self.body_text(
                         format!("minuti · {}", span_of_music(report.total_minutes)),
                         16.0,
@@ -1498,7 +1496,11 @@ impl Render for WrappedPage {
 
         if !empty && !paused && self.slide + 1 < SLIDE_COUNT {
             if let Some(last) = self.last_tick {
-                self.slide_elapsed = self.slide_elapsed.saturating_add(now.saturating_duration_since(last));
+                // A frame after a gap (the story was not drawn, e.g. under the stage) counts as one step, not
+                // the whole gap, so no slide is skipped.
+                let step =
+                    now.saturating_duration_since(last).min(Duration::from_millis(PROGRESS_STEP_MS * 4));
+                self.slide_elapsed = self.slide_elapsed.saturating_add(step);
             }
             self.last_tick = Some(now);
             if self.slide_elapsed >= SLIDE_DURATION {

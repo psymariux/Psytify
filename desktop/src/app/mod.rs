@@ -2260,6 +2260,10 @@ impl Shell {
 
     /// The queue (Q), lyrics (T) or now-playing (the bar cover) button: the panel on that tab, or shut.
     fn toggle_panel(&mut self, kind: SidePanel, cx: &mut Context<Self>) {
+        // The Wrapped story holds the whole canvas (D-039): no panel opens behind it to pop out on close.
+        if self.history.current() == Page::Wrapped && !self.stage_open {
+            return;
+        }
         self.deck_auto = false;
         self.deck_away = false;
         self.panel = toggled(self.panel, kind);
@@ -2673,7 +2677,8 @@ impl Shell {
         let plane = crate::theme::md::window();
         let home = self.history.current() == Page::Home;
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
-        let sidebar = if layout.overlay.is_some() {
+        // Fully eased away (the Wrapped story, D-039), the sidebar is not drawn at all: no hidden tab stops.
+        let sidebar = if layout.overlay.is_some() || width <= 0.5 {
             div().size_full().into_any_element()
         } else {
             let view = if self.sidebar_rail {

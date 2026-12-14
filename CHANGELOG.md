@@ -6,6 +6,28 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-15
+
+### Added
+
+- Desktop: **Psytify Wrapped 2026**, a full-screen story in nine slides: the minutes you listened, the part of the day you listen most, your top artist and top five artists, your top song and top five songs, your listening aura, and a summary card. The bars at the top fill as the story moves on. Click either half to go back or forward, or use the arrow keys, Space and Esc. From the summary you can save your top songs as a playlist, export the card as an image, or start again. Open it from the Home or from your profile.
+- Desktop: the **DJ**. It picks the next tracks for you and introduces them in an Italian voice (Diego, Isabella or Giuseppe), lowering the music while it speaks. Its page is a stage: the track on air, the DJ's words as live subtitles, and the upcoming tracks of the set. Choose a vibe (Auto, Energia, Notturno, Classici, Scoperta, Focus), change set, or mute the voice. Keys: Space, N, M and 1–6.
+- Desktop: **personal mixes on the Home**. *Creati per te* sits right under *Riprendi*: Daily Mixes, Scoperta, Energia, Notturno, Classici and artist mixes, each with its own cover. A mix opens as a page where you can play, shuffle, download or save it as a playlist.
+- Cancel a download while it runs, or remove tracks already downloaded: one at a time from the track's icon, by album or playlist from its header, or all at once from *Scaricati*.
+- Discord shows more while you listen: the audio quality, the DJ or a Jam, and a button *Ascolta dallo stesso punto* that opens Psytify on the same track at the same second.
+- *Cerca*: a *Lossless* filter, genres and moods to explore, and recent searches you can clear, on desktop and phones.
+
+### Changed
+
+- Desktop: the profile, notifications, info and settings moved to the top right of the window, and the sidebar keeps only navigation and the library.
+- Desktop: the cover and music video in the *In riproduzione* panel are larger.
+- Profile: your top artists are shown as round portraits with their rank, and *Ascolti recenti* no longer repeats the same track.
+- *Informazioni*: the credits show only the author and the licence.
+
+### Fixed
+
+- Desktop builds with test data no longer warn about a video helper used only when video is built in.
+
 ## [0.8.5] - 2026-12-14
 
 ### Fixed

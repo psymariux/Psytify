@@ -32,10 +32,52 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CALLBACK_BYTES: usize = 16 * 1024;
 /// The session token lasts a minute: it is renewed a little before.
 const SESSION_TOKEN_REUSE: Duration = Duration::from_secs(45);
-const CALLBACK_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Psytify</title>\
-<body style=\"background:#000;color:#fff;font-family:sans-serif;padding:48px\">\
-<p style=\"color:#c6f432;font-weight:600\">Psytify</p>\
-<p>Accesso completato. Puoi tornare all'app.</p></body>";
+/// The page the browser shows when it comes back to the loopback port: a Quiet surface (the account,
+/// D-019) in the identity palette, read from `psytify_design::identity::palette` so it never drifts.
+/// `done` says whether the sign-in can go on in the app or the provider refused it.
+fn callback_page(done: bool) -> String {
+    use psytify_design::identity::palette as p;
+    let css = |c: psytify_design::tokens::color::Rgba| format!("#{:06x}", c.hex());
+    let (mark, title, text) = if done {
+        (
+            // A tick in a ring.
+            "<path d=\"M8 12.5l2.6 2.6L16 9.7\"/>",
+            "Accesso completato",
+            "Torna su Psytify: l'app finisce l'accesso da sola.<br>Puoi chiudere questa scheda.",
+        )
+    } else {
+        ("<path d=\"M9 9l6 6M15 9l-6 6\"/>", "Accesso annullato", "Torna su Psytify e riprova quando vuoi.")
+    };
+    format!(
+        "<!doctype html><html lang=\"it\"><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"color-scheme\" content=\"dark\"><title>Psytify · {title}</title>\
+<style>\
+*{{box-sizing:border-box;margin:0}}\
+html,body{{height:100%}}\
+body{{background:{bg};color:{text};font:16px/1.5 Geist,\"Geist Sans\",system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;\
+display:flex;align-items:center;justify-content:center;padding:24px}}\
+main{{width:100%;max-width:380px;background:{surface};border:1px solid {border};border-radius:20px;padding:36px 28px;text-align:center}}\
+.brand{{font:600 12px/1 \"Geist Mono\",ui-monospace,monospace;letter-spacing:.18em;text-transform:uppercase;color:{muted}}}\
+svg{{display:block;width:56px;height:56px;margin:28px auto 20px;fill:none;stroke:{accent};stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}}\
+svg circle{{stroke:{border}}}\
+h1{{font-size:22px;font-weight:600;letter-spacing:-.01em}}\
+p{{margin-top:10px;color:{muted};font-size:15px}}\
+svg path{{stroke-dasharray:20}}\
+@media (prefers-reduced-motion:no-preference){{svg path{{animation:d .5s .15s ease-out backwards}}\
+@keyframes d{{from{{stroke-dashoffset:20}}}}}}\
+</style><main><div class=\"brand\">Psytify</div>\
+<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10.5\"/>{mark}</svg>\
+<h1>{title}</h1><p>{body}</p></main></html>",
+        bg = css(p::BACKGROUND),
+        surface = css(p::SURFACE),
+        border = css(p::BORDER),
+        text = css(p::TEXT_PRIMARY),
+        muted = css(p::TEXT_SECONDARY),
+        accent = css(p::ACCENT_WARM),
+        body = text,
+    )
+}
 
 /// A string that is not printed: the password and the confirmation code travel in the core's commands
 /// (which are `Debug`), and the browser address in the effects. `Debug` writes only `[redacted]`.
@@ -852,9 +894,11 @@ async fn receive_callback(listener: &TcpListener, state: &str) -> Result<Option<
             continue;
         }
         let result = parse_callback(first_line, state);
+        let page = callback_page(result.is_ok());
         let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CALLBACK_PAGE}",
-            CALLBACK_PAGE.len()
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+            page.len()
         );
         let _ = socket.write_all(reply.as_bytes()).await;
         return result;
@@ -942,6 +986,18 @@ mod tests {
             parse_callback("GET /callback?rotating_token_nonce=x&state=evil HTTP/1.1", "s1"),
             Err(AppError::AuthFailed)
         );
+    }
+
+    #[test]
+    fn the_return_page_speaks_the_palette_and_tells_the_outcome() {
+        let done = callback_page(true);
+        let refused = callback_page(false);
+        assert!(done.contains("Accesso completato") && refused.contains("Accesso annullato"));
+        let accent = format!("#{:06x}", psytify_design::identity::palette::ACCENT_WARM.hex());
+        assert!(done.contains(&accent), "{done}");
+        // The braces of the CSS survive `format!`, and no template hole is left open.
+        assert!(done.contains("main{box-sizing") || done.contains("main{width"));
+        assert!(!done.contains("{bg}") && !done.contains("{{"));
     }
 
     #[test]

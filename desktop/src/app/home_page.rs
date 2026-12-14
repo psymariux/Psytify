@@ -47,7 +47,7 @@ use self::parts::figures;
 use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
-use super::{Page, PageEvent};
+use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, TileGrid};
 use crate::components::icon_button::IconButton;
@@ -1171,6 +1171,8 @@ impl HomePage {
         let side = resume_side(self.frame.inner, count);
         let tiles = self.shortcuts.iter().take(count).enumerate().map(|(position, item)| {
             let (open, play) = (item.target.clone(), item.target.clone());
+            let menu_target = item.target.clone();
+            let menu_title = item.title.to_string();
             let mut tile = AlbumTile::new(("home-resume", position), item.title.clone(), item.detail.clone())
                 .mono_subtitle()
                 .side(side)
@@ -1179,6 +1181,26 @@ impl HomePage {
                     ShortcutTarget::Liked => cx.emit(PageEvent::Open(Page::Liked)),
                     ShortcutTarget::Playlist(id) => cx.emit(PageEvent::Open(Page::Playlist(*id))),
                     ShortcutTarget::Track(track) => this.play_tracks(&Arc::from([(**track).clone()]), 0, cx),
+                }))
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    let at = event.position();
+                    match &menu_target {
+                        ShortcutTarget::Liked => cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::LikedPlaylist,
+                            at,
+                        }))),
+                        ShortcutTarget::Playlist(id) => {
+                            cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                                kind: ContextMenuKind::LibraryPlaylist { id: *id, name: menu_title.clone() },
+                                at,
+                            })))
+                        }
+                        ShortcutTarget::Track(track) => cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                            track: (**track).clone(),
+                            at,
+                            from_playlist: None,
+                        }))),
+                    }
                 }));
             tile = if item.mosaic.is_empty() {
                 tile.cover_url(item.cover.clone())
@@ -1278,11 +1300,14 @@ impl HomePage {
             Kind::Releases => {
                 let release = self.library.feed.releases.get(position)?;
                 let text = self.releases.get(position)?;
-                let (open, play) = (release.clone(), release.clone());
+                let (open, play, menu_release) = (release.clone(), release.clone(), release.clone());
                 let mut tile = AlbumTile::new(id, text.title.clone(), text.subtitle.clone())
                     .cover_url(text.cover.clone())
                     .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_release(&play, cx)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)));
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        Self::release_menu(&menu_release, event.position(), cx);
+                    }));
                 if text.new {
                     tile = tile.meta("Nuovo");
                 }
@@ -1294,11 +1319,14 @@ impl HomePage {
             Kind::News => {
                 let release = self.library.feed.news.get(position)?;
                 let text = self.news.get(position)?;
-                let (open, play) = (release.clone(), release.clone());
+                let (open, play, menu_release) = (release.clone(), release.clone(), release.clone());
                 let mut tile = AlbumTile::new(id, text.title.clone(), text.subtitle.clone())
                     .cover_url(text.cover.clone())
                     .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_release(&play, cx)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)));
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        Self::release_menu(&menu_release, event.position(), cx);
+                    }));
                 // «Nuovo» is a mono word under the title, not an accent chip on the artwork.
                 if text.new {
                     tile = tile.meta("Nuovo");
@@ -1311,12 +1339,24 @@ impl HomePage {
             Kind::Artists => {
                 let card = self.library.feed.artists.get(position)?;
                 let artist = card.artist.id;
+                let artist_name = card.artist.name.clone();
+                let artist_cover = card.cover_url.clone();
                 let following = self.library.followed.iter().any(|known| known.id == artist);
                 AlbumTile::new(id, card.artist.name.clone(), if following { "Seguito" } else { "Artista" })
                     .round()
                     .cover_url(card.cover_url.clone().map(SharedString::from))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::Open(Page::Artist(artist)));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::ServerArtist {
+                                id: artist,
+                                name: artist_name.clone(),
+                                cover_url: artist_cover.clone(),
+                            },
+                            at: event.position(),
+                        })));
                     }))
             }
             Kind::Mixes => {
@@ -1333,13 +1373,21 @@ impl HomePage {
                 let tracks = if kind == Kind::Listened { &self.listened } else { &self.alphabetical_tracks };
                 let track = tracks.get(position)?;
                 let list = Arc::clone(tracks);
+                let menu_track = track.clone();
                 let play = move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                     this.play_tracks(&list, position, cx);
                 };
                 let tile = AlbumTile::new(id, track.title.clone(), track.artist.name.clone())
                     .cover_url(track.cover_url.clone().map(SharedString::from))
                     .on_play(cx.listener(play.clone()))
-                    .on_click(cx.listener(play));
+                    .on_click(cx.listener(play))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                            track: menu_track.clone(),
+                            at: event.position(),
+                            from_playlist: None,
+                        })));
+                    }));
                 match self.track_playing(track) {
                     Some(state) => tile.playing_at(state, &self.spot),
                     None => tile,
@@ -1348,11 +1396,23 @@ impl HomePage {
             Kind::Albums => {
                 let album = self.album_list.get(position)?;
                 let album_id = album.id;
+                let saved_album = SavedAlbum {
+                    id: album.id,
+                    title: album.title.clone(),
+                    artist: album.artist.clone(),
+                    cover_url: album.cover_url.clone(),
+                };
                 let tile = AlbumTile::new(id, album.title.clone(), album.artist.name.clone())
                     .cover_url(album.cover_url.clone().map(SharedString::from))
                     .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_album(album_id, cx)))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::Open(Page::Album(album_id)));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::ServerAlbum { album: saved_album.clone() },
+                            at: event.position(),
+                        })));
                     }));
                 match self.album_playing(album_id) {
                     Some(state) => tile.playing_at(state, &self.spot),
@@ -1436,6 +1496,35 @@ impl HomePage {
     fn top_row_track(&self, position: usize, cx: &mut Context<Self>) -> Option<TrackRow> {
         let text = self.top_texts.get(position)?;
         self.track_row(("home-top", position), &self.top, text, position, cx)
+    }
+
+    /// Emits the right-click context menu for a Home `Release`.
+    fn release_menu(release: &Release, at: gpui::Point<gpui::Pixels>, cx: &mut Context<HomePage>) {
+        match release.opens() {
+            Some(Opens::Album(id)) => cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                kind: ContextMenuKind::ServerAlbum {
+                    album: SavedAlbum {
+                        id,
+                        title: release.title.clone(),
+                        artist: release.artist.clone(),
+                        cover_url: release.cover_url.clone(),
+                    },
+                },
+                at,
+            }))),
+            Some(Opens::Official(playlist)) => cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                kind: ContextMenuKind::OfficialRelease { playlist },
+                at,
+            }))),
+            Some(Opens::Track(track)) => {
+                cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                    track: track.clone(),
+                    at,
+                    from_playlist: None,
+                })));
+            }
+            None => {}
+        }
     }
 
     /// *Il tuo ascolto*: time, tracks and the most played artist.

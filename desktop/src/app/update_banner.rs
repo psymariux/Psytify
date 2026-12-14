@@ -40,13 +40,15 @@ pub enum Place {
 /// What sits on the right of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateControl {
-    /// «Scarica» (primary): `DownloadsCmd::DownloadUpdate`.
+    /// «Aggiorna ora» (primary): `DownloadsCmd::DownloadUpdate`.
     Download,
     /// The package download is in progress: the kit's ten-step bar with the core's percentage
     /// points, or the loader until the server has said the length (BACKLOG 38).
     Steps(Option<u8>),
-    /// «Apri cartella» (secondary) on the package ready: `DownloadsCmd::RevealUpdate`, which opens its
-    /// folder in the file manager to install it by hand (BACKLOG 39).
+    /// Automatic installation and relaunch in progress.
+    Installing,
+    /// «Apri cartella» (secondary) on the package ready (fallback): `DownloadsCmd::RevealUpdate`,
+    /// which opens its folder in the file manager to install it by hand (BACKLOG 39).
     Reveal,
     /// «Controlla ora» (`DownloadsCmd::CheckUpdate(Manual)`), which runs while the check is in progress.
     Check { checking: bool },
@@ -85,6 +87,9 @@ pub fn update_line(view: &UpdateView, place: Place) -> Option<UpdateLine> {
                 (false, None) => format!("Download di {tag} in corso"),
             };
             (text, Some(UpdateControl::Steps(percent)))
+        }
+        Some(UpdateState::Installing { .. }) => {
+            ("Installazione e riavvio in corso…".to_owned(), Some(UpdateControl::Installing))
         }
         Some(UpdateState::Downloaded(path)) => {
             (format!("Scaricato in {}", path.display()), Some(UpdateControl::Reveal))
@@ -148,7 +153,7 @@ impl Render for UpdateBanner {
         let Some(line) = &self.line else { return outer(strip) };
         let control = line.control.and_then(|control| match control {
             UpdateControl::Download => Some(
-                Button::new("update-download", "Scarica")
+                Button::new("update-download", "Aggiorna ora")
                     .primary()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.core.read(cx).downloads(DownloadsCmd::DownloadUpdate)
@@ -174,7 +179,9 @@ impl Render for UpdateBanner {
                         .into_any_element(),
                 )
             }
-            UpdateControl::Steps(None) => Some(LoadingIndicator::new().into_any_element()),
+            UpdateControl::Steps(None) | UpdateControl::Installing => {
+                Some(LoadingIndicator::new().into_any_element())
+            }
             UpdateControl::Reveal => Some(
                 Button::new("update-reveal", "Apri cartella")
                     .secondary()
@@ -282,6 +289,15 @@ mod tests {
                 closable: true,
             })
         );
+        let installing = UpdateState::Installing { tag: "v2".into() };
+        assert_eq!(
+            update_line(&view(Some(installing), UpdateStatus::Idle), Place::Banner),
+            Some(UpdateLine {
+                text: "Installazione e riavvio in corso…".into(),
+                control: Some(UpdateControl::Installing),
+                closable: false,
+            })
+        );
     }
 
     #[test]
@@ -323,6 +339,15 @@ mod tests {
                 .and_then(|line| line.control),
             Some(UpdateControl::Reveal),
             "le Impostazioni aprono la stessa cartella della fascia"
+        );
+        let installing = UpdateState::Installing { tag: "v2".into() };
+        assert_eq!(
+            update_line(&view(Some(installing), UpdateStatus::Idle), Place::Settings),
+            Some(UpdateLine {
+                text: "Installazione e riavvio in corso…".into(),
+                control: Some(UpdateControl::Installing),
+                closable: false,
+            })
         );
     }
 }

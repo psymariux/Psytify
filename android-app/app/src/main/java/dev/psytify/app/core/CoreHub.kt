@@ -20,6 +20,7 @@ import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.Route
 import dev.psytify.app.rust.SettingsSnapshot
 import dev.psytify.app.rust.SocialMarks
+import dev.psytify.app.rust.UpdateControl
 import dev.psytify.app.rust.VideoSnapshot
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -111,6 +112,14 @@ object CoreHub : CoreListener {
     private val sharedLinkState = MutableStateFlow<String?>(null)
     /** A YouTube link shared to the app, waiting for the screen to play it. */
     val sharedLink: StateFlow<String?> = sharedLinkState.asStateFlow()
+
+    private val offeredUpdateState = MutableStateFlow<String?>(null)
+    /** Release tag surfaced by `updateOffered(tag)` for an immediate in-app prompt. */
+    val offeredUpdate: StateFlow<String?> = offeredUpdateState.asStateFlow()
+
+    fun dismissOfferedUpdate() {
+        offeredUpdateState.value = null
+    }
 
     /** The text shared to the app (ACTION_SEND): kept if it holds a YouTube video link. */
     fun share(text: String) {
@@ -216,6 +225,9 @@ object CoreHub : CoreListener {
 
     override fun settingsChanged(settings: SettingsSnapshot) {
         settingsState.value = settings
+        if (settings.update.control is UpdateControl.Check) {
+            offeredUpdateState.value = null
+        }
     }
 
     override fun lyricsChanged(lyrics: LyricsSnapshot) {
@@ -232,6 +244,7 @@ object CoreHub : CoreListener {
     }
 
     override fun updateOffered(tag: String) {
+        offeredUpdateState.value = tag
         val context = appContext ?: return
         Updates.notifyOffered(context, tag)
     }

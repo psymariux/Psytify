@@ -389,6 +389,8 @@ pub struct Shell {
     toasts: Toasts,
     /// The last event of each domain already shown (by sequence number).
     seen: Seen,
+    /// Last downloads event seq checked for `UpdateRestarting`.
+    update_restart_seq: u64,
     /// The UI zoom preference (`Auto` or pinned); the zoom in effect lives in `theme::zoom`.
     zoom_pref: ZoomPref,
     /// The sidebar: mode, width, library tabs and filter, the jam card.
@@ -594,6 +596,7 @@ impl Shell {
             playing: snapshot.playback.is_playing(),
             toasts: Toasts::default(),
             seen: Seen::at_start(&snapshot),
+            update_restart_seq: snapshot.downloads.events.back().map_or(0, |raised| raised.seq),
             zoom_pref: ZoomPref::read(&snapshot.settings.ui),
             sidebar: Sidebar::new(
                 SidebarPrefs::read(&snapshot.settings.ui),
@@ -916,6 +919,15 @@ impl Shell {
             if shown != self.banner_shown {
                 self.banner_shown = shown;
                 cx.notify();
+            }
+            if snapshot.downloads.events.iter().any(|raised| {
+                raised.seq > self.update_restart_seq
+                    && matches!(raised.event, psytify_core::snapshot::DownloadsEvent::UpdateRestarting)
+            }) {
+                if let Some(last) = snapshot.downloads.events.back() {
+                    self.update_restart_seq = last.seq;
+                }
+                crate::life::quit(cx);
             }
         }
         if changed.social {

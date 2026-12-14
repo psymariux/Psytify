@@ -90,9 +90,10 @@ pub enum DownloadsCmd {
     DismissUpdate,
     /// Opens the folder of the downloaded package in the file manager, to install it by hand
     /// (BACKLOG 39). Only with a package ready; not on Android, where the installation is asked by the
-    /// system. Installing it and restarting from the app is not done: it is a decision of the owner (signature,
-    /// permissions, files locked on Windows).
+    /// system.
     RevealUpdate,
+    /// Installs a downloaded update package and relaunches the app (desktop fallback retry).
+    InstallUpdate,
 }
 
 /// Whoever asked for the check: it changes what is said when there is nothing new.
@@ -128,6 +129,10 @@ pub enum UpdateState {
         received: u64,
         total: Option<u64>,
     },
+    /// Automatic installation and relaunch in progress (desktop).
+    Installing {
+        tag: String,
+    },
     Downloaded(PathBuf),
 }
 
@@ -159,9 +164,14 @@ impl UpdateView {
         }
     }
 
-    /// A package download is in progress or already done: a check does not touch it.
+    /// A package download or installation is in progress or already done: a check does not touch it.
     fn busy(&self) -> bool {
-        matches!(self.state, Some(UpdateState::Downloading { .. } | UpdateState::Downloaded(_)))
+        matches!(
+            self.state,
+            Some(
+                UpdateState::Downloading { .. } | UpdateState::Installing { .. } | UpdateState::Downloaded(_)
+            )
+        )
     }
 }
 
@@ -266,6 +276,10 @@ pub enum DownloadsEvent {
     Unreachable,
     /// The update package has been downloaded.
     UpdateSaved(PathBuf),
+    /// The update has been installed and the app is restarting.
+    UpdateRestarting,
+    /// Automatic installation of the update failed; the downloaded package remains available.
+    UpdateInstallFailed(String),
     /// The update package did not arrive.
     UpdateFailed(AppError),
     /// A track has been removed from the device. `kept_file`: the file no longer weighed what the index
@@ -416,6 +430,8 @@ pub(crate) enum Job {
     CheckUpdate { api: Result<ApiClient, AppError>, kind: UpdateCheck, build: Option<&'static str> },
     /// Downloads the update package.
     DownloadUpdate { api: Result<ApiClient, AppError>, offer: Offer, dir: PathBuf, progress: Arc<Progress> },
+    /// Installs the downloaded update package and relaunches the app.
+    InstallUpdate(PathBuf),
     /// Checks the index's files (`deep`: the content too).
     Verify { entries: Vec<(Uuid, LocalFile, String)>, deep: bool },
     /// Removes from disk the file of a track removed from the index, if it still weighs `size`.
@@ -440,6 +456,10 @@ pub(crate) enum Done {
         result: Result<Option<Offer>, AppError>,
     },
     UpdateDownloaded(Result<PathBuf, AppError>),
+    UpdateInstalled {
+        path: PathBuf,
+        result: Result<crate::update_install::InstallOutcome, String>,
+    },
     Verified {
         deep: bool,
         checked: usize,
@@ -477,6 +497,8 @@ pub(crate) struct Downloads {
     /// The update package's progress, while it downloads: the same timer as the tracks reads it.
     /// brani.
     update_progress: Option<Arc<Progress>>,
+    /// The release tag currently being downloaded or installed.
+    update_tag: Option<String>,
     /// The number of the next download.
     tickets: u64,
     /// The number of the last event.
@@ -519,6 +541,7 @@ impl Downloads {
             build: update::BUILD_TAG,
             slots: HashMap::new(),
             update_progress: None,
+            update_tag: None,
             tickets: 0,
             events: 0,
             ticking: false,
@@ -670,6 +693,7 @@ impl Downloads {
             DownloadsCmd::DownloadUpdate => self.download_update(effects),
             DownloadsCmd::DismissUpdate => self.dismiss_update(),
             DownloadsCmd::RevealUpdate => self.reveal_update(effects),
+            DownloadsCmd::InstallUpdate => self.install_update(effects),
         }
     }
 
@@ -931,6 +955,7 @@ impl Downloads {
             Done::Discarded => {}
             Done::UpdateChecked { kind, result } => self.update_checked(kind, result),
             Done::UpdateDownloaded(result) => self.update_downloaded(result, effects),
+            Done::UpdateInstalled { path, result } => self.update_installed(path, result),
             Done::Verified { deep, checked, lost } => self.verified(deep, checked, lost),
             Done::Removed { title, result } => match result {
                 Ok(kept_file) => self.raise(DownloadsEvent::Removed { title, kept_file }),
@@ -1177,6 +1202,7 @@ impl Downloads {
         let offer = offer.clone();
         let progress = Arc::new(Progress::default());
         self.update_progress = Some(Arc::clone(&progress));
+        self.update_tag = Some(offer.tag.clone());
         self.view_mut().update.state =
             Some(UpdateState::Downloading { tag: offer.tag.clone(), received: 0, total: None });
         Self::run(
@@ -1191,12 +1217,43 @@ impl Downloads {
         self.stop_ticking_if_idle(effects);
         match result {
             Ok(path) => {
-                self.view_mut().update.state = Some(UpdateState::Downloaded(path.clone()));
-                self.raise(DownloadsEvent::UpdateSaved(path));
+                if crate::update_install::auto_install_supported() {
+                    let tag = self.update_tag.clone().unwrap_or_default();
+                    self.view_mut().update.state = Some(UpdateState::Installing { tag });
+                    Self::run(effects, Job::InstallUpdate(path));
+                } else {
+                    self.view_mut().update.state = Some(UpdateState::Downloaded(path.clone()));
+                    self.raise(DownloadsEvent::UpdateSaved(path));
+                }
             }
             Err(error) => {
+                self.update_tag = None;
                 self.view_mut().update.state = None;
                 self.raise(DownloadsEvent::UpdateFailed(error));
+            }
+        }
+    }
+
+    fn install_update(&mut self, effects: &mut Vec<Effect>) {
+        let Some(UpdateState::Downloaded(path)) = &self.view.update.state else { return };
+        let path = path.clone();
+        let tag = self.update_tag.clone().unwrap_or_default();
+        self.view_mut().update.state = Some(UpdateState::Installing { tag });
+        Self::run(effects, Job::InstallUpdate(path));
+    }
+
+    fn update_installed(
+        &mut self,
+        path: PathBuf,
+        result: Result<crate::update_install::InstallOutcome, String>,
+    ) {
+        match result {
+            Ok(crate::update_install::InstallOutcome::Restarting) => {
+                self.raise(DownloadsEvent::UpdateRestarting);
+            }
+            Err(reason) => {
+                self.view_mut().update.state = Some(UpdateState::Downloaded(path));
+                self.raise(DownloadsEvent::UpdateInstallFailed(reason));
             }
         }
     }
@@ -1290,10 +1347,19 @@ impl Job {
             }
             Self::DownloadUpdate { api, offer, dir, progress } => {
                 let result = match api {
-                    Ok(api) => api.download_release(&offer.asset, &dir, &progress).await,
+                    Ok(api) => download_and_verify_release(&api, &offer, &dir, &progress).await,
                     Err(error) => Err(error),
                 };
                 Done::UpdateDownloaded(result)
+            }
+            Self::InstallUpdate(path) => {
+                let target = path.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::update_install::install_and_relaunch(&target).map_err(|err| err.to_string())
+                })
+                .await
+                .unwrap_or_else(|_| Err("Installazione interrotta.".to_owned()));
+                Done::UpdateInstalled { path, result }
             }
             Self::Verify { entries, deep } => {
                 let checked = entries.len();
@@ -1326,6 +1392,10 @@ impl Job {
                 Done::UpdateChecked { kind: *kind, result: Err(AppError::Network) }
             }
             Self::DownloadUpdate { .. } => Done::UpdateDownloaded(Err(AppError::Network)),
+            Self::InstallUpdate(path) => Done::UpdateInstalled {
+                path: path.clone(),
+                result: Err("Installazione interrotta.".to_owned()),
+            },
             // A lost check marks nothing: no proof, no lost file.
             Self::Verify { entries, deep } => {
                 Done::Verified { deep: *deep, checked: entries.len(), lost: Vec::new() }
@@ -1396,6 +1466,50 @@ async fn remove_saved(path: &std::path::Path, size: u64) -> Result<bool, AppErro
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(io(err)),
     }
+}
+
+/// Downloads the package and checks it against the release's `SHA256SUMS.txt`. A package that cannot
+/// be verified (no checksums, no line for it, a different release, a different digest) is deleted and
+/// refused: nothing downloaded is ever installed or opened without a matching checksum.
+async fn download_and_verify_release(
+    api: &ApiClient,
+    offer: &Offer,
+    dir: &std::path::Path,
+    progress: &Progress,
+) -> Result<PathBuf, AppError> {
+    let path = api.download_release(&offer.asset, dir, progress).await?;
+    if let Err(err) = verify_release_checksum(api, offer, &path, dir).await {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(err);
+    }
+    Ok(path)
+}
+
+async fn verify_release_checksum(
+    api: &ApiClient,
+    offer: &Offer,
+    package_path: &std::path::Path,
+    dir: &std::path::Path,
+) -> Result<(), AppError> {
+    let release = api.latest_release().await?;
+    // The package comes from the latest release: if it moved on since the offer, what was downloaded is
+    // not what was offered.
+    if release.tag != offer.tag {
+        return Err(AppError::InvalidResponse);
+    }
+    let checksum_asset = update::checksum_asset(&release).ok_or(AppError::InvalidResponse)?;
+    let sums_path = api.download_release(&checksum_asset, dir, &Progress::default()).await?;
+    let sums_text = tokio::fs::read_to_string(&sums_path).await;
+    let _ = tokio::fs::remove_file(&sums_path).await;
+    let sums_text = sums_text.map_err(|_| AppError::InvalidResponse)?;
+    let expected =
+        update::parse_sha256sums(&sums_text, &offer.asset.name).ok_or(AppError::InvalidResponse)?;
+    let path = package_path.to_path_buf();
+    let matched = tokio::task::spawn_blocking(move || update::verify_sha256(&path, &expected))
+        .await
+        .map_err(|_| AppError::InvalidResponse)?
+        .map_err(|_| AppError::Io(package_path.display().to_string()))?;
+    if matched { Ok(()) } else { Err(AppError::InvalidResponse) }
 }
 
 #[cfg(test)]
@@ -1489,8 +1603,13 @@ mod tests {
         let path = PathBuf::from("/dati/updates/psytify-v2.bin");
         let effects = send(&mut state, done(Done::UpdateDownloaded(Ok(path.clone()))), now);
         assert_eq!(timers(&effects), [(Timer::Progress, None)], "finito, il timer si spegne");
-        let finished = state.publish(&last).expect("the package is ready");
-        assert_eq!(finished.downloads.update.state, Some(UpdateState::Downloaded(path)));
+        let finished = state.publish(&last).expect("the package is ready or installing");
+        let expected_state = if crate::update_install::auto_install_supported() {
+            Some(UpdateState::Installing { tag: "v2".into() })
+        } else {
+            Some(UpdateState::Downloaded(path))
+        };
+        assert_eq!(finished.downloads.update.state, expected_state);
         let effects = send(&mut state, Input::Timer(TimerKey::Downloads(Timer::Progress)), now);
         assert!(effects.is_empty());
         assert!(state.publish(&finished).is_none());
@@ -2063,15 +2182,39 @@ mod tests {
         );
         rig.done(Done::UpdateChecked { kind: UpdateCheck::Startup, result: Ok(Some(offer("v2"))) });
         rig.cmd(DownloadsCmd::DownloadUpdate);
-        rig.done(Done::UpdateDownloaded(Ok(PathBuf::from("/dati/updates/psytify-v2.bin"))));
-        assert_eq!(
-            rig.view().update.state,
-            Some(UpdateState::Downloaded(PathBuf::from("/dati/updates/psytify-v2.bin")))
-        );
-        assert_eq!(
-            rig.events().last(),
-            Some(&DownloadsEvent::UpdateSaved(PathBuf::from("/dati/updates/psytify-v2.bin")))
-        );
+        let path = PathBuf::from("/dati/updates/psytify-v2.bin");
+        let effects = rig.done(Done::UpdateDownloaded(Ok(path.clone())));
+        if crate::update_install::auto_install_supported() {
+            assert_eq!(rig.view().update.state, Some(UpdateState::Installing { tag: "v2".into() }));
+            assert!(matches!(jobs(effects).as_slice(), [Job::InstallUpdate(p)] if *p == path));
+            // Installing cannot be dismissed and keeps checks out of the way.
+            rig.cmd(DownloadsCmd::DismissUpdate);
+            assert_eq!(rig.view().update.state, Some(UpdateState::Installing { tag: "v2".into() }));
+
+            // Failure falls back to Downloaded and raises UpdateInstallFailed.
+            rig.done(Done::UpdateInstalled {
+                path: path.clone(),
+                result: Err("cartella in sola lettura".into()),
+            });
+            assert_eq!(rig.view().update.state, Some(UpdateState::Downloaded(path.clone())));
+            assert_eq!(
+                rig.events().last(),
+                Some(&DownloadsEvent::UpdateInstallFailed("cartella in sola lettura".into()))
+            );
+            // Retry with InstallUpdate succeeds and emits UpdateRestarting.
+            let retry_effects = rig.cmd(DownloadsCmd::InstallUpdate);
+            assert!(matches!(jobs(retry_effects).as_slice(), [Job::InstallUpdate(p)] if *p == path));
+            rig.done(Done::UpdateInstalled {
+                path: path.clone(),
+                result: Ok(crate::update_install::InstallOutcome::Restarting),
+            });
+            assert_eq!(rig.events().last(), Some(&DownloadsEvent::UpdateRestarting));
+            // Restore Downloaded state so DismissUpdate is verified too.
+            rig.done(Done::UpdateInstalled { path, result: Err("annullato".into()) });
+        } else {
+            assert_eq!(rig.view().update.state, Some(UpdateState::Downloaded(path.clone())));
+            assert_eq!(rig.events().last(), Some(&DownloadsEvent::UpdateSaved(path)));
+        }
         // The ready file is closed with the banner.
         rig.cmd(DownloadsCmd::DismissUpdate);
         assert!(rig.view().update.state.is_none());
@@ -2300,7 +2443,12 @@ mod tests {
         rig.cmd(DownloadsCmd::DownloadUpdate);
         assert!(jobs(rig.cmd(DownloadsCmd::RevealUpdate)).is_empty(), "in download");
 
-        rig.done(Done::UpdateDownloaded(Ok(PathBuf::from("/dati/updates/psytify-v2.bin"))));
+        let pkg = PathBuf::from("/dati/updates/psytify-v2.bin");
+        rig.done(Done::UpdateDownloaded(Ok(pkg.clone())));
+        if crate::update_install::auto_install_supported() {
+            assert!(jobs(rig.cmd(DownloadsCmd::RevealUpdate)).is_empty(), "durante l'installazione");
+            rig.done(Done::UpdateInstalled { path: pkg, result: Err("sola lettura".into()) });
+        }
         let open = jobs(rig.cmd(DownloadsCmd::RevealUpdate));
         assert!(
             matches!(open.as_slice(), [Job::RevealUpdate(dir)] if dir.as_path() == std::path::Path::new("/dati/updates")),

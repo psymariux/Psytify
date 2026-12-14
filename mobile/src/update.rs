@@ -45,10 +45,17 @@ impl UpdateLine {
                 };
                 (text, UpdateControl::Steps { percent })
             }
-            Some(UpdateState::Downloaded(_)) => (
-                "Aggiornamento scaricato. Android chiede di confermare l'installazione.".to_owned(),
-                UpdateControl::Install,
-            ),
+            Some(UpdateState::Installing { .. }) => {
+                ("Installazione in corso…".to_owned(), UpdateControl::Steps { percent: None })
+            }
+            Some(UpdateState::Downloaded(_)) => {
+                let text = if cfg!(target_os = "ios") {
+                    "Aggiornamento scaricato. Apri il file con AltStore o SideStore per installarlo."
+                } else {
+                    "Aggiornamento scaricato. Android chiede di confermare l'installazione."
+                };
+                (text.to_owned(), UpdateControl::Install)
+            }
             None => {
                 let line = match view.status {
                     UpdateStatus::Checking => "Controllo in corso…",
@@ -126,5 +133,12 @@ mod tests {
         assert!(!line.text.contains("/data"), "the path is not shown: {}", line.text);
         assert_eq!(package(&ready), Some(PathBuf::from("/data/updates/psytify-v2-android.apk")));
         assert_eq!(package(&view(None, UpdateStatus::Idle)), None);
+
+        let installing =
+            UpdateLine::of(&view(Some(UpdateState::Installing { tag: "v2".into() }), UpdateStatus::Idle));
+        assert_eq!(
+            (installing.text.as_str(), installing.control, installing.closable),
+            ("Installazione in corso…", UpdateControl::Steps { percent: None }, false)
+        );
     }
 }

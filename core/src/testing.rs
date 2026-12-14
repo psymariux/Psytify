@@ -153,6 +153,8 @@ pub enum PendingJob {
     },
     /// The update package to download.
     DownloadUpdate,
+    /// The downloaded update package to install and relaunch.
+    InstallUpdate,
     /// The downloaded files to check (`deep`: their content too).
     Verify {
         deep: bool,
@@ -589,6 +591,7 @@ impl LocalCore {
                     downloads::Job::Discard(_) => PendingJob::Discard,
                     downloads::Job::CheckUpdate { kind, .. } => PendingJob::CheckUpdate { kind: *kind },
                     downloads::Job::DownloadUpdate { .. } => PendingJob::DownloadUpdate,
+                    downloads::Job::InstallUpdate(_) => PendingJob::InstallUpdate,
                     downloads::Job::Verify { deep, .. } => PendingJob::Verify { deep: *deep },
                     downloads::Job::Remove { title, .. } => PendingJob::Remove { title: title.clone() },
                     downloads::Job::OpenFolder(_) => PendingJob::OpenFolder,

@@ -228,8 +228,14 @@ pub(crate) fn notice(event: &DownloadsEvent) -> Option<(String, bool)> {
         DownloadsEvent::UpdateCheckFailed(why) => error(format!("Controllo non riuscito: {why}")),
         DownloadsEvent::Unreachable => error("Il server non è raggiungibile".to_owned()),
         DownloadsEvent::UpdateSaved(_) => {
-            info("Scaricato. Android ti chiede di confermare l'installazione.".to_owned())
+            if cfg!(target_os = "ios") {
+                info("IPA scaricato. Scegli AltStore o SideStore per installare.".to_owned())
+            } else {
+                info("Scaricato. Android ti chiede di confermare l'installazione.".to_owned())
+            }
         }
+        DownloadsEvent::UpdateRestarting => None,
+        DownloadsEvent::UpdateInstallFailed(why) => error(format!("Installazione non riuscita: {why}")),
         DownloadsEvent::UpdateFailed(why) => error(format!("Download non riuscito: {why}")),
         // A phone has no file manager to open: the core never raises these here.
         DownloadsEvent::FolderNotOpened | DownloadsEvent::UpdateFolderNotOpened => None,

@@ -5,11 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use psytify_design::identity::palette;
+use psytify_design::tokens::color as design;
 use uuid::Uuid;
 
 use crate::api::Track;
 use crate::api::models::{AlbumRef, ArtistRef, Licence};
 use crate::api::wrapped::ServerWrapped;
+use crate::artwork::CoverPixels;
 use crate::error::AppError;
 use crate::state::downloads::DownloadsView;
 use crate::state::library::LibraryView;
@@ -446,119 +449,152 @@ fn classify_aura(
     }
 }
 
-/// Renders a crisp Moonlit Espresso PNG summary poster card of `report` in pure Rust.
+/// The artwork the poster can show: the top artist's portrait and the covers of the top tracks, in the same
+/// order as the report. Every piece is optional (a cover that did not load leaves a quiet placeholder).
+#[derive(Clone, Default)]
+pub struct PosterArt {
+    pub artist: Option<CoverPixels>,
+    pub tracks: Vec<Option<CoverPixels>>,
+}
+
+/// Renders the summary poster of `report` without artwork (see [`render_wrapped_poster_with`]).
 pub fn render_wrapped_poster(report: &WrappedReport) -> Result<Vec<u8>, AppError> {
-    let mut img = RgbaImage::new(POSTER_W, POSTER_H);
+    render_wrapped_poster_with(report, &PosterArt::default())
+}
 
-    // Background vertical gradient: deep espresso #0E0D11 -> #1A1614.
-    for y in 0..POSTER_H {
-        let t = y as f32 / POSTER_H as f32;
-        let r = (14.0 + t * 12.0) as u8;
-        let g = (13.0 + t * 9.0) as u8;
-        let b = (17.0 + t * 4.0) as u8;
-        for x in 0..POSTER_W {
-            img.put_pixel(x, y, Rgba([r, g, b, 255]));
-        }
+/// Renders the PNG summary poster of `report` in pure Rust, laid out like the story's last slide: the top
+/// artist's portrait and name, the minutes, the top 5 artists and songs side by side, the aura at the foot.
+/// Flat identity colours (`identity::palette`), no gradient and no glow; the only colour that is not a token
+/// is the artwork's own.
+pub fn render_wrapped_poster_with(report: &WrappedReport, art: &PosterArt) -> Result<Vec<u8>, AppError> {
+    let ink = |c: design::Rgba| {
+        let [r, g, b, a] = c.bytes();
+        Rgba([r, g, b, a])
+    };
+    let ground = ink(palette::BACKGROUND);
+    let surface = ink(palette::SURFACE);
+    let raised = ink(palette::SURFACE_ELEVATED);
+    let text = ink(palette::TEXT_PRIMARY);
+    let muted = ink(palette::TEXT_SECONDARY);
+    let line = ink(palette::BORDER);
+    let accent = ink(palette::ACCENT_WARM);
+
+    let mut img = RgbaImage::from_pixel(POSTER_W, POSTER_H, ground);
+    let margin = 64i32;
+    let inner_w = POSTER_W as i32 - 2 * margin;
+
+    // Header: the edition and the aura.
+    draw_text(&mut img, margin, 64, 3, &format!("PSYTIFY WRAPPED {}", report.year), accent);
+    let aura_label = report.aura.label().to_uppercase();
+    let aura_w = text_width(&aura_label, 2);
+    draw_text(&mut img, POSTER_W as i32 - margin - aura_w, 70, 2, &aura_label, muted);
+    draw_rect(&mut img, margin, 108, inner_w as u32, 1, line);
+
+    // Top artist: portrait on the left, the name and what it was on the right.
+    let portrait = 320u32;
+    let (px, py) = (margin, 148i32);
+    draw_cover(&mut img, px, py, portrait, art.artist.as_ref(), raised, muted);
+    let tx = px + portrait as i32 + 40;
+    let col_w = POSTER_W as i32 - margin - tx;
+    draw_text(&mut img, tx, py + 8, 2, "ARTISTA N.1", muted);
+    let name = report.top_artists.first().map_or("-", |a| a.name.as_str());
+    let name_scale = 5;
+    let chars = (col_w / (6 * name_scale)).max(4) as usize;
+    draw_text(&mut img, tx, py + 44, name_scale, &truncate_ascii(name, chars), text);
+    if let Some(artist) = report.top_artists.first() {
+        draw_text(&mut img, tx, py + 112, 2, &format!("{} ASCOLTI", artist.plays), muted);
+        draw_text(&mut img, tx, py + 142, 2, &format!("{}% DEL TUO ANNO", artist.share_percent), muted);
     }
+    // The minutes, the one big number of the poster.
+    draw_text(&mut img, tx, py + 206, 2, "HAI ASCOLTATO", muted);
+    draw_text(&mut img, tx, py + 238, 7, &report.total_minutes.to_string(), text);
+    draw_text(&mut img, tx, py + 296, 2, "MINUTI DI MUSICA", accent);
 
-    // Subtle warm amber glow at top-right.
-    draw_glow(&mut img, 760, 140, 320, [229, 169, 82], 38);
-    draw_glow(&mut img, 140, 1280, 280, [196, 125, 62], 24);
-
-    let gold = Rgba([229, 169, 82, 255]);
-    let cream = Rgba([244, 239, 230, 255]);
-    let muted = Rgba([170, 160, 148, 255]);
-    let card_bg = Rgba([28, 25, 24, 240]);
-    let card_border = Rgba([62, 54, 48, 255]);
-    let bar_bg = Rgba([46, 41, 38, 255]);
-
-    // Header
-    draw_text(&mut img, 64, 68, 4, &format!("PSYTIFY WRAPPED {}", report.year), gold);
-    draw_text(&mut img, 64, 114, 3, "IL TUO ANNO IN MUSICA", cream);
-
-    // Hero stats card
-    draw_rounded_rect(
-        &mut img,
-        PosterBox { x: 56, y: 176, w: POSTER_W - 112, h: 196, r: 22 },
-        card_bg,
-        card_border,
-    );
-    draw_text(&mut img, 88, 206, 6, &format!("{} MINUTI", report.total_minutes), cream);
-    draw_text(
-        &mut img,
-        88,
-        266,
-        3,
-        &format!(
-            "{} ASCOLTI  |  {} BRANI  |  {} ARTISTI",
-            report.total_plays, report.unique_tracks, report.unique_artists
-        ),
-        muted,
-    );
-    draw_text(
-        &mut img,
-        88,
-        312,
-        3,
-        &format!("AURA: {}  |  {}% LOSSLESS", report.aura.label().to_uppercase(), report.lossless_percent),
-        gold,
-    );
-
-    // Top 5 Artists card
-    draw_rounded_rect(
-        &mut img,
-        PosterBox { x: 56, y: 404, w: POSTER_W - 112, h: 430, r: 22 },
-        card_bg,
-        card_border,
-    );
-    draw_text(&mut img, 88, 436, 3, "TOP 5 ARTISTI", gold);
-    let max_artist_plays = report.top_artists.first().map_or(1, |a| a.plays.max(1));
+    // The two lists, side by side on one card.
+    let card = PosterBox { x: margin as u32 - 8, y: 524, w: inner_w as u32 + 16, h: 656, r: 20 };
+    draw_rounded_rect(&mut img, card, surface, line);
+    let col_a = margin + 24;
+    let col_b = POSTER_W as i32 / 2 + 8;
+    draw_text(&mut img, col_a, 560, 2, "TOP 5 ARTISTI", accent);
+    draw_text(&mut img, col_b, 560, 2, "TOP 5 BRANI", accent);
+    draw_rect(&mut img, POSTER_W as i32 / 2 - 8, 556, 1, 580, line);
+    let row_h = 108;
     for (ix, artist) in report.top_artists.iter().take(5).enumerate() {
-        let row_y = 492 + (ix as i32) * 64;
-        let label = format!("{}. {}", ix + 1, truncate_ascii(&artist.name, 22));
-        draw_text(&mut img, 88, row_y, 3, &label, cream);
-        let plays = format!("{} PLAY", artist.plays);
-        draw_text(&mut img, 660, row_y, 3, &plays, muted);
-
-        let bar_w = 500u32;
-        let fill =
-            ((u64::from(artist.plays) * u64::from(bar_w)) / u64::from(max_artist_plays)).max(18) as u32;
-        draw_rect(&mut img, 88, row_y + 28, bar_w, 10, bar_bg);
-        draw_rect(&mut img, 88, row_y + 28, fill.min(bar_w), 10, gold);
+        let y = 612 + ix as i32 * row_h;
+        draw_text(&mut img, col_a, y + 6, 3, &format!("{:02}", ix + 1), if ix == 0 { accent } else { muted });
+        draw_text(&mut img, col_a + 64, y, 2, &truncate_ascii(&artist.name, 17), text);
+        draw_text(&mut img, col_a + 64, y + 30, 2, &format!("{} ASCOLTI", artist.plays), muted);
     }
     if report.top_artists.is_empty() {
-        draw_text(&mut img, 88, 520, 3, "ASCOLTA QUALCHE BRANO PER INIZIARE", muted);
+        draw_text(&mut img, col_a, 620, 2, "ANCORA NESSUN ASCOLTO", muted);
     }
-
-    // Top 5 Tracks card
-    draw_rounded_rect(
-        &mut img,
-        PosterBox { x: 56, y: 864, w: POSTER_W - 112, h: 430, r: 22 },
-        card_bg,
-        card_border,
-    );
-    draw_text(&mut img, 88, 896, 3, "TOP 5 BRANI", gold);
     for (ix, item) in report.top_tracks.iter().take(5).enumerate() {
-        let row_y = 952 + (ix as i32) * 64;
-        let title = format!("{}. {}", ix + 1, truncate_ascii(&item.track.title, 26));
-        let sub = truncate_ascii(&item.track.artist.name, 28);
-        draw_text(&mut img, 88, row_y, 3, &title, cream);
-        draw_text(&mut img, 120, row_y + 26, 2, &sub, muted);
-        draw_text(&mut img, 690, row_y + 4, 3, &format!("{}X", item.plays), gold);
+        let y = 604 + ix as i32 * row_h;
+        let cover = art.tracks.get(ix).and_then(Option::as_ref);
+        draw_cover(&mut img, col_b, y, 72, cover, raised, muted);
+        draw_text(&mut img, col_b + 88, y + 6, 2, &truncate_ascii(&item.track.title, 17), text);
+        draw_text(&mut img, col_b + 88, y + 36, 2, &truncate_ascii(&item.track.artist.name, 17), muted);
+        draw_text(&mut img, col_b + 88, y + 62, 2, &format!("{} ASCOLTI", item.plays), accent);
     }
     if report.top_tracks.is_empty() {
-        draw_text(&mut img, 88, 980, 3, "NESSUN BRANO ANCORA ASCOLTATO", muted);
+        draw_text(&mut img, col_b, 620, 2, "ANCORA NESSUN ASCOLTO", muted);
     }
 
-    // Footer
-    draw_text(&mut img, 64, 1344, 3, "PSYTIFY  -  HIGH FIDELITY STREAMING", muted);
-    draw_text(&mut img, 64, 1380, 2, "MUSIC.PSYMARIUX.DEV", gold);
+    // Foot: what the year added up to, and the mark.
+    draw_text(&mut img, margin, 1232, 2, "ASCOLTI", muted);
+    draw_text(&mut img, margin, 1262, 4, &report.total_plays.to_string(), text);
+    draw_text(&mut img, margin + 280, 1232, 2, "BRANI", muted);
+    draw_text(&mut img, margin + 280, 1262, 4, &report.unique_tracks.to_string(), text);
+    draw_text(&mut img, margin + 520, 1232, 2, "ARTISTI", muted);
+    draw_text(&mut img, margin + 520, 1262, 4, &report.unique_artists.to_string(), text);
+    draw_rect(&mut img, margin, 1352, inner_w as u32, 1, line);
+    draw_text(&mut img, margin, 1384, 2, "PSYTIFY", text);
+    let lossless = format!("{}% LOSSLESS", report.lossless_percent);
+    draw_text(&mut img, POSTER_W as i32 - margin - text_width(&lossless, 2), 1384, 2, &lossless, muted);
 
     let mut png = Vec::new();
     DynamicImage::ImageRgba8(img)
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
         .map_err(|err| AppError::Io(err.to_string()))?;
     Ok(png)
+}
+
+/// Width in pixels of `text` drawn by [`draw_text`] at `scale`.
+fn text_width(text: &str, scale: i32) -> i32 {
+    text.chars().count() as i32 * 6 * scale - scale
+}
+
+/// A `side` px square at (`x`, `y`): the cover scaled to fit, or a quiet `fill` square with a hairline-weight
+/// initial mark when there is none.
+fn draw_cover(
+    img: &mut RgbaImage,
+    x: i32,
+    y: i32,
+    side: u32,
+    cover: Option<&CoverPixels>,
+    fill: Rgba<u8>,
+    mark: Rgba<u8>,
+) {
+    let scaled = cover.and_then(|pixels| {
+        let source = RgbaImage::from_raw(pixels.side, pixels.side, pixels.rgba.to_vec())?;
+        Some(image::imageops::resize(&source, side, side, image::imageops::FilterType::Triangle))
+    });
+    match scaled {
+        Some(cover) => {
+            for (cx, cy, pixel) in cover.enumerate_pixels() {
+                let (gx, gy) = (x + cx as i32, y + cy as i32);
+                if gx >= 0 && gy >= 0 && (gx as u32) < img.width() && (gy as u32) < img.height() {
+                    img.put_pixel(gx as u32, gy as u32, Rgba([pixel.0[0], pixel.0[1], pixel.0[2], 255]));
+                }
+            }
+        }
+        None => {
+            draw_rect(img, x, y, side, side, fill);
+            // A music-note-free placeholder: a centred dash, so nothing is invented.
+            let dash = (side / 4).max(4);
+            draw_rect(img, x + ((side - dash) / 2) as i32, y + (side / 2) as i32, dash, 2, mark);
+        }
+    }
 }
 
 fn truncate_ascii(text: &str, max_chars: usize) -> String {
@@ -570,31 +606,6 @@ fn truncate_ascii(text: &str, max_chars: usize) -> String {
         let mut out: String = upper.chars().take(max_chars.saturating_sub(2)).collect();
         out.push_str("..");
         out
-    }
-}
-
-fn draw_glow(img: &mut RgbaImage, cx: i32, cy: i32, radius: i32, rgb: [u8; 3], peak_alpha: u8) {
-    let r2 = f32::from((radius * radius).max(1) as u16);
-    let _ = r2;
-    let rad_sq = f64::from(radius) * f64::from(radius);
-    let min_x = (cx - radius).max(0) as u32;
-    let max_x = (cx + radius).min(img.width() as i32 - 1) as u32;
-    let min_y = (cy - radius).max(0) as u32;
-    let max_y = (cy + radius).min(img.height() as i32 - 1) as u32;
-    for y in min_y..=max_y {
-        for x in min_x..=max_x {
-            let dx = f64::from(x as i32 - cx);
-            let dy = f64::from(y as i32 - cy);
-            let d2 = dx * dx + dy * dy;
-            if d2 < rad_sq {
-                let falloff = 1.0 - (d2 / rad_sq);
-                let alpha = (falloff * falloff * f64::from(peak_alpha)) / 255.0;
-                let dst = img.get_pixel_mut(x, y);
-                dst.0[0] = ((1.0 - alpha) * f64::from(dst.0[0]) + alpha * f64::from(rgb[0])) as u8;
-                dst.0[1] = ((1.0 - alpha) * f64::from(dst.0[1]) + alpha * f64::from(rgb[1])) as u8;
-                dst.0[2] = ((1.0 - alpha) * f64::from(dst.0[2]) + alpha * f64::from(rgb[2])) as u8;
-            }
-        }
     }
 }
 
@@ -836,5 +847,15 @@ mod tests {
 
         let png = render_wrapped_poster(&report).unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+
+        // With artwork the poster has the same size and carries the portrait's pixels.
+        let side = 8u32;
+        let portrait =
+            CoverPixels { side, rgba: vec![200u8; (side * side * 4) as usize].into(), tint: [200, 200, 200] };
+        let art = PosterArt { artist: Some(portrait), tracks: vec![None, None] };
+        let png = render_wrapped_poster_with(&report, &art).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!((decoded.width(), decoded.height()), (POSTER_W, POSTER_H));
+        assert_eq!(decoded.get_pixel(64 + 160, 148 + 160).0, [200, 200, 200, 255]);
     }
 }

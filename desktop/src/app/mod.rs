@@ -230,6 +230,8 @@ pub enum PageEvent {
     OpenAccountSettings,
     /// The «back» of a sub-page: goes back to `Page` if it is the page behind, otherwise opens it.
     Up(Page),
+    /// The full-canvas story (`Page::Wrapped`) closes: back to the page behind it, or the Home.
+    Close,
     /// Opens the profile of a person (their username).
     OpenProfile(String),
     /// Opens the public playlist `id` of a person.
@@ -1610,6 +1612,13 @@ impl Shell {
             PageEvent::OpenProfile(handle) => self.open_person(handle, None, cx),
             PageEvent::OpenAccountSettings => self.show(Page::Settings(Some(nav::Section::Account)), cx),
             PageEvent::Up(page) => self.go_up(*page, cx),
+            PageEvent::Close => {
+                if self.history.previous().is_some() {
+                    self.go_back(cx);
+                } else {
+                    self.show(Page::Home, cx);
+                }
+            }
             PageEvent::OpenFriendPlaylist { handle, id } => self.open_person(handle, Some(*id), cx),
         }
     }
@@ -2927,7 +2936,17 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = to_dp(window.viewport_size().width);
-        let layout = self.sidebar.layout(width);
+        // The Wrapped story takes the whole canvas (D-039): sidebar, deck and player bar step aside while it
+        // is open (their widths ease to nothing) and come back as they were when it closes.
+        let story = self.history.current() == Page::Wrapped && !self.stage_open;
+        let mut layout = self.sidebar.layout(width);
+        // The docking of the deck is decided on the sidebar's own width, story or not, so opening the story
+        // never moves the deck out of its place.
+        let flow = layout.flow;
+        if story {
+            layout.flow = 0.0;
+            layout.overlay = None;
+        }
         let intro_frame = self.intro_frame(window, cx);
         self.intro_nudge =
             intro_frame.map_or(gpui::px(0.0), |frame| intro::sidebar_nudge(frame, Ap::of(window)));
@@ -2944,7 +2963,7 @@ impl Render for Shell {
         let panel_full = psytify_design::m3::space::now_panel_width(width).max(280.0) + PANEL_GAP;
         // The panel sits beside the page if there is room, otherwise it floats over it, wide enough for its
         // three tabs.
-        let docked = panel_docks(width, layout.flow, panel_full);
+        let docked = panel_docks(width, flow, panel_full);
         if !docked && self.deck_auto && self.panel == Some(SidePanel::Now) {
             // Too narrow for the deck: the capsule is the player.
             self.deck_auto = false;
@@ -2959,7 +2978,7 @@ impl Render for Shell {
             self.sync_panels(cx);
         }
         let panel_full = if docked { panel_full } else { panel_full.max(FLOATING_PANEL_W + PANEL_GAP) };
-        let panel_target = if self.panel.is_some() { panel_full } else { 0.0 };
+        let panel_target = if self.panel.is_some() && !story { panel_full } else { 0.0 };
         let panel_w = crate::motion::follow("side-panel-width", panel_target, MOTION_PANEL, window, cx);
         let panel_w = panel_w.round().min(panel_full);
         // The stage reveal: while it moves the stage lies over page and bar, uncached.
@@ -2977,7 +2996,7 @@ impl Render for Shell {
         self.sync_clip_fullscreen(window, cx);
         // The clip alone in a full-screen window: no title bar (its controls come back with the clip's exit).
         let hide_title = window_mode::hides_title_bar(self.video_full, window.is_fullscreen());
-        self.panel_floats = !docked && self.panel.is_some();
+        self.panel_floats = !docked && self.panel.is_some() && !story;
         // In cache like the pages: they redraw only when what they show changes (`sync_chrome`), not at every
         // frame of the equaliser that `Shell` paints over the pages (BACKLOG 23).
         let bar = self.title_view.clone().cached(title_style());
@@ -3108,7 +3127,7 @@ impl Render for Shell {
         // the stage alike, so nothing opening above it can cover, move or clip it. Cached like the pages: it redraws
         // when it notifies itself (a state change, or a frame while the track plays), not at every `Shell` draw
         // (BACKLOG 23). Only the clip alone in the window has none.
-        if !self.video_full {
+        if !self.video_full && !story {
             root = root.child(self.bar.clone().cached(bar_style()));
         }
         // The video stage after the page, panels and immersive view: it paints the frame in the well that the

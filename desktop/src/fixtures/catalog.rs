@@ -30,7 +30,7 @@ use psytify_core::playlist_cover::PlaylistCover;
 use psytify_core::shared::Shared;
 use psytify_core::snapshot::{
     ArtistExtras, CatalogView, DownloadsView, ExternalView, Item, ItemState, LibraryView, LyricsState,
-    LyricsView, OpenPlaylist, PlaybackView, SavedTrack, SearchView,
+    LyricsView, OpenPlaylist, PlaybackView, SavedTrack, SearchView, WrappedReport,
 };
 use uuid::Uuid;
 
@@ -443,6 +443,8 @@ pub struct Views {
     pub playback: Arc<PlaybackView>,
     pub catalog: Arc<CatalogView>,
     pub external: Arc<ExternalView>,
+    /// The year in listening, computed from the stage's own play counts (as the core does from the real ones).
+    pub wrapped: Arc<WrappedReport>,
 }
 
 /// The test catalogue, library and player, answering the screens' commands.
@@ -453,6 +455,7 @@ pub struct Stage {
     catalog: Arc<CatalogView>,
     /// Only the artists' «Altro di …» sheets, which stay empty (the official catalogue is not part of the data).
     external: Arc<ExternalView>,
+    wrapped: Arc<WrappedReport>,
 }
 
 /// The query the search page starts with, so `--page search` is filled without typing.
@@ -566,12 +569,15 @@ impl Stage {
             ..PlaybackView::default()
         };
         playback.lyrics = lyrics_for(playback.queue.current());
+        let wrapped =
+            Arc::new(psytify_core::wrapped::compute_wrapped(&library, &DownloadsView::default(), None));
         Self {
             data,
             library: Arc::new(library),
             playback: Arc::new(playback),
             catalog: Arc::new(catalog),
             external: Arc::new(ExternalView::default()),
+            wrapped,
         }
     }
 
@@ -582,6 +588,7 @@ impl Stage {
             playback: Arc::clone(&self.playback),
             catalog: Arc::clone(&self.catalog),
             external: Arc::clone(&self.external),
+            wrapped: Arc::clone(&self.wrapped),
         }
     }
 

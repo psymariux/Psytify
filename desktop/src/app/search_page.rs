@@ -1,31 +1,20 @@
-//! «Cerca»: the results of `CatalogView::search` in one list of 48 dp rows. Typing happens in the title
-//! bar field, which sends `CatalogCmd::SearchInput` on every key: the 300 ms wait and «the last search wins»
-//! belong to the core, there is no timer here.
+//! «Cerca»: variable-height editorial search page (`ListState`), with filter chips, a hero split
+//! («Risultato migliore» + top tracks), horizontal shelves / tile grids for artists, albums, and
+//! playlists, and single-click track sections (official catalogue, already on server, Internet Archive).
 //!
-//! Three groups, in this order: the official catalogue (the artists of `search.artists`, which a
-//! click brings to the server and opens; the tracks of `search.sources`, which the server imports on play;
-//! the albums and playlists of `search.playlists`, which open `source_page`), what the server already has
-//! (`search.results`: tracks, then artists and albums that open their pages) and Internet Archive
-//! (`search.discover`). Artists, albums and playlists are `ListRow`s, at most [`CARDS`] per section, and
-//! flow into columns (desktop v2 §2: they are not an ordered list); the track sections keep one column.
-//! Official and Archive tracks are `SourceRow`s: play is one core command (`ExternalCmd::PlaySource` or
-//! `PlayArchive`) and while the core imports the row says «Apro…». Server tracks are `TrackRow`s: double
-//! click or Enter sends `PlaybackCmd::Play`; «Altro» opens `Shell`'s track menu.
+//! Typing happens in the title bar / search field (`Shell`), which sends `CatalogCmd::SearchInput` on
+//! every key: the 300 ms debounce and «the last search wins» belong to the core.
 //!
-//! A pasted link to a YouTube video adds the row «Riproduci da YouTube» (`PageEvent::PlayVideoLink`) above the
-//! playlist's. A pasted playlist link of a supported service (`import_link::playlist_link`) is not searched: the
-//! list is the single row «Importa questa playlist», which asks `Shell` to import it (`PageEvent::ImportLink`).
-//!
-//! The list plan is a pure function of the three loads (`plan`), flowed into lines for the page's column
-//! count (`flow_rows`), and rebuilt only when a load or the column count changes. Internet Archive's netlabel
-//! libraries stay out: they are a screen, not a row.
+//! A pasted link to a YouTube video offers «Riproduci da YouTube» (`PageEvent::PlayVideoLink`).
+//! A pasted playlist link of a supported service (`import_link::playlist_link`) is not searched and
+//! offers «Importa questa playlist» (`PageEvent::ImportLink`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::{
     AlbumSummary, ArtistSummary, DiscoverItem, MetaArtist, SearchResults, SourceItem, SourceKind,
@@ -33,37 +22,63 @@ use psytify_core::api::{
 };
 use psytify_core::catalog::Load;
 use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd};
+use psytify_core::config::taste::SavedAlbum;
 use psytify_core::import_link::{PlaylistLink, playlist_link, video_link};
 use psytify_core::snapshot::{CatalogView, DownloadsView, ExternalView, SearchView};
+use psytify_design::identity;
+use psytify_design::identity::palette::ACCENT_WARM;
+use psytify_design::identity::typography::{BODY, METADATA, PAGE_TITLE, SECONDARY_BODY, SECTION_TITLE};
 use psytify_design::sprite;
-use psytify_design::tokens::color::TEXT_ERROR;
-use psytify_design::tokens::space::{SPACE_3, SPACE_5};
+use psytify_design::tokens::color::{
+    CONTROL_BORDER_HOVER, LINE_SUBTLE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_ERROR, TEXT_PRIMARY,
+    TEXT_SECONDARY, TEXT_TERTIARY,
+};
+use psytify_design::tokens::size::{TILE_GAP, tile_grid};
+use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
 use super::track_list::{download_command, download_state, with_links};
 use super::track_menu::TrackMenu;
-use super::{Page, PageEvent, play_state};
+use super::{ContextMenu, ContextMenuKind, Page, PageEvent, play_state};
 use crate::components::button::Button;
-use crate::components::frame::{Flow, Frame};
+use crate::components::card::Card;
+use crate::components::control::{Preview, wire, with_click};
+use crate::components::frame::Frame;
+use crate::components::icon_button::IconButton;
 use crate::components::indicators::{LoadingIndicator, PlayState};
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::overlay::EmptyState;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::section::{Note, note_at, plain_heading_at};
+use crate::components::section::{Note, note_at, title_meta_at};
+use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::source_row::{SourceData, SourceRow};
+use crate::components::tile::{AlbumTile, Cover, TILE_PAD};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::theme::{TypeStyle, col, dp};
+use crate::md::icons::{self, Icon};
+use crate::md::shape::{focus_ring, hairline_border, static_ring};
+use crate::theme::{IdText, TypeStyle, col, dp, geist_weight, hairline, mix, r, raw};
 
-/// Official catalogue tracks shown: the others are found by refining the search.
+/// Official catalogue tracks shown below the hero/shelves: the others are found by refining the search.
 const OFFICIAL_TRACKS: usize = 12;
-/// Artists, albums and playlists shown per section.
-const CARDS: usize = 6;
+/// Maximum artists, albums, and playlists kept per section.
+const CARDS: usize = 18;
+/// Top tracks shown alongside «Risultato migliore» in the hero split.
+const HERO_TRACKS: usize = 5;
+/// Inner width threshold (dp) where «Risultato migliore» and «Brani» sit side-by-side.
+const HERO_SPLIT_MIN: f32 = 720.0;
+/// Cover side (dp) inside the hero card.
+const HERO_COVER_SIDE: f32 = 100.0;
+/// Tile side bounds (dp) for Search artist, album, and playlist shelves/grids.
+const TILE_MIN_SIDE: f32 = 152.0;
+const TILE_MAX_SIDE: f32 = 164.0;
+/// Overdraw margin (dp) for GPUI's variable-height `list`.
+const LIST_OVERDRAW: f32 = 360.0;
 
-/// The sections, for the headers.
+/// The sections, for headers, shelves, and filter chips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     OfficialArtists,
@@ -105,15 +120,51 @@ impl Section {
         match self {
             Self::Official => "Cerco nel catalogo ufficiale…",
             Self::Archive => "Cerco su Internet Archive…",
-            // Only the track sections wait: artists, albums and playlists appear when there are some.
             _ => "Cerco…",
+        }
+    }
+
+    /// Index into `SearchPage::shelves` for card sections.
+    fn shelf_ix(self) -> Option<usize> {
+        match self {
+            Self::OfficialArtists => Some(0),
+            Self::ServerArtists => Some(1),
+            Self::OfficialAlbums => Some(2),
+            Self::ServerAlbums => Some(3),
+            Self::OfficialPlaylists => Some(4),
+            Self::Official | Self::Server | Self::Archive => None,
         }
     }
 }
 
-/// A row of the list, in the order it is drawn. The indices are into the core's lists.
+/// Which item in `Kind::All` is featured as «Risultato migliore».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BestMatch {
+    OfficialArtist(usize),
+    ServerArtist(usize),
+    Track(usize),
+    Source(usize),
+    ServerAlbum(usize),
+    OfficialAlbum(usize),
+    OfficialPlaylist(usize),
+}
+
+/// A track shown in the hero «Brani» panel next to «Risultato migliore».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeroTrack {
+    Server(usize),
+    Official(usize),
+}
+
+/// A variable-height item in the search results list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
+    /// Two-column split (wide) or stacked (narrow): «Risultato migliore» + top tracks.
+    HeroSplit,
+    /// Horizontal shelf of circular artist tiles or square album/playlist tiles (in `Kind::All`).
+    Shelf(Section),
+    /// A row of `TileGrid` cards starting at `start` (in `Kind::Artists` / `Albums` / `Playlists`).
+    Grid(Section, usize),
     Heading(Section, usize),
     /// The section is still searching.
     Waiting(Section),
@@ -122,45 +173,15 @@ enum Row {
     Source(usize),
     Track(usize),
     Archive(usize),
-    OfficialArtist(usize),
-    OfficialAlbum(usize),
-    OfficialPlaylist(usize),
-    ServerArtist(usize),
-    ServerAlbum(usize),
-    /// A line of cards in flowing columns (artists, albums, playlists of one section).
-    Line(Vec<Row>),
+    /// Empty filter state when a specific chip has zero matches.
+    EmptyFilter(Kind),
     /// «Importa questa playlist»: the text in the field is a playlist link.
     ImportLink,
     /// «Riproduci da YouTube»: the text in the field is a link to a video.
     PlayVideo,
 }
 
-impl Row {
-    fn is_card(&self) -> bool {
-        matches!(
-            self,
-            Self::OfficialArtist(_)
-                | Self::OfficialAlbum(_)
-                | Self::OfficialPlaylist(_)
-                | Self::ServerArtist(_)
-                | Self::ServerAlbum(_)
-        )
-    }
-
-    /// A stable number for a card's element id.
-    fn card_key(&self) -> usize {
-        match *self {
-            Self::OfficialArtist(ix) => ix,
-            Self::OfficialAlbum(ix) => 100 + ix,
-            Self::OfficialPlaylist(ix) => 200 + ix,
-            Self::ServerArtist(ix) => 300 + ix,
-            Self::ServerAlbum(ix) => 400 + ix,
-            _ => usize::MAX,
-        }
-    }
-}
-
-/// The reference design's result-type chips: which sections the list keeps.
+/// The result-type filter chips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     #[default]
@@ -184,6 +205,16 @@ impl Kind {
         }
     }
 
+    fn empty_label(self) -> &'static str {
+        match self {
+            Self::All => "Nessun risultato",
+            Self::Songs => "Nessun brano trovato",
+            Self::Artists => "Nessun artista trovato",
+            Self::Albums => "Nessun album trovato",
+            Self::Playlists => "Nessuna playlist trovata",
+        }
+    }
+
     fn keeps(self, section: Section) -> bool {
         use Section::*;
         match self {
@@ -196,50 +227,106 @@ impl Kind {
     }
 }
 
-/// The rows of the sections `kind` keeps (a row belongs to the heading above it). Pure: it only filters what is
-/// already loaded.
-fn keep_kind(rows: Vec<Row>, kind: Kind) -> Vec<Row> {
-    let mut section = None;
-    rows.into_iter()
-        .filter(|row| {
-            if let Row::Heading(which, _) | Row::Waiting(which) | Row::Problem(which, _) = row {
-                section = Some(*which);
-            }
-            match (row, section) {
-                (Row::ImportLink | Row::PlayVideo, _) | (_, None) => true,
-                (_, Some(which)) => kind.keeps(which),
-            }
-        })
-        .collect()
+/// Horizontal scroll state of a shelf in `Kind::All`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShelfState {
+    start: usize,
+    wheel: Wheel,
 }
 
-/// The card runs of `rows` flowed into lines of `flow.columns`, filled column by column; other rows stay.
-fn flow_rows(rows: Vec<Row>, flow: Flow) -> Vec<Row> {
-    if flow.columns <= 1 {
-        return rows;
+/// Responsive columns and tile side (152-164 dp) for Search shelves and grids. Pure.
+fn tile_layout(inner: f32) -> (usize, f32) {
+    let (columns, tile) = tile_grid(inner, TILE_MIN_SIDE, TILE_GAP);
+    (columns.max(1), tile.clamp(TILE_MIN_SIDE, TILE_MAX_SIDE))
+}
+
+/// Match quality of `candidate` against a lowercased query: 3 exact, 2 prefix, 1 substring, 0 none.
+fn match_rank(candidate: &str, query_lower: &str) -> u8 {
+    if query_lower.is_empty() {
+        return 0;
     }
-    let mut out = Vec::with_capacity(rows.len());
-    let mut run: Vec<Row> = Vec::new();
-    let flush = |run: &mut Vec<Row>, out: &mut Vec<Row>| {
-        let count = run.len();
-        for line in 0..flow.rows(count) {
-            out.push(Row::Line(flow.cells(line, count).filter_map(|ix| run.get(ix).cloned()).collect()));
+    let normalized = candidate.trim().to_lowercase();
+    if normalized == query_lower {
+        3
+    } else if normalized.starts_with(query_lower) {
+        2
+    } else if normalized.contains(query_lower) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Candidate slices evaluated for «Risultato migliore».
+struct BestCandidates<'a> {
+    official_artists: &'a [MetaArtist],
+    server_artists: &'a [ArtistSummary],
+    tracks: &'a [Track],
+    sources: &'a [SourceItem],
+    official_albums: &'a [SourcePlaylist],
+    server_albums: &'a [AlbumSummary],
+    official_playlists: &'a [SourcePlaylist],
+}
+
+/// Picks the best single result for «Risultato migliore» against `query`. Pure.
+fn pick_best_match(query: &str, candidates: &BestCandidates<'_>) -> Option<BestMatch> {
+    let q = query.trim().to_lowercase();
+    let mut best: Option<((u8, u8), BestMatch)> = None;
+    let mut consider = |rank: u8, priority: u8, candidate: BestMatch| {
+        let key = (rank, priority);
+        if best.is_none_or(|(current, _)| key > current) {
+            best = Some((key, candidate));
         }
-        run.clear();
     };
-    for row in rows {
-        if row.is_card() {
-            run.push(row);
-        } else {
-            flush(&mut run, &mut out);
-            out.push(row);
+
+    if let Some(artist) = candidates.official_artists.first() {
+        let rich = u8::from(artist.fans > 0 || artist.image_url.is_some());
+        consider(match_rank(&artist.name, &q), 70 + rich, BestMatch::OfficialArtist(0));
+    }
+    if let Some(artist) = candidates.server_artists.first() {
+        consider(match_rank(&artist.name, &q), 69, BestMatch::ServerArtist(0));
+    }
+    if let Some(track) = candidates.tracks.first() {
+        consider(match_rank(&track.title, &q), 60, BestMatch::Track(0));
+    }
+    if let Some(source) = candidates.sources.first() {
+        consider(match_rank(&source.title, &q), 58, BestMatch::Source(0));
+    }
+    if let Some(album) = candidates.server_albums.first() {
+        consider(match_rank(&album.title, &q), 50, BestMatch::ServerAlbum(0));
+    }
+    if let Some(album) = candidates.official_albums.first() {
+        consider(match_rank(&album.title, &q), 48, BestMatch::OfficialAlbum(0));
+    }
+    if let Some(playlist) = candidates.official_playlists.first() {
+        consider(match_rank(&playlist.title, &q), 40, BestMatch::OfficialPlaylist(0));
+    }
+    best.map(|(_, item)| item)
+}
+
+/// Collects up to `HERO_TRACKS` tracks for the «Brani» column beside «Risultato migliore», preferring
+/// directly playable server tracks and filling remaining slots from official catalogue tracks without
+/// repeating the same `(title, artist)`. Pure.
+fn collect_hero_tracks(tracks: &[Track], sources: &[SourceItem]) -> Vec<HeroTrack> {
+    let mut out = Vec::with_capacity(HERO_TRACKS);
+    let mut seen = HashSet::new();
+    for (ix, track) in tracks.iter().take(HERO_TRACKS).enumerate() {
+        seen.insert((track.title.trim().to_lowercase(), track.artist.name.trim().to_lowercase()));
+        out.push(HeroTrack::Server(ix));
+    }
+    for (ix, item) in sources.iter().enumerate() {
+        if out.len() >= HERO_TRACKS {
+            break;
+        }
+        let key = (item.title.trim().to_lowercase(), item.artist.trim().to_lowercase());
+        if seen.insert(key) {
+            out.push(HeroTrack::Official(ix));
         }
     }
-    flush(&mut run, &mut out);
     out
 }
 
-/// Artists, albums and playlists besides the tracks (already cut to [`CARDS`] by the counter).
+/// Artists, albums and playlists besides the tracks (already capped to [`CARDS`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Cards {
     official_artists: usize,
@@ -295,50 +382,123 @@ struct Plan {
     rows: Vec<Row>,
 }
 
-/// The rows of a simple section (title and rows), if there is at least one.
-fn cards(rows: &mut Vec<Row>, which: Section, count: usize, row: fn(usize) -> Row) {
-    if count > 0 {
+/// Pushes a track or external section header + status/rows.
+fn track_section(rows: &mut Vec<Row>, which: Section, load: Counted, shown: usize, row: fn(usize) -> Row) {
+    match load {
+        Counted::Idle | Counted::Ready(0) => {}
+        Counted::Loading => {
+            rows.push(Row::Heading(which, 0));
+            rows.push(Row::Waiting(which));
+        }
+        Counted::Failed(error) => {
+            rows.push(Row::Heading(which, 0));
+            rows.push(Row::Problem(which, error.to_string()));
+        }
+        Counted::Ready(_) => {
+            rows.push(Row::Heading(which, shown));
+            rows.extend((0..shown).map(row));
+        }
+    }
+}
+
+/// Pushes a visual card section either as a single `Shelf` (in `Kind::All`) or as a multi-row `TileGrid`.
+fn card_section(rows: &mut Vec<Row>, which: Section, count: usize, kind: Kind, grid_cols: usize) {
+    if count == 0 {
+        return;
+    }
+    if kind == Kind::All {
+        rows.push(Row::Shelf(which));
+    } else {
         rows.push(Row::Heading(which, count));
-        rows.extend((0..count).map(row));
+        let cols = grid_cols.max(1);
+        rows.extend((0..count).step_by(cols).map(|start| Row::Grid(which, start)));
     }
 }
 
 #[cfg(test)]
 fn plan(results: Counted, sources: Counted, discover: Counted) -> Plan {
-    plan_all(results, sources, discover, Cards::default())
+    plan_all(results, sources, discover, Cards::default(), Kind::All, 4, false)
 }
 
-/// Which rows to show and in what order. Pure: it depends only on the loads and the counts.
-fn plan_all(results: Counted, sources: Counted, discover: Counted, extra: Cards) -> Plan {
+/// Which rows to show and in what order. Pure: depends only on the loads, counts, active filter,
+/// grid column count, and whether a hero split exists.
+fn plan_all(
+    results: Counted,
+    sources: Counted,
+    discover: Counted,
+    extra: Cards,
+    kind: Kind,
+    grid_cols: usize,
+    has_hero: bool,
+) -> Plan {
     match results {
         Counted::Idle => return Plan { screen: Screen::Idle, rows: Vec::new() },
         Counted::Loading => return Plan { screen: Screen::Loading, rows: Vec::new() },
         Counted::Ready(_) | Counted::Failed(_) => {}
     }
-    let mut rows = Vec::new();
-    // The official catalogue first: it is where discovery happens; then what the server plays at once. As in the
-    // While the official tracks arrive its artists are not shown.
-    if !matches!(sources, Counted::Loading) {
-        cards(&mut rows, Section::OfficialArtists, extra.official_artists, Row::OfficialArtist);
+
+    let mut all_rows = Vec::new();
+    if kind == Kind::All && has_hero {
+        all_rows.push(Row::HeroSplit);
     }
-    let shown = sources.rows().min(OFFICIAL_TRACKS);
-    section(&mut rows, Section::Official, sources, shown, Row::Source);
-    cards(&mut rows, Section::OfficialAlbums, extra.official_albums, Row::OfficialAlbum);
-    cards(&mut rows, Section::OfficialPlaylists, extra.official_playlists, Row::OfficialPlaylist);
-    let tracks = results.rows();
-    if tracks > 0 {
-        rows.push(Row::Heading(Section::Server, tracks));
-        rows.extend((0..tracks).map(Row::Track));
+
+    let official_artists = if matches!(sources, Counted::Loading) { 0 } else { extra.official_artists };
+    if kind.keeps(Section::OfficialArtists) {
+        card_section(&mut all_rows, Section::OfficialArtists, official_artists, kind, grid_cols);
     }
-    cards(&mut rows, Section::ServerArtists, extra.server_artists, Row::ServerArtist);
-    cards(&mut rows, Section::ServerAlbums, extra.server_albums, Row::ServerAlbum);
-    section(&mut rows, Section::Archive, discover, discover.rows(), Row::Archive);
+    if kind.keeps(Section::ServerArtists) {
+        card_section(&mut all_rows, Section::ServerArtists, extra.server_artists, kind, grid_cols);
+    }
+    if kind.keeps(Section::OfficialAlbums) {
+        card_section(&mut all_rows, Section::OfficialAlbums, extra.official_albums, kind, grid_cols);
+    }
+    if kind.keeps(Section::ServerAlbums) {
+        card_section(&mut all_rows, Section::ServerAlbums, extra.server_albums, kind, grid_cols);
+    }
+    if kind.keeps(Section::OfficialPlaylists) {
+        card_section(&mut all_rows, Section::OfficialPlaylists, extra.official_playlists, kind, grid_cols);
+    }
+
+    if kind.keeps(Section::Official) {
+        let shown = sources.rows().min(OFFICIAL_TRACKS);
+        track_section(&mut all_rows, Section::Official, sources, shown, Row::Source);
+    }
+    if kind.keeps(Section::Server) {
+        let tracks = results.rows();
+        if tracks > 0 {
+            all_rows.push(Row::Heading(Section::Server, tracks));
+            all_rows.extend((0..tracks).map(Row::Track));
+        }
+    }
+    if kind.keeps(Section::Archive) {
+        track_section(&mut all_rows, Section::Archive, discover, discover.rows(), Row::Archive);
+    }
+
+    // Determine whether *anything* exists overall (regardless of active filter chip) so switching
+    // to an empty filter chip stays on `Screen::List` with `Row::EmptyFilter` rather than hiding chips.
+    let any_overall = has_hero
+        || official_artists > 0
+        || extra.server_artists > 0
+        || extra.official_albums > 0
+        || extra.server_albums > 0
+        || extra.official_playlists > 0
+        || sources.rows() > 0
+        || results.rows() > 0
+        || discover.rows() > 0
+        || matches!(sources, Counted::Loading | Counted::Failed(_))
+        || matches!(discover, Counted::Loading | Counted::Failed(_));
+
     let screen = match results {
-        Counted::Failed(error) if rows.is_empty() => Screen::Failed(error.to_string()),
-        _ if rows.is_empty() => Screen::Empty,
-        _ => Screen::List,
+        Counted::Failed(error) if !any_overall => Screen::Failed(error.to_string()),
+        _ if !any_overall => Screen::Empty,
+        _ => {
+            if all_rows.is_empty() && kind != Kind::All {
+                all_rows.push(Row::EmptyFilter(kind));
+            }
+            Screen::List
+        }
     };
-    Plan { screen, rows }
+    Plan { screen, rows: all_rows }
 }
 
 /// The plan when the field holds a link: the video to play first, then the playlist to import.
@@ -360,25 +520,6 @@ pub fn pasted_link(text: &str) -> Option<(String, &'static str)> {
     match playlist_link(text) {
         PlaylistLink::Supported(service) => Some((text.trim().to_owned(), service)),
         _ => None,
-    }
-}
-
-/// Header and rows of a section that comes from an external source, or its state.
-fn section(rows: &mut Vec<Row>, which: Section, load: Counted, shown: usize, row: fn(usize) -> Row) {
-    match load {
-        Counted::Idle | Counted::Ready(0) => {}
-        Counted::Loading => {
-            rows.push(Row::Heading(which, 0));
-            rows.push(Row::Waiting(which));
-        }
-        Counted::Failed(error) => {
-            rows.push(Row::Heading(which, 0));
-            rows.push(Row::Problem(which, error.to_string()));
-        }
-        Counted::Ready(_) => {
-            rows.push(Row::Heading(which, shown));
-            rows.extend((0..shown).map(row));
-        }
     }
 }
 
@@ -442,55 +583,55 @@ fn archive_data(position: usize, item: &DiscoverItem) -> SourceData {
     }
 }
 
-/// The texts of an artist, album or playlist row, ready.
+/// The texts of an artist, album or playlist tile, ready.
 #[derive(Clone, Debug, PartialEq)]
-struct Card {
+struct CardMeta {
     title: SharedString,
     detail: SharedString,
     cover_url: Option<SharedString>,
 }
 
-fn card(title: &str, detail: String, cover_url: Option<&str>) -> Card {
-    Card {
+fn card_meta(title: &str, detail: String, cover_url: Option<&str>) -> CardMeta {
+    CardMeta {
         title: title.to_owned().into(),
         detail: detail.into(),
         cover_url: cover_url.map(|u| u.to_owned().into()),
     }
 }
 
-/// «Artista · 12 brani · 2 album».
-fn server_artist_card(artist: &ArtistSummary) -> Card {
+/// «Artista · 12 brani».
+fn server_artist_card(artist: &ArtistSummary) -> CardMeta {
     let mut detail = vec!["Artista".to_owned(), format::tracks(artist.track_count as usize)];
     if artist.album_count > 0 {
         detail.push(format!("{} album", artist.album_count));
     }
-    card(&artist.name, detail.join(" · "), artist.cover_url.as_deref())
+    card_meta(&artist.name, detail.join(" · "), artist.cover_url.as_deref())
 }
 
 /// «Album · Artista · 10 brani».
-fn server_album_card(album: &AlbumSummary) -> Card {
-    let detail = format!("Album · {} · {}", album.artist.name, format::tracks(album.track_count as usize));
-    card(&album.title, detail, album.cover_url.as_deref())
+fn server_album_card(album: &AlbumSummary) -> CardMeta {
+    let detail = format!("{} · {}", album.artist.name, format::tracks(album.track_count as usize));
+    card_meta(&album.title, detail, album.cover_url.as_deref())
 }
 
 /// «Artista · 12.400 fan».
-fn official_artist_card(artist: &MetaArtist) -> Card {
+fn official_artist_card(artist: &MetaArtist) -> CardMeta {
     let detail = if artist.fans > 0 {
         format!("Artista · {}", format::fans(artist.fans))
     } else {
         "Artista".to_owned()
     };
-    card(&artist.name, detail, artist.image_url.as_deref())
+    card_meta(&artist.name, detail, artist.image_url.as_deref())
 }
 
 /// «Album · Autore · 2021».
-fn release_card(release: &SourcePlaylist) -> Card {
+fn release_card(release: &SourcePlaylist) -> CardMeta {
     let mut detail = vec![release.kind_label(), release.owner.as_str()];
     if let Some(year) = release.year() {
         detail.push(year);
     }
     detail.retain(|part| !part.is_empty());
-    card(&release.title, detail.join(" · "), release.cover_url.as_deref())
+    card_meta(&release.title, detail.join(" · "), release.cover_url.as_deref())
 }
 
 pub struct SearchPage {
@@ -505,20 +646,22 @@ pub struct SearchPage {
     now: Option<(Uuid, PlayState)>,
     screen: Screen,
     rows: Vec<Row>,
-    /// For each row, in parallel to `rows`: the header count («3 brani»), empty for the
-    /// others. Together with each row's texts it is rebuilt when the results change.
-    labels: Vec<SharedString>,
+    best: Option<BestMatch>,
+    hero_tracks: Vec<HeroTrack>,
     tracks: Vec<RowText>,
     sources: Vec<SourceData>,
     archive: Vec<SourceData>,
-    /// The albums and playlists of the official catalogue (at most [`CARDS`] per kind) and the texts of each row
-    /// of artist, album and playlist.
+    official_artists: Vec<CardMeta>,
+    server_artists: Vec<CardMeta>,
     official_albums: Vec<SourcePlaylist>,
+    official_album_cards: Vec<CardMeta>,
+    server_albums: Vec<CardMeta>,
     official_playlists: Vec<SourcePlaylist>,
-    cards: Vec<(Row, Card)>,
-    scroll: UniformListScrollHandle,
+    official_playlist_cards: Vec<CardMeta>,
+    shelves: [ShelfState; 5],
+    list: ListState,
     frame: PageFrame,
-    /// The enter step of each row (a heading starts one).
+    /// The enter step of each row (a heading or shelf starts one).
     sections: Vec<usize>,
     /// `--play-first-official`: plays the first track of the official catalogue as soon as it is there, once only.
     autoplay_first: bool,
@@ -555,14 +698,20 @@ impl SearchPage {
                 .and_then(|state| snapshot.playback.queue.current().map(|track| (track.id, state))),
             screen: Screen::Idle,
             rows: Vec::new(),
-            labels: Vec::new(),
+            best: None,
+            hero_tracks: Vec::new(),
             tracks: Vec::new(),
             sources: Vec::new(),
             archive: Vec::new(),
+            official_artists: Vec::new(),
+            server_artists: Vec::new(),
             official_albums: Vec::new(),
+            official_album_cards: Vec::new(),
+            server_albums: Vec::new(),
             official_playlists: Vec::new(),
-            cards: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
+            official_playlist_cards: Vec::new(),
+            shelves: [ShelfState::default(); 5],
+            list: ListState::new(0, ListAlignment::Top, dp(LIST_OVERDRAW)),
             frame: PageFrame::default(),
             sections: Vec::new(),
             autoplay_first,
@@ -573,7 +722,7 @@ impl SearchPage {
             kind: Kind::All,
             _changes: changes,
         };
-        page.rebuild_rows();
+        page.rebuild_rows(true);
         page.autoplay(cx);
         page
     }
@@ -591,20 +740,22 @@ impl SearchPage {
         if pasted != self.pasted || video != self.pasted_video {
             self.pasted = pasted;
             self.pasted_video = video;
-            self.rebuild_rows();
+            self.rebuild_rows(true);
             cx.notify();
         }
     }
 
-    /// A new width: a new column count flows the cards again.
+    /// A new width: a new tile column count or crossing the hero split threshold rebuilds the rows.
     fn set_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
         if frame == self.frame.frame {
             return;
         }
-        let reflow = frame.flow != self.frame.frame.flow;
+        let old_cols = tile_layout(self.frame.frame.inner).0;
+        let new_cols = tile_layout(frame.inner).0;
+        let split_changed = (self.frame.frame.inner >= HERO_SPLIT_MIN) != (frame.inner >= HERO_SPLIT_MIN);
         self.frame.frame = frame;
-        if reflow {
-            self.rebuild_rows();
+        if old_cols != new_cols || split_changed {
+            self.rebuild_rows(false);
         }
         cx.notify();
     }
@@ -614,10 +765,11 @@ impl SearchPage {
         let mut dirty = false;
         if changed.catalog && !Arc::ptr_eq(&snapshot.catalog, &self.catalog) {
             let same = same_search(&snapshot.catalog.search, &self.catalog.search);
+            let query_changed = snapshot.catalog.search.submitted != self.catalog.search.submitted;
             self.catalog = Arc::clone(&snapshot.catalog);
             if !same {
                 let empty = self.rows.is_empty();
-                self.rebuild_rows();
+                self.rebuild_rows(query_changed);
                 if empty && !self.rows.is_empty() {
                     self.frame.land(cx);
                 }
@@ -626,7 +778,6 @@ impl SearchPage {
             }
         }
         if changed.external && !Arc::ptr_eq(&snapshot.external, &self.external) {
-            // Only the imports change what is seen here: the events and the artist cards do not.
             dirty |= snapshot.external.imports != self.external.imports;
             self.external = Arc::clone(&snapshot.external);
             if let Some(menu) = self.source_menu.arrived(&self.external.links) {
@@ -662,55 +813,59 @@ impl SearchPage {
         }
     }
 
-    fn rebuild_rows(&mut self) {
+    fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.kind != kind {
+            self.kind = kind;
+            self.rebuild_rows(true);
+            self.frame.swapped(cx);
+            cx.notify();
+        }
+    }
+
+    fn rebuild_rows(&mut self, reset_shelves: bool) {
+        if reset_shelves {
+            self.shelves = [ShelfState::default(); 5];
+        }
         let search = &self.catalog.search;
         let lists = search.playlists.ready().map_or(&[][..], |lists| &lists[..]);
         self.official_albums = lists.iter().filter(|l| l.kind != "playlist").take(CARDS).cloned().collect();
         self.official_playlists =
             lists.iter().filter(|l| l.kind == "playlist").take(CARDS).cloned().collect();
+
         let results = search.results.ready();
+        let server_tracks = results.map_or(&[][..], |r| &r.tracks[..]);
         let server_artists = results.map_or(&[][..], |r| &r.artists[..]);
         let server_albums = results.map_or(&[][..], |r| &r.albums[..]);
+        let official_sources = search.sources.ready().map_or(&[][..], |s| &s[..]);
+
+        self.official_artists = search.artists.iter().take(CARDS).map(official_artist_card).collect();
+        self.server_artists = server_artists.iter().take(CARDS).map(server_artist_card).collect();
+        self.official_album_cards = self.official_albums.iter().map(release_card).collect();
+        self.server_albums = server_albums.iter().take(CARDS).map(server_album_card).collect();
+        self.official_playlist_cards = self.official_playlists.iter().map(release_card).collect();
+
+        self.best = pick_best_match(
+            &search.submitted,
+            &BestCandidates {
+                official_artists: &search.artists,
+                server_artists,
+                tracks: server_tracks,
+                sources: official_sources,
+                official_albums: &self.official_albums,
+                server_albums,
+                official_playlists: &self.official_playlists,
+            },
+        );
+        self.hero_tracks = collect_hero_tracks(server_tracks, official_sources);
+
         let extra = Cards {
-            official_artists: search.artists.len().min(CARDS),
-            official_albums: self.official_albums.len(),
-            official_playlists: self.official_playlists.len(),
-            server_artists: server_artists.len().min(CARDS),
-            server_albums: server_albums.len().min(CARDS),
+            official_artists: self.official_artists.len(),
+            official_albums: self.official_album_cards.len(),
+            official_playlists: self.official_playlist_cards.len(),
+            server_artists: self.server_artists.len(),
+            server_albums: self.server_albums.len(),
         };
-        self.cards = search
-            .artists
-            .iter()
-            .take(CARDS)
-            .enumerate()
-            .map(|(ix, artist)| (Row::OfficialArtist(ix), official_artist_card(artist)))
-            .chain(
-                self.official_albums
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, r)| (Row::OfficialAlbum(ix), release_card(r))),
-            )
-            .chain(
-                self.official_playlists
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, r)| (Row::OfficialPlaylist(ix), release_card(r))),
-            )
-            .chain(
-                server_artists
-                    .iter()
-                    .take(CARDS)
-                    .enumerate()
-                    .map(|(ix, a)| (Row::ServerArtist(ix), server_artist_card(a))),
-            )
-            .chain(
-                server_albums
-                    .iter()
-                    .take(CARDS)
-                    .enumerate()
-                    .map(|(ix, a)| (Row::ServerAlbum(ix), server_album_card(a))),
-            )
-            .collect();
+        let (grid_cols, _) = tile_layout(self.frame.frame.inner);
         let Plan { screen, rows } = if self.pasted.is_some() || self.pasted_video.is_some() {
             link_plan(self.pasted_video.is_some(), self.pasted.is_some())
         } else {
@@ -719,50 +874,47 @@ impl SearchPage {
                 Counted::of(&search.sources, |sources| sources.len()),
                 Counted::of(&search.discover, |items| items.len()),
                 extra,
+                self.kind,
+                grid_cols,
+                self.best.is_some(),
             )
         };
         self.screen = screen;
-        self.rows = flow_rows(keep_kind(rows, self.kind), self.frame.frame.flow);
+        self.rows = rows;
         let mut section = 0;
         self.sections = self
             .rows
             .iter()
             .map(|row| {
-                section += usize::from(matches!(row, Row::Heading(..)));
+                section += usize::from(matches!(row, Row::Heading(..) | Row::Shelf(_) | Row::HeroSplit));
                 section
             })
             .collect();
-        self.tracks =
-            search.results.ready().map_or_else(Vec::new, |r| r.tracks.iter().map(RowText::of).collect());
-        self.sources = search.sources.ready().map_or_else(Vec::new, |items| {
-            items.iter().take(OFFICIAL_TRACKS).enumerate().map(|(ix, item)| source_data(ix, item)).collect()
-        });
+        self.tracks = server_tracks.iter().map(RowText::of).collect();
+        self.sources = official_sources
+            .iter()
+            .take(OFFICIAL_TRACKS)
+            .enumerate()
+            .map(|(ix, item)| source_data(ix, item))
+            .collect();
         self.archive = search.discover.ready().map_or_else(Vec::new, |items| {
             items.iter().enumerate().map(|(ix, item)| archive_data(ix, item)).collect()
         });
-        self.labels = self
-            .rows
-            .iter()
-            .map(|row| match row {
-                Row::Heading(section, count) if *count > 0 => section.count(*count).into(),
-                _ => SharedString::default(),
-            })
-            .collect();
+        self.list.reset(self.rows.len());
     }
 
     fn results(&self) -> Option<&Arc<SearchResults>> {
         self.catalog.search.results.ready()
     }
 
-    /// Double click or Enter on a server track: the queue becomes the results and the `start` row plays.
+    /// Single-click or Enter on a server track: the queue becomes the results and `start` plays.
     fn play(&self, start: usize, cx: &gpui::App) {
         let Some(results) = self.results() else { return };
         let tracks: Arc<[Track]> = results.tracks.as_slice().into();
         self.core.read(cx).playback(PlaybackCmd::Play { tracks, start });
     }
 
-    /// Double click or Enter on a result of the official catalogue (or of another source): the core
-    /// imports and plays it. One request at a time: while one is in progress the core ignores the others.
+    /// Single-click or Enter on an official catalogue (or external source) track: imports and plays it.
     fn play_source(&self, ix: usize, cx: &gpui::App) {
         let Some(item) = self.catalog.search.sources.ready().and_then(|items| items.get(ix)) else { return };
         self.core.read(cx).external(ExternalCmd::PlaySource {
@@ -777,22 +929,649 @@ impl SearchPage {
         self.core.read(cx).external(ExternalCmd::PlayArchive { identifier: item.identifier.clone() });
     }
 
-    /// List row `ix`, in its enter move.
-    fn row(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row = self.row_at(ix, cx)?;
-        // A fixed height: the uniform list measures only the first row.
-        let row =
-            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(row).into_any_element();
-        let row = self.frame.wrap(row, self.sections.get(ix).copied().unwrap_or(0), window);
-        Some(self.frame.fade(row, ix))
+    /// If an official artist name matches a server artist already in search results, return its server record
+    /// so the artist context menu can offer «Segui l'artista» / «Smetti di seguire».
+    fn matching_server_artist(&self, name: &str) -> Option<&ArtistSummary> {
+        let needle = name.trim();
+        self.results()?.artists.iter().find(|artist| artist.name.trim().eq_ignore_ascii_case(needle))
+    }
+
+    fn artist_menu_kind(&self, official: bool, position: usize) -> Option<ContextMenuKind> {
+        if official {
+            let artist = self.catalog.search.artists.get(position)?;
+            if let Some(server) = self.matching_server_artist(&artist.name) {
+                return Some(ContextMenuKind::ServerArtist {
+                    id: server.id,
+                    name: server.name.clone(),
+                    cover_url: server.cover_url.clone().or_else(|| artist.image_url.clone()),
+                });
+            }
+            Some(ContextMenuKind::OfficialArtist { meta_id: artist.id, name: artist.name.clone() })
+        } else {
+            let artist = self.results()?.artists.get(position)?;
+            Some(ContextMenuKind::ServerArtist {
+                id: artist.id,
+                name: artist.name.clone(),
+                cover_url: artist.cover_url.clone(),
+            })
+        }
+    }
+
+    fn section_count(&self, section: Section) -> usize {
+        match section {
+            Section::OfficialArtists => self.official_artists.len(),
+            Section::ServerArtists => self.server_artists.len(),
+            Section::OfficialAlbums => self.official_album_cards.len(),
+            Section::ServerAlbums => self.server_albums.len(),
+            Section::OfficialPlaylists => self.official_playlist_cards.len(),
+            Section::Official => self.sources.len(),
+            Section::Server => self.tracks.len(),
+            Section::Archive => self.archive.len(),
+        }
+    }
+
+    fn section_filter_kind(section: Section) -> Option<Kind> {
+        match section {
+            Section::OfficialArtists | Section::ServerArtists => Some(Kind::Artists),
+            Section::OfficialAlbums | Section::ServerAlbums => Some(Kind::Albums),
+            Section::OfficialPlaylists => Some(Kind::Playlists),
+            Section::Official | Section::Server | Section::Archive => Some(Kind::Songs),
+        }
+    }
+
+    fn move_shelf(&mut self, section: Section, start: usize, cx: &mut Context<Self>) {
+        let Some(ix) = section.shelf_ix() else { return };
+        let (columns, _) = tile_layout(self.frame.frame.inner);
+        let page = ShelfPage::new(start, columns, self.section_count(section));
+        if self.shelves[ix].start != page.start {
+            self.shelves[ix].start = page.start;
+            self.shelves[ix].wheel.reset();
+            cx.notify();
+        }
+    }
+
+    fn wheel_shelf(&mut self, section: Section, dx: f32, cx: &mut Context<Self>) {
+        let Some(ix) = section.shelf_ix() else { return };
+        let (columns, side) = tile_layout(self.frame.frame.inner);
+        let steps = self.shelves[ix].wheel.step(dx, side + TILE_GAP);
+        if steps == 0 {
+            return;
+        }
+        let page = ShelfPage::new(self.shelves[ix].start, columns, self.section_count(section));
+        let start = page.moved(steps);
+        if start != self.shelves[ix].start {
+            self.shelves[ix].start = start;
+            cx.notify();
+        }
+    }
+
+    /// Renders a server track row (used both in the hero «Brani» block and in «Già nel catalogo»).
+    fn track_row(
+        &self,
+        id_prefix: &'static str,
+        position: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let track = self.results()?.tracks.get(position)?;
+        let text = self.tracks.get(position)?;
+        let data = TrackData {
+            index: u32::try_from(position + 1).unwrap_or(u32::MAX),
+            title: text.title.clone(),
+            artist: text.artist.clone(),
+            album: SharedString::default(),
+            duration: text.duration.clone(),
+            liked: self.liked.contains(&track.id),
+            download: download_state(&self.downloads, track),
+            available: true,
+            cover_url: text.cover_url.clone(),
+        };
+        let liked_track = track.clone();
+        let download_track = track.clone();
+        let menu_track = track.clone();
+        let mut row = TrackRow::new((id_prefix, position), data)
+            .soft()
+            .show_album(false)
+            .on_more(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                    track: menu_track.clone(),
+                    at: event.position(),
+                    from_playlist: None,
+                })));
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if super::track_list::plays(event) {
+                    this.play(position, cx);
+                }
+            }))
+            .on_like(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.core.read(cx).library(LibraryCmd::ToggleLike(liked_track.clone()));
+            }))
+            .on_download(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.core.read(cx).downloads(download_command(&this.downloads, &download_track));
+            }));
+        row = with_links(row, track, cx);
+        if let Some((id, state)) = self.now
+            && id == track.id
+        {
+            row = row.playing_at(state, &self.spot);
+        }
+        Some(row.into_any_element())
+    }
+
+    /// Renders an official/external track row (`SourceRow`).
+    fn source_row(
+        &self,
+        id_prefix: &'static str,
+        position: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let item = self.catalog.search.sources.ready()?.get(position)?;
+        let data = self.sources.get(position)?.clone();
+        let busy = self.external.importing(item.source, &item.id);
+        Some(
+            SourceRow::new((id_prefix, position), data)
+                .busy(busy)
+                .on_rest(super::track_list::prefetch(&self.core, item))
+                .on_menu(cx.listener({
+                    let item = item.clone();
+                    move |this, event: &ClickEvent, _, cx| {
+                        let at = event.position();
+                        let links = Arc::clone(&this.external.links);
+                        if let Some(menu) = this.source_menu.ask(&this.core, &item, at, &links, cx) {
+                            cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+                        }
+                    }
+                }))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if super::track_list::plays(event) {
+                        this.play_source(position, cx);
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Renders an artist, album, or playlist `AlbumTile` with click, keyboard-play, and right-click menu.
+    fn tile(
+        &self,
+        section: Section,
+        position: usize,
+        side: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = (SharedString::from(format!("search-{section:?}")), position);
+        let tile = match section {
+            Section::OfficialArtists => {
+                let meta = self.official_artists.get(position)?;
+                let artist_id = self.catalog.search.artists.get(position)?.id;
+                let core = self.core.clone();
+                let menu_kind = self.artist_menu_kind(true, position)?;
+                AlbumTile::new(id, meta.title.clone(), meta.detail.clone())
+                    .round()
+                    .mono_subtitle()
+                    .side(side)
+                    .cover_url(meta.cover_url.clone())
+                    .on_click(move |_, _, cx| core.read(cx).catalog(CatalogCmd::OpenMetaArtist(artist_id)))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: menu_kind.clone(),
+                            at: event.position(),
+                        })));
+                    }))
+            }
+            Section::ServerArtists => {
+                let meta = self.server_artists.get(position)?;
+                let artist = self.results()?.artists.get(position)?;
+                let artist_id = artist.id;
+                let menu_kind = self.artist_menu_kind(false, position)?;
+                AlbumTile::new(id, meta.title.clone(), meta.detail.clone())
+                    .round()
+                    .mono_subtitle()
+                    .side(side)
+                    .cover_url(meta.cover_url.clone())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::Open(Page::Artist(artist_id)));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: menu_kind.clone(),
+                            at: event.position(),
+                        })));
+                    }))
+            }
+            Section::OfficialAlbums | Section::OfficialPlaylists => {
+                let (releases, cards) = if section == Section::OfficialAlbums {
+                    (&self.official_albums, &self.official_album_cards)
+                } else {
+                    (&self.official_playlists, &self.official_playlist_cards)
+                };
+                let release = releases.get(position)?;
+                let meta = cards.get(position)?;
+                let open_release = release.clone();
+                let play_release = release.clone();
+                let menu_release = release.clone();
+                AlbumTile::new(id, meta.title.clone(), meta.detail.clone())
+                    .side(side)
+                    .cover_url(meta.cover_url.clone())
+                    .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).external(ExternalCmd::PlayRelease {
+                            playlist: play_release.clone(),
+                            video: false,
+                        });
+                    }))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::OpenSource(Box::new(open_release.clone())));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::OfficialRelease { playlist: menu_release.clone() },
+                            at: event.position(),
+                        })));
+                    }))
+            }
+            Section::ServerAlbums => {
+                let meta = self.server_albums.get(position)?;
+                let album = self.results()?.albums.get(position)?;
+                let album_id = album.id;
+                let saved = SavedAlbum {
+                    id: album.id,
+                    title: album.title.clone(),
+                    artist: album.artist.clone(),
+                    cover_url: album.cover_url.clone(),
+                };
+                AlbumTile::new(id, meta.title.clone(), meta.detail.clone())
+                    .side(side)
+                    .cover_url(meta.cover_url.clone())
+                    .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).playback(PlaybackCmd::PlayAlbum(album_id));
+                    }))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::Open(Page::Album(album_id)));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::ServerAlbum { album: saved.clone() },
+                            at: event.position(),
+                        })));
+                    }))
+            }
+            Section::Official | Section::Server | Section::Archive => return None,
+        };
+        Some(tile.into_any_element())
+    }
+
+    fn shelf(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
+        let ix = section.shelf_ix().unwrap_or(0);
+        let (columns, side) = tile_layout(self.frame.frame.inner);
+        let count = self.section_count(section);
+        let page = ShelfPage::new(self.shelves[ix].start, columns, count);
+        let tiles: Vec<AnyElement> =
+            page.range().filter_map(|pos| self.tile(section, pos, side, cx)).collect();
+        let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let mut shelf = Shelf::new(("search-shelf", ix), 0, section.title(), page)
+            .plain()
+            .frame(self.frame.margin(), TILE_GAP)
+            .bleed(TILE_PAD)
+            .tiles(tiles)
+            .on_page(move |start, _, cx| {
+                paged.update(cx, |this, cx| this.move_shelf(section, start, cx)).ok();
+            })
+            .on_wheel(move |dx, _, cx| {
+                wheeled.update(cx, |this, cx| this.wheel_shelf(section, dx, cx)).ok();
+            });
+        if let Some(target_kind) = Self::section_filter_kind(section) {
+            shelf = shelf.on_show_all(
+                "Mostra tutti",
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_kind(target_kind, cx)),
+            );
+        }
+        shelf.into_any_element()
+    }
+
+    /// Editorial «Risultato migliore» card for `self.best`.
+    fn hero_card(&self, best: BestMatch, cx: &mut Context<Self>) -> Option<AnyElement> {
+        enum HeroAction {
+            OpenMetaArtist(u64),
+            OpenPage(Page),
+            OpenSource(SourcePlaylist),
+            PlayTrack(usize),
+            PlaySource(usize),
+        }
+        enum HeroPlay {
+            OpenMetaArtist(u64),
+            PlayAlbum(Uuid),
+            PlayRelease(SourcePlaylist),
+            PlayTrack(usize),
+            PlaySource(usize),
+            OpenPage(Page),
+        }
+        enum HeroMenu {
+            Context(ContextMenuKind),
+            Track(Track),
+            Source(SourceItem),
+        }
+
+        let (title, meta, cover_url, round, open_action, play_action, menu_kind) = match best {
+            BestMatch::OfficialArtist(pos) => {
+                let artist = self.catalog.search.artists.get(pos)?;
+                let card = self.official_artists.get(pos)?;
+                let menu = self.artist_menu_kind(true, pos)?;
+                (
+                    card.title.clone(),
+                    card.detail.clone(),
+                    card.cover_url.clone(),
+                    true,
+                    HeroAction::OpenMetaArtist(artist.id),
+                    HeroPlay::OpenMetaArtist(artist.id),
+                    HeroMenu::Context(menu),
+                )
+            }
+            BestMatch::ServerArtist(pos) => {
+                let artist = self.results()?.artists.get(pos)?;
+                let card = self.server_artists.get(pos)?;
+                let menu = self.artist_menu_kind(false, pos)?;
+                // If we have server tracks by this artist, playing starts the first one.
+                let top_track =
+                    self.results().and_then(|r| r.tracks.iter().position(|t| t.artist.id == artist.id));
+                let play = match top_track {
+                    Some(ix) => HeroPlay::PlayTrack(ix),
+                    None => HeroPlay::OpenPage(Page::Artist(artist.id)),
+                };
+                (
+                    card.title.clone(),
+                    card.detail.clone(),
+                    card.cover_url.clone(),
+                    true,
+                    HeroAction::OpenPage(Page::Artist(artist.id)),
+                    play,
+                    HeroMenu::Context(menu),
+                )
+            }
+            BestMatch::Track(pos) => {
+                let track = self.results()?.tracks.get(pos)?;
+                let text = self.tracks.get(pos)?;
+                let detail = format!("Brano · {}", text.artist);
+                (
+                    text.title.clone(),
+                    SharedString::from(detail),
+                    text.cover_url.clone(),
+                    false,
+                    HeroAction::PlayTrack(pos),
+                    HeroPlay::PlayTrack(pos),
+                    HeroMenu::Track(track.clone()),
+                )
+            }
+            BestMatch::Source(pos) => {
+                let item = self.catalog.search.sources.ready()?.get(pos)?;
+                let data = self.sources.get(pos)?;
+                let detail = format!("Brano · {}", data.detail);
+                (
+                    data.title.clone(),
+                    SharedString::from(detail),
+                    data.cover_url.clone(),
+                    false,
+                    HeroAction::PlaySource(pos),
+                    HeroPlay::PlaySource(pos),
+                    HeroMenu::Source(item.clone()),
+                )
+            }
+            BestMatch::ServerAlbum(pos) => {
+                let album = self.results()?.albums.get(pos)?;
+                let card = self.server_albums.get(pos)?;
+                let saved = SavedAlbum {
+                    id: album.id,
+                    title: album.title.clone(),
+                    artist: album.artist.clone(),
+                    cover_url: album.cover_url.clone(),
+                };
+                let detail = format!("Album · {}", card.detail);
+                (
+                    card.title.clone(),
+                    SharedString::from(detail),
+                    card.cover_url.clone(),
+                    false,
+                    HeroAction::OpenPage(Page::Album(album.id)),
+                    HeroPlay::PlayAlbum(album.id),
+                    HeroMenu::Context(ContextMenuKind::ServerAlbum { album: saved }),
+                )
+            }
+            BestMatch::OfficialAlbum(pos) => {
+                let release = self.official_albums.get(pos)?;
+                let card = self.official_album_cards.get(pos)?;
+                (
+                    card.title.clone(),
+                    card.detail.clone(),
+                    card.cover_url.clone(),
+                    false,
+                    HeroAction::OpenSource(release.clone()),
+                    HeroPlay::PlayRelease(release.clone()),
+                    HeroMenu::Context(ContextMenuKind::OfficialRelease { playlist: release.clone() }),
+                )
+            }
+            BestMatch::OfficialPlaylist(pos) => {
+                let release = self.official_playlists.get(pos)?;
+                let card = self.official_playlist_cards.get(pos)?;
+                (
+                    card.title.clone(),
+                    card.detail.clone(),
+                    card.cover_url.clone(),
+                    false,
+                    HeroAction::OpenSource(release.clone()),
+                    HeroPlay::PlayRelease(release.clone()),
+                    HeroMenu::Context(ContextMenuKind::OfficialRelease { playlist: release.clone() }),
+                )
+            }
+        };
+
+        let mut cover = Cover::new(HERO_COVER_SIDE).url(cover_url);
+        cover = if round { cover.circle() } else { cover.radius(identity::shape::TILE) };
+
+        let group: SharedString = "search-hero-group".into();
+        let play_btn = div()
+            .flex_none()
+            .opacity(0.0)
+            .group_hover(group.clone(), |style| style.opacity(1.0))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                IconButton::new("search-hero-play", sprite::ICON_PLAY)
+                    .soft()
+                    .size(identity::space::CONTROL_LARGE)
+                    .glyph_size(20.0)
+                    .tooltip("Riproduci", None)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &play_action {
+                        HeroPlay::OpenMetaArtist(id) => {
+                            this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(*id));
+                        }
+                        HeroPlay::PlayAlbum(id) => {
+                            this.core.read(cx).playback(PlaybackCmd::PlayAlbum(*id));
+                        }
+                        HeroPlay::PlayRelease(playlist) => {
+                            this.core.read(cx).external(ExternalCmd::PlayRelease {
+                                playlist: playlist.clone(),
+                                video: false,
+                            });
+                        }
+                        HeroPlay::PlayTrack(ix) => this.play(*ix, cx),
+                        HeroPlay::PlaySource(ix) => this.play_source(*ix, cx),
+                        HeroPlay::OpenPage(page) => cx.emit(PageEvent::Open(*page)),
+                    })),
+            );
+
+        let card = Card::new()
+            .interactive("search-hero-card")
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &open_action {
+                HeroAction::OpenMetaArtist(id) => {
+                    this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(*id));
+                }
+                HeroAction::OpenPage(page) => cx.emit(PageEvent::Open(*page)),
+                HeroAction::OpenSource(playlist) => {
+                    cx.emit(PageEvent::OpenSource(Box::new(playlist.clone())));
+                }
+                HeroAction::PlayTrack(ix) => this.play(*ix, cx),
+                HeroAction::PlaySource(ix) => this.play_source(*ix, cx),
+            }))
+            .on_menu(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let at = event.position();
+                match &menu_kind {
+                    HeroMenu::Context(kind) => {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu { kind: kind.clone(), at })))
+                    }
+                    HeroMenu::Track(track) => cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                        track: track.clone(),
+                        at,
+                        from_playlist: None,
+                    }))),
+                    HeroMenu::Source(item) => {
+                        let links = Arc::clone(&this.external.links);
+                        if let Some(menu) = this.source_menu.ask(&this.core, item, at, &links, cx) {
+                            cx.emit(PageEvent::TrackMenu(Box::new(menu)));
+                        }
+                    }
+                }
+            }))
+            .child(
+                div()
+                    .group(group)
+                    .flex()
+                    .flex_col()
+                    .gap(dp(SPACE_5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap(dp(SPACE_4))
+                            .child(cover)
+                            .child(play_btn),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(dp(SPACE_2))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id_type(PAGE_TITLE)
+                                    .text_size(dp(PAGE_TITLE.min_size))
+                                    .text_color(col(TEXT_PRIMARY))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .id_type(METADATA)
+                                    .text_color(col(TEXT_SECONDARY))
+                                    .truncate()
+                                    .child(SharedString::from(meta.to_uppercase())),
+                            ),
+                    ),
+            );
+        Some(card.into_any_element())
+    }
+
+    /// Two-column split (or stacked on narrow windows): «Risultato migliore» (~40%) and «Brani» (~60%).
+    fn hero_split(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let best = self.best?;
+        let margin = self.frame.margin();
+        let split = self.frame.frame.inner >= HERO_SPLIT_MIN;
+        let hero_card = self.hero_card(best, cx)?;
+        let left_heading = div()
+            .pb(dp(SPACE_3))
+            .id_type(SECTION_TITLE)
+            .text_size(dp(SECTION_TITLE.max_size))
+            .text_color(col(TEXT_PRIMARY))
+            .child("Risultato migliore");
+        let left = div().flex().flex_col().min_w_0().child(left_heading).child(hero_card);
+
+        let tracks: Vec<AnyElement> = self
+            .hero_tracks
+            .iter()
+            .filter_map(|item| match *item {
+                HeroTrack::Server(pos) => self.track_row("hero-track", pos, cx),
+                HeroTrack::Official(pos) => self.source_row("hero-source", pos, cx),
+            })
+            .collect();
+
+        if tracks.is_empty() {
+            return Some(
+                div()
+                    .w_full()
+                    .px(dp(margin))
+                    .pt(dp(SPACE_3))
+                    .pb(dp(SPACE_6))
+                    .child(if split { left.w(gpui::relative(0.45)) } else { left.w_full() })
+                    .into_any_element(),
+            );
+        }
+
+        let right_heading = div()
+            .pb(dp(SPACE_3))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id_type(SECTION_TITLE)
+                    .text_size(dp(SECTION_TITLE.max_size))
+                    .text_color(col(TEXT_PRIMARY))
+                    .child("Brani"),
+            )
+            .child(
+                Button::new("hero-songs-all", "Mostra tutti")
+                    .ghost()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_kind(Kind::Songs, cx))),
+            );
+        let right = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(right_heading)
+            .child(div().mx(dp(-SPACE_3)).flex().flex_col().children(tracks));
+
+        let body = if split {
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(dp(SPACE_6))
+                .child(left.w(gpui::relative(0.40)))
+                .child(right.flex_1())
+        } else {
+            div().w_full().flex().flex_col().gap(dp(SPACE_6)).child(left).child(right)
+        };
+        Some(div().w_full().px(dp(margin)).pt(dp(SPACE_3)).pb(dp(SPACE_6)).child(body).into_any_element())
+    }
+
+    fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let element = self.row_at(ix, cx).unwrap_or_else(|| div().into_any_element());
+        let section = self.sections.get(ix).copied().unwrap_or(0);
+        let wrapped = self.frame.wrap(element, section, window);
+        self.frame.fade(wrapped, ix)
     }
 
     fn row_at(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match self.rows.get(ix)? {
-            Row::Heading(section, _) => {
-                plain_heading_at(section.title().into(), self.labels.get(ix)?.clone(), margin)
+            Row::HeroSplit => self.hero_split(cx)?,
+            Row::Shelf(section) => self.shelf(*section, cx),
+            Row::Grid(section, start) => {
+                let (columns, side) = tile_layout(self.frame.frame.inner);
+                let end = (start + columns).min(self.section_count(*section));
+                let tiles = (*start..end).filter_map(|pos| self.tile(*section, pos, side, cx));
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(dp(TILE_GAP - 2.0 * TILE_PAD))
+                    .px(dp(margin - TILE_PAD))
+                    .pb(dp(SPACE_5))
+                    .children(tiles)
                     .into_any_element()
+            }
+            Row::Heading(section, count) => {
+                let meta: SharedString = if *count > 0 { section.count(*count).into() } else { "".into() };
+                title_meta_at(section.title().into(), meta, margin).into_any_element()
             }
             Row::Waiting(section) => {
                 note_at(LoadingIndicator::new().caption(section.waiting()), margin).into_any_element()
@@ -832,43 +1611,11 @@ impl SearchPage {
                     })),
                 )
             }
-            Row::Line(cells) => {
-                let flow = self.frame.frame.flow;
-                let cells = cells.iter().filter_map(|card| self.card_row(card, cx));
-                flow.row(margin - SPACE_3, cells).into_any_element()
-            }
-            Row::Source(position) => {
-                let position = *position;
-                let item = self.catalog.search.sources.ready()?.get(position)?;
-                let busy = self.external.importing(item.source, &item.id);
-                self.frame.row(
-                    SourceRow::new(("source-row", position), self.sources.get(position)?.clone())
-                        .busy(busy)
-                        .on_rest(super::track_list::prefetch(&self.core, item))
-                        .on_menu(cx.listener({
-                            let item = item.clone();
-                            move |this, event: &ClickEvent, _, cx| {
-                                let at = event.position();
-                                let links = Arc::clone(&this.external.links);
-                                if let Some(menu) = this.source_menu.ask(&this.core, &item, at, &links, cx) {
-                                    cx.emit(PageEvent::TrackMenu(Box::new(menu)));
-                                }
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            if super::track_list::plays(event) {
-                                this.play_source(position, cx);
-                            }
-                        })),
-                )
-            }
+            Row::Source(position) => self.frame.row(self.source_row("source-row", *position, cx)?),
             Row::Archive(position) => {
                 let position = *position;
                 let item = self.catalog.search.discover.ready()?.get(position)?;
                 let busy = self.external.importing_archive(&item.identifier);
-                // Archive items do not open a track menu: `ExternalCmd::Prefetch` resolves only
-                // `Importing::Source` items, while `PlayArchive` imports and plays immediately (and an
-                // Archive item may carry multiple tracks).
                 self.frame.row(
                     SourceRow::new(("archive-row", position), self.archive.get(position)?.clone())
                         .busy(busy)
@@ -879,108 +1626,143 @@ impl SearchPage {
                         })),
                 )
             }
-            card @ (Row::OfficialArtist(_)
-            | Row::OfficialAlbum(_)
-            | Row::OfficialPlaylist(_)
-            | Row::ServerArtist(_)
-            | Row::ServerAlbum(_)) => self.frame.row(self.card_row(card, cx)?),
-            Row::Track(position) => {
-                let position = *position;
-                let track = self.results()?.tracks.get(position)?;
-                let text = self.tracks.get(position)?;
-                let data = TrackData {
-                    index: u32::try_from(position + 1).unwrap_or(u32::MAX),
-                    title: text.title.clone(),
-                    artist: text.artist.clone(),
-                    album: SharedString::default(),
-                    duration: text.duration.clone(),
-                    liked: self.liked.contains(&track.id),
-                    download: download_state(&self.downloads, track),
-                    available: true,
-                    cover_url: text.cover_url.clone(),
-                };
-                let liked_track = track.clone();
-                let download_track = track.clone();
-                let menu_track = track.clone();
-                let mut row = TrackRow::new(("search-row", position), data)
-                    .soft()
-                    .show_album(false)
-                    .on_more(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                        cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
-                            track: menu_track.clone(),
-                            at: event.position(),
-                            from_playlist: None,
-                        })));
-                    }))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        if super::track_list::plays(event) {
-                            this.play(position, cx);
-                        }
-                    }))
-                    .on_like(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.core.read(cx).library(LibraryCmd::ToggleLike(liked_track.clone()));
-                    }))
-                    .on_download(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.core.read(cx).downloads(download_command(&this.downloads, &download_track));
-                    }));
-                row = with_links(row, track, cx);
-                if let Some((id, state)) = self.now
-                    && id == track.id
-                {
-                    row = row.playing_at(state, &self.spot);
-                }
-                self.frame.row(row)
-            }
+            Row::Track(position) => self.frame.row(self.track_row("search-row", *position, cx)?),
+            Row::EmptyFilter(kind) => centered(
+                EmptyState::crate_(kind.empty_label(), "Prova un altro filtro o torna a tutti i risultati.")
+                    .action(
+                        Button::new("search-reset-kind", "Mostra tutto").secondary().on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.set_kind(Kind::All, cx)),
+                        ),
+                    ),
+            )
+            .into_any_element(),
         })
     }
 }
 
-impl SearchPage {
-    /// An artist, album or playlist row: a click opens its page.
-    fn card_row(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ix = row.card_key();
-        let card = &self.cards.iter().find(|(known, _)| known == row)?.1;
-        let round = matches!(row, Row::OfficialArtist(_) | Row::ServerArtist(_));
-        let art =
-            if round { RowArt::Round(card.cover_url.clone()) } else { RowArt::Cover(card.cover_url.clone()) };
-        let event = match *row {
-            Row::OfficialArtist(position) => {
-                // An official artist must first be brought to the server: the core does it and `Shell`
-                // opens the page when it is there (`CatalogEvent::MetaArtistOpened`).
-                let id = self.catalog.search.artists.get(position)?.id;
-                let core = self.core.clone();
-                return Some(
-                    ListRow::new(("search-card", ix), art, card.title.clone())
-                        .inset(SPACE_3)
-                        .soft()
-                        .detail(card.detail.clone())
-                        .on_click(move |_, _, cx| core.read(cx).catalog(CatalogCmd::OpenMetaArtist(id)))
-                        .into_any_element(),
-                );
-            }
-            Row::OfficialAlbum(position) => {
-                PageEvent::OpenSource(Box::new(self.official_albums.get(position)?.clone()))
-            }
-            Row::OfficialPlaylist(position) => {
-                PageEvent::OpenSource(Box::new(self.official_playlists.get(position)?.clone()))
-            }
-            Row::ServerArtist(position) => {
-                PageEvent::Open(Page::Artist(self.results()?.artists.get(position)?.id))
-            }
-            Row::ServerAlbum(position) => {
-                PageEvent::Open(Page::Album(self.results()?.albums.get(position)?.id))
-            }
-            _ => return None,
-        };
-        Some(
-            ListRow::new(("search-card", ix), art, card.title.clone())
-                .inset(SPACE_3)
-                .soft()
-                .detail(card.detail.clone())
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event.clone())))
-                .into_any_element(),
-        )
+/// Filter chip styled with `SURFACE_RAISED` / `SURFACE_SELECTED` and `ACCENT_WARM` active cue.
+fn filter_chip(
+    kind: Kind,
+    selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let id = gpui::ElementId::from(("search-kind", kind as usize));
+    let wired = wire(&id, false, Preview::Live, window, cx);
+    let v = wired.visual;
+    let accent = raw(ACCENT_WARM);
+    let (fill, text, border) = if selected {
+        (col(SURFACE_SELECTED), col(TEXT_PRIMARY), accent.opacity(0.65))
+    } else if v.pressed {
+        (col(SURFACE_SELECTED), col(TEXT_PRIMARY), col(CONTROL_BORDER_HOVER))
+    } else {
+        let hover_text = mix(TEXT_SECONDARY, TEXT_PRIMARY, v.hover_t);
+        let hover_border = mix(LINE_SUBTLE, CONTROL_BORDER_HOVER, v.hover_t);
+        (col(SURFACE_RAISED), hover_text, hover_border)
+    };
+
+    let mut chip = wired
+        .element
+        .relative()
+        .flex_none()
+        .h(dp(32.0))
+        .px(dp(14.0))
+        .rounded(r(identity::shape::PILL))
+        .bg(fill)
+        .flex()
+        .items_center()
+        .gap(dp(SPACE_2 + 2.0))
+        .text_color(text)
+        .whitespace_nowrap()
+        .id_type(SECONDARY_BODY);
+    if selected {
+        chip = chip
+            .font_weight(geist_weight(500))
+            .child(div().flex_none().size(dp(6.0)).rounded(r(identity::shape::ROUND)).bg(accent));
     }
+    chip = hairline_border(chip, hairline(window)).border_color(border);
+    let ring = if v.force_ring {
+        static_ring(identity::shape::PILL)
+    } else {
+        focus_ring(identity::shape::PILL, wired.focus.clone())
+    };
+    let chip = chip.child(div().relative().child(kind.label())).child(ring);
+    with_click(chip, Some(std::rc::Rc::new(on_click))).into_any_element()
+}
+
+/// Calm editorial initial empty state with search hints.
+fn idle_state() -> gpui::Div {
+    let hint = |icon: &'static str, title: &'static str, detail: &'static str| {
+        let glyph = icons::for_sprite(icon).unwrap_or(icons::SEARCH);
+        div()
+            .flex()
+            .items_start()
+            .gap(dp(SPACE_3))
+            .px(dp(SPACE_4))
+            .py(dp(SPACE_3))
+            .rounded(r(identity::shape::TILE))
+            .bg(col(SURFACE_RAISED))
+            .border_1()
+            .border_color(col(LINE_SUBTLE))
+            .child(div().pt(dp(2.0)).child(Icon::new(glyph, raw(ACCENT_WARM)).size(16.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(2.0))
+                    .child(div().id_type(SECONDARY_BODY).text_color(col(TEXT_PRIMARY)).child(title))
+                    .child(div().id_type(METADATA).text_color(col(TEXT_TERTIARY)).child(detail)),
+            )
+    };
+    centered(
+        div()
+            .w_full()
+            .max_w(dp(520.0))
+            .px(dp(SPACE_6))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(dp(SPACE_5))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(dp(SPACE_2))
+                    .child(div().id_type(METADATA).text_color(raw(ACCENT_WARM)).child("RICERCA"))
+                    .child(
+                        div().id_type(PAGE_TITLE).text_color(col(TEXT_PRIMARY)).child("Cerca nel catalogo"),
+                    )
+                    .child(div().id_type(BODY).text_color(col(TEXT_SECONDARY)).text_center().child(
+                        "Trova brani, artisti, album e playlist, oppure incolla un link YouTube o Spotify.",
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(SPACE_3))
+                    .child(hint(
+                        sprite::ICON_SEARCH,
+                        "Brani, artisti e album",
+                        "Catalogo locale, catalogo ufficiale e Internet Archive",
+                    ))
+                    .child(hint(
+                        sprite::ICON_LIST,
+                        "Link playlist Spotify o YouTube",
+                        "Incolla l'URL per importare i brani in una playlist",
+                    ))
+                    .child(hint(
+                        sprite::ICON_PLAY,
+                        "Link video YouTube",
+                        "Incolla l'URL di un video per riprodurlo subito",
+                    )),
+            ),
+    )
 }
 
 /// The two views have the same results (the same `Arc`s): a change elsewhere in the catalogue does not
@@ -1007,13 +1789,9 @@ impl Render for SearchPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The spot is marked again in this frame's paint, if the playing row is visible.
         self.spot.clear();
-        self.frame.begin(window, None);
+        self.frame.begin(window, Some(&self.list));
         let content: AnyElement = match &self.screen {
-            Screen::Idle => centered(EmptyState::crate_(
-                "Cerca nel catalogo",
-                "Scrivi nel campo qui sopra: i risultati compaiono mentre digiti.",
-            ))
-            .into_any_element(),
+            Screen::Idle => idle_state().into_any_element(),
             Screen::Loading => centered(LoadingIndicator::new().caption("Cerco…")).into_any_element(),
             Screen::Failed(error) => {
                 let core = self.core.clone();
@@ -1035,51 +1813,45 @@ impl Render for SearchPage {
             }
             Screen::Empty => centered(EmptyState::crate_(
                 "Nessun risultato",
-                "Prova con un altro titolo o con il nome di un artista.",
+                "Prova con un altro titolo, un artista o un link.",
             ))
             .into_any_element(),
             Screen::List => {
-                let list = uniform_list(
-                    "search-results",
-                    self.rows.len(),
-                    cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
-                        range.filter_map(|ix| this.row(ix, window, cx)).collect::<Vec<_>>()
-                    }),
+                let show_chips = self.pasted.is_none() && self.pasted_video.is_none();
+                let list_el = list(
+                    self.list.clone(),
+                    cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
                 )
-                .track_scroll(&self.scroll)
                 .flex_1()
                 .min_h_0();
-                let chips = Kind::ALL.iter().map(|kind| {
-                    let kind = *kind;
-                    crate::md::chip::Chip::new(("search-kind", kind as usize), kind.label())
-                        .pill()
-                        .selected(self.kind == kind)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if this.kind != kind {
-                                this.kind = kind;
-                                this.rebuild_rows();
-                                this.frame.swapped(cx);
-                                cx.notify();
-                            }
-                        }))
-                });
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(
+                let mut column = div().size_full().flex().flex_col();
+                if show_chips {
+                    let chips: Vec<AnyElement> = Kind::ALL
+                        .iter()
+                        .map(|kind| {
+                            let kind = *kind;
+                            filter_chip(
+                                kind,
+                                self.kind == kind,
+                                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_kind(kind, cx)),
+                                window,
+                                cx,
+                            )
+                        })
+                        .collect();
+                    column = column.child(
                         div()
                             .flex_none()
                             .flex()
                             .flex_wrap()
-                            .gap(dp(SPACE_3 - 4.0))
+                            .gap(dp(SPACE_2 + 2.0))
                             .px(dp(self.frame.margin()))
                             .pt(dp(SPACE_3))
-                            .pb(dp(SPACE_3))
+                            .pb(dp(SPACE_4))
                             .children(chips),
-                    )
-                    .child(list)
-                    .into_any_element()
+                    );
+                }
+                column.child(list_el).into_any_element()
             }
         };
         div()
@@ -1093,14 +1865,30 @@ impl Render for SearchPage {
 
 /// Content in the middle, a third from the top, like the guidelines' empty states.
 fn centered(content: impl IntoElement) -> gpui::Div {
-    div().size_full().flex().justify_center().pt(dp(96.0)).child(content)
+    div().size_full().flex().justify_center().pt(dp(80.0)).child(content)
 }
 
 #[cfg(test)]
 mod tests {
+    use psytify_core::api::models::fixtures;
     use psytify_core::error::AppError;
 
     use super::*;
+
+    fn meta_artist(id: u64, name: &str, fans: u64) -> MetaArtist {
+        MetaArtist { id, name: name.into(), image_url: Some("https://img/a.jpg".into()), fans }
+    }
+
+    fn source_item(id: &str, title: &str, artist: &str) -> SourceItem {
+        SourceItem {
+            source: SourceKind::Deezer,
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            duration_ms: Some(180_000),
+            cover_url: None,
+        }
+    }
 
     #[test]
     fn a_pasted_playlist_link_offers_only_the_import() {
@@ -1125,33 +1913,6 @@ mod tests {
         let plan = link_plan(true, true);
         assert_eq!(plan.rows, vec![Row::PlayVideo, Row::ImportLink]);
         assert_eq!(link_plan(true, false).rows, vec![Row::PlayVideo]);
-    }
-
-    #[test]
-    fn the_kind_chips_keep_only_their_sections() {
-        let rows = vec![
-            Row::Heading(Section::OfficialArtists, 1),
-            Row::OfficialArtist(0),
-            Row::Heading(Section::Server, 2),
-            Row::Track(0),
-            Row::Track(1),
-            Row::Heading(Section::ServerAlbums, 1),
-            Row::ServerAlbum(0),
-        ];
-        assert_eq!(keep_kind(rows.clone(), Kind::All), rows);
-        assert_eq!(keep_kind(rows.clone(), Kind::Songs), rows[2..5].to_vec());
-        assert_eq!(keep_kind(rows.clone(), Kind::Artists), rows[0..2].to_vec());
-        assert_eq!(keep_kind(rows.clone(), Kind::Albums), rows[5..7].to_vec());
-        assert!(keep_kind(rows, Kind::Playlists).is_empty());
-    }
-
-    fn headings(rows: &[Row]) -> Vec<Section> {
-        rows.iter()
-            .filter_map(|row| match row {
-                Row::Heading(section, _) => Some(*section),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -1183,56 +1944,136 @@ mod tests {
     }
 
     #[test]
-    fn artists_albums_and_playlists_sit_with_their_catalogue() {
+    fn kind_all_places_hero_and_shelves_while_filtered_tabs_use_grids() {
         let extra = Cards {
-            official_artists: 1,
-            official_albums: 1,
-            official_playlists: 1,
-            server_artists: 1,
-            server_albums: 1,
+            official_artists: 5,
+            official_albums: 4,
+            official_playlists: 2,
+            server_artists: 2,
+            server_albums: 3,
         };
-        let plan = plan_all(Counted::Ready(1), Counted::Ready(1), Counted::Idle, extra);
+        let all = plan_all(Counted::Ready(2), Counted::Ready(2), Counted::Idle, extra, Kind::All, 4, true);
+        assert_eq!(all.rows[0], Row::HeroSplit);
+        assert!(all.rows.contains(&Row::Shelf(Section::OfficialArtists)));
+        assert!(all.rows.contains(&Row::Shelf(Section::OfficialAlbums)));
+        assert!(all.rows.contains(&Row::Shelf(Section::OfficialPlaylists)));
+        assert!(all.rows.contains(&Row::Shelf(Section::ServerArtists)));
+        assert!(all.rows.contains(&Row::Shelf(Section::ServerAlbums)));
+
+        let artists =
+            plan_all(Counted::Ready(2), Counted::Ready(2), Counted::Idle, extra, Kind::Artists, 4, true);
         assert_eq!(
-            headings(&plan.rows),
-            [
-                Section::OfficialArtists,
-                Section::Official,
-                Section::OfficialAlbums,
-                Section::OfficialPlaylists,
-                Section::Server,
-                Section::ServerArtists,
-                Section::ServerAlbums,
+            artists.rows,
+            vec![
+                Row::Heading(Section::OfficialArtists, 5),
+                Row::Grid(Section::OfficialArtists, 0),
+                Row::Grid(Section::OfficialArtists, 4),
+                Row::Heading(Section::ServerArtists, 2),
+                Row::Grid(Section::ServerArtists, 0),
             ]
         );
-        // While the official tracks arrive, its artists wait.
-        let waiting = plan_all(Counted::Ready(0), Counted::Loading, Counted::Idle, extra);
-        assert!(!headings(&waiting.rows).contains(&Section::OfficialArtists));
-        assert_eq!(Section::ServerArtists.count(1), "1 artista");
-        assert_eq!(Section::OfficialAlbums.count(3), "3 album");
+
+        let playlists =
+            plan_all(Counted::Ready(2), Counted::Ready(2), Counted::Idle, extra, Kind::Playlists, 4, true);
+        assert_eq!(
+            playlists.rows,
+            vec![Row::Heading(Section::OfficialPlaylists, 2), Row::Grid(Section::OfficialPlaylists, 0)]
+        );
+
+        let empty_playlists = plan_all(
+            Counted::Ready(2),
+            Counted::Ready(2),
+            Counted::Idle,
+            Cards::default(),
+            Kind::Playlists,
+            4,
+            true,
+        );
+        assert_eq!(empty_playlists.screen, Screen::List);
+        assert_eq!(empty_playlists.rows, vec![Row::EmptyFilter(Kind::Playlists)]);
     }
 
     #[test]
-    fn cards_flow_into_lines_and_tracks_keep_one_column() {
-        let rows = vec![
-            Row::Heading(Section::OfficialArtists, 3),
-            Row::OfficialArtist(0),
-            Row::OfficialArtist(1),
-            Row::OfficialArtist(2),
-            Row::Heading(Section::Official, 1),
-            Row::Source(0),
-        ];
-        let flowed = flow_rows(rows.clone(), Flow { columns: 2 });
+    fn pick_best_match_prefers_exact_artist_or_exact_track() {
+        let artists = vec![meta_artist(1, "Linkin Park", 497_185)];
+        let track = fixtures::track(1);
+        let tracks = vec![Track { title: "Numb".into(), ..track }];
+        let sources = vec![source_item("1", "In the End", "Linkin Park")];
+
         assert_eq!(
-            flowed,
-            vec![
-                Row::Heading(Section::OfficialArtists, 3),
-                Row::Line(vec![Row::OfficialArtist(0), Row::OfficialArtist(2)]),
-                Row::Line(vec![Row::OfficialArtist(1)]),
-                Row::Heading(Section::Official, 1),
-                Row::Source(0),
-            ]
+            pick_best_match(
+                "linkin park",
+                &BestCandidates {
+                    official_artists: &artists,
+                    server_artists: &[],
+                    tracks: &tracks,
+                    sources: &sources,
+                    official_albums: &[],
+                    server_albums: &[],
+                    official_playlists: &[],
+                }
+            ),
+            Some(BestMatch::OfficialArtist(0))
         );
-        assert_eq!(flow_rows(rows.clone(), Flow { columns: 1 }), rows);
+        assert_eq!(
+            pick_best_match(
+                "numb",
+                &BestCandidates {
+                    official_artists: &artists,
+                    server_artists: &[],
+                    tracks: &tracks,
+                    sources: &sources,
+                    official_albums: &[],
+                    server_albums: &[],
+                    official_playlists: &[],
+                }
+            ),
+            Some(BestMatch::Track(0))
+        );
+        assert_eq!(
+            pick_best_match(
+                "in the end",
+                &BestCandidates {
+                    official_artists: &artists,
+                    server_artists: &[],
+                    tracks: &tracks,
+                    sources: &sources,
+                    official_albums: &[],
+                    server_albums: &[],
+                    official_playlists: &[],
+                }
+            ),
+            Some(BestMatch::Source(0))
+        );
+        assert_eq!(
+            pick_best_match(
+                "none",
+                &BestCandidates {
+                    official_artists: &[],
+                    server_artists: &[],
+                    tracks: &[],
+                    sources: &[],
+                    official_albums: &[],
+                    server_albums: &[],
+                    official_playlists: &[],
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn hero_tracks_prefers_server_and_deduplicates_official() {
+        let mut t = fixtures::track(1);
+        t.title = "Numb".into();
+        t.artist.name = "Linkin Park".into();
+        let sources = vec![
+            source_item("1", "Numb", "Linkin Park"),
+            source_item("2", "Faint", "Linkin Park"),
+            source_item("3", "Crawling", "Linkin Park"),
+        ];
+        let picked = collect_hero_tracks(&[t], &sources);
+        assert_eq!(picked, vec![HeroTrack::Server(0), HeroTrack::Official(1), HeroTrack::Official(2)]);
     }
 
     #[test]
@@ -1247,7 +2088,7 @@ mod tests {
     fn official_results_show_even_when_the_server_has_no_tracks() {
         let plan = plan(Counted::Ready(0), Counted::Ready(2), Counted::Ready(0));
         assert_eq!(plan.screen, Screen::List);
-        assert_eq!(headings(&plan.rows), [Section::Official]);
+        assert!(plan.rows.contains(&Row::Heading(Section::Official, 2)));
     }
 
     #[test]

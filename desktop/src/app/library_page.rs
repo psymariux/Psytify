@@ -18,7 +18,7 @@ use psytify_design::tokens::space::SPACE_3;
 
 use super::page_frame::PageFrame;
 use super::playlist_dialog::DialogRequest;
-use super::{Page, PageEvent};
+use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Flow, Frame, Line, TileGrid, flow_lines};
 use crate::components::icon_button::IconButton;
@@ -198,28 +198,47 @@ impl LibraryPage {
     /// A row as a card of the grid view (headings and notes stay rows).
     fn tile(&self, row: Row, cx: &mut Context<Self>) -> Option<AnyElement> {
         let side = self.frame.frame.grid.tile;
-        let (id, entry, round, page): (ElementId, Option<&Entry>, bool, Page) = match row {
-            Row::Liked => ("lib-tile-liked".into(), None, false, Page::Liked),
-            Row::Playlist(ix) => (
-                ("lib-tile-playlist", ix).into(),
-                self.playlists.get(ix),
-                false,
-                Page::Playlist(self.view.playlists.get(ix)?.id),
-            ),
-            Row::Album(ix) => (
-                ("lib-tile-album", ix).into(),
-                self.albums.get(ix),
-                false,
-                Page::Album(self.view.saved_albums.get(ix)?.id),
-            ),
-            Row::Artist(ix) => (
-                ("lib-tile-artist", ix).into(),
-                self.artists.get(ix),
-                true,
-                Page::Artist(self.view.followed.get(ix)?.id),
-            ),
-            _ => return self.row(row, cx),
-        };
+        let (id, entry, round, page, menu_kind): (ElementId, Option<&Entry>, bool, Page, ContextMenuKind) =
+            match row {
+                Row::Liked => {
+                    ("lib-tile-liked".into(), None, false, Page::Liked, ContextMenuKind::LikedPlaylist)
+                }
+                Row::Playlist(ix) => {
+                    let playlist = self.view.playlists.get(ix)?;
+                    (
+                        ("lib-tile-playlist", ix).into(),
+                        self.playlists.get(ix),
+                        false,
+                        Page::Playlist(playlist.id),
+                        ContextMenuKind::LibraryPlaylist { id: playlist.id, name: playlist.name.clone() },
+                    )
+                }
+                Row::Album(ix) => {
+                    let album = self.view.saved_albums.get(ix)?;
+                    (
+                        ("lib-tile-album", ix).into(),
+                        self.albums.get(ix),
+                        false,
+                        Page::Album(album.id),
+                        ContextMenuKind::ServerAlbum { album: album.clone() },
+                    )
+                }
+                Row::Artist(ix) => {
+                    let artist = self.view.followed.get(ix)?;
+                    (
+                        ("lib-tile-artist", ix).into(),
+                        self.artists.get(ix),
+                        true,
+                        Page::Artist(artist.id),
+                        ContextMenuKind::ServerArtist {
+                            id: artist.id,
+                            name: artist.name.clone(),
+                            cover_url: artist.cover_url.clone(),
+                        },
+                    )
+                }
+                _ => return self.row(row, cx),
+            };
         let (title, detail, cover) = match entry {
             Some(entry) => (entry.title.clone(), entry.detail.clone(), entry.cover_url.clone()),
             None => ("Brani che ti piacciono".into(), self.liked.clone(), None),
@@ -227,7 +246,13 @@ impl LibraryPage {
         let mut tile = AlbumTile::new(id, title, detail)
             .side(side)
             .cover_url(cover)
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(page))));
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(page))))
+            .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                    kind: menu_kind.clone(),
+                    at: event.position(),
+                })));
+            }));
         if round {
             tile = tile.round();
         }
@@ -342,6 +367,12 @@ impl LibraryPage {
                     .inset(SPACE_3)
                     .soft()
                     .detail(self.liked.clone())
+                    .on_menu(cx.listener(|_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::LikedPlaylist,
+                            at: event.position(),
+                        })));
+                    }))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Liked))))
                     .into_any_element()
             }
@@ -354,6 +385,7 @@ impl LibraryPage {
                 let playlist = self.view.playlists.get(position)?;
                 let (id, name) = (playlist.id, playlist.name.clone());
                 let rename = name.clone();
+                let menu_name = name.clone();
                 ListRow::new(
                     ("lib-playlist", position),
                     RowArt::Cover(entry.cover_url.clone()),
@@ -376,6 +408,12 @@ impl LibraryPage {
                             cx.emit(PageEvent::Dialog(DialogRequest::Delete { id, name: name.clone() }))
                         })),
                 )
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                        kind: ContextMenuKind::LibraryPlaylist { id, name: menu_name.clone() },
+                        at: event.position(),
+                    })));
+                }))
                 .on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Playlist(id)))),
                 )
@@ -383,7 +421,8 @@ impl LibraryPage {
             }
             Row::Album(position) => {
                 let entry = self.albums.get(position)?;
-                let id = self.view.saved_albums.get(position)?.id;
+                let album = self.view.saved_albums.get(position)?.clone();
+                let id = album.id;
                 ListRow::new(
                     ("lib-album", position),
                     RowArt::Cover(entry.cover_url.clone()),
@@ -392,6 +431,12 @@ impl LibraryPage {
                 .inset(SPACE_3)
                 .soft()
                 .detail(entry.detail.clone())
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                        kind: ContextMenuKind::ServerAlbum { album: album.clone() },
+                        at: event.position(),
+                    })));
+                }))
                 .on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Album(id)))),
                 )
@@ -399,7 +444,10 @@ impl LibraryPage {
             }
             Row::Artist(position) => {
                 let entry = self.artists.get(position)?;
-                let id = self.view.followed.get(position)?.id;
+                let artist = self.view.followed.get(position)?;
+                let id = artist.id;
+                let artist_name = artist.name.clone();
+                let artist_cover = artist.cover_url.clone();
                 ListRow::new(
                     ("lib-artist", position),
                     RowArt::Round(entry.cover_url.clone()),
@@ -408,6 +456,16 @@ impl LibraryPage {
                 .inset(SPACE_3)
                 .soft()
                 .detail(entry.detail.clone())
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                        kind: ContextMenuKind::ServerArtist {
+                            id,
+                            name: artist_name.clone(),
+                            cover_url: artist_cover.clone(),
+                        },
+                        at: event.position(),
+                    })));
+                }))
                 .on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Artist(id)))),
                 )

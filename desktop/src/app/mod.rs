@@ -160,6 +160,13 @@ pub fn video_surface(panel: Option<SidePanel>, stage_open: bool, video_on: bool)
     }
 }
 
+/// What the clip flags `(video_on, video_full)` become when the stage opens or closes. Opening it on a track
+/// whose clip is on offer (`offered`: it has one and the listener has not turned it off) plays the clip full
+/// screen; otherwise the clip stays as it was and is never full screen. Pure.
+pub fn focus_video_state(open: bool, offered: bool, video_on: bool) -> (bool, bool) {
+    if open && offered { (true, true) } else { (video_on, false) }
+}
+
 /// The panel after the button of `kind`: it opens on that tab, or closes if it was that one.
 pub fn toggled(open: Option<SidePanel>, kind: SidePanel) -> Option<SidePanel> {
     if open == Some(kind) { None } else { Some(kind) }
@@ -175,6 +182,24 @@ pub fn play_state(view: &PlaybackView) -> Option<PlayState> {
     }
 }
 
+/// Right-click quick actions menu for an artist, album, or playlist.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextMenu {
+    pub kind: ContextMenuKind,
+    pub at: gpui::Point<gpui::Pixels>,
+}
+
+/// Target of an artist, album, or playlist context menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextMenuKind {
+    ServerArtist { id: uuid::Uuid, name: String, cover_url: Option<String> },
+    OfficialArtist { meta_id: u64, name: String },
+    ServerAlbum { album: SavedAlbum },
+    OfficialRelease { playlist: SourcePlaylist },
+    LibraryPlaylist { id: uuid::Uuid, name: String },
+    LikedPlaylist,
+}
+
 /// What a page asks of `Shell`: open another page or a dialog (which sits above the whole
 /// window, not inside the page), and the gestures that give a notice (only `Shell` shows notices).
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +208,8 @@ pub enum PageEvent {
     Dialog(DialogRequest),
     /// The «Altro» menu of a track.
     TrackMenu(Box<TrackMenu>),
+    /// The quick-actions menu of an artist, album, or playlist.
+    ContextMenu(Box<ContextMenu>),
     /// Opens the page of an album or a playlist from an external source.
     OpenSource(Box<SourcePlaylist>),
     /// Saves the open external playlist to the library (it is opened when the core publishes it).
@@ -231,17 +258,40 @@ struct Spots {
 /// no page in the history names are dropped.
 const SOURCE_PAGES: usize = 64;
 
-/// The open «Altro» menu.
-struct OpenMenu {
-    menu: TrackMenu,
+/// The open «Altro» or context menu.
+enum OpenMenuKind {
+    Track {
+        menu: Box<TrackMenu>,
+        level: MenuLevel,
+        playlists: Vec<(uuid::Uuid, gpui::SharedString)>,
+        /// Already in liked songs (when the menu opens).
+        liked: bool,
+        /// Already follows the track's artist (when the menu opens).
+        following: bool,
+        /// The download entries (when the menu opens).
+        downloads: DownloadItems,
+    },
+    Context {
+        menu: Box<ContextMenu>,
+        /// Already saved in the library (for server albums).
+        saved: bool,
+        /// Already followed (for server artists).
+        following: bool,
+    },
+}
+
+/// What the «Altro» menu of a track shows besides the track.
+struct TrackMenuState<'a> {
     level: MenuLevel,
-    playlists: Vec<(uuid::Uuid, gpui::SharedString)>,
-    /// Already in liked songs (when the menu opens).
+    playlists: &'a [(uuid::Uuid, gpui::SharedString)],
     liked: bool,
-    /// Already follows the track's artist (when the menu opens).
     following: bool,
-    /// The download entries (when the menu opens).
     downloads: DownloadItems,
+}
+
+struct OpenMenu {
+    at: gpui::Point<gpui::Pixels>,
+    kind: OpenMenuKind,
 }
 
 /// The playlist list in the menu scrolls beyond ten entries.
@@ -306,6 +356,9 @@ pub struct Shell {
     video: Entity<VideoStage>,
     /// The clip is on in the media slot (panel or stage).
     video_on: bool,
+    /// The listener turned the clip off: opening the stage no longer starts it full screen (until they turn
+    /// it on again). Kept for the session.
+    video_declined: bool,
     /// The clip fills the stage (needs the stage open and the clip on).
     video_full: bool,
     /// Who put the window in full screen (`window_mode`): the clip leaves only what it entered.
@@ -539,6 +592,7 @@ impl Shell {
             video,
             // The clip takes the cover's place by default (D-027); the person can choose the cover.
             video_on: true,
+            video_declined: false,
             video_full: false,
             fullscreen: window_mode::Fullscreen::default(),
             clip_seen: false,
@@ -659,7 +713,7 @@ impl Shell {
         shell._subscriptions.push(cx.subscribe(&shell.stage_view, |this, _, event: &StageViewEvent, cx| {
             match event {
                 StageViewEvent::Close => this.set_focus(false, cx),
-                StageViewEvent::Video(on) => this.set_video_on(*on, cx),
+                StageViewEvent::Video(on) => this.choose_video(*on, cx),
                 StageViewEvent::Full(on) => this.set_video_full(*on, cx),
             }
         }));
@@ -667,7 +721,7 @@ impl Shell {
             &shell.now_panel,
             |this, _, event: &NowEvent, cx| match event {
                 NowEvent::OpenArtist(id) => this.show(Page::Artist(*id), cx),
-                NowEvent::Video(on) => this.set_video_on(*on, cx),
+                NowEvent::Video(on) => this.choose_video(*on, cx),
                 NowEvent::OpenQueue => this.select_tab(SidePanel::Queue, cx),
                 NowEvent::Close => {
                     if let Some(panel) = this.panel {
@@ -1246,12 +1300,36 @@ impl Shell {
         let downloads = DownloadItems::of(&menu.track, &self.core.read(cx).snapshot().downloads);
         self.menu_exit.cancel();
         self.menu = Some(OpenMenu {
-            menu: menu.clone(),
-            level: MenuLevel::Main,
-            playlists,
-            liked,
-            following,
-            downloads,
+            at: menu.at,
+            kind: OpenMenuKind::Track {
+                menu: Box::new(menu.clone()),
+                level: MenuLevel::Main,
+                playlists,
+                liked,
+                following,
+                downloads,
+            },
+        });
+        cx.notify();
+    }
+
+    /// Quick-actions menu of an artist, album, or playlist, at the click.
+    fn open_context_menu(&mut self, menu: &ContextMenu, cx: &mut Context<Self>) {
+        let library = Arc::clone(&self.core.read(cx).snapshot().library);
+        let saved = match &menu.kind {
+            ContextMenuKind::ServerAlbum { album } => {
+                library.saved_albums.iter().any(|known| known.id == album.id)
+            }
+            _ => false,
+        };
+        let following = match &menu.kind {
+            ContextMenuKind::ServerArtist { id, .. } => library.followed.iter().any(|known| known.id == *id),
+            _ => false,
+        };
+        self.menu_exit.cancel();
+        self.menu = Some(OpenMenu {
+            at: menu.at,
+            kind: OpenMenuKind::Context { menu: Box::new(menu.clone()), saved, following },
         });
         cx.notify();
     }
@@ -1264,6 +1342,9 @@ impl Shell {
             PageEvent::Dialog(request) => self.open_dialog(request.clone(), window, cx),
             PageEvent::TrackMenu(menu) => {
                 self.open_track_menu(menu, cx);
+            }
+            PageEvent::ContextMenu(menu) => {
+                self.open_context_menu(menu, cx);
             }
             PageEvent::SignInDone => self.leave_sign_in(cx),
             PageEvent::OpenSource(playlist) => self.open_source((**playlist).clone(), cx),
@@ -1327,9 +1408,10 @@ impl Shell {
     /// An entry of the «Altro» menu: the command to the core, the notice where it is given.
     fn menu_choice(&mut self, choice: MenuChoice, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.menu.as_mut() else { return };
+        let OpenMenuKind::Track { level, .. } = &mut open.kind else { return };
         match choice {
             MenuChoice::ShowPlaylists | MenuChoice::ShowQualities | MenuChoice::Back => {
-                open.level = match choice {
+                *level = match choice {
                     MenuChoice::ShowPlaylists => MenuLevel::Playlists,
                     MenuChoice::ShowQualities => MenuLevel::Qualities,
                     _ => MenuLevel::Main,
@@ -1340,7 +1422,10 @@ impl Shell {
             _ => {}
         }
         let Some(open) = self.menu.take() else { return };
-        let menu = open.menu.clone();
+        let menu = match &open.kind {
+            OpenMenuKind::Track { menu, .. } => (**menu).clone(),
+            OpenMenuKind::Context { .. } => return,
+        };
         self.menu_exit.start(open, crate::motion::reduced(cx), std::time::Instant::now());
         cx.notify();
         let snapshot = self.core.read(cx).snapshot();
@@ -1391,16 +1476,249 @@ impl Shell {
         }
     }
 
+    /// Copies `text` to the clipboard and shows the standard confirmation notice.
+    fn copy_text_with_notice(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.notify(Notice::info("Copiato negli appunti"), cx);
+    }
+
+    /// Runs an action from an artist, album, or playlist context menu and closes the menu.
+    fn run_context_action(
+        &mut self,
+        action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menu(cx);
+        action(self, window, cx);
+    }
+
     /// The panel of the open menu.
     fn menu_panel(&self, open: &OpenMenu, cx: &mut Context<Self>) -> MenuPanel {
+        match &open.kind {
+            OpenMenuKind::Track { menu, level, playlists, liked, following, downloads } => self
+                .track_menu_panel(
+                    menu,
+                    TrackMenuState {
+                        level: *level,
+                        playlists,
+                        liked: *liked,
+                        following: *following,
+                        downloads: *downloads,
+                    },
+                    cx,
+                ),
+            OpenMenuKind::Context { menu, saved, following } => {
+                self.context_menu_panel(menu, *saved, *following, cx)
+            }
+        }
+    }
+
+    fn context_menu_panel(
+        &self,
+        open: &ContextMenu,
+        saved: bool,
+        following: bool,
+        cx: &mut Context<Self>,
+    ) -> MenuPanel {
+        type ContextAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+        let item = |id: &'static str, label: &'static str, icon: &'static str, action: ContextAction| {
+            MenuItem::new(id, label).icon(icon).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    this.close_menu(cx);
+                    action(this, window, cx);
+                },
+            ))
+        };
+        match &open.kind {
+            ContextMenuKind::ServerArtist { id, name, cover_url } => {
+                let id = *id;
+                let artist_name = name.clone();
+                let copy_name = name.clone();
+                let cover_url = cover_url.clone();
+                let (follow_label, follow_icon) = follow_item(following);
+                MenuPanel::new()
+                    .item(item(
+                        "ctx-open-artist",
+                        "Apri artista",
+                        sprite::ICON_ACCOUNT,
+                        Box::new(move |this, _, cx| this.show(Page::Artist(id), cx)),
+                    ))
+                    .item(item(
+                        "ctx-follow-artist",
+                        follow_label,
+                        follow_icon,
+                        Box::new(move |this, _, cx| {
+                            this.toggle_follow(
+                                FollowedArtist {
+                                    id,
+                                    name: artist_name.clone(),
+                                    cover_url: cover_url.clone(),
+                                },
+                                cx,
+                            );
+                        }),
+                    ))
+                    .separator()
+                    .item(item(
+                        "ctx-copy-artist",
+                        "Copia nome artista",
+                        sprite::ICON_COPY,
+                        Box::new(move |this, _, cx| this.copy_text_with_notice(copy_name.clone(), cx)),
+                    ))
+            }
+            ContextMenuKind::OfficialArtist { meta_id, name } => {
+                let meta_id = *meta_id;
+                let copy_name = name.clone();
+                MenuPanel::new()
+                    .item(item(
+                        "ctx-open-meta-artist",
+                        "Apri artista",
+                        sprite::ICON_ACCOUNT,
+                        Box::new(move |this, _, cx| {
+                            this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(meta_id));
+                        }),
+                    ))
+                    .separator()
+                    .item(item(
+                        "ctx-copy-artist",
+                        "Copia nome artista",
+                        sprite::ICON_COPY,
+                        Box::new(move |this, _, cx| this.copy_text_with_notice(copy_name.clone(), cx)),
+                    ))
+            }
+            ContextMenuKind::ServerAlbum { album } => {
+                let id = album.id;
+                let album_save = album.clone();
+                let copy_title = album.title.clone();
+                let (save_label, save_icon) = if saved {
+                    ("Rimuovi dalla libreria", sprite::ICON_HEART_FILL)
+                } else {
+                    ("Salva nella libreria", sprite::ICON_HEART)
+                };
+                MenuPanel::new()
+                    .item(item(
+                        "ctx-open-album",
+                        "Apri album",
+                        sprite::ICON_LIBRARY,
+                        Box::new(move |this, _, cx| this.show(Page::Album(id), cx)),
+                    ))
+                    .item(item(
+                        "ctx-save-album",
+                        save_label,
+                        save_icon,
+                        Box::new(move |this, _, cx| this.toggle_save_album(album_save.clone(), cx)),
+                    ))
+                    .separator()
+                    .item(item(
+                        "ctx-copy-title",
+                        "Copia titolo",
+                        sprite::ICON_COPY,
+                        Box::new(move |this, _, cx| this.copy_text_with_notice(copy_title.clone(), cx)),
+                    ))
+            }
+            ContextMenuKind::OfficialRelease { playlist } => {
+                let is_playlist = playlist.kind == "playlist";
+                let open_label = if is_playlist { "Apri playlist" } else { "Apri album" };
+                let open_icon = if is_playlist { sprite::ICON_LIST } else { sprite::ICON_LIBRARY };
+                let open_playlist = playlist.clone();
+                let copy_title = playlist.title.clone();
+                MenuPanel::new()
+                    .item(item(
+                        "ctx-open-release",
+                        open_label,
+                        open_icon,
+                        Box::new(move |this, _, cx| this.open_source(open_playlist.clone(), cx)),
+                    ))
+                    .separator()
+                    .item(item(
+                        "ctx-copy-title",
+                        "Copia titolo",
+                        sprite::ICON_COPY,
+                        Box::new(move |this, _, cx| this.copy_text_with_notice(copy_title.clone(), cx)),
+                    ))
+            }
+            ContextMenuKind::LibraryPlaylist { id, name } => {
+                let id = *id;
+                let rename_name = name.clone();
+                let delete_name = name.clone();
+                let copy_title = name.clone();
+                MenuPanel::new()
+                    .item(item(
+                        "ctx-open-playlist",
+                        "Apri playlist",
+                        sprite::ICON_LIST,
+                        Box::new(move |this, _, cx| this.show(Page::Playlist(id), cx)),
+                    ))
+                    .item(item(
+                        "ctx-rename-playlist",
+                        "Rinomina",
+                        sprite::ICON_EDIT,
+                        Box::new(move |this, window, cx| {
+                            this.open_dialog(
+                                DialogRequest::Rename { id, name: rename_name.clone() },
+                                window,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .item(
+                        MenuItem::new("ctx-delete-playlist", "Elimina la playlist")
+                            .icon(sprite::ICON_TRASH)
+                            .destructive(true)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                let name = delete_name.clone();
+                                this.run_context_action(
+                                    move |this, window, cx| {
+                                        this.open_dialog(DialogRequest::Delete { id, name }, window, cx);
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .separator()
+                    .item(item(
+                        "ctx-copy-title",
+                        "Copia titolo",
+                        sprite::ICON_COPY,
+                        Box::new(move |this, _, cx| this.copy_text_with_notice(copy_title.clone(), cx)),
+                    ))
+            }
+            ContextMenuKind::LikedPlaylist => MenuPanel::new()
+                .item(item(
+                    "ctx-open-liked",
+                    "Apri playlist",
+                    sprite::ICON_LIST,
+                    Box::new(|this, _, cx| this.show(Page::Liked, cx)),
+                ))
+                .separator()
+                .item(item(
+                    "ctx-copy-title",
+                    "Copia titolo",
+                    sprite::ICON_COPY,
+                    Box::new(|this, _, cx| {
+                        this.copy_text_with_notice("Brani che ti piacciono".to_owned(), cx)
+                    }),
+                )),
+        }
+    }
+
+    fn track_menu_panel(
+        &self,
+        menu: &TrackMenu,
+        state: TrackMenuState<'_>,
+        cx: &mut Context<Self>,
+    ) -> MenuPanel {
+        let TrackMenuState { level, playlists, liked, following, downloads } = state;
         let choose = |id: &'static str, label: &'static str, icon: &'static str, choice: MenuChoice| {
             MenuItem::new(id, label).icon(icon).on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| this.menu_choice(choice, window, cx)),
             )
         };
-        match open.level {
+        match level {
             MenuLevel::Main => {
-                let (like, like_icon) = like_item(open.liked);
+                let (like, like_icon) = like_item(liked);
                 let mut panel = MenuPanel::new()
                     .item(choose("menu-play", "Riproduci", sprite::ICON_PLAY, MenuChoice::Play))
                     .item(choose(
@@ -1422,7 +1740,7 @@ impl Shell {
                         )
                         .submenu(true),
                     );
-                if open.menu.from_playlist.is_some() {
+                if menu.from_playlist.is_some() {
                     panel = panel.item(
                         choose(
                             "menu-remove",
@@ -1439,7 +1757,7 @@ impl Shell {
                     sprite::ICON_ACCOUNT,
                     MenuChoice::GoToArtist,
                 ));
-                if open.menu.track.album.is_some() {
+                if menu.track.album.is_some() {
                     panel = panel.item(choose(
                         "menu-album",
                         "Vai all'album",
@@ -1447,16 +1765,16 @@ impl Shell {
                         MenuChoice::GoToAlbum,
                     ));
                 }
-                let (follow, follow_icon) = follow_item(open.following);
+                let (follow, follow_icon) = follow_item(following);
                 panel = panel
                     .item(choose("menu-follow", follow, follow_icon, MenuChoice::ToggleFollow))
                     .item(choose("menu-copy", "Copia titolo e artista", sprite::ICON_COPY, MenuChoice::Copy));
                 // Downloads after «Copia».
-                if open.downloads.offer || open.downloads.remove {
+                if downloads.offer || downloads.remove {
                     panel = panel.separator();
                 }
-                if open.downloads.offer {
-                    let label = download_label(open.downloads.quality);
+                if downloads.offer {
+                    let label = download_label(downloads.quality);
                     panel = panel
                         .item(MenuItem::new("menu-download", label).icon(sprite::ICON_DOWNLOAD).on_click(
                             cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1473,7 +1791,7 @@ impl Shell {
                             .submenu(true),
                         );
                 }
-                if open.downloads.remove {
+                if downloads.remove {
                     panel = panel.item(choose(
                         "menu-download-remove",
                         "Rimuovi dai download",
@@ -1484,7 +1802,7 @@ impl Shell {
                 panel
             }
             MenuLevel::Qualities => {
-                let current = open.downloads.quality;
+                let current = downloads.quality;
                 quality_items().into_iter().enumerate().fold(
                     MenuPanel::new()
                         .item(choose("menu-back", "Indietro", sprite::ICON_CHEVRON_LEFT, MenuChoice::Back))
@@ -1501,7 +1819,7 @@ impl Shell {
                 )
             }
             MenuLevel::Playlists => {
-                let lists = open.playlists.iter().enumerate().map(|(ix, (id, name))| {
+                let lists = playlists.iter().enumerate().map(|(ix, (id, name))| {
                     let id = *id;
                     MenuItem::new(("menu-playlist", ix), name.clone()).icon(sprite::ICON_LIST).on_click(
                         cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1653,13 +1971,21 @@ impl Shell {
     }
 
     fn set_focus(&mut self, open: bool, cx: &mut Context<Self>) {
-        if !open {
-            self.video_full = false;
+        let offered = self.has_video(cx) && !self.video_declined;
+        let (video_on, video_full) = focus_video_state(open, offered, self.video_on);
+        #[cfg(feature = "video")]
+        if video_on && matches!(self.video.read(cx).status(), crate::video::stage::Status::Failed) {
+            self.video.read(cx).retry(cx);
         }
+        let changed = self.stage_open != open || self.video_on != video_on || self.video_full != video_full;
+        self.video_on = video_on;
+        self.video_full = video_full;
         if self.stage_open != open {
             self.stage_open = open;
             let ms = crate::motion::duration(MOTION_PANEL, cx);
             self.stage_t.set(if open { 1.0 } else { 0.0 }, ms, std::time::Instant::now());
+        }
+        if changed {
             self.sync_panels(cx);
             cx.notify();
         }
@@ -1703,28 +2029,36 @@ impl Shell {
             return;
         }
         if shown {
-            self.set_video_on(false, cx);
+            self.choose_video(false, cx);
             return;
         }
         if !self.stage_open && self.panel != Some(SidePanel::Now) {
             self.panel = Some(SidePanel::Now);
         }
-        self.set_video_on(true, cx);
+        self.choose_video(true, cx);
         cx.notify();
     }
 
     /// The full-screen clip: opens the stage and turns the clip on, or goes back to the stage's slot. Only
-    /// for a track with a clip.
+    /// for a track with a clip. Preserves the open side panel so exiting full screen returns cleanly to it.
     fn set_video_full(&mut self, on: bool, cx: &mut Context<Self>) {
         let on = on && self.has_video(cx);
         if on {
-            self.panel = None;
+            // Asked for by the listener: the clip is welcome again.
+            self.video_declined = false;
             self.set_focus(true, cx);
             self.set_video_on(true, cx);
         }
         self.video_full = on;
         self.sync_panels(cx);
         cx.notify();
+    }
+
+    /// The listener's own Cover / Video choice: turning the clip off is remembered, so the stage stops
+    /// opening it full screen by itself.
+    fn choose_video(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.video_declined = !on;
+        self.set_video_on(on, cx);
     }
 
     /// The Cover / Video switch of a media slot (and the stage's clip button).
@@ -2540,7 +2874,7 @@ impl Render for Shell {
             ));
             // The panel covers the scrim: a click on an entry does not reach the scrim (which closes).
             let panel = div().occlude().child(self.menu_panel(open, cx));
-            root = root.child(popup("track-menu", open.menu.at, panel));
+            root = root.child(popup("track-menu", open.at, panel));
         } else {
             let exit =
                 self.menu_exit.progress(crate::motion::duration(MOTION_FAST, cx), std::time::Instant::now());
@@ -2549,7 +2883,7 @@ impl Render for Shell {
                 let panel = div().child(self.menu_panel(open, cx));
                 root = root.child(crate::components::menu::popup_leaving(
                     "track-menu",
-                    open.menu.at,
+                    open.at,
                     panel,
                     Some(progress),
                 ));
@@ -2677,5 +3011,13 @@ mod tests {
         assert_eq!(toggled(Some(SidePanel::Queue), SidePanel::Lyrics), Some(SidePanel::Lyrics));
         assert_eq!(toggled(Some(SidePanel::Lyrics), SidePanel::Lyrics), None);
         assert_eq!(toggled(Some(SidePanel::Lyrics), SidePanel::Queue), Some(SidePanel::Queue));
+    }
+
+    #[test]
+    fn opening_the_stage_plays_an_offered_clip_full_screen_and_closing_keeps_the_choice() {
+        assert_eq!(focus_video_state(true, true, false), (true, true));
+        assert_eq!(focus_video_state(true, false, true), (true, false));
+        assert_eq!(focus_video_state(false, true, true), (true, false));
+        assert_eq!(focus_video_state(false, true, false), (false, false));
     }
 }

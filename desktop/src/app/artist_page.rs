@@ -40,7 +40,7 @@ use super::track_list::{
     with_links,
 };
 use super::track_menu::TrackMenu;
-use super::{Page, PageEvent};
+use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Flow, Frame, TileGrid, measure};
 use crate::components::indicators::PlayState;
@@ -784,6 +784,7 @@ impl ArtistPage {
         let tiles = (start..end).filter_map(|position| {
             let release = self.releases.get(position)?;
             let playlist = release.playlist.clone();
+            let menu_playlist = release.playlist.clone();
             Some(
                 AlbumTile::new(
                     ("artist-release", position),
@@ -792,6 +793,12 @@ impl ArtistPage {
                 )
                 .side(tile)
                 .cover_url(release.playlist.cover_url.clone().map(SharedString::from))
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                        kind: ContextMenuKind::OfficialRelease { playlist: menu_playlist.clone() },
+                        at: event.position(),
+                    })));
+                }))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(PageEvent::OpenSource(Box::new(playlist.clone())));
                 }))
@@ -806,10 +813,22 @@ impl ArtistPage {
         let tile = self.frame.frame.grid.tile;
         let tiles = self.related.iter().enumerate().map(|(position, card)| {
             let id = card.artist.id;
+            let artist_name = card.artist.name.clone();
+            let artist_cover = card.cover_url.clone();
             AlbumTile::new(("artist-related", position), card.artist.name.clone(), "Artista")
                 .side(tile)
                 .round()
                 .cover_url(card.cover_url.clone().map(SharedString::from))
+                .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                        kind: ContextMenuKind::ServerArtist {
+                            id,
+                            name: artist_name.clone(),
+                            cover_url: artist_cover.clone(),
+                        },
+                        at: event.position(),
+                    })));
+                }))
                 .on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Artist(id)))),
                 )

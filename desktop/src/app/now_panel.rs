@@ -204,7 +204,7 @@ impl NowPanel {
             next: Vec::new(),
             lyrics,
             jam: jam_chip(&core.read(cx).jam_view()),
-            video: false,
+            video: true,
             offered: false,
             visible: false,
             position: PositionTrack::default(),

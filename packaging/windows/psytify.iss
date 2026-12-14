@@ -58,9 +58,10 @@ WizardStyle=modern
 OutputBaseFilename=Psytify-Setup-{#AppTag}-x64
 Compression=lzma2/max
 SolidCompression=yes
-; An open Psytify is closed (Restart Manager) before its files are replaced, and not restarted by Setup: the
-; last page offers to start it.
-CloseApplications=yes
+; An open Psytify is closed (Restart Manager) before its files are replaced. Psytify does not register for a
+; Restart Manager restart, so Setup does not restart it that way: the [Run] entry below starts it again (also in
+; a silent run, which is how the in-app updater installs).
+CloseApplications=force
 RestartApplications=no
 
 [Languages]
@@ -81,7 +82,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{ap
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall runasoriginaluser
 
 [UninstallDelete]
 ; Only the install folder itself, once the uninstaller has emptied it: the user's data lives elsewhere.

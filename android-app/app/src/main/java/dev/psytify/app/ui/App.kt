@@ -35,14 +35,30 @@ import dev.psytify.app.ui.m3.SearchScreen as M3SearchScreen
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.psytify.app.rust.SettingsAction
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import dev.psytify.app.core.Updates
+import dev.psytify.app.rust.UpdateControl
+import dev.psytify.app.rust.UpdateLine
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.psytify.app.design.LocalReduceMotion
@@ -148,6 +164,7 @@ internal fun Shell() {
         val stacks = rememberSaveable(saver = StacksSaver) { mutableStateMapOf() }
         var query by rememberSaveable { mutableStateOf("") }
         val failure by CoreHub.failure.collectAsStateWithLifecycle()
+        val offeredUpdate by CoreHub.offeredUpdate.collectAsStateWithLifecycle()
         // A YouTube link shared to the app (ACTION_SEND): it plays as soon as the core is there.
         val shared by CoreHub.sharedLink.collectAsStateWithLifecycle()
         LaunchedEffect(shared) {
@@ -323,6 +340,21 @@ internal fun Shell() {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             ) {
+                if (top != SETTINGS_KEY) {
+                    UpdatePromptBanner(
+                        update = settings?.update,
+                        offeredTag = offeredUpdate,
+                        onDownload = {
+                            CoreHub.dismissOfferedUpdate()
+                            core.settings(SettingsAction.DownloadUpdate)
+                        },
+                        onInstall = { core.updatePackage()?.let { path -> Updates.install(context, path) } },
+                        onDismiss = {
+                            CoreHub.dismissOfferedUpdate()
+                            core.settings(SettingsAction.DismissUpdate)
+                        },
+                    )
+                }
                 Notices()
                 failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }, modifier = Modifier.onSizeChanged { problemPx = it.height }) }
                 PsytifyBottomBar(
@@ -426,4 +458,64 @@ private fun copyText(context: Context, text: String) {
 private fun shareText(context: Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, null))
+}
+
+/** In-app update banner shown above the bottom bar when an update is offered, downloading, or ready. */
+@Composable
+private fun UpdatePromptBanner(
+    update: UpdateLine?,
+    offeredTag: String?,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val active = update?.takeUnless { it.control is UpdateControl.Check }
+    val text = active?.text ?: offeredTag?.let { "Nuova versione $it disponibile." } ?: return
+    val control = active?.control ?: UpdateControl.Download
+    val closable = active?.closable ?: true
+
+    ElevatedCard(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when (control) {
+                    UpdateControl.Download -> FilledTonalButton(onClick = onDownload) {
+                        Text("Aggiorna", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    is UpdateControl.Steps -> {
+                        val percent = control.percent?.toInt()
+                        if (percent == null) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { percent / 100f },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    UpdateControl.Install -> FilledTonalButton(onClick = onInstall) {
+                        Text("Installa", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    is UpdateControl.Check -> {}
+                }
+                if (closable) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) {
+                        Text("Non ora", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
 }

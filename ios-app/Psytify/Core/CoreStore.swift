@@ -28,6 +28,12 @@ struct Notice: Identifiable, Equatable {
     let error: Bool
 }
 
+/// A downloaded `.ipa` package ready to be handed to AltStore / SideStore via the share sheet.
+struct ShareableUpdate: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+}
+
 /// The process's one core, and its domains as published values. The core's callbacks come from the
 /// bridge's thread: they are handed to the main actor here.
 @MainActor
@@ -39,6 +45,9 @@ final class CoreStore: ObservableObject {
     @Published private(set) var account: AccountSnapshot?
     @Published private(set) var failure: String?
     @Published private(set) var notice: Notice?
+    @Published private(set) var update: UpdateLine?
+    @Published private(set) var offeredUpdateTag: String?
+    @Published var installableUpdate: ShareableUpdate?
     /// The text of the search field; kept here so a past search tapped on a page can fill it.
     @Published var query = ""
 
@@ -93,6 +102,21 @@ final class CoreStore: ObservableObject {
         core?.retryStart()
     }
 
+    func downloadUpdate() {
+        offeredUpdateTag = nil
+        core?.settings(action: .downloadUpdate)
+    }
+
+    func dismissUpdate() {
+        offeredUpdateTag = nil
+        core?.settings(action: .dismissUpdate)
+    }
+
+    func installPendingUpdate() {
+        guard let path = core?.updatePackage() else { return }
+        installableUpdate = ShareableUpdate(url: URL(fileURLWithPath: path))
+    }
+
     /// Shows `text` for a few seconds.
     func say(_ text: String, error: Bool = false) {
         let notice = Notice(text: text, error: error)
@@ -130,6 +154,21 @@ final class CoreStore: ObservableObject {
     fileprivate func receive(open route: Route) {
         // Pages the core asks to open (a catalogue artist now on the server).
         NotificationCenter.default.post(name: .psytifyOpenRoute, object: route)
+    }
+
+    fileprivate func receive(settings snapshot: SettingsSnapshot) {
+        update = snapshot.update
+        if case .check = snapshot.update.control {
+            offeredUpdateTag = nil
+        }
+    }
+
+    fileprivate func receive(updateOffered tag: String) {
+        offeredUpdateTag = tag
+    }
+
+    fileprivate func receive(installUpdate path: String) {
+        installableUpdate = ShareableUpdate(url: URL(fileURLWithPath: path))
     }
 }
 
@@ -186,13 +225,19 @@ final class CoreBridge: CoreListener, @unchecked Sendable {
 
     func marksChanged(marks: SocialMarks) {}
 
-    func settingsChanged(settings: SettingsSnapshot) {}
+    func settingsChanged(settings: SettingsSnapshot) {
+        Task { @MainActor [weak self] in self?.store?.receive(settings: settings) }
+    }
 
     func lyricsChanged(lyrics: LyricsSnapshot) {}
 
     func videoChanged(video: VideoSnapshot) {}
 
-    func installUpdate(path: String) {}
+    func installUpdate(path: String) {
+        Task { @MainActor [weak self] in self?.store?.receive(installUpdate: path) }
+    }
 
-    func updateOffered(tag: String) {}
+    func updateOffered(tag: String) {
+        Task { @MainActor [weak self] in self?.store?.receive(updateOffered: tag) }
+    }
 }

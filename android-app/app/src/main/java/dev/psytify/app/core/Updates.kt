@@ -8,7 +8,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import dev.psytify.app.MainActivity
 import dev.psytify.app.R
@@ -28,6 +30,22 @@ object Updates {
     /** Streams the package into an installer session and commits it; the result comes to [Result]. */
     fun install(context: Context, path: String) {
         val app = context.applicationContext
+        val apk = File(path)
+        if (!apk.isFile) {
+            CoreHub.notice("Pacchetto di aggiornamento non trovato", true)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !app.packageManager.canRequestPackageInstalls()) {
+            CoreHub.notice("Consenti l'installazione da questa fonte nelle impostazioni per aggiornare Psytify.", true)
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${app.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { app.startActivity(settingsIntent) }.onFailure {
+                Log.w(TAG, "Cannot open unknown app sources settings: ${it.javaClass.simpleName}")
+            }
+            return
+        }
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(app.packageName)
@@ -40,8 +58,8 @@ object Updates {
         }
         try {
             installer.openSession(id).use { session ->
-                File(path).inputStream().use { input ->
-                    session.openWrite("psytify.apk", 0, File(path).length()).use { output ->
+                apk.inputStream().use { input ->
+                    session.openWrite("psytify.apk", 0, apk.length()).use { output ->
                         input.copyTo(output)
                         session.fsync(output)
                     }
@@ -90,7 +108,11 @@ object Updates {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     @Suppress("DEPRECATION")
                     val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    runCatching { context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        .onFailure {
+                            Log.w(TAG, "Cannot launch installer confirmation: ${it.javaClass.simpleName}")
+                            CoreHub.notice("Tocca Installa in Psytify per completare l'aggiornamento.", false)
+                        }
                 }
                 PackageInstaller.STATUS_SUCCESS -> {}
                 PackageInstaller.STATUS_FAILURE_ABORTED -> {}

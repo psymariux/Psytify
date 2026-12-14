@@ -535,7 +535,7 @@ private fun UpdateRow(shown: SettingsSnapshot, core: PsytifyCore, send: (Setting
                     Text(if (control.checking) "Controllo…" else "Controlla ora", style = MaterialTheme.typography.bodyMedium)
                 }
                 UpdateControl.Download -> FilledTonalButton(onClick = { send(SettingsAction.DownloadUpdate) }) {
-                    Text("Scarica", style = MaterialTheme.typography.bodyMedium)
+                    Text("Aggiorna", style = MaterialTheme.typography.bodyMedium)
                 }
                 is UpdateControl.Steps -> {
                     val percent = control.percent?.toInt()

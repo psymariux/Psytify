@@ -404,6 +404,7 @@ impl CoreModel {
                     | DownloadsCmd::DownloadUpdate
                     | DownloadsCmd::DismissUpdate
                     | DownloadsCmd::RevealUpdate
+                    | DownloadsCmd::InstallUpdate
             )
         {
             return;

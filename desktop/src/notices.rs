@@ -193,6 +193,10 @@ fn downloads_notice(event: &DownloadsEvent) -> Notice {
         DownloadsEvent::UpdateSaved(path) => {
             Notice::info(format!("Scaricato in {}. Installalo a mano.", path.display()))
         }
+        DownloadsEvent::UpdateRestarting => Notice::info("Aggiornamento installato. Riavvio di Psytify…"),
+        DownloadsEvent::UpdateInstallFailed(reason) => {
+            Notice::error(format!("Installazione automatica non riuscita: {reason}"))
+        }
         DownloadsEvent::UpdateFailed(error) => Notice::error(format!("Download non riuscito: {error}")),
         DownloadsEvent::Removed { title, kept_file: true } => Notice::info(format!(
             "«{title}» non è più nei download. Il file è cambiato fuori dall'app: l'ho lasciato dov'è"

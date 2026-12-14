@@ -34,6 +34,7 @@ mod state;
 pub mod system_motion;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod update_install;
 /// The side of the music video that the frontends use directly: the audio sync rules, pure,
 /// to apply to their player (the rest, which video and when, is `VideoCmd` and `VideoView`).
 #[cfg(feature = "video")]

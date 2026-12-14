@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+#[cfg(feature = "video")]
+pub use client::download_video_to_file;
 pub use client::{ApiClient, DownloadReply, Sort, TrackQuery, base_host};
 pub use models::{
     Album, AlbumSummary, ArtistPage, ArtistSummary, DiscoverImport, DiscoverItem, DiscoverLibrary,

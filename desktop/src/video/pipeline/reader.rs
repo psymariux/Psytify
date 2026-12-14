@@ -7,10 +7,98 @@
 //! clock, a late one is dropped, and the drift check of the plan compares this clock with the audio's.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::time::{Duration, Instant};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::super::size::Size;
 use super::MAX_FPS;
+
+/// Maximum age of stale `clip-*.mp4` files before they are swept once per process.
+pub const STALE_CLIP_AGE: Duration = Duration::from_secs(3600);
+const TEMP_DIR_NAME: &str = "psytify-video";
+
+/// Whether `url` is a remote HTTP(S) address that must be buffered to a local temp `.mp4`
+/// before Media Foundation opens it (`file://` and local paths open directly).
+pub fn is_remote_url(url: &str) -> bool {
+    url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        || url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// Directory holding temporary remote video clips for Media Foundation.
+pub fn video_temp_dir() -> PathBuf {
+    std::env::temp_dir().join(TEMP_DIR_NAME)
+}
+
+/// RAII guard for a unique temporary `.mp4` clip; deletes the file when dropped.
+pub struct TempFile {
+    path: PathBuf,
+}
+
+impl TempFile {
+    /// Creates a unique `clip-<pid>-<seq>.mp4` in `video_temp_dir()`.
+    pub fn create() -> io::Result<(Self, File)> {
+        Self::create_in(&video_temp_dir())
+    }
+
+    /// Creates a unique `clip-<pid>-<seq>.mp4` inside `dir`.
+    pub fn create_in(dir: &Path) -> io::Result<(Self, File)> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(dir)?;
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("clip-{pid}-{seq}.mp4"));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((Self { path }, file)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "no unique video temp path"))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Removes `clip-*.mp4` files older than `STALE_CLIP_AGE` once per process.
+pub fn sweep_stale_clips_once() {
+    static SWEPT: Once = Once::new();
+    SWEPT.call_once(|| sweep_stale_clips_in(&video_temp_dir(), STALE_CLIP_AGE, SystemTime::now()));
+}
+
+/// Removes `clip-*.mp4` files in `dir` whose modification time is older than `max_age` at `now`.
+pub fn sweep_stale_clips_in(dir: &Path, max_age: Duration, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with("clip-") && name.ends_with(".mp4")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
 
 /// The video's position: `at` at the instant `anchor`, running from there unless paused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,5 +366,64 @@ mod tests {
         assert_eq!(to_hns(MS(1500)), 15_000_000);
         assert_eq!(pack(Size::new(1280, 720)), (1280 << 32) | 720);
         assert_eq!(unpack(pack(Size::new(640, 368))), Size::new(640, 368));
+    }
+
+    #[test]
+    fn url_classification_distinguishes_remote_http_from_local_and_file() {
+        assert!(is_remote_url("https://music.psytify.dev/v1/media?t=secret"));
+        assert!(is_remote_url("http://127.0.0.1:8080/v1/media?t=1"));
+        assert!(is_remote_url("HTTPS://example.com/clip"));
+        assert!(!is_remote_url("file:///C:/Users/test/clip.mp4"));
+        assert!(!is_remote_url("file:///tmp/clip.mp4"));
+        assert!(!is_remote_url(r"C:\Users\test\clip.mp4"));
+        assert!(!is_remote_url("/tmp/clip.mp4"));
+        assert!(!is_remote_url(""));
+    }
+
+    #[test]
+    fn temp_file_has_clip_mp4_name_and_removes_itself_on_drop() {
+        let dir = std::env::temp_dir().join(format!("psytify-reader-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (first, _) = TempFile::create_in(&dir).unwrap();
+        let (second, _) = TempFile::create_in(&dir).unwrap();
+        let p1 = first.path().to_path_buf();
+        let p2 = second.path().to_path_buf();
+        assert_ne!(p1, p2);
+        let name1 = p1.file_name().unwrap().to_str().unwrap();
+        assert!(name1.starts_with("clip-") && name1.ends_with(".mp4"), "{name1}");
+        assert!(p1.exists() && p2.exists());
+        drop(first);
+        assert!(!p1.exists());
+        assert!(p2.exists());
+        drop(second);
+        assert!(!p2.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_clip_sweep_removes_only_old_clip_mp4_files() {
+        let dir = std::env::temp_dir().join(format!("psytify-sweep-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let old_clip = dir.join("clip-99-0.mp4");
+        let fresh_clip = dir.join("clip-99-1.mp4");
+        let unrelated = dir.join("other-99-0.mp4");
+        fs::write(&old_clip, b"old").unwrap();
+        fs::write(&fresh_clip, b"fresh").unwrap();
+        fs::write(&unrelated, b"keep").unwrap();
+
+        let now = SystemTime::now();
+        let two_hours_ago = now - Duration::from_secs(7200);
+        let ten_mins_ago = now - Duration::from_secs(600);
+        fs::File::options().write(true).open(&old_clip).unwrap().set_modified(two_hours_ago).unwrap();
+        fs::File::options().write(true).open(&fresh_clip).unwrap().set_modified(ten_mins_ago).unwrap();
+        fs::File::options().write(true).open(&unrelated).unwrap().set_modified(two_hours_ago).unwrap();
+
+        sweep_stale_clips_in(&dir, STALE_CLIP_AGE, now);
+        assert!(!old_clip.exists(), "stale clip-*.mp4 must be swept");
+        assert!(fresh_clip.exists(), "recent clip-*.mp4 must be kept");
+        assert!(unrelated.exists(), "unrelated files must be untouched");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

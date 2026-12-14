@@ -13,6 +13,7 @@
 #![allow(unsafe_code)]
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -24,9 +25,10 @@ use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer2, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_PIXEL_ASPECT_RATIO,
     MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READER_ALL_STREAMS,
-    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR, MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateMediaType,
+    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
+    MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateMediaType,
     MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_FULL, MFStartup, MFVideoArea,
     MFVideoFormat_RGB32,
 };
@@ -42,9 +44,15 @@ use super::super::size::{self, Size};
 use super::reader::{self, Area, Moment, STARVING, Step, VideoClock};
 use super::{Copier, Shared, copy_rows};
 
-/// How long it waits for the address to open (as the GStreamer preroll does).
-const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long it waits for the address to open (remote clips are fully buffered to a local temp `.mp4` first,
+/// so this bounds the whole download; the reader thread runs on its own, never on the UI thread).
+const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+/// Logs a Media Foundation HRESULT failure without ever printing a signed URL or token.
+fn warn_mf(step: &str, err: &windows::core::Error) {
+    eprintln!("psytify: video mf: {step} failed (HRESULT 0x{:08x})", err.code().0 as u32);
+}
 
 /// What the UI asks of the reader thread.
 struct Control {
@@ -59,6 +67,8 @@ struct Control {
 struct Link {
     control: Mutex<Control>,
     signal: Condvar,
+    /// Lock-free cancellation flag checked every ~64 KB during temp clip download.
+    stop_flag: AtomicBool,
 }
 
 impl Link {
@@ -72,6 +82,11 @@ impl Link {
         control.version = control.version.wrapping_add(1);
         drop(control);
         self.signal.notify_all();
+    }
+
+    fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+        self.command(|control| control.stop = true);
     }
 
     /// Sleeps until a command newer than `version`, or `timeout`.
@@ -129,6 +144,7 @@ impl Pipeline {
                 version: 0,
             }),
             signal: Condvar::new(),
+            stop_flag: AtomicBool::new(false),
         });
         let (ready, opened) = mpsc::sync_channel(1);
         let (url, for_thread, frames) = (url.to_owned(), Arc::clone(&link), Arc::clone(&shared));
@@ -152,8 +168,8 @@ impl Pipeline {
                 Err(())
             }
             Err(_) => {
-                // Still on the network: the thread ends by itself when it comes back (nobody receives).
-                link.command(|control| control.stop = true);
+                // Still on the network: abort download / reading; the thread cleans up its temp file.
+                link.stop();
                 Err(())
             }
         }
@@ -213,7 +229,7 @@ impl Controls for Pipeline {
 
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        self.link.command(|control| control.stop = true);
+        self.link.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -263,45 +279,76 @@ enum Read {
 }
 
 /// The source reader and the geometry of its output, on the reader thread only.
+/// Field order matters: `reader` drops BEFORE `_temp`, closing Media Foundation's file handle
+/// before `TempFile::drop` deletes the temporary `.mp4` on Windows.
 struct Reader {
     reader: IMFSourceReader,
+    native: Size,
     target: Size,
+    resized: bool,
     picture: Picture,
+    _temp: Option<reader::TempFile>,
 }
 
 impl Reader {
-    fn open(url: &str, surface: Option<Size>) -> Result<(Self, Opened), ()> {
+    fn open(url: &str, surface: Option<Size>, link: &Link) -> Result<(Self, Opened), ()> {
         if !started() {
             return Err(());
         }
+        reader::sweep_stale_clips_once();
+        let temp = if reader::is_remote_url(url) {
+            let (temp, file) = reader::TempFile::create().map_err(|err| {
+                eprintln!("psytify: video mf: temp file create failed: {}", err.kind());
+            })?;
+            if let Err(err) =
+                psytify_core::api::download_video_to_file(url, file, &link.stop_flag, OPEN_TIMEOUT)
+            {
+                eprintln!("psytify: video mf: clip download failed: {err}");
+                return Err(());
+            }
+            Some(temp)
+        } else {
+            None
+        };
+        let source = match &temp {
+            Some(file) => HSTRING::from(file.path().as_os_str()),
+            None => HSTRING::from(url),
+        };
         // SAFETY: Media Foundation calls with valid arguments on a COM-initialised thread; every
         // object is released by its `Drop` on this same thread.
         unsafe {
-            let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1).map_err(|_| ())?;
-            let attributes = attributes.ok_or(())?;
-            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).map_err(|_| ())?;
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(url), &attributes).map_err(|_| ())?;
-            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(|_| ())?;
-            reader.SetStreamSelection(VIDEO, true).map_err(|_| ())?;
-            let native_type = reader.GetNativeMediaType(VIDEO, 0).map_err(|_| ())?;
-            let frame = reader::unpack(native_type.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|_| ())?);
+            let reader = create_source_reader(&source)?;
+            reader
+                .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
+                .map_err(|e| warn_mf("SetStreamSelection(all off)", &e))?;
+            reader
+                .SetStreamSelection(VIDEO, true)
+                .map_err(|e| warn_mf("SetStreamSelection(video on)", &e))?;
+            let native_type =
+                reader.GetNativeMediaType(VIDEO, 0).map_err(|e| warn_mf("GetNativeMediaType", &e))?;
+            let frame = reader::unpack(
+                native_type.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| warn_mf("GetUINT64(frame size)", &e))?,
+            );
             let area = reader::visible(frame, aperture(&native_type), frame);
             let native = Size::new(area.width, area.height);
             if native.width == 0 || native.height == 0 {
                 return Err(());
             }
             let target = surface.and_then(|surface| size::fit(native, surface)).unwrap_or(native);
-            let picture = set_output(&reader, target)?;
+            let (picture, resized) = set_output(&reader, native, target)?;
             let duration = duration(&reader);
-            Ok((Self { reader, target, picture }, Opened { native, target, duration }))
+            Ok((
+                Self { reader, native, target, resized, picture, _temp: temp },
+                Opened { native, target, duration },
+            ))
         }
     }
 
     /// A new output size; if the processor refuses it, the previous one stays.
     fn resize(&mut self, target: Size) {
-        if let Ok(picture) = set_output(&self.reader, target) {
+        if let Ok((picture, resized)) = set_output(&self.reader, self.native, target) {
             self.picture = picture;
+            self.resized = resized;
         }
         self.target = target;
     }
@@ -319,7 +366,8 @@ impl Reader {
             },
         };
         // SAFETY: a VT_I8 variant owns nothing; GUID_NULL means 100-nanosecond units.
-        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &position) }.map_err(|_| ())
+        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &position) }
+            .map_err(|e| warn_mf("SetCurrentPosition", &e))
     }
 
     /// The next sample, blocking (network, decoding).
@@ -330,11 +378,16 @@ impl Reader {
             self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))
         };
         let flags = flags as i32;
-        if read.is_err() || flags & MF_SOURCE_READERF_ERROR.0 != 0 {
+        if let Err(err) = read {
+            warn_mf("ReadSample", &err);
+            return Read::Failed;
+        }
+        if flags & MF_SOURCE_READERF_ERROR.0 != 0 {
             return Read::Failed;
         }
         if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 != 0 {
-            match current_picture(&self.reader, self.target) {
+            let expected = if self.resized { self.target } else { self.native };
+            match current_picture(&self.reader, expected) {
                 Ok(picture) => self.picture = picture,
                 Err(()) => return Read::Failed,
             }
@@ -356,25 +409,69 @@ impl Reader {
     }
 }
 
-/// Asks the processor for RGB32 at `target`, square pixels, and reads back what it gives.
-fn set_output(reader: &IMFSourceReader, target: Size) -> Result<Picture, ()> {
-    // SAFETY: Media Foundation calls with valid arguments on the reader thread.
-    unsafe {
-        let output = MFCreateMediaType().map_err(|_| ())?;
-        output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|_| ())?;
-        output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(|_| ())?;
-        output.SetUINT64(&MF_MT_FRAME_SIZE, reader::pack(target)).map_err(|_| ())?;
-        output.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, reader::pack(Size::new(1, 1))).map_err(|_| ())?;
-        reader.SetCurrentMediaType(VIDEO, None, &output).map_err(|_| ())?;
+/// Opens `IMFSourceReader` with advanced video processing first, falling back to standard video
+/// processing if the driver or format rejects the advanced processor.
+unsafe fn create_source_reader(source: &HSTRING) -> Result<IMFSourceReader, ()> {
+    if let Ok(reader) =
+        unsafe { create_reader_with(source, &MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING) }
+    {
+        return Ok(reader);
     }
-    current_picture(reader, target)
+    unsafe { create_reader_with(source, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING) }
+}
+
+unsafe fn create_reader_with(source: &HSTRING, attr: &GUID) -> Result<IMFSourceReader, ()> {
+    let mut attributes = None;
+    unsafe { MFCreateAttributes(&mut attributes, 1) }.map_err(|e| warn_mf("MFCreateAttributes", &e))?;
+    let attributes = attributes.ok_or(())?;
+    unsafe { attributes.SetUINT32(attr, 1) }.map_err(|e| warn_mf("SetUINT32(video processing)", &e))?;
+    unsafe { MFCreateSourceReaderFromURL(source, &attributes) }
+        .map_err(|e| warn_mf("MFCreateSourceReaderFromURL", &e))
+}
+
+/// Asks the processor for RGB32 at `target`, square pixels, falling back to native-resolution RGB32
+/// if `SetCurrentMediaType` refuses the resized type. Returns `(picture, resized)`.
+fn set_output(reader: &IMFSourceReader, native: Size, target: Size) -> Result<(Picture, bool), ()> {
+    // SAFETY: Media Foundation calls with valid arguments on the reader thread.
+    let resized = unsafe {
+        let output = MFCreateMediaType().map_err(|e| warn_mf("MFCreateMediaType", &e))?;
+        output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| warn_mf("SetGUID(major)", &e))?;
+        output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(|e| warn_mf("SetGUID(RGB32)", &e))?;
+        output
+            .SetUINT64(&MF_MT_FRAME_SIZE, reader::pack(target))
+            .map_err(|e| warn_mf("SetUINT64(frame size)", &e))?;
+        output
+            .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, reader::pack(Size::new(1, 1)))
+            .map_err(|e| warn_mf("SetUINT64(PAR)", &e))?;
+        match reader.SetCurrentMediaType(VIDEO, None, &output) {
+            Ok(()) => true,
+            Err(err) => {
+                warn_mf("SetCurrentMediaType(RGB32 resized)", &err);
+                let fallback = MFCreateMediaType().map_err(|e| warn_mf("MFCreateMediaType(fallback)", &e))?;
+                fallback
+                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                    .map_err(|e| warn_mf("SetGUID(fallback major)", &e))?;
+                fallback
+                    .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                    .map_err(|e| warn_mf("SetGUID(fallback RGB32)", &e))?;
+                reader
+                    .SetCurrentMediaType(VIDEO, None, &fallback)
+                    .map_err(|e| warn_mf("SetCurrentMediaType(RGB32 native)", &e))?;
+                false
+            }
+        }
+    };
+    let expected = if resized { target } else { native };
+    Ok((current_picture(reader, expected)?, resized))
 }
 
 fn current_picture(reader: &IMFSourceReader, target: Size) -> Result<Picture, ()> {
     // SAFETY: Media Foundation calls with valid arguments on the reader thread.
     unsafe {
-        let current = reader.GetCurrentMediaType(VIDEO).map_err(|_| ())?;
-        let frame = reader::unpack(current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|_| ())?);
+        let current = reader.GetCurrentMediaType(VIDEO).map_err(|e| warn_mf("GetCurrentMediaType", &e))?;
+        let frame = reader::unpack(
+            current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| warn_mf("GetUINT64(current size)", &e))?,
+        );
         let area = reader::visible(frame, aperture(&current), target);
         let tight = isize::try_from(frame.width).map_err(|_| ())?.saturating_mul(4);
         // The attribute is a UINT32 holding a signed stride.
@@ -483,7 +580,7 @@ fn run(
         let _ = ready.send(Err(()));
         return;
     };
-    let opened = Reader::open(&url, surface);
+    let opened = Reader::open(&url, surface, link);
     drop(url);
     let Ok((mut reader, opened)) = opened else {
         let _ = ready.send(Err(()));

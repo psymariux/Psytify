@@ -294,7 +294,7 @@ impl CoreState {
         {
             self.video.set_server(&self.settings.view.config.server);
             self.video.set_enabled(self.settings.view.config.video_instead_of_lyrics);
-            self.video.settle(&self.playback.view, effects);
+            self.video.settle(&self.playback.view, now, effects);
             // A track the catalogue had without a music video, for which the server has found one: the copies in
             // the queue and among the saved say so, and the frontends offer the video.
             for id in self.video.take_found() {

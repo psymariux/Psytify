@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "video")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -113,6 +115,8 @@ pub struct ApiClient {
     /// request to a storage node and the redirect costs about 2.7 seconds: listening again to a
     /// track or jumping inside it goes straight to the node. In memory only, never in logs.
     resolved: Arc<Mutex<HashMap<String, reqwest::Url>>>,
+    /// Server-provided `Retry-After` / `retry_after_secs` from the latest 429 response on this client.
+    last_retry_after: Arc<Mutex<Option<Duration>>>,
 }
 
 /// A cover URL is downloaded only over https from `archive.org` or one of its subdomains
@@ -184,7 +188,47 @@ impl ApiClient {
             }))
             .build()
             .map_err(|_| AppError::Network)?;
-        Ok(Self { http, download, covers, base: base.into(), resolved: Arc::default() })
+        Ok(Self {
+            http,
+            download,
+            covers,
+            base: base.into(),
+            resolved: Arc::default(),
+            last_retry_after: Arc::default(),
+        })
+    }
+
+    /// Takes the latest `Retry-After` hint recorded from a `429` response on this client.
+    pub(crate) fn take_retry_after(&self) -> Option<Duration> {
+        self.last_retry_after.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    fn clear_retry_after(&self) {
+        if let Ok(mut slot) = self.last_retry_after.lock() {
+            *slot = None;
+        }
+    }
+
+    fn record_retry_after(&self, delay: Option<Duration>) {
+        if let Ok(mut slot) = self.last_retry_after.lock() {
+            *slot = delay;
+        }
+    }
+
+    async fn error_from_response(&self, response: reqwest::Response) -> AppError {
+        let status = response.status();
+        let header_retry = parse_retry_after_header(&response);
+        let bytes = response.bytes().await.ok();
+        let code = bytes
+            .as_deref()
+            .and_then(|raw| serde_json::from_slice::<ApiErrorBody>(raw).ok())
+            .map(|b| b.error)
+            .unwrap_or_default();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let body_retry = bytes.as_deref().and_then(parse_retry_after_body);
+            self.record_retry_after(header_retry.or(body_retry));
+        }
+        api_error(status, code)
     }
 
     /// The backend address, without a trailing slash (whoever keeps a client cached compares it with
@@ -232,10 +276,10 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
+            self.clear_retry_after();
             return response.json::<T>().await.map_err(|e| AppError::from_http(&e));
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     pub async fn tracks(&self, query: TrackQuery) -> Result<Page<Track>, AppError> {
@@ -303,11 +347,11 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
-            let opened = response.json::<OpenedArtist>().await.map_err(|e| AppError::from_http(&e))?;
-            return Ok(opened.id);
+            self.clear_retry_after();
+            let opened = response.json::<OpenedArtist>().await.map_err(|e| AppError::from_http(&e));
+            return Ok(opened?.id);
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     /// Catalog album or playlist (`album/123`, `playlist/456`) with its tracks.
@@ -345,10 +389,10 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
+            self.clear_retry_after();
             return response.json::<SourcePlaylistPage>().await.map_err(|e| AppError::from_http(&e));
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     /// Brings an external search result into the catalog and returns the track. `source` is one
@@ -385,10 +429,10 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
+            self.clear_retry_after();
             return response.json::<DiscoverImport>().await.map_err(|e| AppError::from_http(&e));
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     /// Bytes of a cover, from the backend (`/v1/cover`): the client opens no connections to Deezer
@@ -559,9 +603,9 @@ impl ApiClient {
             return Err(api_error(status, "preparing".into()));
         }
         if !status.is_success() {
-            let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-            return Err(api_error(status, code));
+            return Err(self.error_from_response(response).await);
         }
+        self.clear_retry_after();
         let signed = response.json::<SignedUrl>().await.map_err(|e| AppError::from_http(&e))?;
         Ok(self.absolute(signed))
     }
@@ -577,10 +621,10 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
+            self.clear_retry_after();
             return Ok(());
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     /// A request with the login (profiles, friends, activity). `None` for replies without a body
@@ -604,13 +648,16 @@ impl ApiClient {
         }
         let response = request.send().await.map_err(|e| AppError::from_http(&e))?;
         match response.status() {
-            StatusCode::NO_CONTENT => Ok(None),
-            s if s.is_success() => response.json::<T>().await.map(Some).map_err(|e| AppError::from_http(&e)),
-            StatusCode::UNAUTHORIZED => Err(AppError::AuthExpired),
-            s => {
-                let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-                Err(api_error(s, code))
+            StatusCode::NO_CONTENT => {
+                self.clear_retry_after();
+                Ok(None)
             }
+            s if s.is_success() => {
+                self.clear_retry_after();
+                response.json::<T>().await.map(Some).map_err(|e| AppError::from_http(&e))
+            }
+            StatusCode::UNAUTHORIZED => Err(AppError::AuthExpired),
+            _ => Err(self.error_from_response(response).await),
         }
     }
 
@@ -624,12 +671,12 @@ impl ApiClient {
             .await
             .map_err(|e| AppError::from_http(&e))?;
         match response.status() {
-            s if s.is_success() => response.json::<Me>().await.map_err(|e| AppError::from_http(&e)),
-            StatusCode::UNAUTHORIZED => Err(AppError::AuthExpired),
-            s => {
-                let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-                Err(api_error(s, code))
+            s if s.is_success() => {
+                self.clear_retry_after();
+                response.json::<Me>().await.map_err(|e| AppError::from_http(&e))
             }
+            StatusCode::UNAUTHORIZED => Err(AppError::AuthExpired),
+            _ => Err(self.error_from_response(response).await),
         }
     }
 
@@ -646,11 +693,7 @@ impl ApiClient {
         // 202: the server is re-encoding the requested version; `Retry-After` says when to retry.
         if status == StatusCode::ACCEPTED {
             // The header, or `retry_after_secs` in the body (docs/BACKEND.md names the field).
-            let header = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok());
+            let header = parse_retry_after_header(&response).map(|d| d.as_secs());
             let seconds = match header {
                 Some(seconds) => seconds,
                 None => response
@@ -663,11 +706,11 @@ impl ApiClient {
             return Ok(DownloadReply::Preparing(Duration::from_secs(seconds.clamp(1, 10))));
         }
         if status.is_success() {
+            self.clear_retry_after();
             let signed = response.json::<SignedUrl>().await.map_err(|e| AppError::from_http(&e))?;
             return Ok(DownloadReply::Ready(self.absolute(signed)));
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     /// Opens the progressive listening: it checks the state at once (401 and 403 mean the URL has expired),
@@ -767,10 +810,10 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
+            self.clear_retry_after();
             return response.json::<ImportedPlaylist>().await.map_err(|e| AppError::from_http(&e));
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     pub async fn import_item(&self, identifier: &str) -> Result<DiscoverImport, AppError> {
@@ -786,10 +829,10 @@ impl ApiClient {
             .map_err(|e| AppError::from_http(&e))?;
         let status = response.status();
         if status.is_success() {
+            self.clear_retry_after();
             return response.json::<DiscoverImport>().await.map_err(|e| AppError::from_http(&e));
         }
-        let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
-        Err(api_error(status, code))
+        Err(self.error_from_response(response).await)
     }
 
     pub async fn artist(&self, id: Uuid) -> Result<ArtistPage, AppError> {
@@ -1008,8 +1051,95 @@ fn check_storage_status(status: StatusCode) -> Result<(), AppError> {
     match status {
         s if s.is_success() => Ok(()),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(AppError::UrlExpired),
+        StatusCode::TOO_MANY_REQUESTS => Err(api_error(status, "rate_limited".into())),
         s => Err(api_error(s, "storage".into())),
     }
+}
+
+/// Whether `err` represents HTTP 429 / rate limiting from the backend or storage.
+pub(crate) fn is_rate_limited(err: &AppError) -> bool {
+    matches!(err, AppError::Api { status: 429, .. })
+        || matches!(err, AppError::Api { code, .. } if code == "rate_limited")
+}
+
+/// Parses an integer `Retry-After` header in seconds, clamped to a safe `1..=120`s range.
+fn parse_retry_after_header(response: &reqwest::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|secs| Duration::from_secs(secs.clamp(1, 120)))
+}
+
+/// Parses `retry_after_secs` from a JSON error body, clamped to `1..=120`s.
+fn parse_retry_after_body(bytes: &[u8]) -> Option<Duration> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let secs = body.get("retry_after_secs")?.as_u64()?;
+    Some(Duration::from_secs(secs.clamp(1, 120)))
+}
+
+#[cfg(feature = "video")]
+const VIDEO_STOP_CHECK_BYTES: usize = 64 * 1024;
+#[cfg(feature = "video")]
+const VIDEO_STOP_POLL: Duration = Duration::from_millis(50);
+
+/// Downloads a remote `http://` / `https://` video clip into `file` synchronously for a dedicated
+/// playback worker thread (such as Media Foundation on Windows), checking `stop` before starting,
+/// periodically while awaiting I/O, and every ~64 KB written so closing or skipping aborts immediately.
+/// Never logs or includes `url` in any returned error.
+#[cfg(feature = "video")]
+pub fn download_video_to_file(
+    url: &str,
+    file: std::fs::File,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> Result<(), AppError> {
+    if stop.load(Ordering::Acquire) {
+        return Err(AppError::Cancelled);
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| AppError::InvalidResponse)?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::InvalidResponse);
+    }
+    let rt =
+        tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| AppError::Network)?;
+    rt.block_on(async move {
+        let user_agent = concat!("psytify/", env!("CARGO_PKG_VERSION"));
+        let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(timeout)
+            .user_agent(user_agent)
+            .build()
+            .map_err(|_| AppError::Network)?;
+
+        let download = async {
+            let mut response = client.get(parsed).send().await.map_err(|e| AppError::from_http(&e))?;
+            check_storage_status(response.status())?;
+            let mut out = tokio::fs::File::from_std(file);
+            while let Some(chunk) = response.chunk().await.map_err(|e| AppError::from_http(&e))? {
+                for piece in chunk.chunks(VIDEO_STOP_CHECK_BYTES) {
+                    if stop.load(Ordering::Acquire) {
+                        return Err(AppError::Cancelled);
+                    }
+                    out.write_all(piece).await.map_err(|_| AppError::Io("video-temp".into()))?;
+                }
+            }
+            out.flush().await.map_err(|_| AppError::Io("video-temp".into()))?;
+            Ok(())
+        };
+
+        let wait_stop = async {
+            while !stop.load(Ordering::Acquire) {
+                tokio::time::sleep(VIDEO_STOP_POLL).await;
+            }
+        };
+
+        tokio::select! {
+            () = wait_stop => Err(AppError::Cancelled),
+            res = tokio::time::timeout(timeout, download) => res.map_err(|_| AppError::Timeout)?,
+        }
+    })
 }
 
 /// Archive identifier: it comes from the server but ends up in a path, so it is checked again.
@@ -1047,7 +1177,10 @@ fn cover_error(status: StatusCode, body: &str) -> AppError {
     api_error(status, code)
 }
 
-fn api_error(status: StatusCode, code: String) -> AppError {
+fn api_error(status: StatusCode, mut code: String) -> AppError {
+    if status == StatusCode::TOO_MANY_REQUESTS && code.is_empty() {
+        code = "rate_limited".into();
+    }
     let message = match code.as_str() {
         "not_found" => "Contenuto non disponibile.",
         "not_downloadable" => "Questo brano non è scaricabile.",
@@ -1842,5 +1975,71 @@ mod tests {
     fn sha256_hex(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         crate::offline::hex(&Sha256::digest(bytes))
+    }
+
+    #[tokio::test]
+    async fn a_429_normalizes_empty_body_and_records_retry_after() {
+        let reply_header = "HTTP/1.1 429 Too Many Requests\r\nretry-after: 17\r\ncontent-type: text/html\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy";
+        let (url, _) = serve_once(reply_header).await;
+        let api = ApiClient::new(&url).unwrap();
+        let err = api.stream_url(Uuid::nil(), Quality::Standard).await.unwrap_err();
+        assert!(is_rate_limited(&err));
+        assert!(matches!(err, AppError::Api { status: 429, ref code, .. } if code == "rate_limited"));
+        assert_eq!(api.take_retry_after(), Some(Duration::from_secs(17)));
+        assert_eq!(api.take_retry_after(), None, "consumed once");
+
+        let body = r#"{"error":"rate_limited","retry_after_secs":25}"#;
+        let reply_body: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (url, _) = serve_once(reply_body).await;
+        let api = ApiClient::new(&url).unwrap();
+        let err = api.prepare_video(Uuid::nil()).await.unwrap_err();
+        assert!(is_rate_limited(&err));
+        assert_eq!(api.take_retry_after(), Some(Duration::from_secs(25)));
+    }
+
+    #[cfg(feature = "video")]
+    #[tokio::test]
+    async fn video_download_writes_temp_file_and_aborts_on_stop() {
+        let (base, _) = range_server::start().await;
+        let dir = ScratchDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let small_path = dir.0.join("small.mp4");
+        let file = std::fs::File::create(&small_path).unwrap();
+        let stop = AtomicBool::new(false);
+        let url = format!("{base}/signed/small?sig=1");
+        tokio::task::spawn_blocking(move || {
+            download_video_to_file(&url, file, &stop, Duration::from_secs(10))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let expected: Vec<u8> = (0..range_server::SMALL).map(range_server::byte).collect();
+        assert_eq!(std::fs::read(&small_path).unwrap(), expected);
+
+        // Slow `/node` stream: toggling `stop` aborts immediately instead of downloading all 8 MiB.
+        let slow_path = dir.0.join("slow.mp4");
+        let file = std::fs::File::create(&slow_path).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            stop_bg.store(true, Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let url = format!("{base}/orig");
+        let res = tokio::task::spawn_blocking(move || {
+            download_video_to_file(&url, file, &stop, Duration::from_secs(20))
+        })
+        .await
+        .unwrap();
+        assert_eq!(res, Err(AppError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

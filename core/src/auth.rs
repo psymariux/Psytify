@@ -28,6 +28,11 @@ use crate::error::AppError;
 /// Time allowed to the user to complete the login in the browser.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+/// After the browser returns, how long the app keeps trying to reach Clerk. On a phone the callback arrives while
+/// the app is still behind the browser, where the system may hold its network back (background data, battery
+/// saving) until it is in front again.
+const RETURN_PATIENCE: Duration = Duration::from_secs(90);
+const RETURN_RETRY_EVERY: Duration = Duration::from_secs(2);
 /// The browser's callback request is a GET line with a few headers.
 const MAX_CALLBACK_BYTES: usize = 16 * 1024;
 /// The session token lasts a minute: it is renewed a little before.
@@ -522,6 +527,26 @@ async fn call_as<T: serde::de::DeserializeOwned>(
     serde_json::from_value(body).map_err(|_| AppError::InvalidResponse)
 }
 
+/// A `GET` that, when the network is not there, tries again every couple of seconds for up to `patience`. Only
+/// for reads: they change nothing on Clerk, so repeating one is harmless.
+async fn get_patiently<T: serde::de::DeserializeOwned>(
+    app: &ClerkApp,
+    path: &str,
+    client: &mut String,
+    query: &[(&str, &str)],
+    patience: Duration,
+) -> Result<Envelope<T>, AppError> {
+    let deadline = Instant::now() + patience;
+    loop {
+        match call_as(app, reqwest::Method::GET, path, client, query).await {
+            Err(AppError::Network | AppError::Timeout) if Instant::now() + RETURN_RETRY_EVERY < deadline => {
+                tokio::time::sleep(RETURN_RETRY_EVERY).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// A new client: the starting point of every sign-in.
 async fn new_client(app: &ClerkApp) -> Result<String, AppError> {
     let mut client = String::new();
@@ -532,7 +557,7 @@ async fn new_client(app: &ClerkApp) -> Result<String, AppError> {
 /// The session just created, with the user: it is saved to disk.
 async fn finish(app: &ClerkApp, mut client: String, session_id: &str) -> Result<Step, AppError> {
     let envelope: Envelope<ClientBody> =
-        call_as(app, reqwest::Method::GET, "/client", &mut client, &[]).await?;
+        get_patiently(app, "/client", &mut client, &[], RETURN_PATIENCE).await?;
     let user = envelope
         .response
         .sessions
@@ -772,7 +797,7 @@ pub async fn oauth_finish(app: ClerkApp, oauth: Oauth) -> Result<Step, AppError>
     let query: Vec<(&str, &str)> =
         nonce.as_deref().map(|n| vec![("rotating_token_nonce", n)]).unwrap_or_default();
     let envelope: Envelope<SignInBody> =
-        call_as(&app, reqwest::Method::GET, &path, &mut client, &query).await?;
+        get_patiently(&app, &path, &mut client, &query, RETURN_PATIENCE).await?;
     let sign_in = envelope.response;
     if sign_in.status == "complete" {
         let session = sign_in.created_session_id.ok_or(AppError::AuthFailed)?;

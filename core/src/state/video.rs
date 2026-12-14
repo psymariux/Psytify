@@ -58,6 +58,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::api::client::is_rate_limited;
 use crate::api::{ApiClient, SignedUrl};
 use crate::auth::Secret;
 use crate::clip_pick::{self, Candidate, Wanted};
@@ -90,6 +91,11 @@ pub const MAX_LEAD: Duration = Duration::from_millis(1500);
 pub const SETTLE: Duration = Duration::from_millis(600);
 /// Tracks of which it is remembered that the preparation was asked (discarded: the least recent).
 const PREPARED: usize = 128;
+/// Minimum backoff for `video-url` retries when the server responds with `429`.
+pub const VIDEO_RATE_LIMIT_MIN: Duration = Duration::from_secs(15);
+pub const VIDEO_RATE_LIMIT_MAX: Duration = Duration::from_secs(60);
+/// Cooldown applied to `PrepareAhead` when `/video/prepare` returns `429`.
+pub const PREPARE_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(30);
 
 /// The wait before the request for the full version number `done + 1`.
 pub fn upgrade_wait(done: u32) -> Duration {
@@ -100,6 +106,14 @@ pub fn upgrade_wait(done: u32) -> Duration {
 /// 15… seconds.
 pub fn poll_wait(done: u32) -> Duration {
     Duration::from_secs((2u64 << done.min(3)).min(15))
+}
+
+/// Exponential backoff after `429` (`15s, 30s, 60s`), respecting a server `Retry-After` hint if larger.
+pub fn rate_limit_wait(done: u32, retry_after: Option<Duration>) -> Duration {
+    let shift = done.min(2);
+    let backoff =
+        Duration::from_secs((VIDEO_RATE_LIMIT_MIN.as_secs() << shift).min(VIDEO_RATE_LIMIT_MAX.as_secs()));
+    retry_after.map_or(backoff, |hint| backoff.max(hint).min(Duration::from_secs(120)))
 }
 
 /// The server says the track has no music video (not even on YouTube): not a failure.
@@ -333,6 +347,8 @@ pub(crate) enum Prepared {
     Found,
     /// `404`: no music video for this track.
     Missing,
+    /// `429`: rate-limited; back off further `PrepareAhead` requests.
+    RateLimited,
     /// Anything else (network, a server error): nothing is learnt.
     Unknown,
 }
@@ -435,6 +451,7 @@ pub(crate) struct Video {
     prepared: VecDeque<Uuid>,
     /// Tracks the catalogue had without a video for which the server has found one, for the other domains.
     found: Vec<Uuid>,
+    prepare_cooldown_until: Option<Instant>,
 }
 
 impl Default for Video {
@@ -470,6 +487,7 @@ impl Video {
             failures: 0,
             prepared: VecDeque::new(),
             found: Vec::new(),
+            prepare_cooldown_until: None,
         }
     }
 
@@ -487,7 +505,12 @@ impl Video {
         if self.server != *server {
             self.server.clone_from(server);
             self.api = ApiClient::new(&config::api_url(server.as_deref()));
+            self.prepare_cooldown_until = None;
         }
+    }
+
+    fn take_retry_after(&self) -> Option<Duration> {
+        self.api.as_ref().ok().and_then(ApiClient::take_retry_after)
     }
 
     pub(crate) fn apply(&mut self, command: VideoCmd, _now: Instant, effects: &mut Vec<Effect>) {
@@ -538,7 +561,7 @@ impl Video {
         std::mem::take(&mut self.found)
     }
 
-    pub(crate) fn done(&mut self, done: Done, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn done(&mut self, done: Done, now: Instant, effects: &mut Vec<Effect>) {
         match done {
             Done::Url { ticket, result } => {
                 // A reply that is not the one of the last request (another track, the video hidden, another
@@ -556,6 +579,12 @@ impl Video {
             Done::Prepared { id, outcome } => {
                 if outcome == Prepared::Found && !self.found.contains(&id) {
                     self.found.push(id);
+                } else if outcome == Prepared::RateLimited {
+                    let wait = self
+                        .take_retry_after()
+                        .unwrap_or(PREPARE_RATE_LIMIT_COOLDOWN)
+                        .max(PREPARE_RATE_LIMIT_COOLDOWN);
+                    self.prepare_cooldown_until = Some(now + wait);
                 }
             }
         }
@@ -563,7 +592,7 @@ impl Video {
 
     /// After each input: the music video the track playing needs, and what the server must
     /// prepare. Without news it compares and that is all: an idle core arms nothing and publishes nothing.
-    pub(crate) fn settle(&mut self, playback: &PlaybackView, effects: &mut Vec<Effect>) {
+    pub(crate) fn settle(&mut self, playback: &PlaybackView, now: Instant, effects: &mut Vec<Effect>) {
         self.facts = playback
             .queue
             .current()
@@ -571,7 +600,7 @@ impl Video {
         let current =
             playback.queue.current().filter(|track| track.has_video && self.enabled).map(|track| track.id);
         self.settle_clip(current, effects);
-        self.settle_ahead(playback, effects);
+        self.settle_ahead(playback, now, effects);
         self.show();
     }
 
@@ -634,6 +663,13 @@ impl Video {
             }
             // No music video for this track: the cover or the lyrics stay, and nobody is told.
             Err(error) if no_video(&error) => self.set(Stage::Unsuitable { track }),
+            // Rate-limited (`429`): back off cleanly (respecting `Retry-After` / minimum backoff).
+            Err(error) if is_rate_limited(&error) && self.polls < MAX_POLLS => {
+                let wait = rate_limit_wait(self.polls, self.take_retry_after());
+                self.polling = true;
+                effects.push(Effect::Timer { key: TimerKey::Video(Timer::Poll), after: wait });
+                self.polls += 1;
+            }
             // Still downloading, or a moment without network: it is asked again a little later.
             Err(error) if transient(&error) && self.polls < MAX_POLLS => {
                 self.polling = true;
@@ -655,18 +691,22 @@ impl Video {
             (Some(offered), Some(shown)) => offered > shown,
             _ => true,
         };
-        if let Ok(signed) = result
-            && better(&signed)
-            && self.suitable(track, &signed)
-        {
-            let replaced = match std::mem::take(&mut self.stage) {
-                Stage::Ready { clip, .. } => Some(clip),
-                _ => None,
-            };
-            let clip = self.clip(signed);
-            self.set(Stage::Ready { track, clip, replaced });
+        match result {
+            Ok(signed) if better(&signed) && self.suitable(track, &signed) => {
+                let replaced = match std::mem::take(&mut self.stage) {
+                    Stage::Ready { clip, .. } => Some(clip),
+                    _ => None,
+                };
+                let clip = self.clip(signed);
+                self.set(Stage::Ready { track, clip, replaced });
+                self.arm(effects);
+            }
+            Err(error) if is_rate_limited(&error) => {
+                let wait = rate_limit_wait(self.upgrades, self.take_retry_after());
+                self.arm_after(effects, wait);
+            }
+            _ => self.arm(effects),
         }
-        self.arm(effects);
     }
 
     /// The video served is a music video of `track` (or the server does not say what it is).
@@ -722,13 +762,16 @@ impl Video {
 
     /// Arms the upgrade timer if the music video shown is not yet complete.
     fn arm(&mut self, effects: &mut Vec<Effect>) {
+        self.arm_after(effects, upgrade_wait(self.upgrades));
+    }
+
+    fn arm_after(&mut self, effects: &mut Vec<Effect>, after: Duration) {
         let Stage::Ready { clip, .. } = &self.stage else { return };
         if clip.is_full() || self.upgrades >= MAX_UPGRADES {
             return;
         }
         self.armed = true;
-        effects
-            .push(Effect::Timer { key: TimerKey::Video(Timer::Upgrade), after: upgrade_wait(self.upgrades) });
+        effects.push(Effect::Timer { key: TimerKey::Video(Timer::Upgrade), after });
     }
 
     fn disarm(&mut self, effects: &mut Vec<Effect>) {
@@ -770,12 +813,16 @@ impl Video {
     /// When a track starts to play (or whoever listens turns the music videos on after one has already
     /// started) the server prepares the current one and the next ones. Each track once, also those the catalogue
     /// has without a video: the server may find one.
-    fn settle_ahead(&mut self, playback: &PlaybackView, effects: &mut Vec<Effect>) {
+    fn settle_ahead(&mut self, playback: &PlaybackView, now: Instant, effects: &mut Vec<Effect>) {
         let begun = std::mem::replace(&mut self.started, playback.started) != playback.started;
         let enabled = std::mem::take(&mut self.just_enabled);
         if !self.ahead || !self.enabled || playback.started == 0 || !(begun || enabled) {
             return;
         }
+        if self.prepare_cooldown_until.is_some_and(|until| now < until) {
+            return;
+        }
+        self.prepare_cooldown_until = None;
         let queue = &playback.queue;
         let ahead = queue.current().into_iter().chain(queue.upcoming().take(AHEAD).map(|(_, track)| track));
         let ids: Vec<Uuid> = ahead.filter(|track| !track.video_ready).map(|track| track.id).collect();
@@ -814,6 +861,7 @@ impl Job {
                     Ok(api) => match api.prepare_video(id).await {
                         Ok(()) => Prepared::Found,
                         Err(error) if no_video(&error) => Prepared::Missing,
+                        Err(error) if is_rate_limited(&error) => Prepared::RateLimited,
                         Err(_) => Prepared::Unknown,
                     },
                     Err(_) => Prepared::Unknown,
@@ -883,6 +931,7 @@ mod tests {
         prepares: Vec<Uuid>,
         /// The upgrade timer is armed, and how many times it has been armed in all.
         upgrade: bool,
+        upgrade_wait: Option<Duration>,
         arms: usize,
         /// The waits of the poll timer armed, since the last reading.
         polls: Vec<Duration>,
@@ -900,6 +949,7 @@ mod tests {
                 urls: Vec::new(),
                 prepares: Vec::new(),
                 upgrade: false,
+                upgrade_wait: None,
                 arms: 0,
                 polls: Vec::new(),
                 loads: Vec::new(),
@@ -926,8 +976,9 @@ mod tests {
                             }
                         }
                         Effect::Timer { key: TimerKey::Video(Timer::Upgrade), after } => {
-                            assert!(after == UPGRADE_WAIT || after == SLOW_UPGRADE_WAIT);
+                            assert!(after >= UPGRADE_WAIT);
                             self.upgrade = true;
+                            self.upgrade_wait = Some(after);
                             self.arms += 1;
                         }
                         Effect::CancelTimer(TimerKey::Video(Timer::Upgrade)) => self.upgrade = false,
@@ -1816,5 +1867,46 @@ mod tests {
         let behind = measure(secs(5));
         assert!(alignment.align(&started, behind, false, start + Duration::from_millis(500)).is_none());
         assert!(alignment.align(&started, behind, false, start + RESYNC_PAUSE).seek.is_some());
+    }
+
+    #[test]
+    fn a_429_on_video_url_backs_off_with_minimum_and_respects_retry_after() {
+        let mut rig = Rig::new();
+        rig.play(vec![clip_track(1)]);
+        rig.video(VideoCmd::Show(true));
+        let limited = || AppError::Api { status: 429, code: "rate_limited".into(), message: "429".into() };
+        rig.answer_last(Err(limited()));
+        assert_eq!(rig.polls, [VIDEO_RATE_LIMIT_MIN]);
+        assert_eq!(rig.state(), ClipState::Loading);
+
+        rig.fire_poll();
+        rig.answer_last(Err(limited()));
+        assert_eq!(rig.polls, [VIDEO_RATE_LIMIT_MIN, VIDEO_RATE_LIMIT_MIN * 2]);
+
+        // Server `Retry-After` larger than exponential backoff is respected.
+        assert_eq!(rate_limit_wait(0, Some(secs(42))), secs(42));
+        assert_eq!(rate_limit_wait(0, Some(secs(2))), VIDEO_RATE_LIMIT_MIN);
+    }
+
+    #[test]
+    fn a_429_on_upgrade_or_prepare_backs_off_without_hammering() {
+        let mut rig = Rig::showing_360();
+        rig.fire_upgrade();
+        let limited = AppError::Api { status: 429, code: "rate_limited".into(), message: "429".into() };
+        rig.answer_last(Err(limited));
+        assert!(rig.upgrade);
+        assert!(rig.upgrade_wait.is_some_and(|w| w >= VIDEO_RATE_LIMIT_MIN));
+
+        // 429 on Prepare pauses further PrepareAhead calls until the cooldown passes.
+        let mut rig = Rig::new();
+        rig.video(VideoCmd::PrepareAhead(true));
+        rig.play(vec![clip_track(1), clip_track(2), clip_track(3), clip_track(4)]);
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2), id(3)]);
+        rig.prepared(id(1), Prepared::RateLimited);
+        rig.next();
+        assert!(rig.prepares.is_empty(), "suppressed during 429 cooldown");
+        rig.now += PREPARE_RATE_LIMIT_COOLDOWN;
+        rig.next();
+        assert_eq!(rig.prepares, [id(4)], "resumes after cooldown");
     }
 }

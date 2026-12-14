@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::api::client::is_rate_limited;
 use crate::api::{self, Album, ApiClient, ArtistPage, Quality, Track};
 use crate::config::{self, PlaybackFields, taste};
 use crate::effect::{self, Effect, TimerKey};
@@ -65,6 +66,21 @@ const LISTENED_STEP: Duration = Duration::from_secs(1);
 /// pause, end or track change: a publish every few seconds would wake the frontends
 /// for nothing.
 const LISTENED_FLUSH_MS: u64 = 15_000;
+/// Minimum backoff when `stream-url` returns `429` (`5s -> 10s`), capped at `STREAM_RATE_LIMIT_MAX`.
+pub const STREAM_RATE_LIMIT_MIN: Duration = Duration::from_secs(5);
+pub const STREAM_RATE_LIMIT_MAX: Duration = Duration::from_secs(60);
+/// Maximum automatic retries on `429` before surfacing the rate-limit error.
+pub const MAX_LOAD_RATE_LIMIT_RETRIES: u32 = 2;
+/// Cooldown applied to `Warm` / `warm_ahead` / `prefetch_next` after a `429`.
+pub const WARM_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(20);
+
+/// Backoff after a `429` on `stream-url`, respecting a server `Retry-After` hint if larger.
+pub fn stream_rate_limit_wait(attempt: u32, retry_after: Option<Duration>) -> Duration {
+    let shift = attempt.min(3);
+    let backoff =
+        Duration::from_secs((STREAM_RATE_LIMIT_MIN.as_secs() << shift).min(STREAM_RATE_LIMIT_MAX.as_secs()));
+    retry_after.map_or(backoff, |hint| backoff.max(hint).min(Duration::from_secs(120)))
+}
 
 /// After how long the timer stops the music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +334,8 @@ impl PlaybackView {
 pub(crate) enum Timer {
     /// The tick: reads the audio's position and state. Armed only while playing.
     Tick,
+    /// Retries a rate-limited `stream-url` load after backoff.
+    RetryLoad,
 }
 
 /// The domain's async jobs (network), which the host runs on the runtime.
@@ -534,6 +552,10 @@ pub(crate) struct Playback {
     feed: Option<Arc<Feed>>,
     /// What the system and Discord show.
     system: System,
+    load_rate_limit_retries: u32,
+    retry_load_armed: bool,
+    warm_cooldown_until: Option<Instant>,
+    last_now: Option<Instant>,
 }
 
 impl Default for Playback {
@@ -608,6 +630,10 @@ impl Playback {
             ticket: 0,
             feed: None,
             system: System::default(),
+            load_rate_limit_retries: 0,
+            retry_load_armed: false,
+            warm_cooldown_until: None,
+            last_now: None,
         }
     }
 
@@ -623,6 +649,29 @@ impl Playback {
         if self.server != *server {
             self.server.clone_from(server);
             self.api = ApiClient::new(&config::api_url(server.as_deref()));
+            self.warm_cooldown_until = None;
+        }
+    }
+
+    fn take_retry_after(&self) -> Option<Duration> {
+        self.api.as_ref().ok().and_then(ApiClient::take_retry_after)
+    }
+
+    fn record_warm_cooldown(&mut self, retry_after: Option<Duration>) {
+        let wait = retry_after.unwrap_or(WARM_RATE_LIMIT_COOLDOWN).max(WARM_RATE_LIMIT_COOLDOWN);
+        if let Some(now) = self.last_now {
+            self.warm_cooldown_until = Some(now + wait);
+        }
+    }
+
+    fn warm_in_cooldown(&mut self) -> bool {
+        match (self.warm_cooldown_until, self.last_now) {
+            (Some(until), Some(now)) if now < until => true,
+            (Some(_), Some(_)) => {
+                self.warm_cooldown_until = None;
+                false
+            }
+            _ => false,
         }
     }
 
@@ -764,6 +813,7 @@ impl Playback {
     }
 
     pub(crate) fn apply(&mut self, command: PlaybackCmd, now: Instant, effects: &mut Vec<Effect>) {
+        self.last_now = Some(now);
         self.origin.get_or_insert(now);
         match command {
             PlaybackCmd::Play { tracks, start } => {
@@ -972,6 +1022,7 @@ impl Playback {
     }
 
     pub(crate) fn fire(&mut self, timer: Timer, now: Instant, effects: &mut Vec<Effect>) {
+        self.last_now = Some(now);
         match timer {
             Timer::Tick => {
                 self.ticking = false;
@@ -979,11 +1030,26 @@ impl Playback {
                     effects.push(Effect::Audio(AudioOp::Poll));
                 }
             }
+            Timer::RetryLoad => {
+                self.retry_load_armed = false;
+                if let PlaybackState::Loading { track_id } = self.view.state
+                    && self.view.queue.current().is_some_and(|t| t.id == track_id)
+                {
+                    effects.push(Effect::Run(effect::Job::Playback(Job::Load {
+                        api: self.api.clone(),
+                        track_id,
+                        quality: self.view.quality,
+                        generation: self.view.generation,
+                        local: None,
+                    })));
+                }
+            }
         }
         self.sync(now, effects);
     }
 
     pub(crate) fn done(&mut self, done: Done, now: Instant, effects: &mut Vec<Effect>) {
+        self.last_now = Some(now);
         match done {
             Done::Loaded { generation, result, lost } => {
                 if let Some(reason) = lost
@@ -995,6 +1061,10 @@ impl Playback {
                 self.loaded(generation, result, effects);
             }
             Done::Warmed { track_id, quality, result } => {
+                if result.as_ref().is_err_and(is_rate_limited) {
+                    let retry_after = self.take_retry_after();
+                    self.record_warm_cooldown(retry_after);
+                }
                 // If it does not succeed, the track opens normally when it starts.
                 self.warm.finish(track_id, quality, result.ok());
             }
@@ -1040,6 +1110,7 @@ impl Playback {
     }
 
     pub(crate) fn audio(&mut self, fact: AudioFact, now: Instant, effects: &mut Vec<Effect>) {
+        self.last_now = Some(now);
         match fact {
             AudioFact::Started(result) => self.started(result, now, effects),
             AudioFact::Position(position) => {
@@ -1058,6 +1129,7 @@ impl Playback {
     /// The core stops: the audio goes silent, the connections of the warm tracks close, and the listening time
     /// reaches the library before the settings write for the last time.
     pub(crate) fn close(&mut self, now: Instant, effects: &mut Vec<Effect>) {
+        self.last_now = Some(now);
         // The last save keeps where the entry was, so the next start resumes it there.
         if self.view.is_active()
             && let Some(track) = self.view.queue.current()
@@ -1176,7 +1248,7 @@ impl Playback {
         };
         effects.push(Effect::Audio(AudioOp::Stop));
         self.remember_recent(track_id);
-        let generation = self.begin_loading(track_id, now);
+        let generation = self.begin_loading(track_id, now, effects);
         let quality = self.view.quality;
         // A track downloaded to the device plays from its file: it takes precedence over the buffer of an
         // earlier listen and over the warm head (which for it is not even prepared).
@@ -1208,11 +1280,15 @@ impl Playback {
 
     /// Starts a load: returns its number. The replies of superseded loads are
     /// ignored.
-    fn begin_loading(&mut self, track_id: Uuid, now: Instant) -> u64 {
+    fn begin_loading(&mut self, track_id: Uuid, now: Instant, effects: &mut Vec<Effect>) -> u64 {
         self.flush_listened();
         self.starting = None;
         self.resume = None;
         self.last_polled = Duration::ZERO;
+        self.load_rate_limit_retries = 0;
+        if std::mem::take(&mut self.retry_load_armed) {
+            effects.push(Effect::CancelTimer(TimerKey::Playback(Timer::RetryLoad)));
+        }
         let view = self.view_mut();
         view.generation += 1;
         view.state = PlaybackState::Loading { track_id };
@@ -1250,6 +1326,18 @@ impl Playback {
                 match self.view.queue.current().cloned().filter(|track| self.healing.insert(track.id)) {
                     Some(track) => self.heal.push(Arc::new(track)),
                     None => self.set_state(PlaybackState::Error(err.to_string())),
+                }
+            }
+            Err(err) if is_rate_limited(&err) => {
+                let retry_after = self.take_retry_after();
+                self.record_warm_cooldown(retry_after);
+                if self.load_rate_limit_retries < MAX_LOAD_RATE_LIMIT_RETRIES {
+                    let wait = stream_rate_limit_wait(self.load_rate_limit_retries, retry_after);
+                    self.load_rate_limit_retries += 1;
+                    self.retry_load_armed = true;
+                    effects.push(Effect::Timer { key: TimerKey::Playback(Timer::RetryLoad), after: wait });
+                } else {
+                    self.set_state(PlaybackState::Error(err.to_string()));
                 }
             }
             Err(err) => self.set_state(PlaybackState::Error(err.to_string())),
@@ -1347,6 +1435,10 @@ impl Playback {
         effects.push(Effect::Audio(AudioOp::Stop));
         self.flush_listened();
         self.starting = None;
+        self.load_rate_limit_retries = 0;
+        if std::mem::take(&mut self.retry_load_armed) {
+            effects.push(Effect::CancelTimer(TimerKey::Playback(Timer::RetryLoad)));
+        }
         // A request for automatic playback still in flight no longer counts.
         self.autoplay_ask = None;
         self.set_state(PlaybackState::Stopped);
@@ -1673,7 +1765,7 @@ impl Playback {
             return;
         }
         let (track_id, quality) = (next.id, self.view.quality);
-        if self.local.contains_key(&track_id) {
+        if self.local.contains_key(&track_id) || self.warm_in_cooldown() {
             return;
         }
         if self.warm.release(track_id, quality) || !self.warm.begin(track_id, quality) {
@@ -1689,7 +1781,11 @@ impl Playback {
         let already_playing =
             self.cached.as_ref().is_some_and(|(id, cached, _)| *id == track_id && *cached == quality);
         // A track on the device does not need a warm head from the network.
-        if already_playing || self.local.contains_key(&track_id) || !self.warm.begin(track_id, quality) {
+        if already_playing
+            || self.local.contains_key(&track_id)
+            || self.warm_in_cooldown()
+            || !self.warm.begin(track_id, quality)
+        {
             return;
         }
         let api = self.api.clone();
@@ -1839,6 +1935,7 @@ mod tests {
         arms: u32,
         media: Vec<MediaOp>,
         discord: Vec<DiscordOp>,
+        retry_loads: Vec<Option<Duration>>,
     }
 
     impl Rig {
@@ -1852,6 +1949,7 @@ mod tests {
                 arms: 0,
                 media: Vec::new(),
                 discord: Vec::new(),
+                retry_loads: Vec::new(),
             }
         }
 
@@ -1866,6 +1964,12 @@ mod tests {
                         self.arms += 1;
                     }
                     Effect::CancelTimer(TimerKey::Playback(Timer::Tick)) => self.armed = false,
+                    Effect::Timer { key: TimerKey::Playback(Timer::RetryLoad), after } => {
+                        self.retry_loads.push(Some(after));
+                    }
+                    Effect::CancelTimer(TimerKey::Playback(Timer::RetryLoad)) => {
+                        self.retry_loads.push(None);
+                    }
                     Effect::Media(op) => self.media.push(op),
                     Effect::Discord(op) => self.discord.push(op),
                     other => panic!("unexpected effect {other:?}"),
@@ -3481,5 +3585,71 @@ mod tests {
             panic!("falls back to the network and fails")
         };
         assert_eq!(lost, Some(LostReason::Missing));
+    }
+
+    #[test]
+    fn stream_url_429_retries_with_backoff_and_cancels_on_skip() {
+        let limited = || AppError::Api { status: 429, code: "rate_limited".into(), message: "429".into() };
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(1, 60), track(2, 60)].into(), start: 0 });
+        let (_, generation, _) = load_jobs(&mut rig).pop().unwrap();
+
+        // First 429: stays Loading and schedules RetryLoad after STREAM_RATE_LIMIT_MIN (5s).
+        rig.done(Done::Loaded { generation, result: Err(limited()), lost: None });
+        assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(1) });
+        assert_eq!(rig.retry_loads, [Some(STREAM_RATE_LIMIT_MIN)]);
+
+        // Timer fires: retries Load once with doubled next backoff if 429 happens again.
+        let mut effects = Vec::new();
+        rig.elapse(STREAM_RATE_LIMIT_MIN);
+        rig.playback.fire(Timer::RetryLoad, rig.now, &mut effects);
+        rig.record(effects);
+        assert_eq!(load_jobs(&mut rig), [(id(1), generation, None)]);
+
+        rig.done(Done::Loaded { generation, result: Err(limited()), lost: None });
+        assert_eq!(rig.retry_loads, [Some(STREAM_RATE_LIMIT_MIN), Some(STREAM_RATE_LIMIT_MIN * 2)]);
+
+        // Skipping to another track cancels the pending RetryLoad timer.
+        rig.cmd(PlaybackCmd::Next);
+        assert_eq!(rig.retry_loads.last(), Some(&None));
+        let (_, gen2, _) = load_jobs(&mut rig).pop().unwrap();
+
+        // Exhausting retries surfaces the 429 error.
+        for _ in 0..=MAX_LOAD_RATE_LIMIT_RETRIES {
+            rig.done(Done::Loaded { generation: gen2, result: Err(limited()), lost: None });
+            if matches!(rig.state(), PlaybackState::Loading { .. }) {
+                let mut effects = Vec::new();
+                rig.playback.fire(Timer::RetryLoad, rig.now, &mut effects);
+                rig.record(effects);
+                let _ = load_jobs(&mut rig);
+            }
+        }
+        assert!(matches!(rig.state(), PlaybackState::Error(_)));
+        assert_eq!(stream_rate_limit_wait(0, Some(secs(18))), secs(18));
+    }
+
+    #[test]
+    fn warm_and_prefetch_pause_during_429_cooldown() {
+        let limited = AppError::Api { status: 429, code: "rate_limited".into(), message: "429".into() };
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 60)], 0);
+        rig.cmd(PlaybackCmd::Warm(id(2)));
+        let warm_count = rig.jobs.iter().filter(|j| matches!(j, Job::Warm { .. })).count();
+        assert_eq!(warm_count, 1);
+        rig.jobs.clear();
+
+        rig.done(Done::Warmed { track_id: id(2), quality: Quality::Lossless, result: Err(limited) });
+        rig.cmd(PlaybackCmd::Warm(id(3)));
+        assert!(
+            !rig.jobs.iter().any(|j| matches!(j, Job::Warm { .. })),
+            "warm requests must be suppressed during 429 cooldown"
+        );
+
+        rig.elapse(WARM_RATE_LIMIT_COOLDOWN);
+        rig.cmd(PlaybackCmd::Warm(id(3)));
+        assert!(
+            rig.jobs.iter().any(|j| matches!(j, Job::Warm { track_id, .. } if *track_id == id(3))),
+            "warm resumes after cooldown"
+        );
     }
 }

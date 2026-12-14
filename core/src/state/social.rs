@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::api::client::is_rate_limited;
 use crate::api::social::{
     Friends, JamInvite, MyProfile, Profile, ProfileDraft, PublicPlaylist, Relation, UserPage, suggest_handle,
 };
@@ -55,6 +56,10 @@ use crate::state::playback::PlaybackView;
 
 /// How often, with a sign-in and a profile, friend requests, friends and invitations are asked for.
 pub const POLL: Duration = Duration::from_secs(15);
+/// Minimum interval between non-forced `RefreshFriends` (`GET /v1/friends`) triggers.
+pub const FRIENDS_REFRESH_COOLDOWN: Duration = Duration::from_secs(20);
+/// Cooldown applied to friends/invites polling after a `429` response.
+pub const FRIENDS_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(30);
 /// A jump beyond this difference from the expected position updates the track being listened to.
 pub const PRESENCE_DRIFT: Duration = Duration::from_secs(5);
 /// Between two updates of the track being listened to, at least this time (one jump after another).
@@ -576,6 +581,10 @@ pub(crate) struct Social {
     presence_timer: bool,
     /// The number of the last event.
     events: u64,
+    /// Last time `GET /v1/friends` was started, whether one is in flight, and any 429 cooldown.
+    last_friends_at: Option<Instant>,
+    friends_in_flight: bool,
+    friends_cooldown_until: Option<Instant>,
 }
 
 impl Default for Social {
@@ -612,6 +621,9 @@ impl Social {
             polling: false,
             presence_timer: false,
             events: 0,
+            last_friends_at: None,
+            friends_in_flight: false,
+            friends_cooldown_until: None,
         }
     }
 
@@ -699,7 +711,14 @@ impl Social {
         if self.server != *server {
             self.server.clone_from(server);
             self.api = ApiClient::new(&config::api_url(server.as_deref()));
+            self.last_friends_at = None;
+            self.friends_in_flight = false;
+            self.friends_cooldown_until = None;
         }
+    }
+
+    fn take_retry_after(&self) -> Option<Duration> {
+        self.api.as_ref().ok().and_then(ApiClient::take_retry_after)
     }
 
     fn raise(&mut self, event: SocialEvent) {
@@ -728,7 +747,7 @@ impl Social {
 
     // ---------- Commands ----------
 
-    pub(crate) fn apply(&mut self, command: SocialCmd, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn apply(&mut self, command: SocialCmd, now: Instant, effects: &mut Vec<Effect>) {
         match command {
             SocialCmd::SignIn { identifier, password } => {
                 if let Some((app, attempt)) = self.begin(None) {
@@ -765,7 +784,7 @@ impl Social {
             SocialCmd::SaveProfile { handle, display_name, share_activity } => {
                 self.save_profile(handle, display_name, share_activity, effects);
             }
-            SocialCmd::RefreshFriends => self.load_friends(effects),
+            SocialCmd::RefreshFriends => self.load_friends(false, now, effects),
             SocialCmd::FriendAction { handle, add } => self.friend_action(handle, add, effects),
             SocialCmd::SearchUsers(query) => self.search_users(&query, effects),
             SocialCmd::OpenProfile(handle) => {
@@ -793,7 +812,7 @@ impl Social {
             }
             #[cfg(any(test, feature = "test-support"))]
             SocialCmd::Adopt { session, me } => {
-                self.entered(true, Ok(Box::new((session, ClerkUser::default(), me))), effects);
+                self.entered(true, Ok(Box::new((session, ClerkUser::default(), me))), now, effects);
             }
         }
         self.keep_polling(effects);
@@ -900,6 +919,7 @@ impl Social {
         &mut self,
         restored: bool,
         result: Result<Box<(Session, ClerkUser, Me)>, AppError>,
+        now: Instant,
         effects: &mut Vec<Effect>,
     ) {
         match result.map(|entered| *entered) {
@@ -917,7 +937,7 @@ impl Social {
                 let view = self.view_mut();
                 view.account = Account::SignedIn(me);
                 view.auth = AuthView::default();
-                self.load_friends(effects);
+                self.load_friends(true, now, effects);
                 self.load_covers(effects);
             }
             Err(err) => {
@@ -960,6 +980,9 @@ impl Social {
         self.friends_ticket += 1;
         self.found_ticket += 1;
         self.playlist_ticket += 1;
+        self.last_friends_at = None;
+        self.friends_in_flight = false;
+        self.friends_cooldown_until = None;
         Self::run(effects, Job::SignOut { api: self.api(), session });
     }
 
@@ -994,7 +1017,12 @@ impl Social {
         Self::run(effects, Job::PutProfile { api: self.api(), session, draft });
     }
 
-    fn profile_saved(&mut self, result: Result<MyProfile, AppError>, effects: &mut Vec<Effect>) {
+    fn profile_saved(
+        &mut self,
+        result: Result<MyProfile, AppError>,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
         self.view_mut().profile_saving = false;
         match result {
             Ok(profile) => {
@@ -1009,7 +1037,7 @@ impl Social {
                 self.raise(SocialEvent::ProfileSaved);
                 // The first profile opens the social functions: friends and requests are read at once.
                 if first {
-                    self.load_friends(effects);
+                    self.load_friends(true, now, effects);
                 }
             }
             Err(AppError::Api { status: 409, .. }) => self.raise(SocialEvent::HandleTaken),
@@ -1019,19 +1047,51 @@ impl Social {
 
     // ---------- Friends and profiles ----------
 
-    /// Reads the friends and the requests. Only the reply to the last reading counts.
-    fn load_friends(&mut self, effects: &mut Vec<Effect>) {
+    /// Reads the friends and the requests. Non-forced calls are throttled by `FRIENDS_REFRESH_COOLDOWN`
+    /// and deduplicated while a request is in flight (unless retrying a failed or initial load).
+    fn load_friends(&mut self, force: bool, now: Instant, effects: &mut Vec<Effect>) {
         let Some(session) = self.session_with_profile() else { return };
+        if self.friends_cooldown_until.is_some_and(|until| now < until) {
+            return;
+        }
+        self.friends_cooldown_until = None;
+        if !force {
+            if self.friends_in_flight {
+                return;
+            }
+            let recent = self
+                .last_friends_at
+                .is_some_and(|at| now.saturating_duration_since(at) < FRIENDS_REFRESH_COOLDOWN);
+            if recent && !matches!(self.view.friends, Load::Idle | Load::Failed(_)) {
+                return;
+            }
+        }
         if !matches!(self.view.friends, Load::Ready(_)) && !self.view.friends.is_loading() {
             self.view_mut().friends = Load::Loading;
         }
         self.friends_ticket += 1;
+        self.last_friends_at = Some(now);
+        self.friends_in_flight = true;
         Self::run(effects, Job::Friends { api: self.api(), session, ticket: self.friends_ticket });
     }
 
-    fn friends_loaded(&mut self, ticket: u64, result: Result<Friends, AppError>, effects: &mut Vec<Effect>) {
+    fn friends_loaded(
+        &mut self,
+        ticket: u64,
+        result: Result<Friends, AppError>,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
         if ticket != self.friends_ticket {
             return;
+        }
+        self.friends_in_flight = false;
+        if result.as_ref().is_err_and(is_rate_limited) {
+            let wait = self
+                .take_retry_after()
+                .unwrap_or(FRIENDS_RATE_LIMIT_COOLDOWN)
+                .max(FRIENDS_RATE_LIMIT_COOLDOWN);
+            self.friends_cooldown_until = Some(now + wait);
         }
         let expired = result == Err(AppError::AuthExpired);
         match (result, &self.view.friends) {
@@ -1052,10 +1112,23 @@ impl Social {
         }
     }
 
-    fn invites_loaded(&mut self, result: Result<Vec<JamInvite>, AppError>, effects: &mut Vec<Effect>) {
+    fn invites_loaded(
+        &mut self,
+        result: Result<Vec<JamInvite>, AppError>,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
         let invites = match result {
             Ok(invites) => invites,
             Err(AppError::AuthExpired) => return self.fail(AppError::AuthExpired, effects),
+            Err(ref err) if is_rate_limited(err) => {
+                let wait = self
+                    .take_retry_after()
+                    .unwrap_or(FRIENDS_RATE_LIMIT_COOLDOWN)
+                    .max(FRIENDS_RATE_LIMIT_COOLDOWN);
+                self.friends_cooldown_until = Some(now + wait);
+                return;
+            }
             // A missed update is retried at the next round.
             Err(_) => return,
         };
@@ -1217,6 +1290,7 @@ impl Social {
         &mut self,
         handle: String,
         result: Result<Relation, AppError>,
+        now: Instant,
         effects: &mut Vec<Effect>,
     ) {
         self.view_mut().pending.retain(|h| *h != handle);
@@ -1227,7 +1301,7 @@ impl Social {
                 if matches!(&self.view.open, Some((open, _)) if *open == handle) {
                     self.load_profile(handle, effects);
                 }
-                self.load_friends(effects);
+                self.load_friends(true, now, effects);
             }
             Err(err) => self.fail(err, effects),
         }
@@ -1398,12 +1472,14 @@ impl Social {
         }
     }
 
-    pub(crate) fn fire(&mut self, timer: Timer, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn fire(&mut self, timer: Timer, now: Instant, effects: &mut Vec<Effect>) {
         match timer {
             Timer::Poll => {
                 self.polling = false;
-                self.load_friends(effects);
-                self.load_invites(effects);
+                if self.friends_cooldown_until.is_none_or(|until| now >= until) {
+                    self.load_friends(true, now, effects);
+                    self.load_invites(effects);
+                }
             }
             // The passing that follows each input rereads the track being listened to: it is enough to wake it.
             Timer::Presence => self.presence_timer = false,
@@ -1413,7 +1489,7 @@ impl Social {
 
     // ---------- Outcomes ----------
 
-    pub(crate) fn done(&mut self, done: Done, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn done(&mut self, done: Done, now: Instant, effects: &mut Vec<Effect>) {
         match done {
             Done::Stepped { attempt, result } => self.stepped(attempt, result, effects),
             Done::OauthReady { attempt, result } => self.oauth_ready(attempt, result, effects),
@@ -1434,7 +1510,7 @@ impl Social {
                 }
                 Err(err) => self.view_mut().auth.error = Some(err),
             },
-            Done::Entered { restored, result } => self.entered(restored, result, effects),
+            Done::Entered { restored, result } => self.entered(restored, result, now, effects),
             Done::SignedOut(result) | Done::Forgotten(result) | Done::Sync(result) => {
                 // An error here does not change what is seen. Only an expired session signs out.
                 match result {
@@ -1446,7 +1522,7 @@ impl Social {
                     _ => {}
                 }
             }
-            Done::ProfileSaved(result) => self.profile_saved(result, effects),
+            Done::ProfileSaved(result) => self.profile_saved(result, now, effects),
             Done::Covers(result) => match result {
                 // The library keeps what is newer than its own; a failed read changes nothing and says nothing.
                 Ok(entries) if !entries.is_empty() => {
@@ -1458,8 +1534,8 @@ impl Social {
             },
             Done::CoverSet { id, result } => self.cover_done(id, result.map(Some), effects),
             Done::CoverRemoved { id, result } => self.cover_done(id, result.map(|()| None), effects),
-            Done::Friends { ticket, result } => self.friends_loaded(ticket, result, effects),
-            Done::Invites(result) => self.invites_loaded(result, effects),
+            Done::Friends { ticket, result } => self.friends_loaded(ticket, result, now, effects),
+            Done::Invites(result) => self.invites_loaded(result, now, effects),
             Done::Invited(result) => {
                 self.view_mut().inviting = false;
                 match result {
@@ -1484,7 +1560,7 @@ impl Social {
                     *load = Load::of(result.map(Arc::from));
                 }
             }
-            Done::FriendChanged { handle, result } => self.friend_changed(handle, result, effects),
+            Done::FriendChanged { handle, result } => self.friend_changed(handle, result, now, effects),
             Done::PlaylistLoaded { ticket, result } => {
                 if ticket == self.playlist_ticket {
                     self.view_mut().playlist = Some(Load::of(result));
@@ -2370,7 +2446,8 @@ mod tests {
     fn only_the_answer_to_the_last_friends_request_counts() {
         let (mut rig, _) = Rig::signed_in(true);
         let first = rig.social.friends_ticket;
-        rig.cmd(SocialCmd::RefreshFriends);
+        // The periodic poll always asks again, even with the first reading still in flight.
+        rig.fire(Timer::Poll);
         let second = rig.social.friends_ticket;
         assert_ne!(first, second);
         rig.done(Done::Friends {
@@ -3059,5 +3136,48 @@ mod tests {
         assert_eq!(seqs.first(), Some(&9));
         assert_eq!(seqs.last(), Some(&40));
         assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1));
+    }
+
+    #[test]
+    fn refresh_friends_is_throttled_within_cooldown_and_allows_retry_after_failure() {
+        let (mut rig, _) = Rig::signed_in(true);
+        let ticket = rig.social.friends_ticket;
+        // Repeated RefreshFriends while the first reading is in flight is debounced.
+        assert!(works(&rig.cmd(SocialCmd::RefreshFriends)).is_empty(), "deduped while in flight");
+        rig.done(Done::Friends { ticket, result: Ok(Friends::default()) });
+        assert!(works(&rig.cmd(SocialCmd::RefreshFriends)).is_empty(), "throttled within 20s");
+
+        rig.elapse(FRIENDS_REFRESH_COOLDOWN - Duration::from_secs(1));
+        assert!(works(&rig.cmd(SocialCmd::RefreshFriends)).is_empty(), "still inside cooldown");
+
+        rig.elapse(Duration::from_secs(1));
+        assert_eq!(works(&rig.cmd(SocialCmd::RefreshFriends)), [SocialWork::Friends]);
+    }
+
+    #[test]
+    fn a_failed_first_friends_load_can_be_retried_at_once() {
+        let (mut rig, _) = Rig::signed_in(true);
+        let ticket = rig.social.friends_ticket;
+        rig.done(Done::Friends { ticket, result: Err(AppError::Network) });
+        assert!(matches!(rig.view().friends, Load::Failed(AppError::Network)));
+        // The "Riprova" button is not held back by the cooldown.
+        assert_eq!(works(&rig.cmd(SocialCmd::RefreshFriends)), [SocialWork::Friends]);
+    }
+
+    #[test]
+    fn friends_429_throttles_subsequent_poll_and_refresh() {
+        let (mut rig, _) = Rig::signed_in(true);
+        let ticket = rig.social.friends_ticket;
+        let limited = AppError::Api { status: 429, code: "rate_limited".into(), message: "429".into() };
+        rig.done(Done::Friends { ticket, result: Err(limited) });
+
+        // Poll at 15s and manual RefreshFriends are both suppressed during 30s 429 cooldown.
+        rig.elapse(POLL);
+        assert!(works(&rig.fire(Timer::Poll)).is_empty());
+        assert!(works(&rig.cmd(SocialCmd::RefreshFriends)).is_empty());
+
+        // Once 30s passes, both RefreshFriends and Poll resume.
+        rig.elapse(FRIENDS_RATE_LIMIT_COOLDOWN - POLL);
+        assert_eq!(works(&rig.cmd(SocialCmd::RefreshFriends)), [SocialWork::Friends]);
     }
 }

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::api::client::is_rate_limited;
 use crate::api::{
     ApiClient, ArtistPage, DiscoverImport, ImportedPlaylist, MetaArtist, MetaArtistPage, SourceItem,
     SourceKind, SourcePlaylist, SourcePlaylistPage, Track, UnmatchedItem,
@@ -392,7 +393,7 @@ fn first_track(result: Result<Box<DiscoverImport>, AppError>) -> Option<Track> {
 
 /// The import stopped for too many requests.
 fn rate_limited(result: &Result<Box<DiscoverImport>, AppError>) -> bool {
-    matches!(result, Err(AppError::Api { code, .. }) if code == "rate_limited")
+    result.as_ref().is_err_and(is_rate_limited)
 }
 
 /// A track of a saved playlist, imported (or not): it waits for the passing, which reads the library
@@ -443,11 +444,23 @@ struct Imports {
     prefetching: Vec<(u64, Importing)>,
     /// The number of the last prefetch.
     prefetches: u64,
+    /// Sliding window timestamps of recent prefetch requests to prevent sweep bursts.
+    prefetch_recent: VecDeque<Instant>,
+    /// Recently attempted/failed prefetch keys kept on cooldown.
+    prefetch_seen: VecDeque<(Importing, Instant)>,
+    /// Cooldown deadline after a `429` on prefetch.
+    prefetch_cooldown_until: Option<Instant>,
 }
 
 /// Results resolved ahead of a press at the same time: the server handles few requests, and a pointer
 /// sweeping a list must not start a resolve per row.
 pub const PREFETCH_MAX: usize = 2;
+/// Sliding window and maximum resolve prefetches allowed per window while sweeping over rows.
+pub const PREFETCH_WINDOW: Duration = Duration::from_secs(2);
+pub const PREFETCH_PER_WINDOW: usize = 3;
+/// Cooldown before re-prefetching a key that was already attempted or failed.
+pub const PREFETCH_KEY_COOLDOWN: Duration = Duration::from_secs(30);
+const PREFETCH_COOLDOWN_ENTRIES: usize = 64;
 
 /// The domain's state: the published view and what stays inside the core.
 #[derive(Debug)]
@@ -708,7 +721,7 @@ impl External {
 
     // ---------- Commands ----------
 
-    pub(crate) fn apply(&mut self, command: ExternalCmd, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn apply(&mut self, command: ExternalCmd, now: Instant, effects: &mut Vec<Effect>) {
         match command {
             ExternalCmd::OpenPlaylist(playlist) => self.open_playlist(playlist, false, effects),
             ExternalCmd::RetryPlaylist => {
@@ -754,7 +767,9 @@ impl External {
             ExternalCmd::PlaySource { source, id, video } => {
                 self.play_one(Importing::Source(source, id), video, effects);
             }
-            ExternalCmd::Prefetch { source, id } => self.prefetch(Importing::Source(source, id), effects),
+            ExternalCmd::Prefetch { source, id } => {
+                self.prefetch(Importing::Source(source, id), now, effects)
+            }
             ExternalCmd::PlayArchive { identifier } => {
                 self.play_one(Importing::Archive(identifier), false, effects);
             }
@@ -919,14 +934,40 @@ impl External {
         self.view.links.track(key).filter(|track| !video || track.has_video).cloned()
     }
 
-    /// Resolves `key` in the background ([`ExternalCmd::Prefetch`]).
-    fn prefetch(&mut self, key: Importing, effects: &mut Vec<Effect>) {
+    /// Resolves `key` in the background ([`ExternalCmd::Prefetch`]) with in-flight cap, per-key
+    /// cooldown, sliding-window burst limit, and 429 pause.
+    fn prefetch(&mut self, key: Importing, now: Instant, effects: &mut Vec<Effect>) {
+        while self
+            .imports
+            .prefetch_recent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= PREFETCH_WINDOW)
+        {
+            self.imports.prefetch_recent.pop_front();
+        }
+        while self
+            .imports
+            .prefetch_seen
+            .front()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= PREFETCH_KEY_COOLDOWN)
+        {
+            self.imports.prefetch_seen.pop_front();
+        }
+        if self.imports.prefetch_cooldown_until.is_some_and(|until| now < until) {
+            return;
+        }
+        self.imports.prefetch_cooldown_until = None;
+
         let imports = &self.imports;
         let busy = imports.prefetching.iter().any(|(_, known)| *known == key)
             || matches!(&imports.clicking, Some((_, known)) if *known == key);
+        let recently_attempted = imports.prefetch_seen.iter().any(|(known, _)| *known == key);
         if self.api.is_err()
+            || imports.paused
             || busy
+            || recently_attempted
             || imports.prefetching.len() >= PREFETCH_MAX
+            || imports.prefetch_recent.len() >= PREFETCH_PER_WINDOW
             || self.view.links.track(&key).is_some()
         {
             return;
@@ -934,6 +975,11 @@ impl External {
         self.imports.prefetches += 1;
         let number = self.imports.prefetches;
         self.imports.prefetching.push((number, key.clone()));
+        self.imports.prefetch_recent.push_back(now);
+        if self.imports.prefetch_seen.len() >= PREFETCH_COOLDOWN_ENTRIES {
+            self.imports.prefetch_seen.pop_front();
+        }
+        self.imports.prefetch_seen.push_back((key.clone(), now));
         Self::run(
             effects,
             Job::Import { api: self.api(), target: ImportTarget::Prefetch(number), key, video: false },
@@ -941,11 +987,21 @@ impl External {
     }
 
     /// A prefetch's reply: the track is linked, and if it was pressed meanwhile it plays now.
-    fn prefetched(&mut self, number: u64, result: Result<Box<DiscoverImport>, AppError>) {
+    fn prefetched(&mut self, number: u64, result: Result<Box<DiscoverImport>, AppError>, now: Instant) {
         let Some(at) = self.imports.prefetching.iter().position(|(known, _)| *known == number) else {
             return;
         };
         let (_, key) = self.imports.prefetching.remove(at);
+        if rate_limited(&result) {
+            let wait = self
+                .api
+                .as_ref()
+                .ok()
+                .and_then(ApiClient::take_retry_after)
+                .unwrap_or(RATE_LIMIT_PAUSE)
+                .max(RATE_LIMIT_PAUSE);
+            self.imports.prefetch_cooldown_until = Some(now + wait);
+        }
         if let Ok(imported) = &result
             && let Some(first) = imported.tracks.first()
         {
@@ -991,11 +1047,12 @@ impl External {
         &mut self,
         target: ImportTarget,
         result: Result<Box<DiscoverImport>, AppError>,
+        now: Instant,
         effects: &mut Vec<Effect>,
     ) {
         match target {
             ImportTarget::Click(pick) => self.clicked(pick, result),
-            ImportTarget::Prefetch(number) => self.prefetched(number, result),
+            ImportTarget::Prefetch(number) => self.prefetched(number, result, now),
             ImportTarget::Start(play) => self.started(play, result, effects),
             ImportTarget::Queue | ImportTarget::Playlist(_) => {
                 // A reply that is not the one in progress (the queue has been changed) is ignored.
@@ -1180,7 +1237,7 @@ impl External {
 
     // ---------- Replies ----------
 
-    pub(crate) fn done(&mut self, done: Done, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn done(&mut self, done: Done, now: Instant, effects: &mut Vec<Effect>) {
         match done {
             Done::Playlist { ticket, source, result } => {
                 // A reply for a superseded opening, or for another source, is ignored.
@@ -1212,7 +1269,7 @@ impl External {
                 }
             }
             Done::Imported { target, result } => {
-                self.imported(target, result, effects);
+                self.imported(target, result, now, effects);
                 self.publish_imports();
             }
             Done::Artist { id, result } => self.artist_arrived(id, result),
@@ -2400,5 +2457,76 @@ mod tests {
         assert_eq!(failed.message(), Some(AppError::Network.to_string()));
         assert!(failed.is_error() && ExternalEvent::NothingToPlay.is_error());
         assert!(!ExternalEvent::PlaylistSaved { name: "x".into(), count: 2 }.is_error());
+    }
+
+    #[test]
+    fn hover_prefetch_burst_and_failed_key_cooldown_prevent_request_storms() {
+        let mut rig = Rig::new();
+        // Start 2 in flight (`PREFETCH_MAX = 2`).
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "1".into() })).len(),
+            1
+        );
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "2".into() })).len(),
+            1
+        );
+        // Complete "1" with failure and "2" with success; "3" uses the 3rd slot in the 2s window.
+        rig.imported(ImportTarget::Prefetch(1), missing());
+        rig.imported(ImportTarget::Prefetch(2), one(2));
+        // Re-hovering failed key "1" within 30s is deduplicated/suppressed.
+        assert!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "1".into() }))
+                .is_empty(),
+            "failed key must stay on cooldown"
+        );
+        // 3rd distinct key starts within window (`PREFETCH_PER_WINDOW = 3`).
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "3".into() })).len(),
+            1
+        );
+        rig.imported(ImportTarget::Prefetch(3), one(3));
+        // 4th distinct key within the same 2s window is throttled even when nothing is in flight.
+        assert!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "4".into() }))
+                .is_empty(),
+            "burst window caps rapid sweep"
+        );
+
+        // Once the 2s window elapses, new keys can prefetch again; failed key "1" waits full 30s.
+        rig.wait(PREFETCH_WINDOW);
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "4".into() })).len(),
+            1
+        );
+        assert!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "1".into() }))
+                .is_empty()
+        );
+        rig.wait(PREFETCH_KEY_COOLDOWN);
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "1".into() })).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn hover_prefetch_429_pauses_subsequent_prefetches() {
+        let mut rig = Rig::new();
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "1".into() })).len(),
+            1
+        );
+        rig.imported(ImportTarget::Prefetch(1), limited());
+        assert!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "2".into() }))
+                .is_empty(),
+            "429 must pause hover prefetches"
+        );
+        rig.wait(RATE_LIMIT_PAUSE);
+        assert_eq!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "2".into() })).len(),
+            1
+        );
     }
 }

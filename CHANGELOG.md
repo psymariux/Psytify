@@ -6,6 +6,13 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-14
+
+### Fixed
+
+- Android: the Discord logo on the sign-in screen was drawn broken. Its outline packs arc flags together (`0 00-.0785`), which Android's vector parser reads as one number; the generator now writes them apart.
+- The page the browser shows after signing in with Discord, Google or GitHub was redesigned in Psytify's own colours, and it no longer says *Accesso completato* when the sign-in was cancelled or refused: it says *Accesso annullato*.
+
 ## [0.8.3] - 2026-12-14
 
 ### Added

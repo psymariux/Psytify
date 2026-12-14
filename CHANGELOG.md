@@ -6,6 +6,12 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-14
+
+### Fixed
+
+- Android and iPhone: signing in with Discord, Google or GitHub ended with *Non riesco a raggiungere il servizio di accesso*. The browser hands the sign-in back while Psytify is still behind it, where the phone can hold the app's network back; the app asked Clerk once at that moment and gave up. It now keeps trying every two seconds for up to a minute and a half, so the sign-in completes as soon as Psytify is in front again.
+
 ## [0.8.4] - 2026-12-14
 
 ### Fixed

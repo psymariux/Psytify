@@ -453,6 +453,9 @@ pub struct Stage {
     catalog: Arc<CatalogView>,
     /// Only the artists' «Altro di …» sheets, which stay empty (the official catalogue is not part of the data).
     external: Arc<ExternalView>,
+    /// The personal mixes of the test library (the Home's *Creati per te*), never those of the machine's own
+    /// listens.
+    mixes: Arc<[psytify_core::mixes::PersonalMix]>,
 }
 
 /// The query the search page starts with, so `--page search` is filled without typing.
@@ -530,7 +533,8 @@ impl Stage {
             news_seen: String::new(),
             unread_news: 2,
             search_history: Shared::from(vec!["mare".to_owned(), "lanterne".to_owned(), "kaze".to_owned()]),
-            feed_source: None,
+            // The pool the personal mixes draw from (the Home's *Creati per te*).
+            feed_source: Some(Arc::from(data.tracks.clone())),
             new_releases: Some(Arc::new(new_releases)),
         };
         let catalog = CatalogView {
@@ -566,13 +570,21 @@ impl Stage {
             ..PlaybackView::default()
         };
         playback.lyrics = lyrics_for(playback.queue.current());
+        let mixes: Arc<[psytify_core::mixes::PersonalMix]> =
+            Arc::from(psytify_core::mixes::build_personal_mixes(&library, 7));
         Self {
             data,
+            mixes,
             library: Arc::new(library),
             playback: Arc::new(playback),
             catalog: Arc::new(catalog),
             external: Arc::new(ExternalView::default()),
         }
+    }
+
+    /// The personal mixes to publish.
+    pub fn mixes(&self) -> Arc<[psytify_core::mixes::PersonalMix]> {
+        Arc::clone(&self.mixes)
     }
 
     /// The views to publish.

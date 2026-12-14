@@ -101,7 +101,10 @@ pub fn build_personal_mixes_from(
                 title: format!("Daily Mix {}", slot + 1),
                 subtitle: names.clone(),
                 description: format!("La tua selezione quotidiana tra {names}."),
-                covers: unique_covers(&tracks),
+                covers: covers_with_lead(
+                    &tracks,
+                    cluster_artists.iter().find_map(|(id, _)| portrait_of(followed, *id)),
+                ),
                 tracks: Arc::from(tracks),
             });
         }
@@ -123,7 +126,7 @@ pub fn build_personal_mixes_from(
             title: "Mix Scoperta".to_owned(),
             subtitle,
             description: "Nuovi brani e voci da scoprire fuori dai tuoi ascolti abituali.".to_owned(),
-            covers: unique_covers(&discovery),
+            covers: covers_with_lead(&discovery, None),
             tracks: Arc::from(discovery),
         });
     }
@@ -143,7 +146,7 @@ pub fn build_personal_mixes_from(
             title: "Mix Energia".to_owned(),
             subtitle: artist_summary(&energy),
             description: "Ritmo sostenuto e brani pieni di carica per tenerti in movimento.".to_owned(),
-            covers: unique_covers(&energy),
+            covers: covers_with_lead(&energy, None),
             tracks: Arc::from(energy),
         });
     }
@@ -162,7 +165,7 @@ pub fn build_personal_mixes_from(
             title: "Mix Notturno".to_owned(),
             subtitle: artist_summary(&night),
             description: "Suoni avvolgenti e brani distesi per gli ascolti a tarda ora.".to_owned(),
-            covers: unique_covers(&night),
+            covers: covers_with_lead(&night, None),
             tracks: Arc::from(night),
         });
     }
@@ -195,7 +198,7 @@ pub fn build_personal_mixes_from(
             title: "I Tuoi Classici".to_owned(),
             subtitle: artist_summary(&classics),
             description: "I tuoi brani più ascoltati e i preferiti di sempre.".to_owned(),
-            covers: unique_covers(&classics),
+            covers: covers_with_lead(&classics, None),
             tracks: Arc::from(classics),
         });
     }
@@ -225,7 +228,7 @@ pub fn build_personal_mixes_from(
                 title: format!("Mix di {artist_name}"),
                 subtitle: artist_summary(&tracks),
                 description: format!("Brani di {artist_name} e suoni affini scelti per te."),
-                covers: unique_covers(&tracks),
+                covers: covers_with_lead(&tracks, portrait_of(followed, *artist_id)),
                 tracks: Arc::from(tracks),
             });
             artist_mix_count += 1;
@@ -258,13 +261,23 @@ fn fill_from_pool(tracks: &mut Vec<Track>, pool: &[Track], limit: usize, seed: u
     tracks.extend(extra.into_iter().take(room));
 }
 
-fn unique_covers(tracks: &[Track]) -> Vec<String> {
-    let mut covers = Vec::new();
-    for track in tracks {
-        if let Some(url) = &track.cover_url
-            && !covers.contains(url)
-        {
-            covers.push(url.clone());
+/// The portrait of a followed artist, when the library knows one.
+fn portrait_of(followed: &[FollowedArtist], artist: Uuid) -> Option<&str> {
+    followed
+        .iter()
+        .find(|f| f.id == artist)
+        .and_then(|f| f.cover_url.as_deref())
+        .filter(|url| !url.is_empty())
+}
+
+/// The artwork of a mix, best first and without repeats: the lead artist's portrait (when there is one), then
+/// the covers of the tracks in order, at most four. The first is the one the Home's card draws full bleed.
+fn covers_with_lead(tracks: &[Track], lead: Option<&str>) -> Vec<String> {
+    let mut covers: Vec<String> = Vec::new();
+    let candidates = lead.into_iter().chain(tracks.iter().filter_map(|track| track.cover_url.as_deref()));
+    for url in candidates {
+        if !url.is_empty() && !covers.iter().any(|known| known == url) {
+            covers.push(url.to_owned());
             if covers.len() >= 4 {
                 break;
             }
@@ -318,5 +331,46 @@ mod tests {
             assert!(mix.tracks.len() >= 2);
             assert!(!mix.covers.is_empty());
         }
+    }
+
+    #[test]
+    fn the_lead_portrait_comes_first_and_covers_do_not_repeat() {
+        let mut tracks: Vec<Track> = (1..=6).map(track).collect();
+        for (ix, item) in tracks.iter_mut().enumerate() {
+            item.cover_url = Some(format!("https://cdn.example/{}.jpg", ix % 3));
+        }
+        let covers = covers_with_lead(&tracks, Some("https://cdn.example/portrait.jpg"));
+        assert_eq!(covers[0], "https://cdn.example/portrait.jpg");
+        assert_eq!(covers.len(), 4, "the portrait and the three different covers");
+        let mut sorted = covers.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), covers.len());
+        // A portrait that is also a cover is listed once; no portrait leaves the covers alone.
+        assert_eq!(covers_with_lead(&tracks, Some("https://cdn.example/1.jpg")).len(), 3);
+        assert_eq!(covers_with_lead(&tracks, None)[0], "https://cdn.example/0.jpg");
+        assert!(covers_with_lead(&[], Some("")).is_empty());
+    }
+
+    #[test]
+    fn a_followed_artists_portrait_leads_their_mix() {
+        let mut pool: Vec<Track> = (1..=12).map(track).collect();
+        for (ix, item) in pool.iter_mut().enumerate() {
+            let group = (ix % 3) as u128 + 1;
+            item.artist = ArtistRef::new(Uuid::from_u128(100 + group), format!("Artista {group}"));
+            item.cover_url = Some(format!("https://cdn.example/{group}.jpg"));
+        }
+        let followed: Vec<FollowedArtist> = (1..=3u128)
+            .map(|group| FollowedArtist {
+                id: Uuid::from_u128(100 + group),
+                name: format!("Artista {group}"),
+                cover_url: Some(format!("https://cdn.example/portrait-{group}.jpg")),
+            })
+            .collect();
+        let mixes = build_personal_mixes_from(&[], &[], &[], &followed, &pool, 7);
+        let artist_mix = mixes.iter().find(|m| m.kind == MixKind::Artist).expect("an artist mix");
+        assert!(artist_mix.covers[0].contains("portrait-"), "{:?}", artist_mix.covers);
+        let night = mixes.iter().find(|m| m.kind == MixKind::Night).expect("a night mix");
+        assert!(!night.covers.iter().any(|c| c.contains("portrait-")));
     }
 }

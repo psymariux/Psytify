@@ -57,7 +57,7 @@ const USAGE: &str = "psytify [--gallery] [--search TEXT] [--now] [--queue] [--ly
                      (to try the «Apro…» state without touching anything)\n\
     --page PAGE      opens home, news, search, library, liked, downloads, playlist (the library's first),\n\
                      album (the first saved album), artist (the first followed artist), settings, signin,\n\
-                     friends, profile (your own), jam, wrapped, dj or mixes\n\
+                     friends, profile (your own), jam, wrapped, dj or mix (the first personal mix's page)\n\
     --fixture NAME   only with the `fixtures` feature: fake social, jam or update data in place of the\n\
                      core's (signin-form, signin-success, signin-code, signin-waiting, signin-error, signin-busy, social,\n\
                      social-own, social-private, social-empty, jam-invites, jam-connecting, jam-host,\n\

@@ -3,16 +3,16 @@
 //! close; no equaliser or kicker, D-030, only «NON RIPRODUCIBILE» when the track cannot play); the cover with round corners on its own, flat, with
 //! no light (D-019) and no arch or moon around it (D-021); with a music video on offer the clip takes the
 //! cover's place (D-027), in the same slot, and a small Cover / Video switch sits on it; the title at
-//! page-title size, the artist, a mono meta line (album and place in the queue) and the heart; the wave seek
+//! page-title size, the artist, a mono meta line (album and place in the queue) and the heart; the classic seek
 //! line with mono times; then the lyrics first (D-022): a soft card with the synced lines that takes the rest
 //! of the deck's height, and «Ingrandisci», which opens the stage (F) with the lyrics at 32 / 40; at the foot one
 //! slim line, «Dopo» folded into the queue entry (a click opens *Coda*).
 //!
 //! The transport and the volume are not here: the player bar under the whole window has them and is always on
-//! screen (D-024), so the deck keeps what is about this track: the cover or clip, the titles, the heart, the wave
+//! screen (D-024), so the deck keeps what is about this track: the cover or clip, the titles, the heart, the seek line
 //! (the listening surface, D-017), the lyrics and what comes next.
 //!
-//! The wave moves at frame rate while the track plays and the panel shows (`PositionTrack`); the card's lyrics
+//! The seek line moves at frame rate while the track plays and the panel shows (`PositionTrack`); the card's lyrics
 //! have their own next-line timer under the same rule; the clip's frames are painted by the `VideoStage` over
 //! the cover slot's well; the lyrics card is always the lyrics.
 
@@ -39,7 +39,7 @@ use super::media::{Slot, media_slot};
 use super::player_bar::{JamChip, jam_chip};
 use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
-use crate::components::control::{OnClick, Preview, wire, with_click};
+use crate::components::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use crate::components::icon_button::{IconButton, OnStyle};
 use crate::components::now_playing::UpNext;
 use crate::components::progress::{PositionTrack, ProgressBar, fraction_of, seeker};
@@ -48,7 +48,6 @@ use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons::{self, Icon};
 use crate::md::shape::inset_ring;
-use crate::md::tint::Tinted;
 use crate::theme::md;
 use crate::theme::{IdText, dp, r, to_dp};
 #[cfg(feature = "video")]
@@ -152,7 +151,7 @@ pub struct NowPanel {
     /// suitable one (D-027).
     offered: bool,
     visible: bool,
-    /// The position the wave draws at each frame.
+    /// The position the seek line draws at each frame.
     position: PositionTrack,
     #[cfg(feature = "video")]
     stage: Entity<VideoStage>,
@@ -160,8 +159,6 @@ pub struct NowPanel {
     spot: crate::video::stage::Spot,
     /// The jam sign, as in the capsule.
     jam: JamChip,
-    /// The playing cover's colours: the seek wave's start (D-017).
-    tinted: Tinted,
     /// The deck's height in dp at the last draw (0 before the first): the cover gives way to the lyrics.
     deck_h: Rc<Cell<f32>>,
     _subscriptions: Vec<Subscription>,
@@ -215,7 +212,6 @@ impl NowPanel {
             spot: stage.read(cx).spot(Surface::Panel),
             #[cfg(feature = "video")]
             stage,
-            tinted: Tinted::new(),
             deck_h: Rc::new(Cell::new(0.0)),
             _subscriptions: subscriptions,
         };
@@ -230,13 +226,11 @@ impl NowPanel {
             self.now = queue.current().map(NowTrack::of);
             self.next = up_next(&queue, UP_NEXT_PANEL);
             self.queue = queue;
-            let url = self.now.as_ref().and_then(|now| now.cover_url.clone());
-            self.tinted.follow(url.as_deref(), core, |panel: &mut Self| &mut panel.tinted, cx);
         }
         cx.notify();
     }
 
-    /// On screen or not: the lyrics' timer and the wave's frames run only while it shows.
+    /// On screen or not: the lyrics' timer and the seek line's frames run only while it shows.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
@@ -285,7 +279,7 @@ impl NowPanel {
 impl Render for NowPanel {
     /// The Moonlit stage (D-017): frameless on the page. A 48 dp top bar (the jam mark, more, close;
     /// no equaliser or kicker, D-030); the cover with `HERO` corners on its own, flat (D-019, D-021); the
-    /// title at page-title size, the artist, a mono meta line and the heart in a round button; the wave seek
+    /// title at page-title size, the artist, a mono meta line and the heart in a round button; the classic seek
     /// line over the mono times; the transport around the play pill (D-020); the lyrics card with
     /// «Ingrandisci», which takes the rest of the height (D-022); at the foot «Dopo» as the queue's line and
     /// a compact volume.
@@ -389,8 +383,6 @@ impl Render for NowPanel {
             _ => to_dp(window.viewport_size().height),
         };
         let cover_w = stage_cover(art_w, deck_h);
-        let tint = self.tinted.tint(window);
-        let light = md::c(tint.light);
         // The clip takes the cover's place (D-027): same size, shape and corners; the cover shows until the clip's
         // first frame is there and again if it fails or is switched off.
         let entity = cx.entity().downgrade();
@@ -475,65 +467,66 @@ impl Render for NowPanel {
         .map(|part| part.to_uppercase())
         .collect::<Vec<_>>()
         .join(" · ");
+        let track_info = with_secondary_click(
+            div()
+                .id("now-info")
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id_type(identity::typography::PAGE_TITLE)
+                        .text_size(dp(identity::typography::PAGE_TITLE.max_size))
+                        .text_color(primary)
+                        .truncate()
+                        .child(now.title.clone()),
+                )
+                .child(
+                    div().flex().min_w_0().pt(dp(identity::space::S1)).child(
+                        div()
+                            .id("now-artist")
+                            .min_w_0()
+                            .id_type(identity::typography::TRACK_TITLE)
+                            .text_size(dp(identity::typography::TRACK_TITLE.max_size))
+                            .text_color(primary)
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(NowEvent::OpenArtist(artist_id))
+                            }))
+                            .child(now.artist.clone()),
+                    ),
+                )
+                .when(!meta.is_empty(), |column| {
+                    column.child(
+                        div()
+                            .pt(dp(identity::space::S1))
+                            .id_type(identity::typography::METADATA)
+                            .text_color(secondary)
+                            .truncate()
+                            .child(SharedString::from(meta)),
+                    )
+                }),
+            Some(Rc::new(cx.listener(|this, event: &ClickEvent, _, cx| this.menu(event, cx)))),
+        );
         let info = div()
             .w(dp(art_w))
             .flex()
             .items_start()
             .gap(dp(identity::space::S3))
             .pt(dp(identity::space::S6))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id_type(identity::typography::PAGE_TITLE)
-                            .text_size(dp(identity::typography::PAGE_TITLE.max_size))
-                            .text_color(primary)
-                            .truncate()
-                            .child(now.title.clone()),
-                    )
-                    .child(
-                        div().flex().min_w_0().pt(dp(identity::space::S1)).child(
-                            div()
-                                .id("now-artist")
-                                .min_w_0()
-                                .id_type(identity::typography::TRACK_TITLE)
-                                .text_size(dp(identity::typography::TRACK_TITLE.max_size))
-                                .text_color(primary)
-                                .truncate()
-                                .cursor_pointer()
-                                .hover(|style| style.underline())
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(NowEvent::OpenArtist(artist_id))
-                                }))
-                                .child(now.artist.clone()),
-                        ),
-                    )
-                    .when(!meta.is_empty(), |column| {
-                        column.child(
-                            div()
-                                .pt(dp(identity::space::S1))
-                                .id_type(identity::typography::METADATA)
-                                .text_color(secondary)
-                                .truncate()
-                                .child(SharedString::from(meta)),
-                        )
-                    }),
-            )
+            .child(track_info)
             .child(div().flex_none().child(heart));
 
-        // The seek line: a gentle wave for the played part, flat for the rest, the mono times under it. The
-        // wave drifts with the position (so it moves only while playing) and stands still with reduced motion.
+        // The seek line: the classic straight line (D-031), the mono times under it.
         let active = view.is_active();
         let duration = now.duration;
         let position = self.position.at(&view.clock, active, duration, Instant::now());
         let fraction = fraction_of(position, duration);
-        // Frames only while the track plays in a deck that shows: the wave and the times move with the audio.
+        // Frames only while the track plays in a deck that shows: the line and the times move with the audio.
         crate::motion::keep_running(window, view.is_playing() && self.visible);
-        let phase = if crate::motion::reduced(cx) { 0.0 } else { -position.as_secs_f32() * 0.9 };
         let time = |text: SharedString| {
             div().id_type(identity::typography::METADATA).text_color(secondary).child(text)
         };
@@ -544,7 +537,7 @@ impl Render for NowPanel {
             .flex_col()
             .child(
                 ProgressBar::new("now-seek", fraction)
-                    .wave(phase, light)
+                    .classic()
                     .disabled(!active)
                     .label(move |fraction| format::clock(duration.mul_f32(fraction)))
                     .on_change(seeker(self.core.clone(), self.position.asked(), duration)),

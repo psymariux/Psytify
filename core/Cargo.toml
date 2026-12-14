@@ -2,7 +2,7 @@
 name = "psytify-core"
 # Same version as the client: `CARGO_PKG_VERSION` ends up in the user agent of requests to the
 # backend and to Clerk (`psytify/<version>`), which must not change when the code moves here.
-version = "0.8.1"
+version = "0.8.2"
 description = "Il core di Psytify senza UI: API, riproduzione, configurazione e stato condivisi dai frontend"
 edition.workspace = true
 rust-version.workspace = true
@@ -71,6 +71,13 @@ open = "5"
 # GPUI's notify-rust, so the lock drops the old 3.x tree.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "6"
+# Audio output through the sound server (PulseAudio, or PipeWire's pulse server) instead of raw ALSA.
+# Without it cpal opens ALSA's `default`, which on systems without the alsa-pipewire bridge is the
+# first hardware card (often the GPU's HDMI port): the app played to a monitor with no speakers and
+# never followed the default sink (Bluetooth headphones). With the feature `cpal::default_host()`
+# (what rodio uses) prefers the sound server when it is running and falls back to ALSA otherwise.
+# Same cpal as rodio's, so feature unification is all it takes; the protocol is pure Rust (no libpulse).
+cpal = { version = "0.18", default-features = false, features = ["pulseaudio"] }
 
 # Windows only: the system reduced-motion watcher (`system_motion`: client-area animations and
 # battery saver, read with Win32 and woken by a message-only window) and the system media controls

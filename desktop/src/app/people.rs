@@ -1,10 +1,17 @@
 //! Texts and filters shared by the social pages (sign-in, Amici, profile, Settings): what a person is
 //! listening to, how many friends they have, which characters a username accepts. Pure logic.
 
-use gpui::SharedString;
+use gpui::{
+    App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, SharedString, Styled, Window, anchored, deferred, div,
+    point, px,
+};
 use psytify_core::api::social::NowPlaying;
+use psytify_design::tokens::z::Z_MENU;
 
+use crate::components::menu::{MenuPanel, popup};
 use crate::components::person_row::Status;
+use crate::notices::Notice;
 
 /// The longest username (as the server).
 pub const HANDLE_MAX: usize = 30;
@@ -56,6 +63,92 @@ pub fn friends(count: u32) -> String {
 /// «1 ascolto», «42 ascolti».
 pub fn plays(count: u32) -> String {
     if count == 1 { "1 ascolto".to_owned() } else { format!("{count} ascolti") }
+}
+
+/// Copies `@handle` to the clipboard and emits its confirmation notice.
+pub fn copy_handle<T: gpui::EventEmitter<super::PageEvent>>(handle: &str, cx: &mut Context<T>) {
+    cx.write_to_clipboard(ClipboardItem::new_string(at(handle).to_string()));
+    cx.emit(super::PageEvent::Notice(Notice::info("Nome utente copiato")));
+}
+
+/// State of a page's right-click quick menu on a person row: the target, click position, a focus
+/// handle so Escape closes it, and the previously focused handle to restore on close.
+pub struct QuickMenu<T> {
+    open: Option<(T, Point<Pixels>, Option<FocusHandle>)>,
+    focus: FocusHandle,
+}
+
+impl<T> QuickMenu<T> {
+    pub fn new(cx: &mut App) -> Self {
+        Self { open: None, focus: cx.focus_handle() }
+    }
+
+    pub fn open(&mut self, target: T, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let before = window.focused(cx);
+        window.focus(&self.focus, cx);
+        self.open = Some((target, at, before));
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some((_, _, before)) = self.open.take()
+            && let Some(target) = before
+        {
+            window.focus(&target, cx);
+        }
+    }
+
+    /// Drops the menu without restoring focus (when switching profile or leaving the stage).
+    pub fn clear(&mut self) {
+        self.open = None;
+    }
+
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    pub fn current(&self) -> Option<(&T, Point<Pixels>)> {
+        self.open.as_ref().map(|(target, at, _)| (target, *at))
+    }
+}
+
+/// Attaches the full-viewport dismiss backdrop and the `MenuPanel` popup (with Escape handling) to `page`.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_menu<V: 'static>(
+    page: Div,
+    id: &'static str,
+    at: Point<Pixels>,
+    focus: &FocusHandle,
+    panel: MenuPanel,
+    on_close: fn(&mut V, &mut Window, &mut Context<V>),
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Div {
+    let size = window.viewport_size();
+    let close_click = move |this: &mut V, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<V>| {
+        on_close(this, window, cx);
+    };
+    let veil = deferred(
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .w(size.width)
+                .h(size.height)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(close_click))
+                .on_mouse_down(MouseButton::Right, cx.listener(close_click)),
+        ),
+    )
+    .with_priority(usize::from(Z_MENU));
+    let body = div()
+        .track_focus(focus)
+        .occlude()
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                on_close(this, window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(panel);
+    page.child(veil).child(popup(id, at, body))
 }
 
 #[cfg(test)]

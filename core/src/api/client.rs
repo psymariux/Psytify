@@ -546,7 +546,23 @@ impl ApiClient {
     /// Signed URL of the music video; `404` if the track has none.
     #[cfg(feature = "video")]
     pub async fn video_url(&self, id: Uuid) -> Result<SignedUrl, AppError> {
-        let signed = self.get_json_within(&format!("/v1/tracks/{id}/video-url"), &[], VIDEO_TIMEOUT).await?;
+        let response = self
+            .http
+            .get(format!("{}/v1/tracks/{id}/video-url", self.base))
+            .timeout(VIDEO_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| AppError::from_http(&e))?;
+        let status = response.status();
+        // `202`: the server is still preparing it. Not an address: the caller asks again later.
+        if status == StatusCode::ACCEPTED {
+            return Err(api_error(status, "preparing".into()));
+        }
+        if !status.is_success() {
+            let code = response.json::<ApiErrorBody>().await.map(|b| b.error).unwrap_or_default();
+            return Err(api_error(status, code));
+        }
+        let signed = response.json::<SignedUrl>().await.map_err(|e| AppError::from_http(&e))?;
         Ok(self.absolute(signed))
     }
 

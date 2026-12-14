@@ -146,7 +146,7 @@ pub(super) fn download_all(
     }
     let marks = Marks::of(view);
     let running = tracks.iter().any(|track| marks.busy(track.id));
-    let downloadable = tracks.iter().filter(|track| track.downloadable).count();
+    let downloadable = tracks.iter().filter(|track| track.can_download()).count();
     let label = match view.batch_progress() {
         Some((done, total)) if running => format!("{done}/{total}"),
         _ if downloadable == tracks.len() => "Scarica tutto".to_owned(),

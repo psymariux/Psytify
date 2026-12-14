@@ -187,6 +187,13 @@ fn open(launch: Launch, cx: &mut App) -> gpui::Result<()> {
         shell
     })?;
     cx.global_mut::<Life>().window = Some(handle);
+    // With a window the server prepares the music videos of the tracks that start (the setting decides
+    // whether at all): when the listener opens the video, it is already there. `forget_window` stops it.
+    #[cfg(feature = "video")]
+    {
+        use psytify_core::command::VideoCmd;
+        cx.global::<Life>().core.clone().read(cx).video(VideoCmd::PrepareAhead(true));
+    }
     cx.activate(true);
     refresh_menu(cx);
     Ok(())

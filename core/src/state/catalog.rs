@@ -607,10 +607,18 @@ impl Catalog {
                 } else {
                     // The plays have changed since last time: the mixes and the artists are made again.
                     self.library.push(LibraryCmd::RefreshFeed);
-                    // The new releases are asked again when the followed artists changed or they are old.
+                    // The new releases are asked again when the person's artists changed (which ones, not
+                    // their order: a play reorders the played ones) or they are old.
                     let artists = self.release_artists();
+                    let same = |asked: &[String]| {
+                        let mut a = asked.to_vec();
+                        let mut b = artists.clone();
+                        a.sort_unstable();
+                        b.sort_unstable();
+                        a == b
+                    };
                     let fresh = self.releases_asked.as_ref().is_some_and(|(at, asked)| {
-                        *asked == artists && now.saturating_duration_since(*at) <= RELEASES_STALE
+                        same(asked) && now.saturating_duration_since(*at) <= RELEASES_STALE
                     });
                     if !fresh {
                         self.load_releases(artists, now, effects);
@@ -715,7 +723,7 @@ impl Catalog {
         self.load_releases(artists, now, effects);
     }
 
-    /// The followed artists to send for the new releases, the most relevant first (`feed::release_artists`).
+    /// The person's artists to send for the new releases, the most relevant first (`feed::release_artists`).
     fn release_artists(&self) -> Vec<String> {
         let official = |id: Uuid| match self.official.get(&id) {
             Some(Load::Ready(extras)) => Some(extras.artist.id).filter(|id| *id > 0),

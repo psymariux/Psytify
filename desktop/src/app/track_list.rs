@@ -56,7 +56,7 @@ pub fn download_state(downloads: &DownloadsView, track: &Track) -> DownloadState
             DownloadState::Done
         };
     }
-    if track.downloadable { DownloadState::Available } else { DownloadState::NotDownloadable }
+    if track.can_download() { DownloadState::Available } else { DownloadState::NotDownloadable }
 }
 
 /// The click command on the download cell: «Riprova» for a failed download (with the quality it
@@ -70,7 +70,7 @@ pub fn download_command(downloads: &DownloadsView, track: &Track) -> DownloadsCm
 
 /// «Scarica tutto» or «Scarica i brani disponibili»; `None` if none can be downloaded.
 pub fn download_all_label(tracks: &[Track]) -> Option<&'static str> {
-    let downloadable = tracks.iter().filter(|t| t.downloadable).count();
+    let downloadable = tracks.iter().filter(|t| t.can_download()).count();
     match downloadable {
         0 => None,
         n if n == tracks.len() => Some("Scarica tutto"),
@@ -102,9 +102,75 @@ pub fn with_links<T: EventEmitter<PageEvent>>(row: TrackRow, track: &Track, cx: 
     }
 }
 
-/// Double click or Enter: the gesture that plays a row (a single click does nothing).
+/// The rest handler of an external row ([`crate::components::source_row::SourceRow::on_rest`]): the core
+/// resolves the result in the background, so a press then plays at once instead of waiting seconds for the
+/// server to turn a catalogue track into a playable one.
+pub fn prefetch(
+    core: &gpui::Entity<crate::core_model::CoreModel>,
+    item: &psytify_core::api::models::SourceItem,
+) -> impl Fn(&mut gpui::App) + 'static {
+    let (core, source, id) = (core.clone(), item.source, item.id.clone());
+    move |cx| {
+        core.read(cx).external(psytify_core::command::ExternalCmd::Prefetch { source, id: id.clone() });
+    }
+}
+
+/// How long a right click on an external result waits for the server to resolve it before giving up.
+const MENU_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The track menu of an external result (official catalogue, other sources), opened with the right button. A
+/// result is not a track until the server resolves it: if it is already resolved (pressed or prefetched: the
+/// pointer rested on it on its way to the click) the menu opens at once; otherwise the page asks for it and the
+/// menu opens where the right click was as soon as the track arrives ([`SourceMenu::arrived`]).
+#[derive(Default)]
+pub struct SourceMenu {
+    waiting: Option<(psytify_core::snapshot::Importing, gpui::Point<gpui::Pixels>, std::time::Instant)>,
+}
+
+impl SourceMenu {
+    /// A right click on `item` at `at`: the menu, if the track is already known.
+    pub fn ask(
+        &mut self,
+        core: &gpui::Entity<crate::core_model::CoreModel>,
+        item: &psytify_core::api::models::SourceItem,
+        at: gpui::Point<gpui::Pixels>,
+        links: &psytify_core::snapshot::ImportLinks,
+        cx: &gpui::App,
+    ) -> Option<super::TrackMenu> {
+        let key = psytify_core::snapshot::Importing::Source(item.source, item.id.clone());
+        if let Some(track) = links.track(&key) {
+            self.waiting = None;
+            return Some(super::TrackMenu { track: track.clone(), at, from_playlist: None });
+        }
+        core.read(cx).external(psytify_core::command::ExternalCmd::Prefetch {
+            source: item.source,
+            id: item.id.clone(),
+        });
+        self.waiting = Some((key, at, std::time::Instant::now()));
+        None
+    }
+
+    /// After each change of the external view: the menu that was waiting for its track, once it is there.
+    pub fn arrived(&mut self, links: &psytify_core::snapshot::ImportLinks) -> Option<super::TrackMenu> {
+        let (key, at, since) = self.waiting.as_ref()?;
+        if since.elapsed() > MENU_WAIT {
+            self.waiting = None;
+            return None;
+        }
+        let menu = super::TrackMenu { track: links.track(key)?.clone(), at: *at, from_playlist: None };
+        self.waiting = None;
+        Some(menu)
+    }
+}
+
+/// A click anywhere on the row, or Enter: the gesture that plays a row (owner, 2026-12-13: «se clicco, pure se
+/// non proprio preciso sul play, comunque la starta»). The second click of a double click is ignored, so a
+/// habitual double click starts the track once instead of restarting it.
 pub fn plays(event: &ClickEvent) -> bool {
-    event.click_count() >= 2 || matches!(event, ClickEvent::Keyboard(_))
+    match event {
+        ClickEvent::Keyboard(_) => true,
+        _ => event.click_count() == 1,
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +178,23 @@ mod tests {
     use psytify_core::api::models::fixtures;
 
     use super::*;
+
+    #[test]
+    fn a_right_click_waits_for_its_track_then_gives_up() {
+        use psytify_core::api::models::SourceKind;
+        use psytify_core::snapshot::{ImportLinks, Importing};
+        let key = Importing::Source(SourceKind::YouTube, "abc".to_owned());
+        let at = gpui::point(gpui::px(10.0), gpui::px(20.0));
+        let mut menu = SourceMenu { waiting: Some((key.clone(), at, std::time::Instant::now())) };
+        // The track is not there yet: nothing opens and the menu keeps waiting.
+        assert_eq!(menu.arrived(&ImportLinks::default()), None);
+        assert!(menu.waiting.is_some());
+        // Too late: the menu is dropped instead of popping up long after the click.
+        let late = std::time::Instant::now() - MENU_WAIT - std::time::Duration::from_secs(1);
+        menu.waiting = Some((key, at, late));
+        assert_eq!(menu.arrived(&ImportLinks::default()), None);
+        assert!(menu.waiting.is_none());
+    }
 
     #[test]
     fn download_all_says_whether_every_track_can_be_kept() {

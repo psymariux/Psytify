@@ -10,10 +10,11 @@
 //! server, an error) the feed is the recent tracks alone, as before.
 //!
 //! Among the releases that pass that gate, [`rank`] puts first what the listener most likely wants: the
-//! artists they follow, then the artists they play most, then what the server says is popular (the
-//! artist's fans, then `Track::popularity`; ignored when absent), then the newest. When nothing passes the
-//! gate the Home's feature ([`Feed::feature`]) is the best other release for the listener, shown without
-//! «Nuova uscita».
+//! artists they follow, then the artists they play (recent plays weigh more), then the artists heard next to
+//! theirs (featured on what they play); only then, for artists the listener does not know, the freshest
+//! week and what the server says is popular. One artist never fills the first shelf ([`ARTIST_SPREAD`]), and
+//! the Home's lead turns each day among the top ones ([`lead`]). When nothing passes the gate the Home's
+//! feature ([`Feed::feature`]) is the best other release for the listener, shown without «Nuova uscita».
 
 use std::cmp::{Ordering, Reverse};
 
@@ -39,7 +40,7 @@ pub struct Feed {
     /// All known releases: the really new ones first, in the order of [`rank`], then by the day they entered
     /// the catalogue.
     pub releases: Vec<Release>,
-    /// What the Home shows large: the first new release, or, when none is new, the release the listener
+    /// What the Home shows large: today's lead among the first new releases ([`lead`]), or, when none is new, the release the listener
     /// most likely wants (followed or most played artist, popular, recently added). Only a new one may be
     /// labelled «Nuova uscita» ([`Release::is_new`]).
     pub feature: Option<Release>,
@@ -95,10 +96,16 @@ impl Feed {
     ) -> Self {
         let listed = listed.map_or(&[][..], |list| list.items.as_slice());
         let mut releases = merge(tracks, listed, today);
-        let taste = Taste::of(followed, stats);
+        let taste = Taste::on(today, followed, stats);
         rank(&mut releases, &taste);
         let feature = feature(&releases, &taste).cloned();
-        let mut hero: Vec<Release> = releases.iter().filter(|r| r.cover_url.is_some()).cloned().collect();
+        // The carousel opens on today's lead when it has a cover, then the others in order.
+        let lead = feature.as_ref().filter(|f| f.is_new() && f.cover_url.is_some());
+        let mut hero: Vec<Release> = lead
+            .into_iter()
+            .chain(releases.iter().filter(|r| r.cover_url.is_some() && Some(r.id) != lead.map(|f| f.id)))
+            .cloned()
+            .collect();
         hero.truncate(HERO_COUNT);
         let news: Vec<Release> = from_followed(&releases, followed).into_iter().cloned().collect();
 
@@ -407,23 +414,70 @@ fn assess(release: &Release, today: ReleaseDate) -> Assessment {
     )
 }
 
-/// What the listener's own data says about an artist: followed, and how often played (local plays). An artist
-/// is known by catalogue id; the artist of a release known only from the backend's list carries the official
+/// A play this many days old weighs half a play of today (`weight = plays · D / (D + age)`): what the listener
+/// plays now counts more than what they played last season.
+const PLAY_DECAY_DAYS: u64 = 30;
+/// Two releases of one artist stay at least this many places apart at the top of the new releases ([`rank`]):
+/// one artist cannot fill the Home's first shelf, however many releases they put out.
+pub const ARTIST_SPREAD: usize = 6;
+/// The Home's lead rotates, one a day, among at most this many new releases of equal interest ([`lead`]).
+pub const LEAD_ROTATION: usize = 3;
+/// Played artists (not followed) sent in `artists=` at most, so the followed ones still fit.
+const PLAYED_SENT: usize = 12;
+
+/// What the listener's own data says about an artist: followed, how much played (local plays, the recent ones
+/// weighing more), and the artists heard next to them (featured on the tracks they play). An artist is known
+/// by catalogue id; the artist of a release known only from the backend's list carries the official
 /// catalogue's id (a synthetic UUID), which no local follow or play has, so that one is recognised by name.
 #[derive(Debug, Default, Clone)]
 pub struct Taste {
     followed: Vec<(Uuid, String)>,
+    /// Artist, compact name, decayed weight in thousandths of a play.
     plays: Vec<(Uuid, String, u64)>,
+    /// Compact names of the artists featured on the played tracks, with half the weight of those plays.
+    near: Vec<(String, u64)>,
+    /// The day (since 1970) the feed is built: it turns the lead ([`lead`]).
+    day: i64,
+}
+
+/// How much a release interests the listener ([`Taste::interest`]): compared field by field, the highest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Interest {
+    /// 3 followed, 2 played (or asked for in `artists=`, which the server echoes as `followed`), 1 heard next
+    /// to what the listener plays (featured with them), 0 a stranger.
+    tier: u8,
+    /// Within the tier: the decayed plays (or the weight of the link, for tier 1).
+    affinity: u64,
 }
 
 impl Taste {
-    /// From the followed artists and the local play counts.
+    /// From the followed artists and the local play counts, as of today.
     pub fn of(followed: &[FollowedArtist], stats: &[PlayStat]) -> Self {
-        let plays = taste::top_artists(stats)
-            .into_iter()
-            .map(|a| (a.artist.id, compact(&a.artist.name), u64::from(a.plays)))
-            .collect();
-        Self { followed: followed.iter().map(|f| (f.id, compact(&f.name))).collect(), plays }
+        Self::on(ReleaseDate::today(), followed, stats)
+    }
+
+    /// [`Taste::of`] as of `today`: the plays decay from that day, and the lead turns with it. Pure.
+    pub fn on(today: ReleaseDate, followed: &[FollowedArtist], stats: &[PlayStat]) -> Self {
+        let day = today.to_days();
+        let now = u64::try_from(day).unwrap_or(0).saturating_mul(86_400);
+        let mut plays: Vec<(Uuid, String, u64)> = Vec::new();
+        let mut near: Vec<(String, u64)> = Vec::new();
+        for stat in stats {
+            let weight = decayed(stat.plays, stat.last_played, now);
+            let artist = &stat.track.artist;
+            match plays.iter_mut().find(|(id, ..)| *id == artist.id) {
+                Some((.., total)) => *total = total.saturating_add(weight),
+                None => plays.push((artist.id, compact(&artist.name), weight)),
+            }
+            for name in featured(&stat.track.title) {
+                match near.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, total)) => *total = total.saturating_add(weight / 2),
+                    None => near.push((name, weight / 2)),
+                }
+            }
+        }
+        plays.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        Self { followed: followed.iter().map(|f| (f.id, compact(&f.name))).collect(), plays, near, day }
     }
 
     fn follows(&self, artist: &ArtistRef) -> bool {
@@ -439,60 +493,176 @@ impl Taste {
             .map_or(0, |(.., plays)| *plays)
     }
 
-    /// The listener's interest in `release`, highest first when sorted descending: followed (here, or as the
-    /// server says), then plays, then what the server says is popular: the artist's fans, the release's
-    /// popularity, the release's own fans (absent counts as nothing).
-    fn interest(&self, release: &Release) -> (bool, u64, u64, u64, u64) {
+    /// How close `release` is to what the listener hears without being one of their artists: its artist is
+    /// featured on the tracks they play, or it features one of their artists (in its title or its tracks'). A
+    /// name match on purpose: a featured artist has no id, and a namesake only lifts a release a little.
+    fn near(&self, release: &Release) -> u64 {
+        let artist = compact(&release.artist.name);
+        let heard = self.near.iter().filter(|(name, _)| *name == artist).map(|(_, w)| *w).sum::<u64>();
+        let titles =
+            std::iter::once(release.title.as_str()).chain(release.tracks.iter().map(|t| t.title.as_str()));
+        let mut guests: Vec<String> = titles.flat_map(featured).collect();
+        guests.sort();
+        guests.dedup();
+        let with_theirs = guests
+            .iter()
+            .map(|guest| {
+                let played = self.plays.iter().find(|(_, name, _)| name == guest).map_or(0, |(.., w)| *w);
+                let followed = self.followed.iter().any(|(_, name)| name == guest);
+                played / 2 + if followed { 1_000 } else { 0 }
+            })
+            .sum::<u64>();
+        heard.saturating_add(with_theirs)
+    }
+
+    /// The listener's interest in `release`: the tier of its artist, then the affinity within it.
+    fn interest(&self, release: &Release) -> Interest {
         let artist = &release.artist;
-        (
-            self.follows(artist) || release.followed_by_server(),
-            self.plays(artist),
-            release.fans().unwrap_or(0),
-            release.popularity().unwrap_or(0),
-            release.album_fans().unwrap_or(0),
-        )
+        let plays = self.plays(artist);
+        if self.follows(artist) {
+            return Interest { tier: 3, affinity: plays };
+        }
+        if plays > 0 || release.followed_by_server() {
+            return Interest { tier: 2, affinity: plays };
+        }
+        match self.near(release) {
+            0 => Interest { tier: 0, affinity: 0 },
+            near => Interest { tier: 1, affinity: near },
+        }
     }
 }
 
+/// `plays` played last at `last_played` (seconds since 1970; 0 unknown, not decayed), as of `now`, in
+/// thousandths of a play.
+fn decayed(plays: u32, last_played: u64, now: u64) -> u64 {
+    let age = if last_played == 0 { 0 } else { now.saturating_sub(last_played) / 86_400 };
+    u64::from(plays) * 1_000 * PLAY_DECAY_DAYS / (PLAY_DECAY_DAYS + age)
+}
+
+/// The artists a title features, as compact names: «BEBE (feat. Baby Gang)», «Calle (ft. Capo Plaza & Sacky)»,
+/// «Song (with A, B)». Empty when it features nobody.
+pub fn featured(title: &str) -> Vec<String> {
+    const MARKERS: [&str; 6] = ["featuring ", "feat. ", "feat ", "ft. ", "ft ", "with "];
+    let lower = title.to_lowercase();
+    let Some(start) = MARKERS
+        .iter()
+        .filter_map(|marker| {
+            lower.match_indices(marker).find_map(|(at, _)| {
+                let before = lower[..at].chars().next_back();
+                let boundary = matches!(before, Some('(' | '[' | ' ' | '-'));
+                // «with» only inside brackets: «Dance with me» features nobody.
+                let bracketed = *marker != "with " || matches!(before, Some('(' | '['));
+                (boundary && bracketed).then_some(at + marker.len())
+            })
+        })
+        .min()
+    else {
+        return Vec::new();
+    };
+    let rest = &lower[start..];
+    let rest = rest.split([')', ']']).next().unwrap_or_default();
+    let rest = rest.split(" - ").next().unwrap_or_default();
+    let mut names: Vec<String> = rest
+        .split([',', '&', '/', '+'])
+        .flat_map(|part| part.split(" x ").flat_map(|p| p.split(" e ")).flat_map(|p| p.split(" and ")))
+        .map(compact)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.dedup();
+    names
+}
+
 /// Orders the releases for the Home and its shelves. Pure. The gate comes first and is never crossed: every
-/// new release ([`Release::is_new`]) before every other. Among the new ones: artists the listener follows,
-/// then the artists they play most, then the most popular (when the server says: the artist's fans, then
-/// the release's popularity), then the newest original release date, then the most recently added. The others keep the catalogue's order: the most recently
-/// added first.
+/// new release ([`Release::is_new`]) before every other. Among the new ones, the listener's taste
+/// ([`Taste::interest`]): the artists they follow, then the ones they play (recent plays weigh more), then the
+/// artists heard next to theirs; within a tier, the closest first. Strangers come by the freshest week, then
+/// by how popular (the order of magnitude of the artist's fans), then the newest date, then the exact fans
+/// and popularity: a huge artist the listener never plays does not pass one they do. Then the new ones are
+/// spread ([`ARTIST_SPREAD`]) so one artist never fills the first shelf. The others keep the catalogue's
+/// order: the most recently added first.
 pub fn rank(releases: &mut [Release], taste: &Taste) {
+    let today = taste.day;
     releases.sort_by(|a, b| {
         b.is_new().cmp(&a.is_new()).then_with(|| {
             let interest = if a.is_new() {
-                taste.interest(b).cmp(&taste.interest(a)).then_with(|| {
-                    let day = |r: &Release| r.released().map(|date| date.to_days());
-                    day(b).cmp(&day(a))
-                })
+                let key = |r: &Release| {
+                    let day = r.released().map(|date| date.to_days());
+                    let week = day.map_or(i64::MAX, |day| (today - day).max(0) / 7);
+                    let magnitude = r.fans().map_or(0, |fans| fans.checked_ilog10().map_or(0, |m| m + 1));
+                    (
+                        taste.interest(r),
+                        Reverse(week),
+                        magnitude,
+                        day,
+                        r.fans().unwrap_or(0),
+                        r.popularity().unwrap_or(0),
+                        r.album_fans().unwrap_or(0),
+                    )
+                };
+                key(b).cmp(&key(a))
             } else {
                 Ordering::Equal
             };
             interest.then_with(|| b.created_at.cmp(&a.created_at)).then_with(|| a.title.cmp(&b.title))
         })
     });
+    let new = releases.iter().take_while(|r| r.is_new()).count();
+    spread(&mut releases[..new]);
 }
 
-/// The Home's feature among ranked `releases`: the first if it is new; otherwise the release of most
-/// interest to the listener (followed, played, popular), the most recently added on a tie. Pure.
+/// Keeps two releases of one artist [`ARTIST_SPREAD`] places apart where the others allow it: each place takes
+/// the best remaining release whose artist was not among the last ones placed. Stable otherwise.
+fn spread(releases: &mut [Release]) {
+    let mut rest: Vec<(String, Release)> =
+        releases.iter().map(|r| (compact(&r.artist.name), r.clone())).collect();
+    let mut placed: Vec<String> = Vec::with_capacity(rest.len());
+    for slot in releases.iter_mut() {
+        let recent = &placed[placed.len().saturating_sub(ARTIST_SPREAD - 1)..];
+        let at = rest.iter().position(|(artist, _)| !recent.contains(artist)).unwrap_or(0);
+        let (artist, release) = rest.remove(at);
+        placed.push(artist);
+        *slot = release;
+    }
+}
+
+/// Which of the ranked `releases` leads the Home today: among the first new ones of the top tier (at most
+/// [`LEAD_ROTATION`]), one a day, so the lead is not the same release for weeks. `0` when the first is not new.
+/// Pure: the same day gives the same lead.
+pub fn lead(releases: &[Release], taste: &Taste) -> usize {
+    let Some(first) = releases.first().filter(|r| r.is_new()) else { return 0 };
+    let tier = taste.interest(first).tier;
+    let candidates = releases
+        .iter()
+        .take(LEAD_ROTATION)
+        .take_while(|r| r.is_new() && taste.interest(r).tier == tier)
+        .count()
+        .max(1);
+    usize::try_from(taste.day.rem_euclid(candidates as i64)).unwrap_or(0)
+}
+
+/// The Home's feature among ranked `releases`: the lead ([`lead`]) if it is new; otherwise the release of most
+/// interest to the listener (followed, played, near them, then popular), the most recently added on a tie. Pure.
 pub fn feature<'a>(releases: &'a [Release], taste: &Taste) -> Option<&'a Release> {
     match releases.first() {
-        Some(first) if first.is_new() => Some(first),
+        Some(first) if first.is_new() => releases.get(lead(releases, taste)),
         _ => releases
             .iter()
             .enumerate()
-            .min_by_key(|(position, release)| (Reverse(taste.interest(release)), *position))
+            .min_by_key(|(position, release)| {
+                let fans = (release.fans().unwrap_or(0), release.popularity().unwrap_or(0));
+                (Reverse((taste.interest(release), fans, release.album_fans().unwrap_or(0))), *position)
+            })
             .map(|(_, release)| release),
     }
 }
 
-/// The followed artists to send to `GET /v1/releases/new`, as ids in text, the most relevant first: the most
-/// played (local plays), then in the order of the list (the most recently followed first). Each is sent by its
-/// catalogue UUID and, right after, by the official catalogue's id when the core knows it (`official`: from the
-/// artist sheets opened in this session), since the server matches those. At most
-/// [`crate::api::releases::MAX_ARTISTS`] ids. Pure.
+/// The artists to send to `GET /v1/releases/new`, as ids in text, the most relevant first, so the server's
+/// list is the listener's and not only the service's most popular: the followed artists they play (most played
+/// first), then up to [`PLAYED_SENT`] artists they play without following, then the other followed ones (the
+/// most recently followed first), then the rest of the played ones. Each is sent by its catalogue UUID and,
+/// right after, by the official catalogue's id when the core knows it (`official`: from the artist sheets
+/// opened in this session), since the server matches those. At most [`crate::api::releases::MAX_ARTISTS`]
+/// ids. Pure.
 pub fn release_artists(
     followed: &[FollowedArtist],
     stats: &[PlayStat],
@@ -503,9 +673,23 @@ pub fn release_artists(
     let mut ranked: Vec<(u32, Uuid)> = followed.iter().map(|artist| (played(artist.id), artist.id)).collect();
     // A stable sort: equal plays keep the followed list's order.
     ranked.sort_by_key(|(plays, _)| Reverse(*plays));
+    let (followed_played, followed_rest): (Vec<Uuid>, Vec<Uuid>) = {
+        let split = ranked.iter().take_while(|(plays, _)| *plays > 0).count();
+        (
+            ranked[..split].iter().map(|(_, id)| *id).collect(),
+            ranked[split..].iter().map(|(_, id)| *id).collect(),
+        )
+    };
+    let unfollowed: Vec<Uuid> = plays
+        .iter()
+        .filter(|a| a.plays > 0 && !followed.iter().any(|f| f.id == a.artist.id))
+        .map(|a| a.artist.id)
+        .collect();
+    let (first_played, more_played) = unfollowed.split_at(unfollowed.len().min(PLAYED_SENT));
+    let order = followed_played.iter().chain(first_played).chain(&followed_rest).chain(more_played);
     let mut ids: Vec<String> = Vec::new();
-    for (_, id) in ranked {
-        for text in std::iter::once(id.to_string()).chain(official(id).map(|number| number.to_string())) {
+    for id in order {
+        for text in std::iter::once(id.to_string()).chain(official(*id).map(|number| number.to_string())) {
             if !ids.contains(&text) {
                 ids.push(text);
             }
@@ -909,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn among_new_releases_plays_then_popularity_then_the_newest_date_decide() {
+    fn among_new_releases_plays_then_the_freshest_week_then_popularity_decide() {
         let mut popular = by(1, 10, 100, "2026-12-01", "2026-11-01");
         popular.popularity = Some(9_000);
         let played = by(2, 20, 200, "2026-12-01", "2026-11-02");
@@ -917,7 +1101,11 @@ mod tests {
         let older = by(4, 40, 400, "2026-12-09", "2026-11-25");
         let tracks = [popular, played, newest, older];
         let feed = Feed::build_on(today(), &tracks, &[], &[plays(9, 200, 12)], 1);
-        assert_eq!(ids(&feed), [20, 10, 30, 40], "plays, popularity, then the newest original date");
+        assert_eq!(
+            ids(&feed),
+            [20, 30, 40, 10],
+            "plays, then the freshest week: popularity alone does not lead"
+        );
     }
 
     #[test]
@@ -1101,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn the_artists_sent_for_new_releases_are_the_most_played_followed_ones_at_most_forty() {
+    fn the_artists_sent_for_new_releases_are_the_played_and_followed_ones_at_most_forty() {
         let followed: Vec<FollowedArtist> = (1..=45).map(follow).collect();
         let stats = [plays(1, 30, 2), plays(2, 7, 9), plays(3, 999, 50)];
         // The official catalogue's id is known for artist 30 only (its sheet was opened).
@@ -1111,10 +1299,15 @@ mod tests {
         let uuid = |n: u128| Uuid::from_u128(n).to_string();
         assert_eq!(
             ids[..5],
-            [uuid(7), uuid(30), "1191615".to_owned(), uuid(1), uuid(2)],
-            "played first (an unfollowed artist is not sent), each with its official id when known"
+            [uuid(7), uuid(30), "1191615".to_owned(), uuid(999), uuid(1)],
+            "the followed ones played first, then the played ones not followed, each with its official id"
         );
-        assert!(release_artists(&[], &stats, |_| None).is_empty());
+        assert_eq!(
+            release_artists(&[], &stats, |_| None),
+            [uuid(999), uuid(7), uuid(30)],
+            "following nobody, the played artists still make the list the listener's"
+        );
+        assert!(release_artists(&[], &[], |_| None).is_empty());
     }
 
     /// The production answer (`api::releases::PRODUCTION_SAMPLE`) merged with recent tracks: Jul's single
@@ -1206,5 +1399,105 @@ mod tests {
         famous.artist.fans = Some(4_000_000);
         let feed = Feed::build_on(today(), &[loud, famous], &[], &[], 1);
         assert_eq!(ids(&feed), [20, 10]);
+    }
+
+    /// A play of `plays` of a track by artist `artist` titled `title`, last played `days_ago` before [`today`].
+    fn heard(n: u128, artist: u128, title: &str, plays: u32, days_ago: u64) -> PlayStat {
+        let mut stat = self::plays(n, artist, plays);
+        stat.track.title = title.into();
+        let today = u64::try_from(today().to_days()).unwrap();
+        stat.last_played = (today - days_ago) * 86_400;
+        stat
+    }
+
+    /// A new release of artist `artist` named `name`, with `fans`, released on `released`.
+    fn named(n: u128, album: u128, artist: u128, name: &str, fans: Option<u64>, released: &str) -> Track {
+        let mut t = by(n, album, artist, "2026-12-01", released);
+        t.artist = ArtistRef { fans, ..ArtistRef::new(Uuid::from_u128(artist), name) };
+        t
+    }
+
+    #[test]
+    fn a_hugely_popular_artist_never_played_does_not_lead_over_one_the_listener_plays() {
+        let tracks = [
+            named(1, 10, 100, "Jul", Some(9_000_000), "2026-12-09"),
+            named(2, 20, 200, "Neima Ezza", Some(40_000), "2026-11-20"),
+        ];
+        let stats = [heard(9, 200, "Casa", 3, 2)];
+        for day in 0..7 {
+            let today = ReleaseDate::from_days(today().to_days() + day);
+            let feed = Feed::build_on(today, &tracks, &[], &stats, 1);
+            assert_eq!(ids(&feed), [20, 10], "day {day}");
+            assert_eq!(feed.feature.as_ref().unwrap().id.as_u128(), 20, "the played artist leads every day");
+        }
+    }
+
+    #[test]
+    fn an_artist_featured_on_what_the_listener_plays_comes_before_a_stranger() {
+        let tracks = [
+            named(1, 10, 100, "Jul", Some(9_000_000), "2026-12-09"),
+            named(2, 20, 300, "Baby Gang", Some(10_000), "2026-11-20"),
+            named(3, 30, 400, "Sconosciuto", None, "2026-12-09"),
+        ];
+        let stats = [heard(9, 200, "BEBE (feat. Baby Gang)", 5, 1)];
+        let feed = Feed::build_on(today(), &tracks, &[], &stats, 1);
+        assert_eq!(ids(&feed)[0], 20, "heard next to the listener's artist");
+    }
+
+    #[test]
+    fn one_artist_cannot_fill_the_first_shelf() {
+        let mut tracks: Vec<Track> =
+            (0..6).map(|n| named(n + 1, 10 + n, 100, "Jul", Some(9_000_000), "2026-12-09")).collect();
+        tracks.extend(
+            (0..5).map(|n| named(20 + n, 30 + n, 200 + n, &format!("Altro {n}"), Some(1_000), "2026-12-08")),
+        );
+        let feed = Feed::build_on(today(), &tracks, &[], &[], 1);
+        let shelf: Vec<&str> =
+            feed.releases.iter().take(ARTIST_SPREAD).map(|r| r.artist.name.as_str()).collect();
+        assert_eq!(shelf.iter().filter(|name| **name == "Jul").count(), 1, "{shelf:?}");
+        assert_eq!(feed.releases.len(), 11, "nothing is dropped, only spread");
+        let hero: Vec<&str> = feed.hero.iter().map(|r| r.artist.name.as_str()).collect();
+        assert!(hero.iter().filter(|name| **name == "Jul").count() <= 1, "{hero:?}");
+    }
+
+    #[test]
+    fn the_lead_turns_each_day_among_the_top_strangers_and_holds_within_a_day() {
+        let tracks = [
+            named(1, 10, 100, "Uno", Some(1_000), "2026-12-09"),
+            named(2, 20, 200, "Due", Some(1_000), "2026-12-08"),
+            named(3, 30, 300, "Tre", Some(1_000), "2026-12-07"),
+            named(4, 40, 400, "Quattro", Some(1_000), "2026-12-06"),
+        ];
+        let lead_on = |day: i64| {
+            let today = ReleaseDate::from_days(today().to_days() + day);
+            Feed::build_on(today, &tracks, &[], &[], 1).feature.unwrap().id.as_u128()
+        };
+        let leads: Vec<u128> = (0..3).map(lead_on).collect();
+        let mut distinct = leads.clone();
+        distinct.sort_unstable();
+        assert_eq!(distinct, [10, 20, 30], "three days, three leads among the top three: {leads:?}");
+        assert_eq!(lead_on(0), lead_on(0), "the same day, the same lead");
+        assert_eq!(lead_on(0), lead_on(3), "it comes back after the rotation");
+    }
+
+    #[test]
+    fn recent_plays_weigh_more_than_old_ones() {
+        let tracks = [
+            named(1, 10, 100, "Vecchio", None, "2026-12-01"),
+            named(2, 20, 200, "Attuale", None, "2026-12-01"),
+        ];
+        let stats = [heard(8, 100, "Ieri", 10, 365), heard(9, 200, "Oggi", 4, 0)];
+        let feed = Feed::build_on(today(), &tracks, &[], &stats, 1);
+        assert_eq!(ids(&feed), [20, 10], "4 plays today pass 10 plays a year ago");
+    }
+
+    #[test]
+    fn featured_artists_are_read_from_the_title() {
+        assert_eq!(featured("BEBE (feat. Baby Gang)"), ["babygang"]);
+        assert_eq!(featured("Calle [ft. Capo Plaza & Sacky]"), ["capoplaza", "sacky"]);
+        assert_eq!(featured("Song (with A, B x C)"), ["a", "b", "c"]);
+        assert!(featured("Dance with me").is_empty());
+        assert!(featured("Left behind").is_empty());
+        assert!(featured("Casa").is_empty());
     }
 }

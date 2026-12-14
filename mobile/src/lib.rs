@@ -893,9 +893,9 @@ impl PsytifyCore {
     }
 
     /// The media slot shows the clip (`true`) or the cover: the core asks the server for the clip
-    /// only while it shows, and has the next tracks' clips prepared (as the desktop's stage does).
+    /// only while it shows. The next tracks' clips are prepared whenever the setting is on, shown or not,
+    /// so the clip is ready when the slot turns to it.
     pub fn show_video(&self, on: bool) {
-        self.inner.send(Command::Video(VideoCmd::PrepareAhead(on)));
         self.inner.send(Command::Video(VideoCmd::Show(on)));
     }
 

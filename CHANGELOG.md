@@ -6,6 +6,27 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-14
+
+### Added
+
+- Official-catalogue results are prepared ahead of a press: when the pointer rests on a row for a quarter of a second, the server starts resolving it, so the click plays at once instead of after several seconds.
+- Music videos are prepared for the playing track and the next two whenever videos are on, also for tracks the server had not marked as having one; the 720p version replaces the 360p one as soon as it is ready.
+- Desktop: the right button opens a row's menu where the click was, on every track row, in *Scaricati*, in *Coda*, on the playing track in the bar and *In riproduzione*, and on official-catalogue and other-source results (as soon as the server has resolved them), with «Riproduci» and «Salva nei brani che ti piacciono» / «Rimuovi dai brani che ti piacciono» added to the grouped menu. On *Amici*, on mutual friends in a profile, and on invitations and friends in *Jam* it opens quick actions for a person (open the profile, listen to what a friend is playing, invite to the jam, copy the username with a confirmation notice, and the row's friendship or jam action; Escape closes it).
+
+### Changed
+
+- A single click anywhere on a track or result row plays it (it used to take a double click). Enter still plays; a double click starts the track once.
+- The seek line in the *In riproduzione* panel and in the player bar is a classic straight line with a round thumb instead of the wave.
+- New releases follow the listener's taste: followed artists first, then the artists played most (recent plays count more), then artists featured on those tracks; a very popular artist never played no longer leads, one artist cannot fill the first shelf, and the lead release changes every day.
+- Tracks imported from YouTube and Deezer can be saved offline: «Scarica tutto» shows again on playlists, liked songs and albums, with the download on each row and in the menu.
+
+### Fixed
+
+- Linux: no sound on systems without the ALSA bridge to PipeWire. The app played to the first sound card (often the graphics card's HDMI port) and ignored the default output; it now goes through the sound server and follows the default output, Bluetooth headphones included.
+- Synced lyrics lit up about a third of a second before the voice: the clock behind the lyrics and the seek line followed the audio read by the player, not the audio heard. It now subtracts the output's latency as the sound card reports it (271 ms measured on Bluetooth headphones), so lines change with the singer.
+- Music videos reported as not found while the server was still preparing them: such replies are now read correctly and retried until the video is ready; a track without a video keeps its cover with no error.
+
 ## [0.8.1] - 2026-12-13
 
 ### Changed

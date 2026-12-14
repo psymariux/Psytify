@@ -105,7 +105,7 @@ use now_panel::{NowEvent, NowPanel};
 use player_bar::{BarEvent, PlayerBar};
 use playlist_dialog::{DialogEvent, DialogRequest, PlaylistDialog};
 use profile_page::ProfilePage;
-use queue_panel::QueuePanel;
+use queue_panel::{QueueEvent, QueuePanel};
 use search_page::SearchPage;
 use settings_page::SettingsPage;
 use sidebar::{Layout as SidebarLayout, Mode as SidebarMode, Prefs as SidebarPrefs, Sidebar};
@@ -114,7 +114,7 @@ use source_page::SourcePage;
 use stage_view::{StageView, StageViewEvent};
 use track_menu::{
     DownloadItems, MenuChoice, MenuLevel, TrackMenu, choice_notice, copy_text, download_label, follow_item,
-    playlist_items, quality_items,
+    like_item, playlist_items, quality_items,
 };
 use update_banner::{BANNER_H, Place, UpdateBanner, update_line};
 
@@ -236,6 +236,8 @@ struct OpenMenu {
     menu: TrackMenu,
     level: MenuLevel,
     playlists: Vec<(uuid::Uuid, gpui::SharedString)>,
+    /// Already in liked songs (when the menu opens).
+    liked: bool,
     /// Already follows the track's artist (when the menu opens).
     following: bool,
     /// The download entries (when the menu opens).
@@ -639,11 +641,18 @@ impl Shell {
             BarEvent::ToggleFocus => this.toggle_focus(cx),
             BarEvent::OpenArtist(id) => this.show(Page::Artist(*id), cx),
             BarEvent::OpenJam => this.show(Page::Jam, cx),
+            BarEvent::Menu(menu) => this.open_track_menu(menu, cx),
             #[cfg(feature = "video")]
             BarEvent::ToggleVideo => this.toggle_video(cx),
             #[cfg(feature = "video")]
             BarEvent::FullVideo => this.set_video_full(true, cx),
         }));
+        shell._subscriptions.push(cx.subscribe(
+            &shell.queue,
+            |this, _, event: &QueueEvent, cx| match event {
+                QueueEvent::Menu(menu) => this.open_track_menu(menu, cx),
+            },
+        ));
         shell._subscriptions.push(cx.subscribe(&shell.stage_view, |this, _, event: &StageViewEvent, cx| {
             match event {
                 StageViewEvent::Close => this.set_focus(false, cx),
@@ -1220,11 +1229,18 @@ impl Shell {
     fn open_track_menu(&mut self, menu: &TrackMenu, cx: &mut Context<Self>) {
         let library = Arc::clone(&self.core.read(cx).snapshot().library);
         let playlists = playlist_items(&library.playlists);
+        let liked = library.liked.iter().any(|track| track.id == menu.track.id);
         let following = library.followed.iter().any(|artist| artist.id == menu.track.artist.id);
         let downloads = DownloadItems::of(&menu.track, &self.core.read(cx).snapshot().downloads);
         self.menu_exit.cancel();
-        self.menu =
-            Some(OpenMenu { menu: menu.clone(), level: MenuLevel::Main, playlists, following, downloads });
+        self.menu = Some(OpenMenu {
+            menu: menu.clone(),
+            level: MenuLevel::Main,
+            playlists,
+            liked,
+            following,
+            downloads,
+        });
         cx.notify();
     }
 
@@ -1321,8 +1337,12 @@ impl Shell {
         }
         let core = self.core.read(cx);
         match choice {
+            MenuChoice::Play => {
+                core.playback(PlaybackCmd::Play { tracks: Arc::from(vec![menu.track]), start: 0 })
+            }
             MenuChoice::PlayNext => core.playback(PlaybackCmd::EnqueueNext(Box::new(menu.track))),
             MenuChoice::Enqueue => core.playback(PlaybackCmd::Enqueue(Box::new(menu.track))),
+            MenuChoice::ToggleLike => core.library(LibraryCmd::ToggleLike(menu.track)),
             MenuChoice::AddTo(id) => core.library(LibraryCmd::AddToPlaylist { id, track: menu.track }),
             MenuChoice::RemoveFromPlaylist => {
                 if let Some((id, index)) = menu.from_playlist {
@@ -1368,7 +1388,9 @@ impl Shell {
         };
         match open.level {
             MenuLevel::Main => {
+                let (like, like_icon) = like_item(open.liked);
                 let mut panel = MenuPanel::new()
+                    .item(choose("menu-play", "Riproduci", sprite::ICON_PLAY, MenuChoice::Play))
                     .item(choose(
                         "menu-next",
                         "Riproduci subito dopo",
@@ -1378,6 +1400,7 @@ impl Shell {
                     .item(choose("menu-queue", "Aggiungi alla coda", sprite::ICON_QUEUE, MenuChoice::Enqueue))
                     .item(choose("menu-radio", "Avvia radio", sprite::ICON_RADIO, MenuChoice::Radio))
                     .separator()
+                    .item(choose("menu-like", like, like_icon, MenuChoice::ToggleLike))
                     .item(
                         choose(
                             "menu-lists",
@@ -1417,6 +1440,9 @@ impl Shell {
                     .item(choose("menu-follow", follow, follow_icon, MenuChoice::ToggleFollow))
                     .item(choose("menu-copy", "Copia titolo e artista", sprite::ICON_COPY, MenuChoice::Copy));
                 // Downloads after «Copia».
+                if open.downloads.offer || open.downloads.remove {
+                    panel = panel.separator();
+                }
                 if open.downloads.offer {
                     let label = download_label(open.downloads.quality);
                     panel = panel

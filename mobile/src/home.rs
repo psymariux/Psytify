@@ -458,13 +458,19 @@ mod tests {
         core.releases_loaded(ticket, Ok(list));
         let (home, model) = build(&core);
         let tiles = &home.shelves[0].tiles;
-        assert_eq!(tiles[0].title, "Rien à prouver");
-        assert_eq!(tiles[0].subtitle, "Album · Jul");
+        let album_ix = tiles[..2]
+            .iter()
+            .position(|t| t.title == "Rien à prouver")
+            .expect("Rien à prouver leads the shelf");
+        let single_ix =
+            tiles[..2].iter().position(|t| t.title == "Bellissima").expect("Bellissima leads the shelf");
+        assert_ne!(album_ix, single_ix);
+        assert_eq!(tiles[album_ix].subtitle, "Album · Jul");
         let want = format!("Nuova uscita · {}", today.plus_days(-2).dotted());
-        assert_eq!(tiles[0].badge.as_deref(), Some(want.as_str()));
-        assert_eq!(tiles[1].subtitle, "Singolo · Jul");
+        assert_eq!(tiles[album_ix].badge.as_deref(), Some(want.as_str()));
+        assert_eq!(tiles[single_ix].subtitle, "Singolo · Jul");
         assert!(tiles.iter().all(|tile| tile.title != "Vecchio classico"), "{tiles:?}");
-        let opened = model.activate(1, 0, 0, &PlaybackView::default());
+        let opened = model.activate(1, 0, album_ix, &PlaybackView::default());
         assert!(
             matches!(&opened, Some(HomeTap::Open(Route::Source { source })) if source.id == "album/1158800201"),
             "it opens on its official album page: {opened:?}"

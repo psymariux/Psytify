@@ -11,7 +11,7 @@ use gpui::{
 use psytify_design::identity;
 use psytify_design::sprite;
 
-use super::control::{OnClick, Preview, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::icon_button::{IconButton, OnStyle};
 use super::indicators::{DownloadIndicator, DownloadState, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
@@ -406,6 +406,7 @@ impl RenderOnce for TrackRow {
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
+        let row = with_secondary_click(row, self.on_more);
         with_click(row, if available { self.on_click } else { None })
     }
 }

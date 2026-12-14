@@ -88,6 +88,11 @@ pub enum ExternalCmd {
     /// (`POST /v1/sources/youtube/{id}`) and it plays. A text that is not a video link, a video that is
     /// not available and a server without the route are notices. As [`ExternalCmd::PlaySource`].
     PlayVideoLink { url: String },
+    /// Resolves an official-catalogue (or external) result in the background, before it is pressed: the row
+    /// under the pointer. The server needs seconds to turn a catalogue track into a playable one; done
+    /// ahead, the press plays at once (the track is in [`ImportLinks`]) or waits only for what is left of
+    /// this request. Ignored when already linked or on its way; at most [`PREFETCH_MAX`] at a time.
+    Prefetch { source: SourceKind, id: String },
 }
 
 /// An external playlist open: its sheet from the search and the tracks, when they arrive.
@@ -349,6 +354,8 @@ pub enum ImportTarget {
     Start(u64),
     /// The track pressed in the search, with the number of the choice.
     Click(u64),
+    /// A result resolved ahead of a press ([`ExternalCmd::Prefetch`]), with its number.
+    Prefetch(u64),
 }
 
 /// The domain's async jobs (network), which the host runs on the runtime.
@@ -432,7 +439,15 @@ struct Imports {
     failed: HashMap<Uuid, usize>,
     /// Tracks of a playlist from a link that the catalogue does not have, for the final notice.
     unmatched: HashMap<Uuid, usize>,
+    /// Results being resolved ahead of a press, with their numbers.
+    prefetching: Vec<(u64, Importing)>,
+    /// The number of the last prefetch.
+    prefetches: u64,
 }
+
+/// Results resolved ahead of a press at the same time: the server handles few requests, and a pointer
+/// sweeping a list must not start a resolve per row.
+pub const PREFETCH_MAX: usize = 2;
 
 /// The domain's state: the published view and what stays inside the core.
 #[derive(Debug)]
@@ -739,6 +754,7 @@ impl External {
             ExternalCmd::PlaySource { source, id, video } => {
                 self.play_one(Importing::Source(source, id), video, effects);
             }
+            ExternalCmd::Prefetch { source, id } => self.prefetch(Importing::Source(source, id), effects),
             ExternalCmd::PlayArchive { identifier } => {
                 self.play_one(Importing::Archive(identifier), false, effects);
             }
@@ -887,8 +903,59 @@ impl External {
         let play = imports.picks;
         imports.starting = Some((play, first.clone()));
         let key = Importing::Source(first.source, first.id);
+        // Already resolved (pressed or prefetched before): it starts now, the line resumes with the rest.
+        if let Some(track) = self.linked(&key, video) {
+            self.started(play, Ok(Box::new(DiscoverImport { album: None, tracks: vec![track] })), effects);
+            self.publish_imports();
+            return;
+        }
         Self::run(effects, Job::Import { api: self.api(), target: ImportTarget::Start(play), key, video });
         self.publish_imports();
+    }
+
+    /// The server track `key` became in this session, if it can stand in for a new import: with `video`
+    /// only one that has its clip.
+    fn linked(&self, key: &Importing, video: bool) -> Option<Track> {
+        self.view.links.track(key).filter(|track| !video || track.has_video).cloned()
+    }
+
+    /// Resolves `key` in the background ([`ExternalCmd::Prefetch`]).
+    fn prefetch(&mut self, key: Importing, effects: &mut Vec<Effect>) {
+        let imports = &self.imports;
+        let busy = imports.prefetching.iter().any(|(_, known)| *known == key)
+            || matches!(&imports.clicking, Some((_, known)) if *known == key);
+        if self.api.is_err()
+            || busy
+            || imports.prefetching.len() >= PREFETCH_MAX
+            || self.view.links.track(&key).is_some()
+        {
+            return;
+        }
+        self.imports.prefetches += 1;
+        let number = self.imports.prefetches;
+        self.imports.prefetching.push((number, key.clone()));
+        Self::run(
+            effects,
+            Job::Import { api: self.api(), target: ImportTarget::Prefetch(number), key, video: false },
+        );
+    }
+
+    /// A prefetch's reply: the track is linked, and if it was pressed meanwhile it plays now.
+    fn prefetched(&mut self, number: u64, result: Result<Box<DiscoverImport>, AppError>) {
+        let Some(at) = self.imports.prefetching.iter().position(|(known, _)| *known == number) else {
+            return;
+        };
+        let (_, key) = self.imports.prefetching.remove(at);
+        if let Ok(imported) = &result
+            && let Some(first) = imported.tracks.first()
+        {
+            self.link(key.clone(), first);
+        }
+        if let Some((pick, _)) = self.imports.clicking.as_ref().filter(|(_, pressed)| *pressed == key) {
+            let pick = *pick;
+            self.clicked(pick, result);
+            self.publish_imports();
+        }
     }
 
     /// Imports a track pressed in the search and plays it: one at a time.
@@ -899,6 +966,17 @@ impl External {
         self.imports.picks += 1;
         let pick = self.imports.picks;
         self.imports.clicking = Some((pick, key.clone()));
+        // Resolved before (pressed earlier or prefetched): it plays at once, no request.
+        if let Some(track) = self.linked(&key, video) {
+            self.clicked(pick, Ok(Box::new(DiscoverImport { album: None, tracks: vec![track] })));
+            self.publish_imports();
+            return;
+        }
+        // On its way as a prefetch: its reply plays it ([`External::prefetched`]), no second request.
+        if self.imports.prefetching.iter().any(|(_, known)| *known == key) {
+            self.publish_imports();
+            return;
+        }
         Self::run(effects, Job::Import { api: self.api(), target: ImportTarget::Click(pick), key, video });
         self.publish_imports();
     }
@@ -917,6 +995,7 @@ impl External {
     ) {
         match target {
             ImportTarget::Click(pick) => self.clicked(pick, result),
+            ImportTarget::Prefetch(number) => self.prefetched(number, result),
             ImportTarget::Start(play) => self.started(play, result, effects),
             ImportTarget::Queue | ImportTarget::Playlist(_) => {
                 // A reply that is not the one in progress (the queue has been changed) is ignored.
@@ -1688,6 +1767,54 @@ mod tests {
         );
         assert!(rig.view().importing_archive("marea-live") && !rig.view().importing_archive("altro"));
         assert!(!rig.view().importing(SourceKind::Deezer, "marea-live"), "un item di Archive non è un brano");
+    }
+
+    #[test]
+    fn a_prefetched_result_plays_at_once_when_pressed() {
+        let mut rig = Rig::new();
+        let effects = rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "7".into() });
+        assert_eq!(imports(&effects), [(ImportTarget::Prefetch(1), deezer("7"), false)]);
+        // The same row again, or while it is on its way: no second request.
+        assert!(
+            imports(&rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "7".into() }))
+                .is_empty()
+        );
+        rig.imported(ImportTarget::Prefetch(1), one(7));
+        assert!(rig.queue().is_empty(), "a prefetch never plays on its own");
+        assert_eq!(rig.view().links.track(&deezer("7")).map(|t| t.id), Some(id(7)));
+
+        let effects =
+            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        assert!(imports(&effects).is_empty(), "already resolved: no request");
+        assert_eq!(rig.queue(), [id(7)]);
+        assert_eq!(rig.view().imports, ImportsView::default());
+    }
+
+    #[test]
+    fn a_press_during_its_prefetch_waits_for_that_reply() {
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "7".into() });
+        let effects =
+            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        assert!(imports(&effects).is_empty(), "the prefetch in flight serves the press");
+        assert!(rig.view().importing(SourceKind::Deezer, "7"), "the row shows it is opening");
+        rig.imported(ImportTarget::Prefetch(1), one(7));
+        assert_eq!(rig.queue(), [id(7)]);
+        assert_eq!(rig.view().imports, ImportsView::default());
+    }
+
+    #[test]
+    fn prefetches_are_capped_and_a_failed_one_is_quiet() {
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "1".into() });
+        rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "2".into() });
+        let third = rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "3".into() });
+        assert!(imports(&third).is_empty(), "at most PREFETCH_MAX at a time");
+        rig.imported(ImportTarget::Prefetch(1), missing());
+        assert!(rig.events().is_empty(), "a failed prefetch raises nothing");
+        assert!(rig.view().links.track(&deezer("1")).is_none());
+        let again = rig.cmd(ExternalCmd::Prefetch { source: SourceKind::Deezer, id: "3".into() });
+        assert_eq!(imports(&again), [(ImportTarget::Prefetch(3), deezer("3"), false)]);
     }
 
     #[test]

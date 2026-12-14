@@ -1,11 +1,11 @@
-//! A track's «Altro» menu, with the entries
-//! the row does not already have (play, heart and download are on the row): «Riproduci subito dopo», «Aggiungi
-//! alla coda», «Avvia radio»; «Aggiungi a una playlist» (the list of playlists, with «Nuova playlist…» at the
-//! top) and, in a playlist, «Togli da questa playlist»; «Vai all'artista», «Vai all'album» (if the track
-//! has one), «Segui l'artista» / «Smetti di seguire» and «Copia titolo e artista»; then, as in the
-//! client, the downloads ([`DownloadItems`]): «Scarica · qualità» and «Scarica in…» (the four qualities, with the
-//! tick on the one from the settings) for a downloadable track that is neither already on the device nor
-//! in progress, «Rimuovi dai download» for a track in the index. The download notices are given by the core.
+//! A track's «Altro» / right-click menu: «Riproduci», «Riproduci subito dopo», «Aggiungi alla coda»,
+//! «Avvia radio»; «Salva nei brani che ti piacciono» / «Rimuovi dai brani che ti piacciono», «Aggiungi a una
+//! playlist» (the list of playlists, with «Nuova playlist…» at the top) and, in a playlist, «Togli da questa
+//! playlist»; «Vai all'artista», «Vai all'album» (if the track has one), «Segui l'artista» / «Smetti di
+//! seguire» and «Copia titolo e artista»; then the downloads ([`DownloadItems`]): «Scarica · qualità» and
+//! «Scarica in…» (the four qualities, with the tick on the one from the settings) for a downloadable track
+//! that is neither already on the device nor in progress, «Rimuovi dai download» for a track in the index.
+//! The download notices are given by the core.
 //!
 //! The menu sits above everything and `Shell` holds it; the page says only which track and where ([`TrackMenu`]).
 //! Each entry becomes a [`MenuChoice`], which `Shell` turns into a command to the core and, where the earlier client gave one,
@@ -42,8 +42,10 @@ pub enum MenuLevel {
 /// A chosen entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuChoice {
+    Play,
     PlayNext,
     Enqueue,
+    ToggleLike,
     ShowPlaylists,
     Back,
     NewPlaylist,
@@ -78,7 +80,7 @@ impl DownloadItems {
     /// in progress; one in the index (even with a lost file) can be removed.
     pub fn of(track: &Track, downloads: &DownloadsView) -> Self {
         Self {
-            offer: track.downloadable
+            offer: track.can_download()
                 && !downloads.is_busy(track.id)
                 && !downloads.is_offline_ready(track.id),
             remove: downloads.is_saved(track.id),
@@ -105,6 +107,15 @@ pub fn copy_text(track: &Track) -> String {
     format!("{} — {}", track.title, track.artist.name)
 }
 
+/// The entry to save or remove a track from liked songs: label and icon.
+pub fn like_item(liked: bool) -> (&'static str, &'static str) {
+    if liked {
+        ("Rimuovi dai brani che ti piacciono", psytify_design::sprite::ICON_HEART_FILL)
+    } else {
+        ("Salva nei brani che ti piacciono", psytify_design::sprite::ICON_HEART)
+    }
+}
+
 /// The entry to follow the artist: label and icon according to whether you already follow them.
 pub fn follow_item(following: bool) -> (&'static str, &'static str) {
     if following {
@@ -129,7 +140,9 @@ pub fn choice_notice(choice: MenuChoice, track: &Track, playlists: &[Playlist]) 
         }
         MenuChoice::Copy => Some(Notice::info("Copiato negli appunti")),
         // The radio is announced by the core (`PlaybackEvent::RadioStarted`), like the downloads; follow `Shell`.
-        MenuChoice::ShowPlaylists
+        MenuChoice::Play
+        | MenuChoice::ToggleLike
+        | MenuChoice::ShowPlaylists
         | MenuChoice::Download
         | MenuChoice::ShowQualities
         | MenuChoice::DownloadAs(_)
@@ -211,5 +224,20 @@ mod tests {
         assert_eq!(copy_text(&track), format!("Brano 3 — {}", track.artist.name));
         assert_eq!(follow_item(false).0, "Segui l'artista");
         assert_eq!(follow_item(true).0, "Smetti di seguire");
+    }
+
+    #[test]
+    fn play_and_like_items_match_state() {
+        let track = fixtures::track(5);
+        assert_eq!(choice_notice(MenuChoice::Play, &track, &[]), None);
+        assert_eq!(choice_notice(MenuChoice::ToggleLike, &track, &[]), None);
+        assert_eq!(
+            like_item(false),
+            ("Salva nei brani che ti piacciono", psytify_design::sprite::ICON_HEART)
+        );
+        assert_eq!(
+            like_item(true),
+            ("Rimuovi dai brani che ti piacciono", psytify_design::sprite::ICON_HEART_FILL)
+        );
     }
 }

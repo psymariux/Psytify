@@ -6,6 +6,25 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-14
+
+### Added
+
+- Updates install themselves. On Windows the downloaded Setup runs silently, closes the app and opens the new version once; on Linux the new build replaces the old one in a single atomic step (licences, version file and icons follow when the app came from `install.sh`) and the app restarts after the old process has exited; on Android the system installer opens by itself as soon as the package is ready; on iOS the unsigned package is handed to AltStore or SideStore through the share sheet, since an unsigned app cannot be installed silently. If anything fails, the update banner comes back with a retry and the installed app keeps working. This applies from 0.8.3 on: moving from 0.8.2 to 0.8.3 is still done by hand once.
+- Desktop: the right button opens quick actions on artists, albums and playlists too, in *Cerca*, *Home*, *Libreria* and on artist pages.
+
+### Changed
+
+- *Cerca* was redesigned: filter chips (*Tutto*, *Brani*, *Artisti*, *Album*, *Playlist*), a large *Risultato migliore* card next to the first songs, then shelves of artists with round photos and of albums and playlists with their covers, instead of one narrow list.
+- The music video starts by itself: as the cover of the *In riproduzione* panel, and full screen when the stage opens. Turning it off (the Cover/Video switch, V, or *Testo e copertina* on the full-screen video) keeps it off until it is asked for again.
+- Importing a Spotify playlist is much faster: the server looks up every track already in the catalogue in one database query, resolves the rest sixteen at a time with a shared cache and duplicate removal, and paces its calls to stay under the catalogue provider's limit.
+
+### Fixed
+
+- Windows: music videos did not play for anyone. Media Foundation was handed the signed stream address directly; the clip is now downloaded to a temporary file on a background thread and played from there, with a fallback to the native resolution, and the file is removed afterwards (stale ones are cleaned at the next start).
+- "Too many requests" errors: the server counted every listener behind Cloudflare as a single address and allowed 120 requests a minute. It now counts each listener on their own, over a sliding window, with higher limits. The app also waits as the server asks (`Retry-After`) instead of retrying at once, and no longer refreshes friends, videos and other sources in bursts.
+- Updates are only installed when the package matches the release's `SHA256SUMS.txt`; a missing or different checksum stops the update.
+
 ## [0.8.2] - 2026-12-14
 
 ### Added

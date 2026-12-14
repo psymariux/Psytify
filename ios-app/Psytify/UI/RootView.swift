@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The phone shell: the system tab bar over one navigation stack per tab, the mini player above the bar and,
 /// over all of it, the full player as a sheet.
@@ -30,6 +31,11 @@ struct RootView: View {
         }
         .sheet(item: $nav.shareItem) { item in
             ActivitySheet(text: item.text)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $store.installableUpdate) { item in
+            PackageActivitySheet(url: item.url)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
@@ -119,6 +125,7 @@ private struct BottomStack: View {
 
     var body: some View {
         VStack(spacing: PsytifyLayout.s2) {
+            UpdateBannerView()
             NoticeBanner()
             if let reason = store.failure {
                 CoreProblem(reason: reason)
@@ -130,6 +137,94 @@ private struct BottomStack: View {
         .padding(.horizontal, PsytifyLayout.s3)
         .padding(.bottom, PsytifyLayout.s1)
     }
+}
+
+/// Update offer, download progress, and AltStore/SideStore sideload prompt for iOS.
+private struct UpdateBannerView: View {
+    @EnvironmentObject private var store: CoreStore
+
+    private var activeLine: (text: String, control: UpdateControl, closable: Bool)? {
+        if let line = store.update {
+            switch line.control {
+            case .check:
+                break
+            case .download, .steps, .install:
+                return (line.text, line.control, line.closable)
+            }
+        }
+        if let tag = store.offeredUpdateTag {
+            return ("Nuova versione \(tag) disponibile.", .download, true)
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let active = activeLine {
+            VStack(alignment: .leading, spacing: PsytifyLayout.s2) {
+                Text(active.text)
+                    .role(PsytifyText.trackTitle, PsytifyPalette.textPrimary)
+                Text("Richiede il sideload con AltStore o SideStore su iOS.")
+                    .role(PsytifyText.metadata, PsytifyPalette.textSecondary)
+                HStack(spacing: PsytifyLayout.s3) {
+                    switch active.control {
+                    case .download:
+                        Button {
+                            store.downloadUpdate()
+                        } label: {
+                            Text("Aggiorna").role(PsytifyText.trackTitle, PsytifyScheme.onPrimary)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .tint(PsytifyPalette.accentWarm)
+                    case .steps(let percent):
+                        if let percent {
+                            ProgressView(value: Double(percent), total: 100)
+                                .tint(PsytifyPalette.accentWarm)
+                        } else {
+                            ProgressView().tint(PsytifyPalette.accentWarm)
+                        }
+                    case .install:
+                        Button {
+                            store.installPendingUpdate()
+                        } label: {
+                            Text("Apri con AltStore / SideStore")
+                                .role(PsytifyText.trackTitle, PsytifyScheme.onPrimary)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .tint(PsytifyPalette.accentWarm)
+                    case .check:
+                        EmptyView()
+                    }
+                    if active.closable {
+                        Spacer(minLength: 0)
+                        Button {
+                            store.dismissUpdate()
+                        } label: {
+                            Text("Non ora").role(PsytifyText.secondaryBody, PsytifyPalette.textSecondary)
+                        }
+                    }
+                }
+            }
+            .padding(PsytifyLayout.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                PsytifyScheme.surfaceContainerHigh,
+                in: RoundedRectangle(cornerRadius: PsytifyShape.tile, style: .continuous)
+            )
+        }
+    }
+}
+
+/// Opens the system share sheet (`UIActivityViewController`) for a downloaded `.ipa` file.
+private struct PackageActivitySheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// The core's brief messages above the bar.

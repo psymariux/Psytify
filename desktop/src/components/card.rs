@@ -13,7 +13,7 @@ use psytify_design::tokens::shape::NOTCH_2;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
 use psytify_design::tokens::type_::TYPE_LABEL;
 
-use super::control::{OnClick, Preview, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::separator::Separator;
 use crate::md::shape::{focus_ring, notch_box, static_ring};
 use crate::theme::md;
@@ -26,6 +26,7 @@ pub struct Card {
     disabled: bool,
     preview: Preview,
     on_click: Option<OnClick>,
+    on_menu: Option<OnClick>,
     children: Vec<AnyElement>,
     /// The Moonlit card (D-017), see [`Card::soft`].
     soft: bool,
@@ -39,6 +40,7 @@ impl Card {
             disabled: false,
             preview: Preview::Live,
             on_click: None,
+            on_menu: None,
             children: Vec::new(),
             soft: false,
         }
@@ -74,6 +76,12 @@ impl Card {
 
     pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// The right button: opens the card's context menu where the click was (requires [`Card::interactive`]).
+    pub fn on_menu(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -126,6 +134,7 @@ impl RenderOnce for Card {
             .child(notch_box(NOTCH_2, Some(col(fill)), border))
             .child(div().relative().children(self.children))
             .child(ring);
+        let element = with_secondary_click(element, if self.disabled { None } else { self.on_menu });
         with_click(element, if self.disabled { None } else { self.on_click }).into_any_element()
     }
 }
@@ -162,6 +171,7 @@ impl Card {
             })
             .children(self.children)
             .child(ring);
+        let element = with_secondary_click(element, if self.disabled { None } else { self.on_menu });
         with_click(element, if self.disabled { None } else { self.on_click }).into_any_element()
     }
 }
@@ -236,5 +246,18 @@ impl RenderOnce for Panel {
             .bg(col(SURFACE_CHROME))
             .children(header)
             .child(div().flex_1().min_h_0().children(self.children))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_stores_on_menu_for_interactive_cards() {
+        let card = Card::new().interactive("card-test").on_click(|_, _, _| {}).on_menu(|_, _, _| {});
+        assert!(card.id.is_some());
+        assert!(card.on_click.is_some());
+        assert!(card.on_menu.is_some());
     }
 }

@@ -46,7 +46,7 @@ use super::{Page, PageEvent};
 use crate::accent::Choice;
 use crate::components::button::Button;
 use crate::components::frame::Frame;
-use crate::components::indicators::DownloadSteps;
+use crate::components::indicators::{DownloadSteps, LoadingIndicator};
 use crate::components::search_field::SearchField;
 use crate::components::section::PageTitle;
 use crate::components::select::Select;
@@ -680,7 +680,12 @@ fn summary(section: Section, m: &Mirror, update: &str) -> String {
             // Only an update to take is worth the line; otherwise what is inside.
             let offered = matches!(
                 update_line(&m.update, Place::Settings).and_then(|line| line.control),
-                Some(UpdateControl::Download | UpdateControl::Reveal | UpdateControl::Steps(_))
+                Some(
+                    UpdateControl::Download
+                        | UpdateControl::Reveal
+                        | UpdateControl::Steps(_)
+                        | UpdateControl::Installing
+                )
             );
             if offered { format!("{update} · {what}") } else { what.to_owned() }
         }
@@ -1485,7 +1490,7 @@ impl SettingsPage {
     fn update(&self, cx: &mut Context<Self>) -> AnyElement {
         let control = update_line(&self.mirror.update, Place::Settings).and_then(|line| line.control);
         let control: AnyElement = match control.unwrap_or(UpdateControl::Check { checking: false }) {
-            UpdateControl::Download => Button::new("set-update", "Scarica")
+            UpdateControl::Download => Button::new("set-update", "Aggiorna ora")
                 .primary()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.core.read(cx).downloads(DownloadsCmd::DownloadUpdate)
@@ -1498,6 +1503,7 @@ impl SettingsPage {
             UpdateControl::Steps(None) => {
                 div().type_role(TYPE_META).text_color(col(TEXT_TERTIARY)).child("In corso").into_any_element()
             }
+            UpdateControl::Installing => LoadingIndicator::new().into_any_element(),
             UpdateControl::Reveal => Button::new("set-update", "Apri cartella")
                 .secondary()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

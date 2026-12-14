@@ -14,7 +14,7 @@ use psytify_design::identity;
 
 use super::badge::{Badge, BadgeKind};
 use super::collage::Collage;
-use super::control::{OnClick, Preview, wire, with_click};
+use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use crate::covers::{CoverArt, Covers};
@@ -203,6 +203,7 @@ pub struct AlbumTile {
     on_play: Option<OnClick>,
     preview: Preview,
     on_click: Option<OnClick>,
+    on_menu: Option<OnClick>,
 }
 
 impl AlbumTile {
@@ -230,6 +231,7 @@ impl AlbumTile {
             on_play: None,
             preview: Preview::Live,
             on_click: None,
+            on_menu: None,
         }
     }
 
@@ -316,6 +318,12 @@ impl AlbumTile {
 
     pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// The right button: opens the tile's context menu where the click was.
+    pub fn on_menu(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -463,6 +471,25 @@ impl RenderOnce for AlbumTile {
                 }))
             }
         };
+        let element = with_secondary_click(element, if self.disabled { None } else { self.on_menu });
         with_click(element, if self.disabled { None } else { handler })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_tile_stores_on_menu_and_round() {
+        let tile = AlbumTile::new("t", "Artista", "Dettaglio")
+            .round()
+            .side(160.0)
+            .on_click(|_, _, _| {})
+            .on_menu(|_, _, _| {});
+        assert!(tile.round);
+        assert_eq!(tile.side, 160.0);
+        assert!(tile.on_click.is_some());
+        assert!(tile.on_menu.is_some());
     }
 }

@@ -831,6 +831,13 @@ impl StageView {
         let layout = Layout::of(width, height);
         let entity = cx.entity().downgrade();
         let block = self.block(&now, &layout);
+        let lyrics_entity = entity.clone();
+        let lyrics_btn = IconButton::new("stage-full-lyrics", sprite::ICON_LYRICS)
+            .tooltip("Testo e copertina", None)
+            .on_click(move |_, _, cx| {
+                // Turns the clip off (and keeps it off): the stage shows the cover and the lyrics.
+                lyrics_entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(false))).ok();
+            });
         let exit = IconButton::new("stage-full-exit", sprite::ICON_FULLSCREEN_EXIT)
             .tooltip("Esci dallo schermo intero", Some("Esc"))
             .on_click(move |_, _, cx| {
@@ -856,7 +863,7 @@ impl StageView {
                         .flex()
                         .justify_end()
                         .bg(scrim())
-                        .child(exit),
+                        .child(Self::float([lyrics_btn.into_any_element(), exit.into_any_element()])),
                 )
                 .child(
                     div()

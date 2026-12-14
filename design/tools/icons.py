@@ -6,7 +6,7 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 `npm pack lucide-static@1.89.0 && tar -xzf lucide-static-1.89.0.tgz` gives `package/`.
 
 Writes
-  design/assets/icons/lucide/<key>.svg                                the 86 desktop icons, painted as an alpha mask
+  design/assets/icons/lucide/<key>.svg                                the 91 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
   android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 122 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
@@ -172,6 +172,12 @@ MAP = {
     "receipt_long": ("receipt-text", S),
     "palette": ("palette", S),
     "keyboard": ("keyboard", S),
+    # the DJ's vibes and transport (D-038): Energia, Notturno, Scoperta, Focus, and stop
+    "bolt": ("zap", S),
+    "bedtime": ("moon", S),
+    "explore": ("compass", S),
+    "center_focus": ("focus", S),
+    "stop": ("square", F),
     # people, devices, time
     "person": ("user", S),
     "people_alt": ("users-round", S),
@@ -187,7 +193,7 @@ MAP = {
 }
 
 # Present on one platform only (the rest are on both).
-DESKTOP_ONLY = {"crop_square", "grid_view", "keyboard", "palette"}
+DESKTOP_ONLY = {"bedtime", "bolt", "center_focus", "crop_square", "explore", "grid_view", "keyboard", "palette", "stop"}
 ANDROID_ONLY = {
     "access_alarm", "auto_graph", "calendar_today", "comment_outline", "done",
     "download_for_offline_outlined", "fast_forward", "fast_rewind", "forward5", "help", "ios_share",
@@ -197,7 +203,7 @@ ANDROID_ONLY = {
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 86, 122
+EXPECT_DESKTOP, EXPECT_ANDROID = 91, 122
 
 
 def pascal(key):

@@ -235,10 +235,21 @@ impl CoreModel {
         snapshot.playback = views.playback;
         snapshot.catalog = views.catalog;
         snapshot.external = views.external;
+        snapshot.dj = views.dj;
         if let Some(downloads) = link.stage.downloads(&snapshot.downloads) {
             snapshot.downloads = Arc::new(downloads);
         }
-        (next, Changed { library: false, playback: false, catalog: false, external: false, ..changed })
+        (
+            next,
+            Changed {
+                library: false,
+                playback: false,
+                catalog: false,
+                external: false,
+                dj: false,
+                ..changed
+            },
+        )
     }
 
     /// Shows the test catalogue, library and player (`--fixture catalog`) in place of the core's. Their
@@ -268,6 +279,7 @@ impl CoreModel {
         next.playback = views.playback;
         next.catalog = views.catalog;
         next.external = views.external;
+        next.dj = views.dj;
         if let Some(downloads) = link.stage.downloads(&next.downloads) {
             next.downloads = Arc::new(downloads);
         }

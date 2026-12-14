@@ -45,6 +45,9 @@ glyphs! {
     ARROW_FORWARD_IOS => "arrow_forward_ios",
     ARROW_OUTWARD => "arrow_outward",
     AV_TIMER => "av_timer",
+    BEDTIME => "bedtime",
+    BOLT => "bolt",
+    CENTER_FOCUS => "center_focus",
     CHECK => "check",
     CHECK_CIRCLE => "check_circle",
     CLOSE => "close",
@@ -59,6 +62,7 @@ glyphs! {
     EDIT => "edit",
     ERROR => "error",
     EXPLICIT => "explicit",
+    EXPLORE => "explore",
     FAVORITE => "favorite",
     FAVORITE_BORDER => "favorite_border",
     FORMAT_LIST_BULLETED => "format_list_bulleted",
@@ -112,6 +116,7 @@ glyphs! {
     SKIP_PREVIOUS => "skip_previous",
     SKIP_PREVIOUS_OUTLINE => "skip_previous_outline",
     SORT => "sort",
+    STOP => "stop",
     SPEAKER => "speaker",
     STAR => "star",
     STAR_BORDER => "star_border",
@@ -135,6 +140,8 @@ pub const ICON_ZOOM_OUT: &str = "icon_zoom_out";
 /// A playlist's own image (D-026): choose or change it, and take it away.
 pub const ICON_IMAGE_ADD: &str = "icon_image_add";
 pub const ICON_IMAGE_OFF: &str = "icon_image_off";
+/// The DJ's stop (D-038): a filled square, as the transport draws it elsewhere.
+pub const ICON_STOP: &str = "icon_stop";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -148,6 +155,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_PREVIOUS_LINE => SKIP_PREVIOUS_OUTLINE,
         ICON_ZOOM_IN => ZOOM_IN,
         ICON_ZOOM_OUT => ZOOM_OUT,
+        ICON_STOP => STOP,
         ICON_IMAGE_ADD => ADD_PHOTO_ALTERNATE,
         ICON_IMAGE_OFF => HIDE_IMAGE,
         "icon_shuffle" => SHUFFLE,

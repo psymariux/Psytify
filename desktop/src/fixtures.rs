@@ -48,14 +48,17 @@ use crate::notices::Notice;
 
 /// The filled catalogue (`--fixture catalog`).
 pub const CATALOG: &str = "catalog";
+/// The filled catalogue with the DJ already on air (`--fixture catalog-dj`): for the DJ page's screenshots.
+pub const CATALOG_DJ: &str = "catalog-dj";
 /// The filled catalogue whose playing tracks have a music video: the one of `PSYTIFY_VIDEO_FIXTURE` (the
 /// `video-ready` file) takes the lyrics' place (D-027). Only with the `video` feature.
 #[cfg(feature = "video")]
 pub const CATALOG_VIDEO: &str = "catalog-video";
 
 /// I nomi accettati da `--fixture`.
-pub const NAMES: [&str; 21] = [
+pub const NAMES: [&str; 22] = [
     CATALOG,
+    CATALOG_DJ,
     "signin-form",
     "signin-success",
     "signin-code",
@@ -398,7 +401,11 @@ pub fn catalog(name: &str) -> Option<catalog::Stage> {
     if name == CATALOG_VIDEO {
         return Some(catalog::Stage::with_clips());
     }
-    (name == CATALOG).then(catalog::Stage::new)
+    match name {
+        CATALOG => Some(catalog::Stage::new()),
+        CATALOG_DJ => Some(catalog::Stage::with_dj()),
+        _ => None,
+    }
 }
 
 /// The answer to a cover request for one of the test covers (`fixture://cover/N`).
@@ -470,11 +477,15 @@ mod tests {
 
     #[test]
     fn every_named_fixture_exists() {
-        for name in NAMES.iter().filter(|name| !name.starts_with("update-") && **name != CATALOG) {
+        for name in NAMES
+            .iter()
+            .filter(|name| !name.starts_with("update-") && **name != CATALOG && **name != CATALOG_DJ)
+        {
             assert!(social(name).is_some(), "{name}");
         }
         assert!(known(CATALOG) && social(CATALOG).is_none() && update(CATALOG).is_none());
         assert!(catalog(CATALOG).is_some() && catalog("social").is_none());
+        assert!(known(CATALOG_DJ) && social(CATALOG_DJ).is_none() && catalog(CATALOG_DJ).is_some());
         for name in NAMES.iter().filter(|name| name.starts_with("update-")) {
             assert!(update(name).is_some() && social(name).is_none(), "{name}");
         }

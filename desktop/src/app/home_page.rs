@@ -9,7 +9,9 @@
 //!    the album or the track's menu).
 //! 3. *Riprendi*: liked tracks, the first playlists and the last listens as large tiles, each with a mono meta
 //!    line and, for a set, a thin line of how much of it you have heard.
-//! 4. The shelves below the fold: *Uscite recenti*, news of your artists, the artists, mixes, your most played
+//! 4. *Creati per te*: the personal mixes (`MixCard`: the lead picture full bleed under an editorial label
+//!    band; D-037), then the DJ and Wrapped spotlight.
+//! 5. The shelves below the fold: *Uscite recenti*, news of your artists, the artists, your most played
 //!    (rows), recent listens, the catalogue's albums, *Il tuo ascolto* (three figures) and *Dalla A alla Z*.
 //!
 //! When the three catalogue loads fail for the same reason, one error block under the top row says it once.
@@ -32,26 +34,31 @@ use gpui::{
 };
 use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
-use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd, Resource};
+use psytify_core::command::{CatalogCmd, Command, DjCmd, ExternalCmd, LibraryCmd, PlaybackCmd, Resource};
 use psytify_core::config::taste::{self, SavedAlbum};
 use psytify_core::feed::{Opens, Release};
-use psytify_core::snapshot::{CatalogView, DownloadsView, LibraryView, PlaybackView};
+use psytify_core::mixes::PersonalMix;
+use psytify_core::snapshot::{CatalogView, DjView, DownloadsView, LibraryView, PlaybackView, WrappedReport};
 use psytify_design::identity;
-use psytify_design::identity::space::{S2, S3, S4, S5, S6, S7};
+use psytify_design::identity::space::{S1, S2, S3, S4, S5, S6, S7};
 use psytify_design::identity::typography::{BODY, DISPLAY, METADATA, SECTION_TITLE, TRACK_TITLE};
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
 use uuid::Uuid;
 
 use self::parts::figures;
+use super::mixes_page::mix_lead;
 use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
 use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
+use crate::components::badge::live_kicker;
 use crate::components::button::Button;
+use crate::components::card::Card;
 use crate::components::frame::{Frame, TileGrid};
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
+use crate::components::mix_card::MixCard;
 use crate::components::page_header::mosaic_urls;
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{Note as StatusNote, note_at, title_at};
@@ -150,6 +157,8 @@ enum Note {
 enum Row {
     /// The newest release, as the hero.
     Feature,
+    /// Prominent Moonlit cards for Interactive DJ (`Page::Dj`) and Wrapped (`Page::Wrapped`).
+    Spotlight,
     Heading(Head),
     /// The tiles of *Riprendi*.
     Resume,
@@ -234,10 +243,12 @@ fn plan(shape: Shape) -> Vec<Row> {
         }
         Status::Ready => shelf(rows, kind),
     };
+    // *Creati per te* comes right after *Riprendi*, as the Daily Mix shelf of a streaming Home does (D-037).
+    shelf(&mut rows, Kind::Mixes);
+    rows.push(Row::Spotlight);
     catalogue(&mut rows, Kind::Releases, shape.recent, Note::RecentFailed, Note::RecentEmpty);
     shelf(&mut rows, Kind::News);
     shelf(&mut rows, Kind::Artists);
-    shelf(&mut rows, Kind::Mixes);
     if shape.top > 0 {
         rows.push(Row::Heading(Head::Top));
         rows.extend((0..shape.top).map(Row::Top));
@@ -415,9 +426,10 @@ impl Feature {
     }
 }
 
-/// A mix, ready: the mosaic, the name and who is in it.
+/// A mix, ready: the lead picture, badge, the name and who is in it.
 struct MixText {
-    mosaic: Vec<SharedString>,
+    cover: Option<SharedString>,
+    badge: &'static str,
     title: SharedString,
     subtitle: SharedString,
 }
@@ -445,6 +457,9 @@ pub struct HomePage {
     albums: Load<Arc<[AlbumSummary]>>,
     library: Arc<LibraryView>,
     downloads: Arc<DownloadsView>,
+    dj: Arc<DjView>,
+    wrapped: Arc<WrappedReport>,
+    personal_mixes: Arc<[PersonalMix]>,
     liked: Arc<HashSet<Uuid>>,
     now: Option<(Uuid, PlayState)>,
     /// The album of the track playing: its cover shows the equaliser.
@@ -518,6 +533,9 @@ impl HomePage {
             albums: snapshot.catalog.home.albums.clone(),
             library: Arc::clone(&snapshot.library),
             downloads: Arc::clone(&snapshot.downloads),
+            dj: Arc::clone(&snapshot.dj),
+            wrapped: Arc::clone(&snapshot.wrapped),
+            personal_mixes: Arc::clone(&snapshot.mixes),
             liked: core.read(cx).liked(),
             now: now_playing(&snapshot.playback),
             now_album: now_album(&snapshot.playback),
@@ -577,6 +595,18 @@ impl HomePage {
             self.library = Arc::clone(&snapshot.library);
             self.liked = core.read(cx).liked();
             rebuild = true;
+        }
+        if !Arc::ptr_eq(&snapshot.mixes, &self.personal_mixes) {
+            self.personal_mixes = Arc::clone(&snapshot.mixes);
+            rebuild = true;
+        }
+        if !Arc::ptr_eq(&snapshot.dj, &self.dj) {
+            self.dj = Arc::clone(&snapshot.dj);
+            dirty = true;
+        }
+        if !Arc::ptr_eq(&snapshot.wrapped, &self.wrapped) {
+            self.wrapped = Arc::clone(&snapshot.wrapped);
+            dirty = true;
         }
         if changed.downloads && !Arc::ptr_eq(&snapshot.downloads, &self.downloads) {
             self.downloads = Arc::clone(&snapshot.downloads);
@@ -638,11 +668,12 @@ impl HomePage {
             .take(NEWS)
             .map(|release| ReleaseText::of(release, release.is_unseen(seen)))
             .collect();
-        self.mixes = feed
-            .mixes
+        self.mixes = self
+            .personal_mixes
             .iter()
             .map(|mix| MixText {
-                mosaic: mosaic_urls(mix.tracks.iter().map(|t| t.cover_url.as_deref())),
+                cover: mix_lead(mix),
+                badge: mix.kind.badge(),
                 title: mix.title.clone().into(),
                 subtitle: mix.subtitle.clone().into(),
             })
@@ -950,6 +981,7 @@ impl HomePage {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match *self.rows.get(ix)? {
             Row::Feature => self.feature(cx)?,
+            Row::Spotlight => self.spotlight(cx),
             Row::Heading(head) => self.heading(head, cx),
             Row::Resume => self.resume(cx),
             Row::Note(which) => self.note(which, cx),
@@ -1139,7 +1171,7 @@ impl HomePage {
             Kind::News => "Novità dai tuoi artisti".into(),
             Kind::Artists if self.library.feed.artists_are_yours => "I tuoi artisti".into(),
             Kind::Artists => "Artisti nel catalogo".into(),
-            Kind::Mixes => "Mix per te".into(),
+            Kind::Mixes => "Creati per te".into(),
             Kind::Listened => "Ascoltati di recente".into(),
             Kind::Albums => "Album".into(),
             Kind::Alphabetical => "Dalla A alla Z".into(),
@@ -1361,13 +1393,23 @@ impl HomePage {
             }
             Kind::Mixes => {
                 let mix = self.mixes.get(position)?;
-                let play = move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                    this.core.read(cx).playback(PlaybackCmd::PlayMix(position));
-                };
-                AlbumTile::new(id, mix.title.clone(), mix.subtitle.clone())
-                    .mosaic(mix.mosaic.clone())
-                    .on_play(cx.listener(play))
-                    .on_click(cx.listener(play))
+                let tracks = Arc::clone(&self.personal_mixes.get(position)?.tracks);
+                let card = MixCard::new(id, position + 1, mix.badge, mix.title.clone(), mix.subtitle.clone())
+                    .side(self.frame.grid.tile)
+                    .cover_url(mix.cover.clone())
+                    .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.play_tracks(&tracks, 0, cx);
+                    }))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::Open(Page::Mix(position)));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::PersonalMix { ix: position },
+                            at: event.position(),
+                        })));
+                    }));
+                return Some(card.into_any_element());
             }
             Kind::Listened | Kind::Alphabetical => {
                 let tracks = if kind == Kind::Listened { &self.listened } else { &self.alphabetical_tracks };
@@ -1540,6 +1582,213 @@ impl HomePage {
             self.frame.margin,
         ))
     }
+
+    /// Prominent Moonlit editorial cards for Interactive DJ (`Page::Dj`) and «Il tuo Wrapped» (`Page::Wrapped`).
+    fn spotlight(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dj_card = self.dj_card(cx);
+        let wrapped_card = self.wrapped_card(cx);
+        let container = if self.frame.inner >= 720.0 {
+            div()
+                .w_full()
+                .flex()
+                .items_stretch()
+                .gap(dp(S5))
+                .child(div().flex_1().min_w_0().child(dj_card))
+                .child(div().flex_1().min_w_0().child(wrapped_card))
+        } else {
+            div().w_full().flex().flex_col().gap(dp(S4)).child(dj_card).child(wrapped_card)
+        };
+        div().px(dp(self.frame.margin)).pb(dp(S7)).child(container).into_any_element()
+    }
+
+    fn dj_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scheme = md::scheme();
+        let active = self.dj.is_active();
+        let kicker = if active {
+            live_kicker("DJ IN ONDA", true).into_any_element()
+        } else {
+            div()
+                .id_type(METADATA)
+                .text_color(md::c(scheme.primary))
+                .child("RADIO AI INTERATTIVA")
+                .into_any_element()
+        };
+        let body: SharedString = match self.dj.caption.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(caption) => caption.to_owned().into(),
+            None => "Il tuo host musicale personale: commenti dal vivo e cambi di vibe.".into(),
+        };
+        let meta = if active {
+            format!("Vibe: {} · Set #{}", self.dj.effective_vibe.label(), self.dj.set_number.max(1))
+        } else {
+            "Scegli vibe e voce per iniziare un nuovo set".to_owned()
+        };
+        let orb = div()
+            .flex_none()
+            .size(dp(52.0))
+            .rounded(r(identity::shape::ROUND))
+            .bg(md::c(scheme.primary_container))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                crate::md::icons::Icon::new(crate::md::icons::SENSORS, md::c(scheme.on_primary_container))
+                    .size(24.0),
+            );
+        let cta_label = if active { "Apri DJ" } else { "Avvia DJ" };
+        let cta = Button::new("home-dj-start", cta_label)
+            .primary()
+            .icon(if active { sprite::ICON_RADIO } else { sprite::ICON_PLAY })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !active {
+                    this.core.read(cx).send(Command::Dj(DjCmd::Start));
+                }
+                cx.emit(PageEvent::Open(Page::Dj));
+            }));
+        Card::new()
+            .soft()
+            .interactive("home-dj-card")
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(dp(S4))
+                    .child(orb)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(dp(S1))
+                            .child(kicker)
+                            .child(
+                                div()
+                                    .id_type(SECTION_TITLE)
+                                    .text_color(md::c(scheme.on_surface))
+                                    .truncate()
+                                    .child("DJ interattivo"),
+                            )
+                            .child(
+                                div()
+                                    .id_type(BODY)
+                                    .text_color(md::c(scheme.on_surface_variant))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .child(body),
+                            )
+                            .child(
+                                div()
+                                    .id_type(METADATA)
+                                    .text_color(md::c(scheme.on_surface_variant))
+                                    .truncate()
+                                    .child(meta),
+                            ),
+                    )
+                    .child(div().flex_none().child(cta)),
+            )
+            .into_any_element()
+    }
+
+    fn wrapped_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scheme = md::scheme();
+        let top_cover = self
+            .wrapped
+            .top_artists
+            .first()
+            .and_then(|a| a.cover_url.clone())
+            .or_else(|| self.wrapped.top_tracks.first().and_then(|t| t.track.cover_url.clone()))
+            .map(SharedString::from);
+        let emblem = match top_cover {
+            Some(url) => Cover::new(52.0).url(Some(url)).radius(identity::shape::TILE).into_any_element(),
+            None => div()
+                .flex_none()
+                .size(dp(52.0))
+                .rounded(r(identity::shape::TILE))
+                .bg(md::c(scheme.tertiary_container))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::md::icons::Icon::new(
+                        crate::md::icons::INSIGHTS,
+                        md::c(scheme.on_tertiary_container),
+                    )
+                    .size(24.0),
+                )
+                .into_any_element(),
+        };
+        let summary: SharedString = if self.wrapped.is_empty() {
+            "Ascolta i tuoi brani preferiti per sbloccare le statistiche e il poster dell'anno.".into()
+        } else {
+            let mins = format::total(self.wrapped.total_minutes.saturating_mul(60_000));
+            let plays = if self.wrapped.total_plays == 1 {
+                "1 ascolto".to_owned()
+            } else {
+                format!("{} ascolti", self.wrapped.total_plays)
+            };
+            format!("{mins} · {plays} · Aura: {}", self.wrapped.aura.label()).into()
+        };
+        let top_line: SharedString = match self.wrapped.top_artists.first() {
+            Some(artist) => format!("Artista #1: {}", artist.name).into(),
+            None => format!("Riepilogo musicale {}", self.wrapped.year).into(),
+        };
+        let cta = Button::new("home-wrapped-open", "Scopri")
+            .secondary()
+            .icon(sprite::ICON_SPARKLE)
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Wrapped))));
+        Card::new()
+            .soft()
+            .interactive("home-wrapped-card")
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Wrapped))))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(dp(S4))
+                    .child(emblem)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(dp(S1))
+                            .child(
+                                div()
+                                    .id_type(METADATA)
+                                    .text_color(md::c(scheme.tertiary))
+                                    .child(format!("PSYTIFY WRAPPED {}", self.wrapped.year)),
+                            )
+                            .child(
+                                div()
+                                    .id_type(SECTION_TITLE)
+                                    .text_color(md::c(scheme.on_surface))
+                                    .truncate()
+                                    .child("Il tuo Wrapped"),
+                            )
+                            .child(
+                                div()
+                                    .id_type(BODY)
+                                    .text_color(md::c(scheme.on_surface_variant))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .child(summary),
+                            )
+                            .child(
+                                div()
+                                    .id_type(METADATA)
+                                    .text_color(md::c(scheme.on_surface_variant))
+                                    .truncate()
+                                    .child(top_line),
+                            ),
+                    )
+                    .child(div().flex_none().child(cta)),
+            )
+            .into_any_element()
+    }
 }
 
 /// The section of each row, for the staggered enter: the hero, a heading, a shelf, a skeleton shelf
@@ -1550,7 +1799,9 @@ fn sections(rows: &[Row]) -> Vec<usize> {
         .enumerate()
         .map(|(ix, row)| {
             let starts = match row {
-                Row::Feature | Row::Heading(_) | Row::Shelf(_) | Row::SkeletonShelf(_) => true,
+                Row::Feature | Row::Spotlight | Row::Heading(_) | Row::Shelf(_) | Row::SkeletonShelf(_) => {
+                    true
+                }
                 Row::Note(_) => ix == 0,
                 _ => false,
             };
@@ -1641,10 +1892,11 @@ mod tests {
                 Row::Feature,
                 Row::Heading(Head::Resume),
                 Row::Resume,
+                Row::Shelf(Kind::Mixes),
+                Row::Spotlight,
                 Row::Shelf(Kind::Releases),
                 Row::Shelf(Kind::News),
                 Row::Shelf(Kind::Artists),
-                Row::Shelf(Kind::Mixes),
                 Row::Heading(Head::Top),
                 Row::Top(0),
                 Row::Top(1),

@@ -5,14 +5,16 @@
 //! must be something worth watching instead of reading. In this order:
 //!
 //! 1. the official music video ([`ClipKind::Official`]): the artist's own channel, a VEVO or label channel,
-//!    with «Official Video», «Official Music Video», «(Video)» in the title and a length close to the track's;
+//!    with «Official Video», «Official Music Video», «(Video)» in the title and a length fitting a
+//!    studio or cinematic cut (up to +60% for intros and outros);
 //! 2. a live recording ([`ClipKind::Live`]): «Live», «Live at», «Concert», «Unplugged», «Session», whose length
 //!    may differ much more from the track's;
-//! 3. any other relevant music video ([`ClipKind::Other`]): the right song by the right artist, with
+//! 3. a visualizer ([`ClipKind::Visualizer`]): an official or non-static animated visualizer/visualiser;
+//! 4. any other relevant music video ([`ClipKind::Other`]): the right song by the right artist, with
 //!    nothing that says it is not a performance.
 //!
 //! **What is never a music video** ([`Reject`]): lyric videos (everything whose point is to read the words:
-//! «Lyrics», «Lyric Video», «Testo», «Letra», «Paroles», «Visualizer»), audio-only uploads («Audio», «Official
+//! «Lyrics», «Lyric Video», «Testo», «Letra», «Paroles»), audio-only uploads («Audio», «Official
 //! Audio», the auto-generated «- Topic» channels, a still image with the song), altered versions (sped up,
 //! slowed, 8D, nightcore, reverb, remix), covers, karaoke, reactions, tutorials, teasers, a video whose title does not
 //! name the track and the artist, and a video whose length does not fit the track.
@@ -48,10 +50,11 @@ pub struct Candidate {
     pub still_image: bool,
 }
 
-/// What a video is, best first: `Official` > `Live` > `Other`.
+/// What a video is, best first: `Official` > `Live` > `Visualizer` > `Other`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ClipKind {
     Other,
+    Visualizer,
     Live,
     Official,
 }
@@ -61,7 +64,7 @@ pub enum ClipKind {
 pub enum Reject {
     /// The title does not name the track, or the artist is nowhere in the title or the channel.
     NotTheTrack,
-    /// A lyric video, or a visualizer: the words (or an animation of them) are the point.
+    /// A lyric video: the words are the point.
     Lyrics,
     /// An audio upload: «Audio», «Official Audio», a «- Topic» channel, a still image.
     AudioOnly,
@@ -100,6 +103,10 @@ pub struct Ranked {
 const STUDIO_SLACK: Duration = Duration::from_secs(20);
 /// ...or by this share of the track, whichever is more.
 const STUDIO_SHARE_PERCENT: u64 = 12;
+/// A cinematic official music video may be at least this percent of the track...
+const OFFICIAL_SHORTEST_PERCENT: u64 = 75;
+/// ...and at most this percent (+60% for cinematic intros, outros, and narrative scenes).
+const OFFICIAL_LONGEST_PERCENT: u64 = 160;
 /// A live recording may be this much shorter than the track (a cut) in percent of it...
 const LIVE_SHORTEST_PERCENT: u64 = 55;
 /// ...and this much longer (an extended ending, a speech between songs), in percent and at least by [`LIVE_SLACK`].
@@ -162,6 +169,7 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
 
     // 4. The kind.
     let live = LIVE_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
+    let visualizer = VISUALIZER_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
     let marker_official = OFFICIAL_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
     let marker_video = VIDEO_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
     let channel_official = in_channel
@@ -169,6 +177,8 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
         || LABEL_WORDS.iter().any(|word| channel.iter().any(|token| token == word));
     let kind = if live {
         ClipKind::Live
+    } else if visualizer {
+        ClipKind::Visualizer
     } else if (marker_official || marker_video) && channel_official {
         ClipKind::Official
     } else {
@@ -179,6 +189,7 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
     let fit = match (candidate.duration, kind) {
         (None, _) => Fit::Unknown,
         (Some(length), ClipKind::Live) => live_fit(track.duration, length),
+        (Some(length), ClipKind::Official) => official_fit(track.duration, length),
         (Some(length), _) => studio_fit(track.duration, length),
     };
     if fit == Fit::No {
@@ -217,6 +228,19 @@ fn studio_fit(track: Duration, video: Duration) -> Fit {
     } else {
         Fit::No
     }
+}
+
+fn official_fit(track: Duration, video: Duration) -> Fit {
+    let (track_ms, video_ms) = (track.as_millis() as u64, video.as_millis() as u64);
+    if track_ms == 0 {
+        return Fit::Unknown;
+    }
+    if track.abs_diff(video) <= Duration::from_secs(6) {
+        return Fit::Close;
+    }
+    let shortest = track_ms * OFFICIAL_SHORTEST_PERCENT / 100;
+    let longest = (track_ms * OFFICIAL_LONGEST_PERCENT / 100).max(track_ms + STUDIO_SLACK.as_millis() as u64);
+    if video_ms < shortest || video_ms > longest { Fit::No } else { Fit::Yes }
 }
 
 fn live_fit(track: Duration, video: Duration) -> Fit {
@@ -273,6 +297,8 @@ const OFFICIAL_MARKERS: &[&[&str]] = &[
 const VIDEO_MARKERS: &[&[&str]] =
     &[&["video"], &["music", "video"], &["videoclip"], &["video", "clip"], &["clip"]];
 
+const VISUALIZER_MARKERS: &[&[&str]] = &[&["visualizer"], &["visualiser"]];
+
 /// Words that mark a label's or a distributor's channel, beside the artist's own name and VEVO.
 const LABEL_WORDS: &[&str] = &[
     "records",
@@ -304,8 +330,6 @@ const REJECT_MARKERS: &[(&[&str], Reject)] = &[
     (&["songtext"], Reject::Lyrics),
     (&["歌詞"], Reject::Lyrics),
     (&["가사"], Reject::Lyrics),
-    (&["visualizer"], Reject::Lyrics),
-    (&["visualiser"], Reject::Lyrics),
     (&["audio"], Reject::AudioOnly),
     (&["art", "track"], Reject::AudioOnly),
     (&["full", "album"], Reject::AudioOnly),
@@ -550,8 +574,13 @@ mod tests {
         let track = Wanted { title: "Blinding Lights", artist: "The Weeknd", duration: secs(200) };
         assert_eq!(
             verdict(&track, "The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO", 262),
+            Verdict::Accept(ClipKind::Official),
+            "a cinematic official video (+31%) fits within +60%"
+        );
+        assert_eq!(
+            verdict(&track, "The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO", 340),
             Verdict::Reject(Reject::Duration),
-            "62 s of difference is more than an intro: a different cut"
+            "140 s longer (+70%) exceeds +60%"
         );
         assert_eq!(
             verdict(&track, "The Weeknd - Blinding Lights (Official Music Video)", "TheWeekndVEVO", 205),
@@ -592,7 +621,8 @@ mod tests {
         let es = Wanted { title: "Despacito", artist: "Luis Fonsi", duration: secs(229) };
         assert_eq!(
             verdict(&es, "Luis Fonsi - Despacito ft. Daddy Yankee (Video Oficial)", "Luis Fonsi", 282),
-            Verdict::Reject(Reject::Duration)
+            Verdict::Accept(ClipKind::Official),
+            "cinematic official video (+23%) fits within +60%"
         );
         assert_eq!(
             verdict(&es, "Luis Fonsi - Despacito ft. Daddy Yankee (Video Oficial)", "LuisFonsiVEVO", 232),
@@ -674,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn lyric_videos_and_visualizers_are_never_music_videos() {
+    fn lyric_videos_are_never_music_videos() {
         for title in [
             "Radiohead - Creep (Lyrics)",
             "Radiohead - Creep (Lyric Video)",
@@ -683,8 +713,6 @@ mod tests {
             "Radiohead - Creep (Testo)",
             "Radiohead - Creep (Letra / Lyrics)",
             "Radiohead - Creep (Paroles)",
-            "Radiohead - Creep (Official Visualizer)",
-            "Radiohead - Creep (Visualiser)",
             "Radiohead - Creep (Sub. Español + Lyrics)",
             "Radiohead - Creep 歌詞",
         ] {
@@ -694,6 +722,25 @@ mod tests {
                 "{title}"
             );
         }
+    }
+
+    #[test]
+    fn moving_visualizers_are_accepted_while_still_or_lyric_visualizers_are_rejected() {
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep (Official Visualizer)", "Radiohead", 238),
+            Verdict::Accept(ClipKind::Visualizer)
+        );
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep (Visualiser)", "Radiohead", 238),
+            Verdict::Accept(ClipKind::Visualizer)
+        );
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep (Lyrics Visualizer)", "Radiohead", 238),
+            Verdict::Reject(Reject::Lyrics)
+        );
+        let mut still = video("Radiohead - Creep (Official Visualizer)", "Radiohead", 238);
+        still.still_image = true;
+        assert_eq!(judge(&creep(), &still), Verdict::Reject(Reject::AudioOnly));
     }
 
     #[test]
@@ -811,11 +858,21 @@ mod tests {
     fn a_studio_video_must_match_the_length_within_the_slack() {
         let video_at = |length| verdict(&creep(), "Radiohead - Creep (Official Video)", "Radiohead", length);
         assert_eq!(video_at(238), Verdict::Accept(ClipKind::Official));
-        assert_eq!(video_at(238 + 25), Verdict::Accept(ClipKind::Official), "12 % of 238 s is 28 s");
+        assert_eq!(video_at(238 + 25), Verdict::Accept(ClipKind::Official));
         assert_eq!(video_at(238 - 25), Verdict::Accept(ClipKind::Official));
-        assert_eq!(video_at(238 + 40), Verdict::Reject(Reject::Duration));
+        assert_eq!(
+            video_at(238 + 140),
+            Verdict::Accept(ClipKind::Official),
+            "cinematic intro/outro within +60%"
+        );
+        assert_eq!(video_at(238 + 160), Verdict::Reject(Reject::Duration), "exceeds +60%");
         assert_eq!(video_at(60), Verdict::Reject(Reject::Duration), "a clip of the video");
         assert_eq!(video_at(3600), Verdict::Reject(Reject::Duration), "a loop");
+
+        // Non-official studio uploads keep the tighter studio slack.
+        let other_at =
+            |length| verdict(&creep(), "Radiohead - Creep (Official Video)", "Rock Reuploads HD", length);
+        assert_eq!(other_at(238 + 40), Verdict::Reject(Reject::Duration));
     }
 
     #[test]

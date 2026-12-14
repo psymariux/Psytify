@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 /// First pause before retrying to reach Discord; it doubles up to [`RETRY_MAX`].
 const RETRY_FIRST: Duration = Duration::from_secs(5);
@@ -63,12 +64,75 @@ pub struct Activity {
     pub cover_url: Option<String>,
     /// Start and end of the track in milliseconds from the epoch; `None` when paused.
     pub span: Option<(u64, u64)>,
+    pub track_id: Uuid,
+    pub audio_format: String,
+    pub quality_label: Option<String>,
+    pub listen_url: Option<String>,
+    pub mode_label: Option<String>,
 }
 
 /// Discord downloads `large_image` itself, so it must be a plain public https address: our own
 /// `/v1/cover` addresses carry a signed token that would leak and expire.
 pub fn is_public_cover(url: &str) -> bool {
     url.starts_with("https://") && !url.contains(['?', '#']) && !url.contains("/v1/")
+}
+
+/// Returns `https://<host[:port]>` if `api_base_url` is a public `https://` non-localhost URL.
+pub fn public_listen_base(api_base_url: &str) -> Option<String> {
+    let trimmed = api_base_url.trim().trim_end_matches('/');
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if !is_public_host(host) {
+        return None;
+    }
+    Some(match parsed.port() {
+        Some(port) => format!("https://{host}:{port}"),
+        None => format!("https://{host}"),
+    })
+}
+
+/// `true` if `url` is a valid public `https://` URL (non-localhost, non-private IP).
+pub fn is_public_https_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    parsed.scheme() == "https" && parsed.host_str().is_some_and(is_public_host)
+}
+
+fn is_public_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    !lower.is_empty()
+        && lower != "localhost"
+        && !lower.ends_with(".localhost")
+        && !lower.ends_with(".local")
+        && !lower.starts_with("127.")
+        && !lower.starts_with("10.")
+        && !lower.starts_with("192.168.")
+        && lower != "0.0.0.0"
+        && lower != "[::1]"
+        && lower != "::1"
+}
+
+/// Human-readable quality label for Discord Rich Presence.
+pub fn format_quality_label(audio_format: &str, lossless_tier: bool) -> String {
+    match (audio_format.trim().to_ascii_lowercase().as_str(), lossless_tier) {
+        ("flac", true) => "FLAC Lossless".to_owned(),
+        ("wav", true) => "WAV Lossless".to_owned(),
+        ("alac", true) => "ALAC Lossless".to_owned(),
+        ("aiff", true) => "AIFF Lossless".to_owned(),
+        ("mp3", _) => "MP3 320k".to_owned(),
+        ("ogg", _) => "Ogg Vorbis".to_owned(),
+        ("m4a" | "aac", _) | (_, false) => "AAC 256k".to_owned(),
+        (other, true) if !other.is_empty() => format!("{} Lossless", other.to_ascii_uppercase()),
+        _ => "Lossless".to_owned(),
+    }
 }
 
 impl Activity {
@@ -83,6 +147,34 @@ impl Activity {
     ) -> Self {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         Self::playing_at(title, artist, album, cover_url, position, duration, now)
+    }
+
+    /// Attaches rich Psytify metadata (`track_id`, `audio_format`, `quality_label`, `listen_url`,
+    /// `mode_label`). If `listen_url` is a `/listen?track=...` URL without `&t=`, appends `&t=<start_ms>`.
+    #[must_use]
+    pub fn with_metadata(
+        mut self,
+        track_id: Uuid,
+        audio_format: impl Into<String>,
+        quality_label: Option<String>,
+        listen_url: Option<String>,
+        mode_label: Option<String>,
+    ) -> Self {
+        self.track_id = track_id;
+        self.audio_format = audio_format.into();
+        self.quality_label = quality_label;
+        self.listen_url = listen_url.filter(|url| is_public_https_url(url)).map(|url| {
+            if url.contains("?track=")
+                && !url.contains("&t=")
+                && let Some((start_ms, _)) = self.span
+            {
+                format!("{url}&t={start_ms}")
+            } else {
+                url
+            }
+        });
+        self.mode_label = mode_label;
+        self
     }
 
     fn playing_at(
@@ -102,6 +194,11 @@ impl Activity {
             album: album.map(str::to_owned),
             cover_url: cover_url.filter(|url| is_public_cover(url)).map(str::to_owned),
             span: (!duration.is_zero()).then(|| (millis(start), millis(start + duration))),
+            track_id: Uuid::nil(),
+            audio_format: String::new(),
+            quality_label: None,
+            listen_url: None,
+            mode_label: None,
         }
     }
 
@@ -114,16 +211,44 @@ impl Activity {
             }
             value
         };
+        let large_text = match (self.album.as_deref(), self.quality_label.as_deref()) {
+            (Some(album), Some(quality)) => format!("{album} · {quality}"),
+            (Some(album), None) => album.to_owned(),
+            (None, Some(quality)) => format!("Psytify · {quality}"),
+            (None, None) => "Psytify".to_owned(),
+        };
+        let small_text = match (self.mode_label.as_deref(), self.quality_label.as_deref()) {
+            (Some(mode), _) if mode.starts_with("Psytify") => mode.to_owned(),
+            (Some(mode), _) => format!("Psytify · {mode}"),
+            (None, Some(quality)) => format!("Psytify · {quality}"),
+            (None, None) => "Psytify".to_owned(),
+        };
+        let mut buttons = Vec::new();
+        if let Some(listen_url) = self.listen_url.as_deref().filter(|url| is_public_https_url(url)) {
+            let label = if listen_url.contains("?jam=")
+                || self.mode_label.as_deref().is_some_and(|m| m.starts_with("Jam"))
+            {
+                "Unisciti alla Jam"
+            } else {
+                "Ascolta dallo stesso punto"
+            };
+            buttons.push(json!({"label": label, "url": listen_url}));
+        }
+        buttons.push(json!({"label": DOWNLOAD_LABEL, "url": DOWNLOAD_URL}));
         let mut activity = json!({
             // 2 = «Sta ascoltando».
             "type": 2,
+            // 1 = display state (artist) in status summary.
+            "status_display_type": 1,
             "details": text(&self.title),
             "state": text(&self.artist),
             "assets": {
                 "large_image": self.cover_url.as_deref().unwrap_or(ASSET_KEY),
-                "large_text": text(self.album.as_deref().unwrap_or("Psytify")),
+                "large_text": text(&large_text),
+                "small_image": ASSET_KEY,
+                "small_text": text(&small_text),
             },
-            "buttons": [{"label": DOWNLOAD_LABEL, "url": DOWNLOAD_URL}],
+            "buttons": buttons,
         });
         if let Some((start, end)) = self.span {
             activity["timestamps"] = json!({"start": start, "end": end});
@@ -414,12 +539,64 @@ mod tests {
     fn a_playing_track_becomes_a_listening_activity_with_the_download_button() {
         let json = playing(Some("https://archive.org/services/img/marea")).to_json();
         assert_eq!(json["type"], 2);
+        assert_eq!(json["status_display_type"], 1);
         assert_eq!((json["details"].as_str(), json["state"].as_str()), (Some("Low Tide"), Some("Marea")));
         assert_eq!(json["assets"]["large_image"], "https://archive.org/services/img/marea");
         assert_eq!(json["assets"]["large_text"], "Banchi di sabbia");
+        assert_eq!(json["assets"]["small_image"], ASSET_KEY);
+        assert_eq!(json["assets"]["small_text"], "Psytify");
         // Discord counts the time itself: start is the past, end is start + duration.
         assert_eq!(json["timestamps"], json!({"start": 970_000, "end": 1_170_000}));
         assert_eq!(json["buttons"], json!([{"label": "Scarica Psytify", "url": DOWNLOAD_URL}]));
+    }
+
+    #[test]
+    fn rich_presence_emits_quality_mode_and_public_listen_buttons() {
+        let id = Uuid::from_u128(42);
+        let activity = playing(Some("https://archive.org/services/img/marea")).with_metadata(
+            id,
+            "flac",
+            Some("FLAC Lossless".into()),
+            Some(format!("https://music.psymariux.dev/listen?track={id}")),
+            None,
+        );
+        let json = activity.to_json();
+        assert_eq!(json["status_display_type"], 1);
+        assert_eq!(json["assets"]["large_text"], "Banchi di sabbia · FLAC Lossless");
+        assert_eq!(json["assets"]["small_image"], ASSET_KEY);
+        assert_eq!(json["assets"]["small_text"], "Psytify · FLAC Lossless");
+        assert_eq!(
+            json["buttons"],
+            json!([
+                {
+                    "label": "Ascolta dallo stesso punto",
+                    "url": format!("https://music.psymariux.dev/listen?track={id}&t=970000")
+                },
+                {"label": "Scarica Psytify", "url": DOWNLOAD_URL}
+            ])
+        );
+
+        let jam = playing(None).with_metadata(
+            id,
+            "m4a",
+            Some("AAC 256k".into()),
+            Some("https://music.psymariux.dev/listen?jam=K7QXM3".into()),
+            Some("Jam · 3 persone".into()),
+        );
+        let jam_json = jam.to_json();
+        assert_eq!(jam_json["assets"]["small_text"], "Psytify · Jam · 3 persone");
+        assert_eq!(
+            jam_json["buttons"][0],
+            json!({"label": "Unisciti alla Jam", "url": "https://music.psymariux.dev/listen?jam=K7QXM3"})
+        );
+
+        // Localhost / non-https never emits button 1.
+        assert_eq!(public_listen_base("http://127.0.0.1:8080"), None);
+        assert_eq!(public_listen_base("https://localhost:8443"), None);
+        assert_eq!(
+            public_listen_base("https://music.psymariux.dev/"),
+            Some("https://music.psymariux.dev".into())
+        );
     }
 
     #[test]

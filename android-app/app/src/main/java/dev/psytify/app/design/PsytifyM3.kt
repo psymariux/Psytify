@@ -386,7 +386,7 @@ object PsytifyM3Space {
     val ELEVATION_3 = Dp(6.0f)
     val ELEVATION_4 = Dp(8.0f)
     val ELEVATION_5 = Dp(12.0f)
-    const val NOW_PANEL_SHARE = 0.3f
+    const val NOW_PANEL_SHARE = 0.32f
 }
 
 /** Durations in ms and easings. */

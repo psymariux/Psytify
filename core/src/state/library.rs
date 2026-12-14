@@ -124,6 +124,10 @@ pub enum LibraryCmd {
     /// Returning to the Home: if the plays or the artists have changed since last time, the feed
     /// is rebuilt (the mixes stay the same: the session's seed keeps them fixed).
     RefreshFeed,
+    /// Rotates the mixes seed and rebuilds personalized mixes.
+    RegenerateMixes,
+    /// Requests a fresh Wrapped summary from the backend (if signed in).
+    RefreshWrapped,
 }
 
 /// What the frontends see of the domain.
@@ -176,6 +180,8 @@ pub(crate) struct Library {
     persist: bool,
     /// The plays or the artists have changed since the last build of the feed.
     feed_stale: bool,
+    /// A frontend explicitly asked to refresh Wrapped from the backend.
+    wrapped_refresh: bool,
 }
 
 impl Library {
@@ -184,14 +190,21 @@ impl Library {
     pub(crate) fn new(fields: LibraryFields, seed: u64) -> Self {
         let mut search_history = fields.search_history;
         let worth = |query: &String| config::worth_remembering(query);
-        let persist = !search_history.iter().all(worth);
+        let mut persist = !search_history.iter().all(worth);
         if persist {
             search_history = search_history.iter().filter(|query| worth(query)).cloned().collect();
+        }
+        let mut recent = fields.recent;
+        let mut deduped = Vec::clone(&recent);
+        config::dedup_tracks(&mut deduped);
+        if deduped.len() != recent.len() {
+            recent = deduped.into();
+            persist = true;
         }
         let view = LibraryView {
             playlists: fields.playlists,
             liked: fields.liked,
-            recent: fields.recent,
+            recent,
             followed: fields.followed,
             saved_albums: fields.saved_albums,
             stats: fields.stats,
@@ -200,7 +213,7 @@ impl Library {
             search_history,
             ..LibraryView::default()
         };
-        Self { view: Arc::new(view), seed, persist, feed_stale: false }
+        Self { view: Arc::new(view), seed, persist, feed_stale: false, wrapped_refresh: false }
     }
 
     /// This domain's `config.json` fields as they are now.
@@ -221,6 +234,14 @@ impl Library {
     /// Says whether there is something to hand to the settings, and resets it.
     pub(crate) fn take_persist(&mut self) -> bool {
         std::mem::take(&mut self.persist)
+    }
+
+    pub(crate) fn mix_seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub(crate) fn take_wrapped_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.wrapped_refresh)
     }
 
     pub(crate) fn apply(&mut self, command: LibraryCmd, _now: Instant, _effects: &mut Vec<Effect>) {
@@ -330,8 +351,9 @@ impl Library {
                 self.feed_stale = true;
             }
             LibraryCmd::RememberListen(track) => {
-                // The same track already at the top: the list would stay the same.
-                if self.view.recent.first() != Some(&track) {
+                // The same track already at the top with no duplicates: the list would stay the same.
+                let has_dup = self.view.recent.iter().skip(1).any(|t| t.id == track.id);
+                if self.view.recent.first() != Some(&track) || has_dup {
                     config::remember_listen(self.edit().recent.make_mut(), &track);
                 }
             }
@@ -397,6 +419,16 @@ impl Library {
                 if std::mem::take(&mut self.feed_stale) {
                     self.rebuild_feed(None);
                 }
+            }
+            LibraryCmd::RegenerateMixes => {
+                let mut z = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                self.seed = z ^ (z >> 31);
+                self.rebuild_feed(None);
+            }
+            LibraryCmd::RefreshWrapped => {
+                self.wrapped_refresh = true;
             }
         }
     }
@@ -476,7 +508,9 @@ impl Library {
             view.liked.make_mut().iter_mut().for_each(swap);
         }
         if recent {
-            view.recent.make_mut().iter_mut().for_each(swap);
+            let recent_list = view.recent.make_mut();
+            recent_list.iter_mut().for_each(swap);
+            config::dedup_tracks(recent_list);
         }
         if playlists {
             for playlist in view.playlists.make_mut() {

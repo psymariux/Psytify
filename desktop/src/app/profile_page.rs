@@ -9,12 +9,12 @@
 //! and the page shows it only if it is its handle's (else the skeleton). Texts are rebuilt when the open
 //! profile or a request for it changes. `render` does not read the snapshot.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, list,
+    AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, IntoElement, ListState, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::Track;
 use psytify_core::api::social::{NowPlaying, Relation, UserPage};
@@ -43,10 +43,12 @@ use super::track_menu::TrackMenu;
 use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
+use crate::components::control::{OnClick, Preview, wire, with_click};
 use crate::components::frame::{Frame, measure};
 use crate::components::indicators::PlayState;
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::menu::{MenuItem, MenuPanel};
+use crate::components::navigation::{SOFT_HOVER, SOFT_PRESSED};
 use crate::components::overlay::EmptyState;
 use crate::components::page_header::{HeaderArt, PageHeader};
 use crate::components::person_row::{PersonRow, Status};
@@ -55,12 +57,17 @@ use crate::components::section::{Note, note_at, title_meta_at};
 use crate::components::tile::Cover;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
-use crate::theme::{TypeStyle, col, dp};
+use crate::md::shape::inset_ring;
+use crate::theme::{IdText, TypeStyle, col, dp, md, r};
 
 /// The album column of the recent listens shows from this inner width (dp) up.
 const ALBUM_COLUMN_MIN: f32 = 640.0;
 /// The «Sta ascoltando» card keeps a readable width on a wide canvas.
 const PRESENCE_MAX_W: f32 = 640.0;
+/// Top-artist circular card portrait diameter and card padding.
+const ARTIST_PHOTO: f32 = 148.0;
+const ARTIST_CARD_PAD: f32 = 10.0;
+const ARTIST_CARD_W: f32 = ARTIST_PHOTO + 2.0 * ARTIST_CARD_PAD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -93,7 +100,7 @@ impl Section {
 enum Row {
     Presence,
     Heading(Section),
-    Artist(usize),
+    TopArtistsGrid,
     Recent(usize),
     NoListens,
     /// The activity is for friends only.
@@ -112,7 +119,7 @@ fn plan(page: &UserPage, recent: usize) -> Vec<Row> {
             }
             if !activity.top_artists.is_empty() {
                 rows.push(Row::Heading(Section::TopArtists));
-                rows.extend((0..activity.top_artists.len()).map(Row::Artist));
+                rows.push(Row::TopArtistsGrid);
             }
             rows.push(Row::Heading(Section::Recent));
             if recent == 0 {
@@ -188,6 +195,22 @@ fn same(a: &Shown, b: &Shown) -> bool {
     }
 }
 
+/// A top-artist card's ready data.
+#[derive(Clone, Debug)]
+struct TopArtistCard {
+    id: Uuid,
+    name: SharedString,
+    plays: SharedString,
+    cover_url: Option<SharedString>,
+}
+
+/// Defensively deduplicates recent listens by `track.id`, preserving newest-first order. Pure.
+fn dedup_recent(recent: &[Track]) -> Arc<[Track]> {
+    let mut seen = HashSet::with_capacity(recent.len());
+    let unique: Vec<Track> = recent.iter().filter(|track| seen.insert(track.id)).cloned().collect();
+    Arc::from(unique)
+}
+
 /// A profile's ready texts.
 #[derive(Clone, Debug, Default)]
 struct Texts {
@@ -195,7 +218,8 @@ struct Texts {
     avatar: Option<SharedString>,
     name: SharedString,
     presence: Option<(NowPlaying, RowText)>,
-    artists: Vec<(Uuid, SharedString, SharedString)>,
+    artists: Vec<TopArtistCard>,
+    recent_tracks: Arc<[Track]>,
     recent: Vec<RowText>,
     playlists: Vec<(Uuid, SharedString, SharedString)>,
     mutual: Vec<(String, SharedString, Option<SharedString>)>,
@@ -205,6 +229,18 @@ impl Texts {
     fn of(open: &OpenProfile) -> Self {
         let page = &open.page;
         let activity = page.activity.as_ref();
+        let recent_tracks = dedup_recent(&open.recent);
+        let mut fallback_covers: HashMap<Uuid, SharedString> = HashMap::new();
+        if let Some(now) = activity.and_then(|a| a.now_playing.as_ref())
+            && let Some(url) = now.track.cover_url.as_ref()
+        {
+            fallback_covers.entry(now.track.artist.id).or_insert_with(|| SharedString::from(url.clone()));
+        }
+        for track in recent_tracks.iter() {
+            if let Some(url) = track.cover_url.as_ref() {
+                fallback_covers.entry(track.artist.id).or_insert_with(|| SharedString::from(url.clone()));
+            }
+        }
         Self {
             meta: format!("@{} · {}", page.profile.handle, friends(page.friend_count)).into(),
             avatar: page.profile.avatar_url.clone().map(Into::into),
@@ -218,11 +254,21 @@ impl Texts {
                     activity
                         .top_artists
                         .iter()
-                        .map(|artist| (artist.id, artist.name.clone().into(), plays(artist.plays).into()))
+                        .map(|artist| TopArtistCard {
+                            id: artist.id,
+                            name: artist.name.clone().into(),
+                            plays: plays(artist.plays).into(),
+                            cover_url: artist
+                                .cover_url
+                                .clone()
+                                .map(SharedString::from)
+                                .or_else(|| fallback_covers.get(&artist.id).cloned()),
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
-            recent: open.recent.iter().map(RowText::of).collect(),
+            recent: recent_tracks.iter().map(RowText::of).collect(),
+            recent_tracks,
             playlists: page
                 .playlists
                 .iter()
@@ -380,7 +426,7 @@ impl ProfilePage {
             match &next {
                 Shown::Ready(open) => {
                     self.texts = Texts::of(open);
-                    self.rows = plan(&open.page, open.recent.len());
+                    self.rows = plan(&open.page, self.texts.recent.len());
                 }
                 _ => {
                     self.texts = Texts::default();
@@ -431,6 +477,11 @@ impl ProfilePage {
         }
     }
 
+    /// Opens the listener's Wrapped story (`Page::Wrapped`).
+    pub(crate) fn open_wrapped(&self, cx: &mut Context<Self>) {
+        cx.emit(PageEvent::Open(Page::Wrapped));
+    }
+
     fn header(&self, open: &OpenProfile, cx: &mut Context<Self>) -> AnyElement {
         let mut header =
             PageHeader::new(HeaderArt::Avatar(self.texts.avatar.clone()), "Profilo", self.texts.name.clone())
@@ -441,14 +492,21 @@ impl ProfilePage {
         let relation = open.page.relation;
         match relation_action(relation) {
             None => {
-                header = header.action(
-                    Button::new("profile-edit", "Modifica profilo")
-                        .secondary()
-                        .icon(sprite::ICON_EDIT)
-                        .on_click(
-                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)),
-                        ),
-                );
+                header = header
+                    .action(
+                        Button::new("profile-edit", "Modifica profilo")
+                            .secondary()
+                            .icon(sprite::ICON_EDIT)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(PageEvent::OpenAccountSettings)
+                            })),
+                    )
+                    .action(
+                        Button::new("profile-wrapped", "Il tuo Wrapped")
+                            .primary()
+                            .icon(sprite::ICON_SPARKLE)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_wrapped(cx))),
+                    );
             }
             Some((label, icon, click)) => {
                 let handle = open.page.profile.handle.clone();
@@ -533,8 +591,7 @@ impl ProfilePage {
     }
 
     fn recent(&self, ix: usize, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.open()?;
-        let track = open.recent.get(ix)?;
+        let track = self.texts.recent_tracks.get(ix)?;
         let text = self.texts.recent.get(ix)?;
         let data = TrackData {
             index: u32::try_from(ix + 1).unwrap_or(u32::MAX),
@@ -581,34 +638,116 @@ impl ProfilePage {
     /// Double click on a listen: the queue becomes the recent listens from there; on the playing track,
     /// play or pause.
     fn play_recent(&self, start: usize, cx: &gpui::App) {
-        let Some(open) = self.open() else { return };
         let core = self.core.read(cx);
-        match (open.recent.get(start), self.now) {
+        match (self.texts.recent_tracks.get(start), self.now) {
             (Some(track), Some((id, _))) if track.id == id => core.playback(PlaybackCmd::Toggle),
-            _ => core.playback(PlaybackCmd::Play { tracks: Arc::clone(&open.recent), start }),
+            _ => core.playback(PlaybackCmd::Play { tracks: Arc::clone(&self.texts.recent_tracks), start }),
         }
     }
 
-    fn row(&self, row: Row, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn top_artists_grid(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let scheme = md::scheme();
+        let margin = self.frame.margin();
+        let cards = self.texts.artists.iter().enumerate().map(|(ix, artist)| {
+            let id = artist.id;
+            let wired = wire(&ElementId::from(("profile-artist", ix)), false, Preview::Live, window, cx);
+            let v = wired.visual;
+            let bg = if v.pressed {
+                Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+            } else if v.hover_t > 0.0 {
+                Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
+            } else {
+                None
+            };
+            let photo_veil = if v.pressed {
+                Some(md::alpha(scheme.on_surface, 0.10))
+            } else if v.hover_t > 0.0 {
+                Some(md::alpha(scheme.on_surface, 0.06 * v.hover_t))
+            } else {
+                None
+            };
+            let rank = div()
+                .px(dp(6.0))
+                .h(dp(20.0))
+                .rounded(r(identity::shape::PILL))
+                .bg(md::alpha(scheme.surface_container_highest, 0.92))
+                .flex()
+                .items_center()
+                .justify_center()
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(if ix == 0 { scheme.primary } else { scheme.on_surface }))
+                .child(format!("#{:02}", ix + 1));
+            let mut portrait = div()
+                .relative()
+                .flex_none()
+                .size(dp(ARTIST_PHOTO))
+                .child(Cover::new(ARTIST_PHOTO).url(artist.cover_url.clone()).circle());
+            if let Some(veil) = photo_veil {
+                portrait = portrait.child(
+                    div().absolute().top_0().left_0().size_full().rounded(r(identity::shape::ROUND)).bg(veil),
+                );
+            }
+            portrait = portrait.child(div().absolute().top_0().left_0().child(rank));
+            let mut name = div()
+                .w_full()
+                .pt(dp(identity::space::S3))
+                .id_type(identity::typography::TRACK_TITLE)
+                .text_color(md::c(scheme.on_surface))
+                .truncate()
+                .text_center()
+                .child(artist.name.clone());
+            if v.hovered {
+                name = name.underline();
+            }
+            let plays_label = div()
+                .w_full()
+                .id_type(identity::typography::METADATA)
+                .text_color(md::c(scheme.on_surface_variant))
+                .truncate()
+                .text_center()
+                .child(artist.plays.clone());
+            let mut card = wired
+                .element
+                .relative()
+                .flex_none()
+                .w(dp(ARTIST_CARD_W))
+                .p(dp(ARTIST_CARD_PAD))
+                .rounded(r(identity::shape::TILE))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(portrait)
+                .child(name)
+                .child(plays_label)
+                .child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
+            if let Some(bg) = bg {
+                card = card.bg(bg);
+            }
+            let on_click = Some(std::rc::Rc::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(PageEvent::Open(Page::Artist(id)));
+            })) as OnClick);
+            with_click(card, on_click).into_any_element()
+        });
+        div()
+            .w_full()
+            .px(dp((margin - ARTIST_CARD_PAD).max(0.0)))
+            .pt(dp(identity::space::S2))
+            .pb(dp(identity::space::S5))
+            .flex()
+            .flex_wrap()
+            .gap(dp(identity::space::S2))
+            .children(cards)
+            .into_any_element()
+    }
+
+    fn row(&self, row: Row, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
         Some(match row {
             Row::Presence => return self.presence(cx),
             Row::Heading(section) => {
                 title_meta_at(section.title().into(), section.meta().into(), margin).into_any_element()
             }
-            Row::Artist(ix) => {
-                let (id, name, detail) = self.texts.artists.get(ix)?.clone();
-                let row = ListRow::new(("profile-artist", ix), RowArt::None, name)
-                    .soft()
-                    .index(u32::try_from(ix + 1).unwrap_or(u32::MAX))
-                    .detail(detail)
-                    .on_click(
-                        cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(PageEvent::Open(Page::Artist(id)))
-                        }),
-                    );
-                self.frame.row(row)
-            }
+            Row::TopArtistsGrid => self.top_artists_grid(window, cx),
             Row::Recent(ix) => return self.recent(ix, wide, cx),
             Row::NoListens => note_at(Note::empty("Ancora nessun ascolto."), margin)
             .into_any_element(),
@@ -663,7 +802,7 @@ impl ProfilePage {
             None => self.open().cloned().map(|open| self.header(&open, cx)),
             Some(row) => {
                 let wide = self.frame.frame.inner >= ALBUM_COLUMN_MIN;
-                self.rows.get(row).copied().and_then(|r| self.row(r, wide, cx))
+                self.rows.get(row).copied().and_then(|r| self.row(r, wide, window, cx))
             }
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
@@ -767,14 +906,19 @@ mod tests {
         let activity = Activity {
             now_playing: Some(NowPlaying { track: fixtures::track(1), position_ms: 0, paused: false }),
             recent: Vec::new(),
-            top_artists: vec![TopArtist { id: Uuid::nil(), name: "Marea".to_owned(), plays: 3 }],
+            top_artists: vec![TopArtist {
+                id: Uuid::nil(),
+                name: "Marea".to_owned(),
+                plays: 3,
+                cover_url: None,
+            }],
         };
         assert_eq!(
             plan(&user(Relation::Friend, Some(activity)), 2),
             vec![
                 Row::Presence,
                 Row::Heading(Section::TopArtists),
-                Row::Artist(0),
+                Row::TopArtistsGrid,
                 Row::Heading(Section::Recent),
                 Row::Recent(0),
                 Row::Recent(1),
@@ -784,6 +928,20 @@ mod tests {
                 Row::Mutual(0),
             ]
         );
+    }
+
+    #[test]
+    fn texts_deduplicates_recent_tracks_by_id_preserving_order() {
+        let t1 = fixtures::track(1);
+        let t2 = fixtures::track(2);
+        let open = OpenProfile {
+            page: user(Relation::Me, None),
+            recent: Arc::from(vec![t1.clone(), t2.clone(), t1.clone(), t2.clone()]),
+        };
+        let texts = Texts::of(&open);
+        let ids: Vec<Uuid> = texts.recent_tracks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t1.id, t2.id]);
+        assert_eq!(texts.recent.len(), 2);
     }
 
     #[test]

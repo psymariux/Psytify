@@ -4,6 +4,10 @@
 
 use std::time::Duration;
 
+use crate::api::ApiClient;
+use crate::api::wrapped::ServerWrapped;
+use crate::auth::Session;
+use crate::dj;
 use crate::error::AppError;
 use crate::state::jam::JamOp;
 use crate::state::playback::AudioOp;
@@ -60,6 +64,7 @@ pub(crate) enum TimerKey {
     External(external::Timer),
     Downloads(downloads::Timer),
     Social(social::Timer),
+    Dj(dj::Timer),
     #[cfg(feature = "video")]
     Video(video::Timer),
 }
@@ -77,6 +82,11 @@ pub(crate) enum Job {
     Downloads(downloads::Job),
     Social(social::Job),
     Jam(jam::Job),
+    Dj(dj::Job),
+    Wrapped {
+        api: Result<ApiClient, AppError>,
+        session: Session,
+    },
     #[cfg(feature = "video")]
     Video(video::Job),
 }
@@ -92,6 +102,8 @@ pub(crate) enum Done {
     Downloads(downloads::Done),
     Social(social::Done),
     Jam(jam::Done),
+    Dj(dj::Done),
+    Wrapped(Result<ServerWrapped, AppError>),
     #[cfg(feature = "video")]
     Video(video::Done),
 }
@@ -109,6 +121,15 @@ impl Job {
             Self::Downloads(job) => Done::Downloads(job.run().await),
             Self::Social(job) => Done::Social(job.run().await),
             Self::Jam(job) => Done::Jam(job.run().await),
+            Self::Dj(job) => Done::Dj(job.run().await),
+            Self::Wrapped { api, session } => {
+                let result = async {
+                    let token = session.bearer().await?;
+                    api?.me_wrapped(&token).await
+                }
+                .await;
+                Done::Wrapped(result)
+            }
             #[cfg(feature = "video")]
             Self::Video(job) => Done::Video(job.run().await),
         }
@@ -126,6 +147,8 @@ impl Job {
             Self::Downloads(job) => Done::Downloads(job.lost()),
             Self::Social(job) => Done::Social(job.lost()),
             Self::Jam(job) => Done::Jam(job.lost()),
+            Self::Dj(job) => Done::Dj(job.lost()),
+            Self::Wrapped { .. } => Done::Wrapped(Err(AppError::Network)),
             #[cfg(feature = "video")]
             Self::Video(job) => Done::Video(job.lost()),
         }

@@ -48,6 +48,13 @@ pub enum Page {
     FriendPlaylist(PersonKey, Uuid),
     /// Jam: listening together (create, join with a code, invitations, who is there).
     Jam,
+    /// Yearly listening summary story («Psytify Wrapped»).
+    Wrapped,
+    /// Interactive AI radio host («Psytify DJ»).
+    Dj,
+    /// A personalized mix opened from the Home's *Creati per te* shelf (`ix` into `Snapshot::mixes`): there is
+    /// no page of all the mixes, as the Home is where they live (D-037).
+    Mix(usize),
 }
 
 /// The username fingerprint of a person.
@@ -87,19 +94,21 @@ pub enum Nav {
     News,
     Downloads,
     Jam,
+    Dj,
     Friends,
     Settings,
 }
 
 impl Nav {
     /// The order: the Jam between Scaricati and Amici.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Home,
         Self::Search,
         Self::Library,
         Self::News,
         Self::Downloads,
         Self::Jam,
+        Self::Dj,
         Self::Friends,
         Self::Settings,
     ];
@@ -112,6 +121,7 @@ impl Nav {
             Self::News => "Novità",
             Self::Downloads => "Scaricati",
             Self::Jam => "Jam",
+            Self::Dj => "DJ",
             Self::Friends => "Amici",
             Self::Settings => "Impostazioni",
         }
@@ -128,6 +138,7 @@ impl Nav {
             Self::Downloads => (sprite::ICON_DOWNLOAD, sprite::ICON_DOWNLOAD),
             // The group for the Jam, the person for Amici.
             Self::Jam => (sprite::ICON_PEOPLE, sprite::ICON_PEOPLE_FILL),
+            Self::Dj => (sprite::ICON_RADIO, sprite::ICON_RADIO),
             Self::Friends => (sprite::ICON_ACCOUNT, sprite::ICON_ACCOUNT),
             Self::Settings => (sprite::ICON_SETTINGS, sprite::ICON_SETTINGS_FILL),
         }
@@ -142,6 +153,7 @@ impl Nav {
             Self::News => Page::News,
             Self::Downloads => Page::Downloads,
             Self::Jam => Page::Jam,
+            Self::Dj => Page::Dj,
             Self::Friends => Page::Friends,
             Self::Settings => Page::Settings(None),
         }
@@ -154,7 +166,7 @@ impl Page {
     /// from the search; sign-in, the profiles and the friends' playlists are in Amici.
     pub fn nav(self) -> Nav {
         match self {
-            Self::Home => Nav::Home,
+            Self::Home | Self::Wrapped | Self::Mix(_) => Nav::Home,
             Self::Search | Self::Source(_) => Nav::Search,
             Self::Library | Self::Liked | Self::Playlist(_) | Self::Album(_) | Self::Artist(_) => {
                 Nav::Library
@@ -163,6 +175,7 @@ impl Page {
             Self::News => Nav::News,
             Self::Settings(_) => Nav::Settings,
             Self::Jam => Nav::Jam,
+            Self::Dj => Nav::Dj,
             Self::SignIn | Self::Friends | Self::Profile(_) | Self::FriendPlaylist(..) => Nav::Friends,
         }
     }
@@ -182,6 +195,11 @@ impl Page {
             "signin" => PageArg::Page(Self::SignIn),
             "friends" => PageArg::Page(Self::Friends),
             "jam" => PageArg::Page(Self::Jam),
+            "wrapped" => PageArg::Page(Self::Wrapped),
+            "dj" => PageArg::Page(Self::Dj),
+            // The mixes live on the Home; `mix` opens the first one's page.
+            "mixes" => PageArg::Page(Self::Home),
+            "mix" => PageArg::Page(Self::Mix(0)),
             "profile" => PageArg::Profile,
             "playlist" => PageArg::FirstPlaylist,
             "album" => PageArg::FirstAlbum,
@@ -474,7 +492,15 @@ mod tests {
         assert_eq!(Page::from_arg("signin"), Some(PageArg::Page(Page::SignIn)));
         assert_eq!(Page::from_arg("friends"), Some(PageArg::Page(Page::Friends)));
         assert_eq!(Page::from_arg("jam"), Some(PageArg::Page(Page::Jam)));
+        assert_eq!(Page::from_arg("wrapped"), Some(PageArg::Page(Page::Wrapped)));
+        assert_eq!(Page::from_arg("dj"), Some(PageArg::Page(Page::Dj)));
+        // The mixes are a shelf of the Home: no page of their own, only each mix's detail.
+        assert_eq!(Page::from_arg("mixes"), Some(PageArg::Page(Page::Home)));
+        assert_eq!(Page::from_arg("mix"), Some(PageArg::Page(Page::Mix(0))));
         assert_eq!(Page::from_arg("profile"), Some(PageArg::Profile));
         assert_eq!(Page::from_arg("disco"), None);
+        assert_eq!(Page::Wrapped.nav(), Nav::Home);
+        assert_eq!(Page::Dj.nav(), Nav::Dj);
+        assert_eq!(Page::Mix(2).nav(), Nav::Home);
     }
 }

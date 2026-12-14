@@ -23,8 +23,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +94,7 @@ fun M3PageList(
     state: LazyListState = rememberLazyListState(),
     bottom: androidx.compose.ui.unit.Dp = BottomBarClearance,
     chipsInHeader: Boolean = false,
+    hideEmpty: Boolean = false,
     hide: (PageRow) -> Boolean = { false },
     top: (LazyListScope.() -> Unit)? = null,
     jamStart: (@Composable (PageRow.JamStart) -> Unit)? = null,
@@ -111,11 +115,23 @@ fun M3PageList(
             is PageStatus.Failed -> item(key = "failed") {
                 EmptyState(status.message, button = "Riprova") { onTap(handle.act(version, PageAction.RETRY)) }
             }
-            is PageStatus.Empty -> item(key = "empty") { EmptyState(status.message) }
+            is PageStatus.Empty -> if (!hideEmpty) {
+                item(key = "empty") { EmptyState(status.message) }
+            }
             is PageStatus.Ready -> {}
         }
         val first = shown.rows
         val total = shown.total.toInt()
+        val topArtistStart = first.indexOfFirst { it is PageRow.Heading && it.key == "h:top" }
+        val topArtistEnd = if (topArtistStart < 0) {
+            -1
+        } else {
+            var end = topArtistStart + 1
+            while (end < first.size && (first[end] as? PageRow.Item)?.key?.startsWith("artist:") == true) {
+                end++
+            }
+            end
+        }
         items(count = total, key = { index -> first.getOrNull(index)?.rowKey() ?: "row:$version:$index" }) { index ->
             val row = first.getOrNull(index) ?: run {
                 val chunk = index / ROW_PAGE
@@ -130,19 +146,38 @@ fun M3PageList(
                 more[chunk]?.let { loaded -> loaded.rows.getOrNull(index - loaded.offset.toInt()) }
             }
             val at = index.toUInt()
-            // The screen draws a leading chip row in its own header (Library).
+            // The screen draws a leading chip row in its own header (Library, Search).
             if (chipsInHeader && index == 0 && row is PageRow.Chips) return@items
+            // Consecutive top artists under «h:top» are drawn as a horizontal circular artist shelf.
+            if (topArtistStart >= 0 && index in (topArtistStart + 1) until topArtistEnd) return@items
             // A screen that draws some rows its own way (the Library's tiles).
             if (row != null && hide(row)) return@items
-            M3Row(
-                row,
-                onTap = { onTap(handle.tap(version, at)) },
-                onChip = { chip -> handle.chip(version, at, chip.toUInt()) },
-                onMenu = { handle.menu(version, at)?.let(onMenu) },
-                onQueue = { handle.enqueue(version, at) },
-                onAction = { action -> onTap(handle.rowAction(version, at, action)) },
-                jamStart = jamStart,
-            )
+            if (index == topArtistStart && row is PageRow.Heading && topArtistEnd > topArtistStart + 1) {
+                Column {
+                    HeadingRow(row, onClearHistory = null)
+                    TopArtistsShelf(
+                        items = (topArtistStart + 1 until topArtistEnd).mapNotNull { i ->
+                            (first.getOrNull(i) as? PageRow.Item)?.let { i to it }
+                        },
+                        onTap = { artistIdx -> onTap(handle.tap(version, artistIdx.toUInt())) },
+                    )
+                }
+            } else {
+                M3Row(
+                    row,
+                    onTap = { onTap(handle.tap(version, at)) },
+                    onChip = { chip -> handle.chip(version, at, chip.toUInt()) },
+                    onMenu = { handle.menu(version, at)?.let(onMenu) },
+                    onQueue = { handle.enqueue(version, at) },
+                    onAction = { action -> onTap(handle.rowAction(version, at, action)) },
+                    onClearHistory = if (row is PageRow.Heading && row.key == "h:history") {
+                        { onTap(handle.act(version, PageAction.CLEAR_HISTORY)) }
+                    } else {
+                        null
+                    },
+                    jamStart = jamStart,
+                )
+            }
         }
     }
 }
@@ -162,6 +197,101 @@ internal fun PageRow.rowKey(): String = when (this) {
 }
 
 @Composable
+private fun HeadingRow(row: PageRow.Heading, onClearHistory: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = PhoneGutter, end = PhoneGutter, top = PsytifyLayout.S5, bottom = PsytifyLayout.S2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionTitle(
+            row.title,
+            Modifier.weight(1f),
+            action = if (onClearHistory != null) "Cancella" else null,
+            onAction = onClearHistory ?: {},
+        )
+        if (row.detail.isNotEmpty() && onClearHistory == null) MonoMeta(row.detail)
+    }
+}
+
+@Composable
+private fun TopArtistsShelf(
+    items: List<Pair<Int, PageRow.Item>>,
+    onTap: (Int) -> Unit,
+) {
+    LazyRow(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
+        horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S3),
+    ) {
+        items(items, key = { (_, item) -> item.key }) { (index, item) ->
+            Column(
+                Modifier
+                    .width(108.dp)
+                    .clip(MoonShapes.Tile)
+                    .clickable { onTap(index) }
+                    .padding(vertical = PsytifyLayout.S2, horizontal = PsytifyLayout.S1),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                ArtThumb(item.art, Modifier.size(96.dp))
+                Spacer(Modifier.height(PsytifyLayout.S2))
+                Text(
+                    item.title,
+                    style = PsytifyText.TRACK_TITLE,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                if (item.detail.isNotEmpty()) {
+                    Text(
+                        item.detail,
+                        style = PsytifyText.METADATA,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BestMatchItemRow(row: PageRow.Item, onTap: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PsytifyLayout.S3, vertical = PsytifyLayout.S1)
+            .clip(MoonShapes.Tile)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onTap)
+            .padding(horizontal = PsytifyLayout.S3, vertical = PsytifyLayout.S3),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArtThumb(row.art, Modifier.size(64.dp))
+        Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2)) {
+            Text(
+                row.title,
+                style = PsytifyText.SECTION_TITLE,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (row.detail.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    row.detail,
+                    style = PsytifyText.SECONDARY_BODY,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun M3Row(
     row: PageRow?,
     onTap: () -> Unit,
@@ -169,17 +299,12 @@ private fun M3Row(
     onMenu: () -> Unit,
     onQueue: () -> Unit,
     onAction: (dev.psytify.app.rust.RowAction) -> Unit,
+    onClearHistory: (() -> Unit)?,
     jamStart: (@Composable (PageRow.JamStart) -> Unit)?,
 ) {
     when (row) {
         null -> ShimmerSearchItem()
-        is PageRow.Heading -> Row(
-            Modifier.fillMaxWidth().padding(start = PhoneGutter, end = PhoneGutter, top = PsytifyLayout.S5, bottom = PsytifyLayout.S2),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            SectionTitle(row.title, Modifier.weight(1f))
-            if (row.detail.isNotEmpty()) MonoMeta(row.detail)
-        }
+        is PageRow.Heading -> HeadingRow(row, onClearHistory)
         is PageRow.Note -> Row(
             Modifier.fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
             verticalAlignment = Alignment.CenterVertically,
@@ -200,16 +325,18 @@ private fun M3Row(
             onClick = onTap,
             onMore = if (row.more) onMenu else null,
             onAddToQueue = if (row.more) onQueue else null,
+            highlight = row.key.startsWith("best:"),
         )
-        is PageRow.Item -> when (val art = row.art) {
-            is Art.Search -> SearchHistoryItem(row.title, onTap)
-            is Art.Round -> ArtistFullWidthItems(row.title, row.detail, art, onTap)
+        is PageRow.Item -> when {
+            row.art is Art.Search -> SearchHistoryItem(row.title, onTap, onDismiss = { onAction(RowAction.DISMISS) })
+            row.key.startsWith("best:") -> BestMatchItemRow(row, onTap)
+            row.art is Art.Round -> ArtistFullWidthItems(row.title, row.detail, row.art, onTap)
             else -> PlaylistFullWidthItems(
                 row.title,
                 row.detail,
-                art,
+                row.art,
                 onTap,
-                pinned = art is Art.Liked || art is Art.Downloads,
+                pinned = row.art is Art.Liked || row.art is Art.Downloads,
             )
         }
         is PageRow.Chips -> LazyRow(
@@ -232,21 +359,26 @@ private fun M3Row(
     }
 }
 
-/** A past search (the reference design's history row): the clock, the text, the arrow that fills the field. */
+/** A past search (the reference design's history row): the clock, the text, and a clear button. */
 @Composable
-private fun SearchHistoryItem(text: String, onClick: () -> Unit) {
+private fun SearchHistoryItem(text: String, onClick: () -> Unit, onDismiss: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = PsytifyLayout.ROW)
             .clickable(onClick = onClick)
-            .padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S2),
+            .padding(start = PhoneGutter, end = PsytifyLayout.S2, top = PsytifyLayout.S1, bottom = PsytifyLayout.S1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(SimpIcons.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(PsytifyLayout.ICON + 2.dp))
         Spacer(Modifier.width(PsytifyLayout.S4))
         Text(text, style = PsytifyText.BODY, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 1)
-        Icon(SimpIcons.ArrowOutward, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        RippleIconButton(
+            imageVector = SimpIcons.Close,
+            contentDescription = "Rimuovi dalla cronologia",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onDismiss,
+        )
     }
 }
 

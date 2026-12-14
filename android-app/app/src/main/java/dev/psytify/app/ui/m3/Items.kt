@@ -269,6 +269,7 @@ fun SongFullWidthItems(
     onMore: (() -> Unit)?,
     onAddToQueue: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    highlight: Boolean = false,
 ) {
     val forceDark = LocalForceDarkText.current
     val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
@@ -296,7 +297,13 @@ fun SongFullWidthItems(
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .padding(horizontal = PsytifyLayout.S3)
                 .clip(MoonShapes.Tile)
-                .background(if (current) contentColor.copy(alpha = 0.06f) else Color.Transparent)
+                .background(
+                    when {
+                        current -> contentColor.copy(alpha = 0.06f)
+                        highlight -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        else -> Color.Transparent
+                    },
+                )
                 .combinedClickable(
                     enabled = !busy,
                     onClick = onClick,

@@ -78,11 +78,11 @@ pub const SIDEBAR_ROW_COVER: f32 = 48.0;
 /// Navigation rail on Android tablets.
 pub const RAIL_W: f32 = 80.0;
 /// Now Playing side panel: `(window - RAIL_W) * NOW_PANEL_SHARE - PANEL_GAP`, never wider than
-/// [`NOW_PANEL_MAX`]: the reference design's 35 % was made for a narrow canvas and leaves the page too
-/// little room on a desktop window.
-pub const NOW_PANEL_SHARE: f32 = 0.30;
-/// The widest the panel gets: the cover and the transport stay a column, not a wall.
-pub const NOW_PANEL_MAX: f32 = 400.0;
+/// [`NOW_PANEL_MAX`]: widens the right deck comfortably on standard/wide desktop windows so the
+/// artwork and video slot breathe without crowding the page column.
+pub const NOW_PANEL_SHARE: f32 = 0.32;
+/// The widest the panel gets: 400 dp cover plus 16 dp side gutters (`STAGE_SIDE = S4`).
+pub const NOW_PANEL_MAX: f32 = 432.0;
 
 /// Width of the desktop Now Playing panel for a window width.
 pub fn now_panel_width(window_w: f32) -> f32 {
@@ -94,7 +94,10 @@ mod tests {
     #[test]
     fn now_panel_follows_reference() {
         assert_eq!(super::now_panel_width(1500.0), super::NOW_PANEL_MAX);
-        assert_eq!(super::now_panel_width(1000.0), (1000.0 - 80.0) * 0.30 - 8.0);
+        assert_eq!(
+            super::now_panel_width(1000.0),
+            (1000.0 - super::RAIL_W) * super::NOW_PANEL_SHARE - super::PANEL_GAP
+        );
         assert_eq!(super::now_panel_width(0.0), 0.0);
     }
 }

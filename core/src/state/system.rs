@@ -7,12 +7,16 @@
 //! ([`MediaOp`], [`DiscordOp`]). The position to show is `clock.at(now)` with the injected `now`,
 //! so the reducer stays without a clock; Discord wants the system's time and the host takes it.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use uuid::Uuid;
 
+use crate::api::Quality;
 use crate::config::DEFAULT_DISCORD_APP_ID;
+use crate::discord::{format_quality_label, public_listen_base};
 use crate::effect::Effect;
 use crate::media::Now;
 use crate::state::playback::PlaybackView;
@@ -69,6 +73,28 @@ pub struct DiscordNow {
     pub cover_url: Option<String>,
     pub position: Duration,
     pub duration: Duration,
+    pub track_id: Uuid,
+    pub audio_format: String,
+    pub quality_label: Option<String>,
+    pub listen_url: Option<String>,
+    pub mode_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct DiscordContext {
+    api_base_url: String,
+    jam_code: Option<String>,
+    jam_members: usize,
+    dj_active: bool,
+}
+
+impl DiscordContext {
+    fn fingerprint(&self, quality: Quality) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        quality.as_str().hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 /// What was shown last time: if it does not change, nothing is sent.
@@ -92,7 +118,8 @@ pub(crate) struct System {
     art: Option<Artwork>,
     /// The identifier of the Discord app with the thread on, if it is on.
     discord: Option<String>,
-    discord_shown: Option<Shown>,
+    discord_shown: Option<(Shown, u64)>,
+    discord_context: DiscordContext,
 }
 
 impl System {
@@ -105,6 +132,26 @@ impl System {
 
     pub(crate) fn set_art(&mut self, art: Artwork) {
         self.art = Some(art);
+    }
+
+    pub(crate) fn set_discord_context(
+        &mut self,
+        api_base_url: &str,
+        jam_code: Option<&str>,
+        jam_members: usize,
+        dj_active: bool,
+    ) -> bool {
+        let next = DiscordContext {
+            api_base_url: api_base_url.to_owned(),
+            jam_code: jam_code.map(str::to_owned),
+            jam_members,
+            dj_active,
+        };
+        if self.discord_context == next {
+            return false;
+        }
+        self.discord_context = next;
+        true
     }
 
     /// The Discord setting has changed, or not: it turns the thread on or off. Without Discord (Android)
@@ -170,10 +217,31 @@ impl System {
         if self.discord.is_some() {
             // Paused or stopped the activity is the same, whatever changes: none.
             let on_air = track.filter(|_| shown.playing);
-            let key = on_air.map(|_| Shown { art: false, ..shown });
-            if self.discord_shown != Some(key.unwrap_or(IDLE)) {
-                self.discord_shown = Some(key.unwrap_or(IDLE));
+            let key = on_air.map_or((IDLE, 0), |_| {
+                (Shown { art: false, ..shown }, self.discord_context.fingerprint(view.quality))
+            });
+            if self.discord_shown != Some(key) {
+                self.discord_shown = Some(key);
+                let lossless_tier = view.quality == Quality::Lossless;
+                let mode_label = if self.discord_context.dj_active {
+                    Some("Psytify DJ".to_owned())
+                } else if self.discord_context.jam_code.is_some() {
+                    let count = self.discord_context.jam_members.max(1);
+                    Some(if count == 1 {
+                        "Jam · 1 persona".to_owned()
+                    } else {
+                        format!("Jam · {count} persone")
+                    })
+                } else {
+                    None
+                };
+                let listen_base = public_listen_base(&self.discord_context.api_base_url);
                 let activity = on_air.map(|track| {
+                    let listen_url =
+                        listen_base.as_deref().map(|base| match self.discord_context.jam_code.as_deref() {
+                            Some(code) => format!("{base}/listen?jam={code}"),
+                            None => format!("{base}/listen?track={}", track.id),
+                        });
                     Box::new(DiscordNow {
                         title: track.title.clone(),
                         artist: track.artist.name.clone(),
@@ -181,6 +249,11 @@ impl System {
                         cover_url: track.cover_url.clone(),
                         position,
                         duration: track.duration(),
+                        track_id: track.id,
+                        audio_format: track.audio_format.clone(),
+                        quality_label: Some(format_quality_label(&track.audio_format, lossless_tier)),
+                        listen_url,
+                        mode_label,
                     })
                 });
                 effects.push(Effect::Discord(DiscordOp::Set(activity)));

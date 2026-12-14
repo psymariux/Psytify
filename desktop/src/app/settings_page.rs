@@ -180,14 +180,8 @@ const SHORTCUTS: [(&str, &[&str]); 14] = [
 ];
 
 /// Credits and rights: title and text.
-const CREDITS: [(&str, &str); 3] = [
-    ("Caratteri", "Geist e Geist Mono, con licenza SIL Open Font License 1.1."),
-    ("Icone e Nastro", "Disegnati per Psytify sulla griglia dei pixel d'arte."),
-    (
-        "Diritti",
-        "Ogni brano del catalogo ha fonte e licenza documentate dal server: si scarica solo se la licenza lo permette.",
-    ),
-];
+const CREDITS: [(&str, &str); 2] =
+    [("Autore", "PsyMariux"), ("Licenza", "GNU Affero General Public License v3.0 (AGPL-3.0-only)")];
 
 /// The categories of Settings, in the list's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -543,7 +537,7 @@ fn sleep_notice(choice: Option<SleepChoice>) -> String {
 fn quality_detail(quality: Quality) -> &'static str {
     match quality {
         Quality::Lossless => {
-            "FLAC o WAV senza perdita da Internet Archive. Se un brano non ce l'ha, suona la versione standard."
+            "FLAC o WAV senza perdita da Internet Archive e altre fonti lossless compatibili. Se un brano non ce l'ha, suona la versione standard."
         }
         Quality::Standard => {
             "Versione compressa (m4a) da YouTube, più leggera. Se un brano non ce l'ha, suona la lossless."
@@ -1610,6 +1604,12 @@ mod tests {
         let about = plan(Some(Section::About), ProfileForm::None);
         assert_eq!(about[0], Row::About);
         assert_eq!(about.last(), Some(&Row::Credit(CREDITS.len() - 1)));
+        assert_eq!(
+            CREDITS,
+            [("Autore", "PsyMariux"), ("Licenza", "GNU Affero General Public License v3.0 (AGPL-3.0-only)"),]
+        );
+        assert!(quality_detail(Quality::Lossless).contains("Internet Archive"));
+        assert!(quality_detail(Quality::Lossless).contains("altre fonti lossless"));
     }
 
     #[test]

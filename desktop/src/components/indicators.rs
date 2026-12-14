@@ -2,19 +2,19 @@
 //! scheletri) e DownloadIndicator (stato del download di un brano).
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    canvas, div,
+    App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels,
+    RenderOnce, SharedString, Styled, Window, canvas, div, point, px,
 };
-use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    ERROR, ICON_ACTIVE, ICON_DISABLED, ICON_IDLE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_TERTIARY,
-};
+use psytify_design::identity;
+use psytify_design::tokens::color::{SURFACE_RAISED, SURFACE_SELECTED, TEXT_TERTIARY};
 use psytify_design::tokens::type_::TYPE_META;
 
+use super::control::{Preview, wire};
 use super::tooltip::with_tooltip;
 use crate::md::anim::MotionClock;
+use crate::md::icons::{self, Icon};
 use crate::md::shape::{paint_sweep, sweep_step};
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::theme::{Ap, TypeStyle, col, dp, md, r};
 
 /// State of the equaliser of a row or a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,36 +152,128 @@ impl DownloadIndicator {
     }
 }
 
-impl RenderOnce for DownloadIndicator {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let slot = div().id(self.id).w(dp(24.0)).h(dp(24.0)).flex().items_center().justify_center();
-        let (icon, tint, tip): (Option<&'static str>, _, Option<&str>) = match self.state {
-            DownloadState::Available => (Some(sprite::ICON_DOWNLOAD), ICON_IDLE, None),
-            DownloadState::NotDownloadable => (None, ICON_IDLE, None),
-            DownloadState::Queued => (Some(sprite::ICON_DOWNLOAD), ICON_DISABLED, Some("In coda")),
-            DownloadState::Downloading(_) => (Some(sprite::ICON_DOWNLOAD), ICON_ACTIVE, None),
-            DownloadState::Done => (Some(sprite::ICON_DOWNLOADED), ICON_ACTIVE, None),
-            DownloadState::Error => {
-                (Some(sprite::ICON_DOWNLOAD), ERROR, Some("Download non riuscito. Riprova"))
-            }
-            DownloadState::Lost => {
-                (Some(sprite::ICON_DOWNLOAD), ERROR, Some("File mancante: scarica di nuovo"))
-            }
-        };
-        let slot = match icon {
-            Some(name) => slot.child(
-                crate::md::icons::Icon::new(
-                    crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::DOWNLOAD),
-                    col(tint),
-                )
-                .size(20.0),
-            ),
-            None => slot,
-        };
-        match tip {
-            Some(text) => with_tooltip(slot, text.to_owned(), None).into_any_element(),
-            None => slot.into_any_element(),
+/// Paints a crisp circular progress ring (track + arc) inside `bounds`.
+fn paint_download_ring(
+    bounds: Bounds<Pixels>,
+    progress: f32,
+    track_color: Hsla,
+    arc_color: Hsla,
+    window: &mut Window,
+) {
+    let side = f32::from(bounds.size.width.min(bounds.size.height));
+    let stroke = (side / 9.0).max(1.75);
+    let radius = (side - stroke) / 2.0;
+    if radius <= 0.0 {
+        return;
+    }
+    let (cx0, cy0) = (
+        f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0,
+        f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0,
+    );
+    let at = |deg: f32| {
+        let rad = deg.to_radians();
+        point(px(cx0 + radius * rad.cos()), px(cy0 + radius * rad.sin()))
+    };
+    // Full track ring drawn as two 180° arcs so start != end.
+    for (start, end) in [(-90.0_f32, 90.0_f32), (90.0_f32, 270.0_f32)] {
+        let mut track = PathBuilder::stroke(px(stroke));
+        track.move_to(at(start));
+        track.arc_to(point(px(radius), px(radius)), px(0.0), false, true, at(end));
+        if let Ok(path) = track.build() {
+            window.paint_path(path, track_color);
         }
+    }
+    let sweep = (progress.clamp(0.0, 1.0) * 360.0).clamp(28.0, 359.5);
+    let mut arc = PathBuilder::stroke(px(stroke));
+    arc.move_to(at(-90.0));
+    arc.arc_to(point(px(radius), px(radius)), px(0.0), sweep > 180.0, true, at(-90.0 + sweep));
+    if let Ok(path) = arc.build() {
+        window.paint_path(path, arc_color);
+    }
+}
+
+impl RenderOnce for DownloadIndicator {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if matches!(self.state, DownloadState::NotDownloadable) {
+            return div().id(self.id).w(dp(24.0)).h(dp(24.0)).into_any_element();
+        }
+        let scheme = md::scheme();
+        let wired = wire(&self.id, false, Preview::Live, window, cx);
+        let v = wired.visual;
+        let hovered = v.hovered || v.pressed;
+        let mut slot = wired
+            .element
+            .w(dp(24.0))
+            .h(dp(24.0))
+            .rounded(r(identity::shape::ROUND))
+            .flex()
+            .items_center()
+            .justify_center();
+        if v.pressed {
+            slot = slot.bg(md::c(scheme.surface_container_highest));
+        } else if v.hover_t > 0.0 {
+            slot = slot.bg(md::alpha(scheme.surface_container_high, v.hover_t));
+        }
+
+        let (content, tip): (gpui::AnyElement, &'static str) = match self.state {
+            DownloadState::Available | DownloadState::NotDownloadable => {
+                let tint = md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, v.hover_t));
+                (Icon::new(icons::DOWNLOAD, tint).size(18.0).into_any_element(), "Scarica")
+            }
+            DownloadState::Queued => {
+                let inner = if hovered {
+                    Icon::new(icons::CLOSE, md::c(scheme.on_surface)).size(16.0).into_any_element()
+                } else {
+                    let track = md::c(scheme.outline_variant);
+                    let arc = md::c(scheme.on_surface_variant);
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| paint_download_ring(bounds, 0.22, track, arc, window),
+                    )
+                    .size(dp(18.0))
+                    .flex_none()
+                    .into_any_element()
+                };
+                (inner, "Annulla download")
+            }
+            DownloadState::Downloading(progress) => {
+                let inner = if hovered {
+                    Icon::new(icons::CLOSE, md::c(scheme.on_surface)).size(16.0).into_any_element()
+                } else {
+                    let track = md::c(scheme.outline_variant);
+                    let arc = md::primary();
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            paint_download_ring(bounds, progress, track, arc, window)
+                        },
+                    )
+                    .size(dp(18.0))
+                    .flex_none()
+                    .into_any_element()
+                };
+                (inner, "Annulla download")
+            }
+            DownloadState::Done => {
+                let inner = if hovered {
+                    Icon::new(icons::DELETE, md::c(scheme.error)).size(18.0).into_any_element()
+                } else {
+                    Icon::new(icons::DOWNLOAD_FOR_OFFLINE, md::c(scheme.on_surface))
+                        .size(18.0)
+                        .into_any_element()
+                };
+                (inner, "Scaricato · clicca per rimuovere")
+            }
+            DownloadState::Error => (
+                Icon::new(icons::DOWNLOAD, md::c(scheme.error)).size(18.0).into_any_element(),
+                "Download non riuscito · clicca per riprovare",
+            ),
+            DownloadState::Lost => (
+                Icon::new(icons::DOWNLOAD, md::c(scheme.error)).size(18.0).into_any_element(),
+                "File mancante · clicca per scaricare di nuovo",
+            ),
+        };
+        with_tooltip(slot.child(content), tip, None).into_any_element()
     }
 }
 

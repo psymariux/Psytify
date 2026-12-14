@@ -35,7 +35,7 @@ pub(crate) mod jam;
 mod library;
 mod profile;
 pub(crate) mod route;
-mod search;
+pub(crate) mod search;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -235,11 +235,21 @@ pub enum PageAction {
     SignOut,
     /// «Scarica tutto» on an album or a playlist.
     DownloadAll,
+    /// «Annulla download» on an album or a playlist while a batch is active.
+    CancelBatch,
+    /// «Rimuovi download» on an album or a playlist whose tracks are all saved.
+    RemoveTracks,
     /// «Scaricati»: «Controlla i file».
     Verify,
+    /// «Scaricati»: «Annulla tutto» while downloads are queued or active.
+    CancelAll,
+    /// «Scaricati»: «Rimuovi tutto» to delete all saved tracks.
+    RemoveAll,
     /// Someone else's profile: the relation button (add, accept, withdraw, or remove a friend after
     /// a confirmation).
     Relation,
+    /// Search: clear all recent searches.
+    ClearHistory,
 }
 
 /// A button of a row («Scaricati»).
@@ -461,6 +471,8 @@ pub(crate) enum Target {
     Notify(Command, String),
     /// Search this past query again.
     Search(String),
+    /// Reset active filter chip back to «Tutto».
+    ResetFilter,
     /// Show every popular track of the artist page.
     MorePopular,
     /// Save the open external playlist as a new playlist of the library.
@@ -550,7 +562,7 @@ impl Built {
 
 fn build(page: &Page, snapshot: &Snapshot, ui: &Ui, memo: &mut downloads::Memo) -> Built {
     match page {
-        Page::Search => search::build(snapshot),
+        Page::Search => search::build(snapshot, ui),
         Page::Library => library::build(snapshot, ui),
         Page::Album(id) => album::build(*id, snapshot),
         Page::Artist(id) => artist::build(*id, snapshot, ui),
@@ -709,6 +721,9 @@ impl Model {
     /// Takes `snapshot`: `true` if what the page shows changed.
     fn take(&mut self, snapshot: &Arc<Snapshot>) -> bool {
         self.snapshot = Arc::clone(snapshot);
+        if matches!(self.page, Page::Search) && matches!(snapshot.catalog.search.results, Load::Idle) {
+            self.ui.chip = 0;
+        }
         let built = build(&self.page, snapshot, &self.ui, &mut self.memo);
         let now = now_of(snapshot);
         let imports = &snapshot.external.imports;
@@ -859,6 +874,13 @@ impl PageHandle {
             Target::Search(query) => {
                 self.inner.send(Command::Catalog(CatalogCmd::Search(query.clone())));
                 Tap::Search { query }
+            }
+            Target::ResetFilter => {
+                let mut model = self.state.model();
+                model.ui.chip = 0;
+                model.rebuild();
+                self.state.publish(&self.inner, model);
+                Tap::Nothing
             }
             Target::SaveSource => {
                 let id = Uuid::new_v4();

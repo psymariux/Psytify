@@ -4,11 +4,9 @@
 //!
 //! - expanded (`EXPANDED_W`): the navigation as soft rows (the open page on a soft filled row), the *Jam* card
 //!   while a jam is live, *La tua libreria* (section title, library search, collapse), the kind pills, the
-//!   library rows (40 dp covers, title over kind and count) filling the column and scrolling, *Tutta la
-//!   libreria*, and the foot anchored to the bottom (account, Novità with its count, Impostazioni); one left
-//!   edge (24 dp) for every glyph, cover and heading;
-//! - rail (`RAIL_W`): nav squares, the expand toggle, the library as 40 dp covers with tooltips, the foot
-//!   stacked;
+//!   library rows (40 dp covers, title over kind and count) filling the column and scrolling, and *Tutta la
+//!   libreria*; one left edge (24 dp) for every glyph, cover and heading;
+//! - rail (`RAIL_W`): nav squares, the expand toggle, the library as 40 dp covers with tooltips;
 //! - under `BP_RAIL` of window it is a rail whatever the setting, and the toggle lays the expanded sidebar over
 //!   the canvas.
 //!
@@ -45,7 +43,6 @@ use crate::md::shape::inset_ring;
 use crate::md::tap::Tap;
 use crate::theme::md;
 use crate::theme::{IdText, dp, r};
-use crate::titlebar::AccountChip;
 
 pub const MODE_KEY: &str = "sidebar";
 /// The reference design's sidebar widths (`DesktopSidebar.kt`).
@@ -539,12 +536,8 @@ const RAIL_ROW: f32 = 48.0;
 /// at `EDGE + INNER` (24 dp) from the window.
 const EDGE: f32 = identity::space::S3;
 const INNER: f32 = identity::space::S3;
-/// The foot (profile, Novità, Impostazioni).
-const FOOT_H: f32 = 64.0;
 /// The round targets of the sidebar's icon actions.
 const TARGET: f32 = 40.0;
-/// The account's avatar.
-const AVATAR: f32 = 32.0;
 
 /// The Jam card while a jam is live: a tonal card with the live badge, who is in and the avatars.
 pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -659,164 +652,6 @@ fn side_button(
 }
 
 impl Shell {
-    /// Novità: the bell, with the unread count on its shoulder.
-    fn sidebar_bell(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.history.current();
-        let mut bell = div().relative().flex_none().child(side_button(
-            "sidebar-news",
-            icons::NOTIFICATIONS,
-            "Novità",
-            current == Page::News,
-            cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::News, cx)),
-        ));
-        if self.unread_news > 0 {
-            bell = bell.child(
-                div()
-                    .absolute()
-                    .top(dp(2.0))
-                    .right(dp(0.0))
-                    .child(Badge::new(self.unread_news.min(99).to_string(), BadgeKind::Count)),
-            );
-        }
-        bell.into_any_element()
-    }
-
-    /// The account at the foot: the avatar (or the person glyph, or the spinner) and, expanded, the name over
-    /// what a click does. A soft row with an inset focus ring; on the rail the avatar alone, with a tooltip.
-    fn sidebar_account(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let scheme = md::scheme();
-        let (art, title, line, tip): (AnyElement, SharedString, SharedString, SharedString) =
-            match &self.account {
-                AccountChip::Hidden => return None,
-                AccountChip::Working => (
-                    div()
-                        .flex_none()
-                        .size(dp(AVATAR))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(crate::md::progress::Spinner::new())
-                        .into_any_element(),
-                    "Accesso in corso…".into(),
-                    "Un momento".into(),
-                    "Accesso in corso…".into(),
-                ),
-                AccountChip::SignedOut => (
-                    div()
-                        .flex_none()
-                        .size(dp(AVATAR))
-                        .rounded(r(identity::shape::ROUND))
-                        .bg(md::alpha(scheme.on_surface, SOFT_SELECTED))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(icons::PERSON, md::c(scheme.on_surface)).size(18.0))
-                        .into_any_element(),
-                    "Accedi".into(),
-                    "Profilo e amici".into(),
-                    "Accedi".into(),
-                ),
-                AccountChip::SignedIn { avatar, name } => (
-                    Cover::new(AVATAR).url(avatar.clone()).circle().into_any_element(),
-                    name.clone(),
-                    "Il tuo profilo".into(),
-                    format!("Il tuo profilo · {name}").into(),
-                ),
-            };
-        let working = matches!(self.account, AccountChip::Working);
-        let id = ElementId::from("sidebar-account");
-        let wired = wire(&id, working, Preview::Live, window, cx);
-        let v = wired.visual;
-        let mut row =
-            wired.element.relative().flex_none().flex().items_center().rounded(r(identity::shape::TILE));
-        if rail {
-            row = row.size(dp(RAIL_ROW)).justify_center().child(art);
-        } else {
-            row = row
-                .flex_1()
-                .min_w_0()
-                .h(dp(RAIL_ROW))
-                .px(dp(INNER))
-                .gap(dp(identity::space::S3))
-                .child(art)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .id_type(identity::typography::TRACK_TITLE)
-                                .text_color(md::c(scheme.on_surface))
-                                .truncate()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .id_type(identity::typography::SECONDARY_BODY)
-                                .text_color(md::c(scheme.on_surface_variant))
-                                .truncate()
-                                .child(line),
-                        ),
-                );
-        }
-        if v.pressed {
-            row = row.bg(md::alpha(scheme.on_surface, SOFT_PRESSED));
-        } else if v.hover_t > 0.0 {
-            row = row.bg(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t));
-        }
-        let row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
-        let on_click: Option<OnClick> = (!working).then(|| {
-            std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.account_clicked(cx))) as OnClick
-        });
-        Some(with_tooltip(with_click(row, on_click), tip, None).into_any_element())
-    }
-
-    /// The sidebar's foot (D-021), anchored to the bottom of the column: the account, then Novità (the bell
-    /// with its count) and Impostazioni. On the rail they stack, the account last.
-    fn sidebar_foot(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.history.current();
-        let account = self.sidebar_account(rail, window, cx);
-        let bell = self.sidebar_bell(cx);
-        let settings = side_button(
-            "sidebar-settings",
-            icons::SETTINGS,
-            "Impostazioni",
-            matches!(current, Page::Settings(_)),
-            cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Settings(None), cx)),
-        );
-        if rail {
-            return div()
-                .flex_none()
-                .w_full()
-                .pt(dp(identity::space::S3))
-                .pb(dp(identity::space::S3))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(dp(identity::space::S1))
-                .child(bell)
-                .child(settings)
-                .children(account)
-                .into_any_element();
-        }
-        let account = account.unwrap_or_else(|| div().flex_1().into_any_element());
-        div()
-            .flex_none()
-            .h(dp(FOOT_H))
-            .px(dp(EDGE))
-            .flex()
-            .items_center()
-            .gap(dp(identity::space::S1))
-            .child(account)
-            .child(bell)
-            .child(settings)
-            .into_any_element()
-    }
-
     /// A nav item of the sidebar, with its count: the soft row (D-021), a square on the rail.
     fn nav_item(&self, nav: Nav, rail: bool, cx: &mut Context<Self>) -> NavigationItem {
         let ix = Nav::ALL.iter().position(|n| *n == nav).unwrap_or(0);
@@ -928,8 +763,8 @@ impl Shell {
     /// the navigation (Home, Cerca, Jam, Amici) as soft rows, the selected one filled; the Jam card while a
     /// jam is live; *La tua libreria* with its search and the collapse toggle, the kind pills, then the
     /// library rows (covers with the title over the kind), filling the column and scrolling, and *Tutta la
-    /// libreria*; the foot with the account, Novità and Impostazioni. The rail (72 dp): the nav squares, the
-    /// expand toggle, the covers, the foot stacked.
+    /// libreria*. The rail (72 dp): the nav squares, the expand toggle, and the covers.
+    /// Account, Novità and Impostazioni live in the top-right title bar cluster.
     pub(super) fn sidebar(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
         let current = self.history.current();
@@ -1114,7 +949,7 @@ impl Shell {
                 std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)));
             column = column.child(with_click(link, Some(open)));
         }
-        column.child(self.sidebar_foot(rail, window, cx)).into_any_element()
+        column.pb(dp(identity::space::S3)).into_any_element()
     }
 }
 

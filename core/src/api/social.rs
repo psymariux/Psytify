@@ -60,6 +60,8 @@ pub struct TopArtist {
     pub id: Uuid,
     pub name: String,
     pub plays: u32,
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -334,9 +336,17 @@ mod tests {
         let page: UserPage = serde_json::from_value(json!({
             "profile": {"handle": "bea", "display_name": "Bea", "avatar_url": null},
             "relation": "self", "friend_count": 0, "mutual_friends": [], "playlists": [],
-            "activity": {"now_playing": null, "recent": [], "top_artists": []}
+            "activity": {
+                "now_playing": null,
+                "recent": [],
+                "top_artists": [{"id": "00000000-0000-0000-0000-000000000001", "name": "Marea", "plays": 7}]
+            }
         }))
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(page.relation, Relation::Me);
+        assert_eq!(
+            page.activity.as_ref().and_then(|a| a.top_artists.first()).and_then(|a| a.cover_url.as_ref()),
+            None
+        );
     }
 }

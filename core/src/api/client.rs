@@ -661,6 +661,32 @@ impl ApiClient {
         }
     }
 
+    /// Sends a JSON `POST` expecting raw audio bytes (`audio/mpeg`) in response.
+    pub(crate) async fn post_audio_bytes(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        body: serde_json::Value,
+    ) -> Result<Vec<u8>, AppError> {
+        let mut request = self.http.post(format!("{}{path}", self.base)).json(&body).timeout(COVER_TIMEOUT);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.map_err(|e| AppError::from_http(&e))?;
+        match response.status() {
+            s if s.is_success() => {
+                self.clear_retry_after();
+                let bytes = response.bytes().await.map_err(|e| AppError::from_http(&e))?;
+                if bytes.is_empty() {
+                    return Err(AppError::InvalidResponse);
+                }
+                Ok(bytes.to_vec())
+            }
+            StatusCode::UNAUTHORIZED => Err(AppError::AuthExpired),
+            _ => Err(self.error_from_response(response).await),
+        }
+    }
+
     /// The user of the Clerk token. `401` means an expired or revoked token.
     pub async fn me(&self, access_token: &str) -> Result<Me, AppError> {
         let response = self

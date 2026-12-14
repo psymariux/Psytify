@@ -28,14 +28,13 @@ use gpui::{
 };
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::SocialCmd;
-use psytify_core::command::{DownloadsCmd, LibraryCmd, PlaybackCmd};
+use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
 use psytify_core::error::AppError;
 use psytify_core::snapshot::{DownloadsView, LibraryView, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::tokens::color::TEXT_SECONDARY;
 use psytify_design::tokens::space::SPACE_5;
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_NUMERIC};
+use psytify_design::tokens::type_::TYPE_BODY;
 use uuid::Uuid;
 
 use super::cover_dialog;
@@ -43,8 +42,8 @@ use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::playlist_dialog::DialogRequest;
 use super::track_list::{
-    RowText, batch_label, download_all_label, download_command, download_state, now_playing, plays,
-    with_links,
+    HeaderDownloadAction, RowText, all_downloaded, batch_label, download_all_label, download_command,
+    download_state, now_playing, plays, with_links,
 };
 use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
@@ -153,6 +152,8 @@ pub struct CollectionPage {
     mosaic: Vec<SharedString>,
     /// The «Scarica tutto» count while the batch downloads («3/10»).
     batch: Option<SharedString>,
+    /// Whether all downloadable tracks in the collection are currently saved offline.
+    all_saved: bool,
     now: Option<(Uuid, PlayState)>,
     /// The head (item 0) and the rows.
     list: ListState,
@@ -193,6 +194,7 @@ impl CollectionPage {
             download_label: None,
             mosaic: Vec::new(),
             batch: batch_label(&snapshot.downloads),
+            all_saved: false,
             now: now_playing(&snapshot.playback),
             list: new_list(0),
             frame: PageFrame::default(),
@@ -296,8 +298,10 @@ impl CollectionPage {
         if changed.downloads && !Arc::ptr_eq(&snapshot.downloads, &self.downloads) {
             self.downloads = Arc::clone(&snapshot.downloads);
             let batch = batch_label(&self.downloads);
-            if batch != self.batch {
+            let all_saved = self.tracks().is_some_and(|tracks| all_downloaded(&self.downloads, tracks));
+            if batch != self.batch || all_saved != self.all_saved {
                 self.batch = batch;
+                self.all_saved = all_saved;
                 remeasure_header(&self.list);
             }
             dirty = true;
@@ -328,6 +332,7 @@ impl CollectionPage {
             self.meta = SharedString::default();
             self.pending_note = None;
             self.download_label = None;
+            self.all_saved = false;
             self.mosaic.clear();
             return;
         };
@@ -342,6 +347,7 @@ impl CollectionPage {
             .into()
         });
         self.download_label = download_all_label(&found.tracks);
+        self.all_saved = all_downloaded(&self.downloads, &found.tracks);
     }
 
     fn tracks(&self) -> Option<&Arc<[Track]>> {
@@ -482,27 +488,15 @@ impl CollectionPage {
                             }
                         })),
                 );
-            match (&self.batch, self.download_label) {
-                // While the batch downloads, the count replaces the icon.
-                (Some(count), _) => {
-                    title = title.action(
-                        div().type_role(TYPE_NUMERIC).text_color(col(TEXT_PRIMARY)).child(count.clone()),
-                    )
-                }
-                (None, Some(label)) => {
-                    title = title.action(
-                        hero_button("col-download", sprite::ICON_DOWNLOAD).tooltip(label, None).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(tracks) = this.tracks() {
-                                    this.core
-                                        .read(cx)
-                                        .downloads(DownloadsCmd::DownloadAll(Arc::clone(tracks)));
-                                }
-                            }),
-                        ),
-                    )
-                }
-                (None, None) => {}
+            if let Some(dl_action) = HeaderDownloadAction::new(
+                "col",
+                self.core.clone(),
+                Arc::clone(&found.tracks),
+                &self.downloads,
+                self.batch.clone(),
+                self.download_label,
+            ) {
+                title = title.action(dl_action);
             }
         }
         if let Collection::Playlist(id) = self.collection {

@@ -66,6 +66,11 @@ final class PageModel: ObservableObject {
         handle.chip(version: view.version, row: UInt32(row), chip: UInt32(chip))
     }
 
+    func rowAction(row: Int, _ action: RowAction) -> Tap {
+        guard let view, let handle else { return .nothing }
+        return handle.rowAction(version: view.version, row: UInt32(row), action: action)
+    }
+
     /// Row `row` goes to the end of the queue (the swipe).
     func enqueue(row: Int) -> Bool {
         guard let view, let handle else { return false }

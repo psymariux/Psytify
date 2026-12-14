@@ -82,6 +82,14 @@ pub(super) fn build(snapshot: &Snapshot, memo: &mut Memo) -> Built {
             page.action(PageAction::Verify, Target::Send(Command::Downloads(DownloadsCmd::Verify)));
         }
     }
+    if !view.items.is_empty() {
+        buttons.push(button(PageAction::CancelAll, "Annulla tutto", false, false));
+        page.action(PageAction::CancelAll, Target::Send(Command::Downloads(DownloadsCmd::CancelAll)));
+    }
+    if !tracks.is_empty() {
+        buttons.push(button(PageAction::RemoveAll, "Rimuovi tutto", false, false));
+        page.action(PageAction::RemoveAll, Target::Send(Command::Downloads(DownloadsCmd::RemoveAll)));
+    }
     page.header = Some(Header {
         kicker: "Sul dispositivo".into(),
         title: "Scaricati".into(),

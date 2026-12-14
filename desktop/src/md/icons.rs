@@ -45,9 +45,12 @@ glyphs! {
     ARROW_FORWARD_IOS => "arrow_forward_ios",
     ARROW_OUTWARD => "arrow_outward",
     AV_TIMER => "av_timer",
+    BOLT => "bolt",
+    CENTER_FOCUS => "center_focus",
     CHECK => "check",
     CHECK_CIRCLE => "check_circle",
     CLOSE => "close",
+    CLOCK => "clock",
     CLOUD_OFF => "cloud_off",
     CONTENT_COPY => "content_copy",
     CROP_SQUARE => "crop_square",
@@ -59,6 +62,7 @@ glyphs! {
     EDIT => "edit",
     ERROR => "error",
     EXPLICIT => "explicit",
+    EXPLORE => "explore",
     FAVORITE => "favorite",
     FAVORITE_BORDER => "favorite_border",
     FORMAT_LIST_BULLETED => "format_list_bulleted",
@@ -71,6 +75,7 @@ glyphs! {
     HIDE_IMAGE => "hide_image",
     HISTORY => "history",
     HOME => "home",
+    IMAGE_DOWN => "image_down",
     INFO => "info",
     INSIGHTS => "insights",
     KEYBOARD => "keyboard",
@@ -81,6 +86,7 @@ glyphs! {
     LOGOUT => "logout",
     LYRICS => "lyrics",
     MORE_VERT => "more_vert",
+    MOON => "moon",
     MOVIE => "movie",
     MUSIC_NOTE => "music_note",
     NOTIFICATIONS => "notifications",
@@ -102,6 +108,7 @@ glyphs! {
     REMOVE => "remove",
     REPEAT => "repeat",
     REPEAT_ONE => "repeat_one",
+    RESTART_ALT => "restart_alt",
     SEARCH => "search",
     SENSORS => "sensors",
     SETTINGS => "settings",
@@ -112,9 +119,14 @@ glyphs! {
     SKIP_PREVIOUS => "skip_previous",
     SKIP_PREVIOUS_OUTLINE => "skip_previous_outline",
     SORT => "sort",
+    STOP => "stop",
     SPEAKER => "speaker",
     STAR => "star",
     STAR_BORDER => "star_border",
+    SUN => "sun",
+    SUNRISE => "sunrise",
+    SUNSET => "sunset",
+    TROPHY => "trophy",
     TRENDING_UP => "trending_up",
     TUNE => "tune",
     UPDATE => "update",
@@ -135,6 +147,12 @@ pub const ICON_ZOOM_OUT: &str = "icon_zoom_out";
 /// A playlist's own image (D-026): choose or change it, and take it away.
 pub const ICON_IMAGE_ADD: &str = "icon_image_add";
 pub const ICON_IMAGE_OFF: &str = "icon_image_off";
+/// The DJ's stop (D-038): a filled square, as the transport draws it elsewhere.
+pub const ICON_STOP: &str = "icon_stop";
+/// The Wrapped story's actions (D-039): save as a playlist, export the picture, listen again.
+pub const ICON_PLAYLIST_ADD: &str = "icon_playlist_add";
+pub const ICON_IMAGE_DOWN: &str = "icon_image_down";
+pub const ICON_RESTART: &str = "icon_restart";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -148,8 +166,12 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_PREVIOUS_LINE => SKIP_PREVIOUS_OUTLINE,
         ICON_ZOOM_IN => ZOOM_IN,
         ICON_ZOOM_OUT => ZOOM_OUT,
+        ICON_STOP => STOP,
         ICON_IMAGE_ADD => ADD_PHOTO_ALTERNATE,
         ICON_IMAGE_OFF => HIDE_IMAGE,
+        ICON_PLAYLIST_ADD => PLAYLIST_ADD,
+        ICON_IMAGE_DOWN => IMAGE_DOWN,
+        ICON_RESTART => RESTART_ALT,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,

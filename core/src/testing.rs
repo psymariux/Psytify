@@ -163,6 +163,10 @@ pub enum PendingJob {
     Remove {
         title: String,
     },
+    /// Multiple tracks removed from the index, to remove from disk.
+    RemoveMany {
+        count: usize,
+    },
     /// The downloads folder to open.
     OpenFolder,
     /// The update package's folder to open.
@@ -194,6 +198,13 @@ pub enum PendingJob {
     JamTracks {
         ids: Vec<Uuid>,
     },
+    /// DJ neural TTS request (`POST /v1/dj/speak`).
+    DjSpeak {
+        text: String,
+        voice: crate::dj::DjVoice,
+    },
+    /// Server Wrapped summary (`GET /v1/me/wrapped`).
+    Wrapped,
     /// The address of the music video of `track`, for the request `ticket`.
     #[cfg(feature = "video")]
     VideoUrl {
@@ -586,6 +597,10 @@ impl LocalCore {
                 effect::Job::Jam(jam::Job::Tracks { ids, .. }) => {
                     Some(PendingJob::JamTracks { ids: ids.clone() })
                 }
+                effect::Job::Dj(crate::dj::Job::Speak { text, voice, .. }) => {
+                    Some(PendingJob::DjSpeak { text: text.clone(), voice: *voice })
+                }
+                effect::Job::Wrapped { .. } => Some(PendingJob::Wrapped),
                 effect::Job::Downloads(job) => Some(match job {
                     downloads::Job::Track { id, .. } => PendingJob::Download { track: *id },
                     downloads::Job::Discard(_) => PendingJob::Discard,
@@ -594,6 +609,7 @@ impl LocalCore {
                     downloads::Job::InstallUpdate(_) => PendingJob::InstallUpdate,
                     downloads::Job::Verify { deep, .. } => PendingJob::Verify { deep: *deep },
                     downloads::Job::Remove { title, .. } => PendingJob::Remove { title: title.clone() },
+                    downloads::Job::RemoveMany(files) => PendingJob::RemoveMany { count: files.len() },
                     downloads::Job::OpenFolder(_) => PendingJob::OpenFolder,
                     downloads::Job::RevealUpdate(_) => PendingJob::RevealUpdate,
                 }),
@@ -904,14 +920,7 @@ impl LocalCore {
 
     /// A user's profile has arrived (or not).
     pub fn user_opened(&mut self, handle: &str, result: Result<UserPage, AppError>) -> Option<Arc<Snapshot>> {
-        let result = result.map(|page| {
-            let recent: Vec<Track> = page
-                .activity
-                .as_ref()
-                .map(|a| a.recent.iter().map(|l| l.track.clone()).collect())
-                .unwrap_or_default();
-            Box::new(social::OpenProfile { page, recent: Arc::from(recent) })
-        });
+        let result = result.map(|page| Box::new(social::build_open_profile(page)));
         self.social_done(social::Done::ProfileLoaded { handle: handle.to_owned(), result })
     }
 

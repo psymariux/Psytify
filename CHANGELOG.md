@@ -6,6 +6,21 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-15
+
+### Added
+- Phone: the DJ, as a full-screen stage with live captions, vibes, voices and the next tracks of the set, and the Wrapped story with nine slides, progress bars, tap to move and hold to pause. Both are reachable from the Home and the Profile.
+- Phone: «Creati per te» on the Home, built from the personal mixes, and a page for each mix with play, shuffle, download and save as playlist.
+
+### Changed
+- «Aggiungi alla coda» plays the track right after the current one, before the rest of the album or playlist; tracks added one after the other play in that order, on desktop and phone.
+- DJ: the song waits in silence while the DJ speaks and starts as soon as the voice ends. The next set's voice is prepared during the last track of a set, the voice request gives up sooner, and the music never waits more than a few seconds.
+- DJ: new spoken lines, shorter and more natural, varied at every set, with a personality for each voice and track and artist names cleaned up before they are read.
+- Desktop: mix cards and the mix page take the colour of the mix's artwork, the Wrapped slides are larger, on a colour field from the year's covers, with entry motion and big ranked lists, and the DJ and Wrapped cards on the Home are proper promo cards.
+
+### Fixed
+- Phone: the mixes no longer disappear without listening history, offline or when the server does not answer.
+
 ## [0.8.6] - 2026-12-15
 
 ### Added

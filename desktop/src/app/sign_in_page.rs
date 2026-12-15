@@ -35,11 +35,12 @@ use psytify_design::brand;
 use super::PageEvent;
 use super::page_frame::PageFrame;
 use super::people::{TEXT_MAX, code_chars, handle_chars, line_chars};
-use crate::components::auth_kit::{self, CheckMark, ProviderButton, Segmented};
+use crate::components::auth_kit::{CheckMark, ProviderButton, Segmented};
 use crate::components::button::Button;
 use crate::components::search_field::SearchField;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
+use crate::md::icons::{self, Glyph, Icon};
 use crate::theme::dp;
 use crate::theme::md::{self, MdText};
 
@@ -231,7 +232,7 @@ fn field(
     page: &WeakEntity<SignInPage>,
     id: &'static str,
     placeholder: &'static str,
-    icon: &'static [u8],
+    icon: Glyph,
     cx: &mut Context<SignInPage>,
     shape: impl FnOnce(SearchField) -> SearchField,
 ) -> Entity<SearchField> {
@@ -257,32 +258,27 @@ impl SignInPage {
     pub fn new(core: Entity<CoreModel>, cx: &mut Context<Self>) -> Self {
         let page = cx.entity().downgrade();
         let fields = Fields {
-            identifier: field(&page, "signin-identifier", "Email o nome utente", auth_kit::PERSON, cx, |f| {
+            identifier: field(&page, "signin-identifier", "Email o nome utente", icons::PERSON, cx, |f| {
                 f.sanitize(line_chars).max_chars(TEXT_MAX)
             }),
-            password: field(&page, "signin-password", "Password", auth_kit::LOCK, cx, |f| {
+            password: field(&page, "signin-password", "Password", icons::LOCK, cx, |f| {
                 f.masked().max_chars(TEXT_MAX)
             }),
-            email: field(&page, "signup-email", "Email", auth_kit::MAIL, cx, |f| {
+            email: field(&page, "signup-email", "Email", icons::MAIL, cx, |f| {
                 f.sanitize(line_chars).max_chars(TEXT_MAX)
             }),
-            username: field(
-                &page,
-                "signup-username",
-                "Nome utente (facoltativo)",
-                auth_kit::PERSON,
-                cx,
-                |f| f.sanitize(handle_chars).max_chars(super::people::HANDLE_MAX),
-            ),
+            username: field(&page, "signup-username", "Nome utente (facoltativo)", icons::PERSON, cx, |f| {
+                f.sanitize(handle_chars).max_chars(super::people::HANDLE_MAX)
+            }),
             new_password: field(
                 &page,
                 "signup-password",
                 "Password, almeno 8 caratteri",
-                auth_kit::LOCK,
+                icons::LOCK,
                 cx,
                 |f| f.masked().max_chars(TEXT_MAX),
             ),
-            code: field(&page, "signin-code", "Codice di 6 cifre", auth_kit::SHIELD, cx, |f| {
+            code: field(&page, "signin-code", "Codice di 6 cifre", icons::SHIELD_CHECK, cx, |f| {
                 f.masked().sanitize(code_chars).max_chars(6)
             }),
         };
@@ -565,7 +561,7 @@ impl SignInPage {
             .flex_col()
             .items_center()
             .gap(dp(16.0))
-            .child(Self::badge(auth_kit::icon(auth_kit::MAIL, 30.0, md::c(scheme.on_primary_container))))
+            .child(Self::badge(Icon::new(icons::MAIL, md::c(scheme.on_primary_container)).size(30.0)))
             .child(
                 div()
                     .text_center()

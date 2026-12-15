@@ -29,8 +29,8 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas, div, list,
+    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, canvas, div, list,
 };
 use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
@@ -1651,24 +1651,10 @@ impl HomePage {
                         .id_type(PAGE_TITLE)
                         .font_weight(FontWeight::BOLD)
                         .text_color(md::c(scheme.on_surface))
-                        .truncate()
                         .child(title),
                 )
-                .child(
-                    div()
-                        .id_type(BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .child(body),
-                )
-                .child(
-                    div()
-                        .id_type(METADATA)
-                        .text_color(md::c(scheme.on_surface_variant))
-                        .truncate()
-                        .child(meta),
-                )
+                .child(div().id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(body))
+                .child(div().id_type(METADATA).text_color(md::c(scheme.on_surface_variant)).child(meta))
                 .child(div().pt(dp(S3)).flex().child(cta)),
         )
     }
@@ -1699,19 +1685,12 @@ impl HomePage {
             "SCEGLI VIBE E VOCE PER INIZIARE UN SET".to_owned()
         }
         .into();
-        // No artwork of its own: a block in the primary container with the Lucide radio mark, large.
-        let art = div()
+        // Dedicated Psytify DJ app icon.
+        let art = gpui::img(crate::md::brand::dj_icon())
             .flex_none()
             .size(dp(PROMO_ART))
             .rounded(r(identity::shape::TILE))
-            .bg(md::c(scheme.primary_container))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                crate::md::icons::Icon::new(crate::md::icons::SENSORS, md::c(scheme.on_primary_container))
-                    .size(56.0),
-            )
+            .object_fit(gpui::ObjectFit::Cover)
             .into_any_element();
         let cta_label = if active { "Apri DJ" } else { "Avvia DJ" };
         let cta = Button::new("home-dj-start", cta_label)
@@ -1804,9 +1783,9 @@ impl HomePage {
 
 /// The art of a promo card.
 const PROMO_ART: f32 = 128.0;
-/// From this content width the two promo cards sit side by side (each keeps room for its text beside the art);
-/// under it they stack.
-const SPOTLIGHT_SIDE_BY_SIDE: f32 = 1000.0;
+/// From this content width the two promo cards sit side by side (each keeps ample room for its unwrapped
+/// text beside the art at 1280/1440/1920); under it they stack.
+const SPOTLIGHT_SIDE_BY_SIDE: f32 = 1080.0;
 
 /// The section of each row, for the staggered enter: the hero, a heading, a shelf, a skeleton shelf
 /// and a note at the top each start one (0 is the top row).

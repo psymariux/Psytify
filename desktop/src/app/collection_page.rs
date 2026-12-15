@@ -51,7 +51,7 @@ use crate::components::button::Button;
 use crate::components::frame::Frame;
 use crate::components::indicators::{DownloadState, PlayState};
 use crate::components::overlay::EmptyState;
-use crate::components::page_header::{HeaderArt, PageHeader, hero_button, mosaic_urls};
+use crate::components::page_header::{HeaderArt, OwnerStrip, PageHeader, hero_button, mosaic_urls};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::note_at;
 use crate::components::track_row::{TrackData, TrackRow};
@@ -81,8 +81,35 @@ struct Found {
     pending: Option<(usize, &'static str)>,
     /// Whose public playlist it is: handle and name.
     owner: Option<(String, SharedString)>,
+    /// Circular avatar URL for the playlist owner (`Public` friend or signed-in user).
+    owner_avatar: Option<SharedString>,
+    /// Whether the playlist is public (`Playlist::public`, or `true` for friend `Public` playlists).
+    public: bool,
     /// The playlist's own image, as the core draws it (`Playlist::art_url`); `None` without one.
     own_cover: Option<SharedString>,
+}
+
+/// Why the visibility pill does nothing without an account.
+const SIGN_IN_TO_PUBLISH: &str = "Accedi per pubblicare";
+
+/// What the toast says after the visibility pill flips: the state the playlist is in now.
+fn visibility_notice(public: bool) -> &'static str {
+    if public { "Playlist ora pubblica" } else { "Playlist ora privata" }
+}
+
+fn own_owner_name(social: &SocialView) -> SharedString {
+    social
+        .account
+        .profile()
+        .map(|profile| {
+            if profile.display_name.trim().is_empty() {
+                profile.handle.clone()
+            } else {
+                profile.display_name.clone()
+            }
+        })
+        .map(SharedString::from)
+        .unwrap_or_else(|| SharedString::from("Tu"))
 }
 
 fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Option<Found> {
@@ -92,6 +119,8 @@ fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Opti
             tracks: Arc::from(view.liked.as_slice()),
             pending: None,
             owner: None,
+            owner_avatar: None,
+            public: false,
             own_cover: None,
         }),
         Collection::Playlist(id) => view.playlists.iter().find(|p| p.id == id).map(|playlist| Found {
@@ -99,6 +128,12 @@ fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Opti
             tracks: Arc::from(playlist.tracks.as_slice()),
             pending: playlist.pending.first().map(|first| (playlist.pending.len(), first.source.label())),
             owner: None,
+            owner_avatar: social
+                .account
+                .profile()
+                .and_then(|profile| profile.avatar_url.clone())
+                .map(SharedString::from),
+            public: playlist.public,
             own_cover: playlist.cover.as_ref().map(|cover| cover.art_url().into()),
         }),
         Collection::Public(id) => match &social.playlist {
@@ -107,6 +142,8 @@ fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Opti
                 tracks: Arc::clone(&playlist.tracks),
                 pending: None,
                 owner: Some((playlist.owner.handle.clone(), playlist.owner.display_name.clone().into())),
+                owner_avatar: playlist.owner.avatar_url.clone().map(Into::into),
+                public: true,
                 own_cover: playlist.cover_url.clone().map(Into::into),
             }),
             _ => None,
@@ -286,11 +323,14 @@ impl CollectionPage {
         if changed.social {
             let social = core.read(cx).social_view();
             let moved = public_key(&social) != public_key(&self.social);
+            let account_changed = social.account != self.social.account;
             let was_ready = public_key(&self.social).0 == 4;
             self.social = social;
-            if moved && matches!(self.collection, Collection::Public(_)) {
+            if (moved && matches!(self.collection, Collection::Public(_)))
+                || (account_changed && matches!(self.collection, Collection::Playlist(_)))
+            {
                 self.rebuild();
-                if !was_ready && self.found.is_some() {
+                if moved && !was_ready && self.found.is_some() {
                     self.frame.land(cx);
                 }
                 dirty = true;
@@ -340,7 +380,14 @@ impl CollectionPage {
         self.mosaic = mosaic_urls(found.tracks.iter().map(|t| t.cover_url.as_deref()));
         self.texts = found.tracks.iter().map(RowText::of).collect();
         let total: u64 = found.tracks.iter().map(|t| t.duration_ms).sum();
-        self.meta = format!("{} · {}", format::tracks(found.tracks.len()), format::total(total)).into();
+        self.meta = match self.collection {
+            Collection::Liked => {
+                format!("{} · {}", format::tracks(found.tracks.len()), format::total(total)).into()
+            }
+            Collection::Playlist(_) | Collection::Public(_) => {
+                format::playlist_length(found.tracks.len(), total).into()
+            }
+        };
         self.pending_note = found.pending.map(|(count, source)| {
             format!(
                 "Altri {count} brani in arrivo da {source}: entrano uno alla volta, anche se chiudi l'app."
@@ -448,6 +495,13 @@ impl CollectionPage {
         Some(self.frame.row(row))
     }
 
+    /// Toggles `Playlist::public` via `LibraryCmd::SetPlaylistPublic` (synced to the server via `put_playlist`)
+    /// and says what the playlist is now.
+    fn toggle_public(&self, id: Uuid, current_public: bool, cx: &mut Context<Self>) {
+        self.core.read(cx).library(LibraryCmd::SetPlaylistPublic { id, public: !current_public });
+        cx.emit(PageEvent::Notice(Notice::info(visibility_notice(!current_public))));
+    }
+
     fn header(&self, found: &Found, cx: &mut Context<Self>) -> PageHeader {
         let art = match (self.collection, &found.own_cover) {
             (Collection::Liked, _) => HeaderArt::Sprite(sprite::ICON_HEART_FILL),
@@ -455,18 +509,76 @@ impl CollectionPage {
             (_, Some(url)) => HeaderArt::Cover(Some(url.clone())),
             (Collection::Playlist(_) | Collection::Public(_), None) => HeaderArt::Mosaic(self.mosaic.clone()),
         };
-        let kicker = if found.owner.is_some() { "Playlist pubblica" } else { "Playlist" };
+        // A playlist can only be served from an account: signed out it stays private, whatever the flag says.
+        let can_publish = self.social.account.me().is_some();
+        let kicker = match self.collection {
+            Collection::Liked => "Playlist",
+            Collection::Public(_) => "Playlist pubblica",
+            Collection::Playlist(_) => {
+                if found.public && can_publish {
+                    "Playlist pubblica"
+                } else {
+                    "Playlist privata"
+                }
+            }
+        };
         let mut title = PageHeader::new(art, kicker, found.name.clone())
             .margin(self.frame.margin())
             .hero()
             .room(self.frame.frame.inner)
             .meta(self.meta.clone());
-        if let Some((handle, name)) = found.owner.clone() {
-            title = title.link(
-                "col-owner",
-                name,
-                cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenProfile(handle.clone()))),
-            );
+        match self.collection {
+            Collection::Liked => {}
+            Collection::Playlist(id) => {
+                let current_public = found.public;
+                let visibility_icon = if current_public && can_publish {
+                    crate::md::icons::GLOBE
+                } else {
+                    crate::md::icons::LOCK
+                };
+                let owner_link = self.social.account.profile().map(|profile| {
+                    let handle = profile.handle.clone();
+                    (
+                        "col-owner".into(),
+                        std::rc::Rc::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(PageEvent::OpenProfile(handle.clone()))
+                        })) as crate::components::control::OnClick,
+                    )
+                });
+                title = if can_publish {
+                    title.kicker_action(
+                        "col-visibility",
+                        visibility_icon,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_public(id, current_public, cx);
+                        }),
+                    )
+                } else {
+                    title.kicker_locked("col-visibility", visibility_icon, SIGN_IN_TO_PUBLISH)
+                };
+                title = title.owner_strip(crate::components::page_header::OwnerStrip {
+                    name: own_owner_name(&self.social),
+                    avatar: found.owner_avatar.clone(),
+                    owner_click: owner_link,
+                    details: self.meta.clone(),
+                });
+            }
+            Collection::Public(_) => {
+                title = title.kicker_icon(crate::md::icons::GLOBE);
+                if let Some((handle, name)) = found.owner.clone() {
+                    title = title.owner_strip(OwnerStrip {
+                        name,
+                        avatar: found.owner_avatar.clone(),
+                        owner_click: Some((
+                            "col-owner".into(),
+                            std::rc::Rc::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(PageEvent::OpenProfile(handle.clone()))
+                            })),
+                        )),
+                        details: self.meta.clone(),
+                    });
+                }
+            }
         }
         if !found.tracks.is_empty() {
             title = title
@@ -504,19 +616,22 @@ impl CollectionPage {
             let rename = found.name.clone();
             let delete = found.name.clone();
             let change = found.name.clone();
-            title = title.art_action(
-                "col-art",
-                "Cambia immagine",
-                cx.listener({
-                    let name = change.clone();
-                    move |this, _: &ClickEvent, _, cx| this.pick_cover(id, name.clone(), cx)
-                }),
-            );
-            title = title.action(
-                hero_button("col-image", sprite_image_add()).tooltip("Cambia immagine…", None).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_cover(id, change.clone(), cx)),
-                ),
-            );
+            title = title
+                .art_action(
+                    "col-art",
+                    "Cambia immagine",
+                    cx.listener({
+                        let name = change.clone();
+                        move |this, _: &ClickEvent, _, cx| this.pick_cover(id, name.clone(), cx)
+                    }),
+                )
+                .action(
+                    hero_button("col-image", sprite_image_add()).tooltip("Cambia immagine…", None).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.pick_cover(id, change.clone(), cx)
+                        }),
+                    ),
+                );
             if found.own_cover.is_some() {
                 let name = found.name.clone();
                 title = title.action(
@@ -692,5 +807,36 @@ mod tests {
         let hearted = LibraryView { liked: vec![fixtures::track(2)].into(), ..old.clone() };
         assert!(moved(&old, &hearted, Collection::Liked));
         assert!(!moved(&old, &hearted, Collection::Playlist(Uuid::nil())));
+    }
+
+    #[test]
+    fn own_playlist_reflects_visibility_and_signed_in_owner_profile() {
+        use psytify_core::api::Me;
+        use psytify_core::api::social::MyProfile;
+        use psytify_core::snapshot::Account;
+        let mut list = Playlist::new("Notte", vec![fixtures::track(1)]);
+        list.public = true;
+        let id = list.id;
+        let view = library(Vec::new(), vec![list]);
+        let mut social = SocialView::default();
+        assert_eq!(own_owner_name(&social).as_ref(), "Tu");
+
+        social.account = Account::SignedIn(Me {
+            user_id: "u1".to_owned(),
+            admin: false,
+            profile: Some(MyProfile {
+                handle: "psy".to_owned(),
+                display_name: "Psymariux".to_owned(),
+                avatar_url: Some("https://cdn.example/avatar.png".to_owned()),
+                share_activity: true,
+            }),
+        });
+        let found = find(&view, &social, Collection::Playlist(id));
+        assert_eq!(found.as_ref().map(|f| f.public), Some(true));
+        assert_eq!(
+            found.as_ref().and_then(|f| f.owner_avatar.as_deref()),
+            Some("https://cdn.example/avatar.png")
+        );
+        assert_eq!(own_owner_name(&social).as_ref(), "Psymariux");
     }
 }

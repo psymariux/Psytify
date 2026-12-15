@@ -6,9 +6,9 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 `npm pack lucide-static@1.89.0 && tar -xzf lucide-static-1.89.0.tgz` gives `package/`.
 
 Writes
-  design/assets/icons/lucide/<key>.svg                                the 98 desktop icons, painted as an alpha mask
+  design/assets/icons/lucide/<key>.svg                                the 111 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
-  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 133 Android `SimpIcons.<Name>` icons;
+  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 145 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
   android-app/.../ui/icon/PsytifyWord.kt                              the wordmark's letters and tittle as two ImageVectors.
 
@@ -86,6 +86,7 @@ MAP = {
     "library_music": ("library", S),
     "settings": ("settings", S),
     "tune": ("sliders-horizontal", S),
+    "sliders_horizontal": ("sliders-horizontal", S),
     "more_vert": ("ellipsis-vertical", S),
     "arrow_back_ios_new": ("chevron-left", S),
     "arrow_forward_ios": ("chevron-right", S),
@@ -125,6 +126,7 @@ MAP = {
     "edit": ("pencil", S),
     "content_copy": ("copy", S),
     "share": ("share-2", S),
+    "share_2": ("share-2", S),
     "ios_share": ("share", S),
     "refresh": ("refresh-cw", S),
     "sync": ("refresh-cw", S),
@@ -135,6 +137,7 @@ MAP = {
     "push_pin": ("pin", S),
     "playlist_add": ("list-plus", S),
     "person_add": ("user-plus", S),
+    "user_plus": ("user-plus", S),
     # status
     "error": ("circle-exclamation-point", S),
     "info": ("info", S),
@@ -142,6 +145,11 @@ MAP = {
     "explicit": ("square-letter-e", S),
     "notifications": ("bell", S),
     "cloud_off": ("cloud-off", S),
+    "lock": ("lock", S),
+    "globe": ("globe", S),
+    "eye_off": ("eye-off", S),
+    "mail": ("mail", S),
+    "shield_check": ("shield-check", S),
     "download": ("download", S),
     "download_for_offline": ("circle-arrow-down", S),
     "download_for_offline_outlined": ("circle-arrow-down", S),
@@ -164,6 +172,7 @@ MAP = {
     "subtitles_off": ("captions-off", S),
     "history": ("rotate-ccw-clock", S),
     "insights": ("sparkles", S),
+    "sparkles": ("sparkles", S),
     "auto_graph": ("chart-spline", S),
     "trending_up": ("trending-up", S),
     "sensors": ("radio", S),
@@ -182,6 +191,9 @@ MAP = {
     "people_alt": ("users-round", S),
     "groups": ("users", S),
     "smartphone": ("smartphone", S),
+    "laptop": ("laptop", S),
+    "monitor_speaker": ("monitor-speaker", S),
+    "wifi": ("wifi", S),
     "access_alarm": ("alarm-clock", S),
     "av_timer": ("timer", S),
     "calendar_today": ("calendar", S),
@@ -206,11 +218,11 @@ ANDROID_ONLY = {
     "download_for_offline_outlined", "fast_forward", "fast_rewind", "forward5", "help", "ios_share",
     "keyboard_double_arrow_down", "keyboard_double_arrow_left", "keyboard_double_arrow_right",
     "keyboard_double_arrow_up", "mic_off", "movie_off", "music_cast", "music_off", "receipt_long", "replay",
-    "replay5", "rss_feed", "select_all", "send", "smartphone", "speed", "subtitles",
+    "replay5", "rss_feed", "select_all", "send", "speed", "subtitles",
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 98, 133
+EXPECT_DESKTOP, EXPECT_ANDROID = 111, 145
 
 
 def pascal(key):

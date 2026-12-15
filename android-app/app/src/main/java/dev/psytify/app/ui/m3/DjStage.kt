@@ -11,6 +11,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +51,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +66,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import dev.psytify.app.R
 import dev.psytify.app.design.ForceDarkContent
 import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyLayout
@@ -162,6 +166,14 @@ private fun DjTopRow(dj: DjSnapshot?, onClose: () -> Unit) {
             onClose,
             container = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
         )
+        if (dj?.active == true) {
+            Image(
+                painterResource(R.drawable.psytify_dj_icon),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(24.dp).clip(MoonShapes.Soft),
+            )
+        }
         MonoMeta(dj?.kicker ?: "DJ IN PAUSA", color = muted(), modifier = Modifier.weight(1f))
     }
 }
@@ -170,13 +182,26 @@ private fun DjTopRow(dj: DjSnapshot?, onClose: () -> Unit) {
 @Composable
 private fun DjHero(dj: DjSnapshot?) {
     Column(Modifier.padding(top = PsytifyLayout.S7), verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S4)) {
-        MonoMeta("PSYTIFY · RADIO PERSONALE", color = muted())
-        // One size above DISPLAY for this hero only (D-038), not a new role.
-        Text(
-            "DJ",
-            style = PsytifyText.DISPLAY.copy(fontSize = 96.sp, lineHeight = 96.sp, letterSpacing = (-1.5).sp),
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S4),
+        ) {
+            Image(
+                painterResource(R.drawable.psytify_dj_icon),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(88.dp).clip(MoonShapes.Hero),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S1)) {
+                MonoMeta("PSYTIFY · RADIO PERSONALE", color = muted())
+                // One size above DISPLAY for this hero only (D-038), not a new role.
+                Text(
+                    "DJ",
+                    style = PsytifyText.DISPLAY.copy(fontSize = 88.sp, lineHeight = 88.sp, letterSpacing = (-1.5).sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
         Text(
             "Sceglie i brani al posto tuo e li presenta a voce, tra una canzone e l'altra: un set alla volta, sul tuo gusto.",
             style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Normal),

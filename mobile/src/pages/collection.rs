@@ -31,6 +31,29 @@ pub(super) fn liked(snapshot: &Snapshot) -> Built {
     page
 }
 
+/// Why the visibility pill does nothing without an account.
+const SIGN_IN_TO_PUBLISH: &str = "Accedi per pubblicare";
+
+/// What the notice says after the visibility pill flips: the state the playlist is in now.
+fn visibility_notice(public: bool) -> String {
+    if public { "Playlist ora pubblica" } else { "Playlist ora privata" }.to_owned()
+}
+
+fn own_owner_name(snapshot: &Snapshot) -> String {
+    snapshot
+        .social
+        .account
+        .profile()
+        .map(|profile| {
+            if profile.display_name.trim().is_empty() {
+                profile.handle.clone()
+            } else {
+                profile.display_name.clone()
+            }
+        })
+        .unwrap_or_else(|| "Tu".to_owned())
+}
+
 pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
     let Some(playlist) = snapshot.library.playlists.iter().find(|playlist| playlist.id == id) else {
         let mut page = Built::titled("Playlist");
@@ -38,10 +61,25 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
         return page;
     };
     let tracks: Arc<[Track]> = Arc::from(playlist.tracks.as_slice());
+    let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
     // The person's own image, else the first cover there is (`Playlist::art_url`).
     let mut page = collection(&playlist.name, Art::Cover { url: playlist.art_url() }, &tracks, snapshot);
     let working = cover_work(snapshot, playlist.id);
+    let profile = snapshot.social.account.profile();
+    let owner_handle = profile.map(|p| p.handle.clone());
+    // A playlist is served from an account: signed out it stays private whatever the flag says, and the pill
+    // only says why it does not toggle.
+    let can_publish = snapshot.social.account.me().is_some();
+    let public = playlist.public && can_publish;
     if let Some(header) = page.header.as_mut() {
+        header.kicker = if public { "Playlist pubblica" } else { "Playlist privata" }.into();
+        header.public_toggle = Some(public);
+        header.public_hint = (!can_publish).then(|| SIGN_IN_TO_PUBLISH.to_owned());
+        header.show_owner_strip = true;
+        header.subtitle = Some(own_owner_name(snapshot));
+        header.subtitle_opens = owner_handle.is_some();
+        header.owner_avatar = profile.and_then(|p| p.avatar_url.clone());
+        header.meta = format::playlist_length(tracks.len(), total);
         header.buttons.push(HeaderButton {
             enabled: working.is_none(),
             ..button(PageAction::ChangeImage, "Cambia immagine", false, false)
@@ -61,6 +99,13 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
         header.note = working;
     }
     let (id, name) = (playlist.id, playlist.name.clone());
+    if let Some(handle) = owner_handle {
+        page.action(PageAction::OpenArtist, Target::Open(Route::Profile { handle }));
+    }
+    if can_publish {
+        let command = Command::library(LibraryCmd::SetPlaylistPublic { id, public: !playlist.public });
+        page.action(PageAction::TogglePublic, Target::Notify(command, visibility_notice(!playlist.public)));
+    }
     page.action(PageAction::Rename, Target::Dialog(Request::Rename { id, name: name.clone() }));
     let taste_notice = if snapshot.library.is_playlist_taste_excluded(id) {
         format!("«{name}» inclusa nel profilo dei gusti")
@@ -108,14 +153,18 @@ pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
         _ => return Built::titled("Playlist pubblica"),
     };
     let tracks = Arc::clone(&open.tracks);
+    let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
     // The owner's own image if they chose one, else the first cover.
     let cover = open.cover_url.clone().or_else(|| tracks.iter().find_map(|track| track.cover_url.clone()));
     let mut page = collection(&open.name, Art::Cover { url: cover }, &tracks, snapshot);
     page.title = "Playlist pubblica".into();
     if let Some(header) = page.header.as_mut() {
         header.kicker = "Playlist pubblica".into();
-        header.subtitle = Some(format!("di {}", open.owner.display_name));
+        header.show_owner_strip = true;
+        header.subtitle = Some(open.owner.display_name.clone());
         header.subtitle_opens = true;
+        header.owner_avatar = open.owner.avatar_url.clone();
+        header.meta = format::playlist_length(tracks.len(), total);
     }
     let owner = Route::Profile { handle: open.owner.handle.clone() };
     page.action(PageAction::OpenArtist, Target::Open(owner));
@@ -146,6 +195,10 @@ pub(super) fn collection(title: &str, art: Art, tracks: &Arc<[Track]>, snapshot:
         art,
         buttons,
         note: None,
+        public_toggle: None,
+        show_owner_strip: false,
+        owner_avatar: None,
+        public_hint: None,
     });
     page.status = PageStatus::Ready;
     for (index, track) in tracks.iter().enumerate() {
@@ -163,4 +216,78 @@ pub(super) fn collection(title: &str, art: Art, tracks: &Arc<[Track]>, snapshot:
         page.push(row, Mark::Track(track.id), Target::Play(Arc::clone(tracks), index));
     }
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use psytify_core::api::Me;
+    use psytify_core::api::social::MyProfile;
+    use psytify_core::config::Playlist;
+    use psytify_core::snapshot::Account;
+
+    use super::*;
+    use crate::test_support::track;
+
+    #[test]
+    fn playlist_header_shows_visibility_owner_strip_and_hooks() {
+        let mut t = track(1);
+        t.duration_ms = 2_880_000;
+        let mut list = Playlist::new("Sera", vec![t]);
+        list.public = false;
+        let id = list.id;
+        let mut snapshot = Snapshot::default();
+        let mut library = (*snapshot.library).clone();
+        library.playlists = vec![list].into();
+        snapshot.library = Arc::new(library);
+        let mut social = (*snapshot.social).clone();
+        social.account = Account::SignedIn(Me {
+            user_id: "u1".into(),
+            admin: false,
+            profile: Some(MyProfile {
+                handle: "psy".into(),
+                display_name: "Psymariux".into(),
+                avatar_url: Some("https://cdn.example/a.png".into()),
+                share_activity: true,
+            }),
+        });
+        snapshot.social = Arc::new(social);
+
+        let built = playlist(id, &snapshot);
+        assert!(built.header.is_some());
+        if let Some(header) = built.header.as_ref() {
+            assert_eq!(header.kicker, "Playlist privata");
+            assert_eq!(header.public_toggle, Some(false));
+            assert!(header.show_owner_strip);
+            assert_eq!(header.public_hint, None);
+            assert_eq!(header.subtitle.as_deref(), Some("Psymariux"));
+            assert_eq!(header.owner_avatar.as_deref(), Some("https://cdn.example/a.png"));
+            assert_eq!(header.meta, "1 brano, 48 min");
+        }
+        assert!(built.actions.iter().any(|(a, _)| *a == PageAction::TogglePublic));
+        let toggle = built.actions.iter().find(|(a, _)| *a == PageAction::TogglePublic);
+        assert!(matches!(
+            toggle,
+            Some((_, Target::Notify(_, text))) if text.as_str() == "Playlist ora pubblica"
+        ));
+    }
+
+    #[test]
+    fn signed_out_the_visibility_pill_is_private_and_does_not_toggle() {
+        let mut list = Playlist::new("Sera", vec![track(1)]);
+        list.public = true;
+        let id = list.id;
+        let mut snapshot = Snapshot::default();
+        let mut library = (*snapshot.library).clone();
+        library.playlists = vec![list].into();
+        snapshot.library = Arc::new(library);
+
+        let built = playlist(id, &snapshot);
+        assert!(built.header.is_some());
+        if let Some(header) = built.header.as_ref() {
+            assert_eq!(header.kicker, "Playlist privata");
+            assert_eq!(header.public_toggle, Some(false));
+            assert_eq!(header.public_hint.as_deref(), Some("Accedi per pubblicare"));
+        }
+        assert!(!built.actions.iter().any(|(a, _)| *a == PageAction::TogglePublic));
+    }
 }

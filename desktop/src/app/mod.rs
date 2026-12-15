@@ -612,6 +612,22 @@ pub struct Shell {
     /// The auto deck stepped away for a narrow window: it comes back when the window docks it again.
     deck_away: bool,
     panel_last: SidePanel,
+    /// User-chosen width of the right panel in dp (`None` = automatic default).
+    now_panel_width: Option<f32>,
+    /// Active drag of the right panel's left edge: `(start_pointer_x_dp, start_width_dp)`.
+    panel_drag: Option<(f32, f32)>,
+    /// The right panel's width limits `(min, max)` in dp at the last draw: the one place the drag, the arrow
+    /// keys and the shown width all clamp to.
+    panel_limits: (f32, f32),
+    /// The width last sent to the core to store, and when: the settings snapshots that arrive before the core
+    /// reflects it must not put the old width back.
+    panel_store: Option<(Option<f32>, std::time::Instant)>,
+    /// The resize handle, a tab stop: the arrow keys resize the panel.
+    panel_handle: FocusHandle,
+    /// Eased width of the right panel (snaps immediately while dragging).
+    panel_tween: Option<crate::motion::Tween>,
+    /// Last width sent to `now_panel` in dp so artwork/text reflow only when needed.
+    last_now_panel_w: f32,
     /// The mark in the title bar is lime only while it plays.
     playing: bool,
     /// The notice on the display and the ones waiting; the timer runs only while a notice is shown.
@@ -833,6 +849,13 @@ impl Shell {
             deck_auto: false,
             deck_away: false,
             panel_last: SidePanel::Now,
+            now_panel_width: snapshot.settings.config.now_panel_width,
+            panel_drag: None,
+            panel_limits: (now_panel::PANEL_MIN_W, now_panel::PANEL_MAX_W),
+            panel_store: None,
+            panel_handle: cx.focus_handle().tab_stop(true),
+            panel_tween: None,
+            last_now_panel_w: 0.0,
             playing: snapshot.playback.is_playing(),
             toasts: Toasts::default(),
             seen: Seen::at_start(&snapshot),
@@ -1160,6 +1183,7 @@ impl Shell {
                 self.zoom_pref = pref;
                 self.apply_zoom(window, cx);
             }
+            self.resync_panel_width(snapshot.settings.config.now_panel_width, cx);
         }
         if changed.playback {
             let playing = snapshot.playback.is_playing();
@@ -1442,6 +1466,74 @@ impl Shell {
             self.core
                 .read(cx)
                 .settings(psytify_core::command::SettingsCmd::SaveUiPrefs(self.sidebar.prefs.prefs()));
+            cx.notify();
+        }
+    }
+
+    /// Computes the right panel's target width in dp, its limits and whether it docks beside the page.
+    fn right_panel_width(&self, window_w: f32, sidebar_flow: f32) -> PanelFit {
+        let default_w = psytify_design::m3::space::now_panel_width(window_w).max(DOCK_FLOOR_W);
+        let desired = self.now_panel_width.unwrap_or(default_w);
+        let tab = self.panel.unwrap_or(self.panel_last);
+        let (min, max, docked) = panel_bounds(window_w, sidebar_flow, tab != SidePanel::Now, desired);
+        PanelFit { width: now_panel::clamp_between(desired, min, max) + PANEL_GAP, min, max, docked }
+    }
+
+    /// The right panel's left edge is being dragged to `x` (window dp).
+    fn drag_panel(&mut self, x: f32, cx: &mut Context<Self>) {
+        if let Some((start_x, start_w)) = self.panel_drag {
+            self.set_panel_width(start_w + (start_x - x), cx);
+        }
+    }
+
+    /// Sets the right panel to `width` dp within the limits of the last draw; the same clamp as the shown width.
+    fn set_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let (min, max) = self.panel_limits;
+        let width = now_panel::clamp_between(width, min, max);
+        if self.now_panel_width != Some(width) {
+            self.now_panel_width = Some(width);
+            self.now_panel.update(cx, |panel, cx| panel.set_panel_width(width, cx));
+            cx.notify();
+        }
+    }
+
+    /// The right panel drag ends: the width is persisted in `config.json`.
+    fn end_panel_drag(&mut self, cx: &mut Context<Self>) {
+        if self.panel_drag.take().is_some() {
+            self.store_panel_width(cx);
+            cx.notify();
+        }
+    }
+
+    /// Double click on the handle: the panel goes back to its automatic width.
+    fn reset_panel_width(&mut self, cx: &mut Context<Self>) {
+        self.panel_drag = None;
+        self.now_panel_width = None;
+        self.store_panel_width(cx);
+        cx.notify();
+    }
+
+    /// Asks the core to keep the panel's width, and remembers that it was asked.
+    fn store_panel_width(&mut self, cx: &mut Context<Self>) {
+        let core = self.core.read(cx);
+        let mut config = (*core.snapshot().settings.config).clone();
+        config.now_panel_width = self.now_panel_width;
+        core.settings(psytify_core::command::SettingsCmd::Store(Box::new(config)));
+        self.panel_store = Some((self.now_panel_width, std::time::Instant::now()));
+    }
+
+    /// The stored width as the core publishes it. While a drag is on, or a store of ours is not yet reflected
+    /// (a snapshot from before it would put the old width back), the shell keeps its own.
+    fn resync_panel_width(&mut self, stored: Option<f32>, cx: &mut Context<Self>) {
+        if let Some((sent, at)) = self.panel_store {
+            if sent == stored || at.elapsed() > PANEL_STORE_GRACE {
+                self.panel_store = None;
+            } else {
+                return;
+            }
+        }
+        if self.panel_drag.is_none() && self.now_panel_width != stored {
+            self.now_panel_width = stored;
             cx.notify();
         }
     }
@@ -2892,7 +2984,68 @@ impl Shell {
             // The queue and the lyrics keep a plane of their own (flat: no shadow, D-019).
             inner = inner.bg(crate::theme::md::window());
         }
-        let inner = inner.child(column);
+        let scheme = crate::theme::md::scheme();
+        let dragging = self.panel_drag.is_some();
+        let hover_edge = crate::theme::md::alpha(scheme.on_surface, 0.35);
+        // The panel's left edge: drag to resize, double click for the automatic width, arrow keys when focused.
+        let mut resize_handle = div()
+            .id("panel-resize-handle")
+            .track_focus(&self.panel_handle)
+            .tab_stop(true)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(dp(8.0))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .hover(move |style| {
+                style
+                    .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
+                    .border_l_2()
+                    .border_color(hover_edge)
+            })
+            .focus_visible(move |style| {
+                style
+                    .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
+                    .border_l_2()
+                    .border_color(crate::theme::md::c(scheme.primary))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    window.focus(&this.panel_handle, cx);
+                    if event.click_count >= 2 {
+                        this.reset_panel_width(cx);
+                    } else {
+                        this.panel_drag = Some((to_dp(event.position.x), full - PANEL_GAP));
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                // The edge moves left to widen the panel, right to narrow it.
+                let step = match event.keystroke.key.as_str() {
+                    "left" => PANEL_KEY_STEP,
+                    "right" => -PANEL_KEY_STEP,
+                    _ => return,
+                };
+                this.set_panel_width(full - PANEL_GAP + step, cx);
+                this.store_panel_width(cx);
+                cx.stop_propagation();
+            }));
+        resize_handle = crate::components::tooltip::with_tooltip(
+            resize_handle,
+            "Trascina per ridimensionare · doppio clic per ripristinare",
+            None,
+        );
+        if dragging {
+            resize_handle = resize_handle
+                .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
+                .border_l_2()
+                .border_color(crate::theme::md::c(scheme.primary));
+        }
+        let inner = inner.child(column).child(resize_handle);
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -3033,9 +3186,37 @@ const MIN_PAGE_W: f32 = 560.0;
 /// The floating panel is at least this wide (its three tab chips need it).
 const FLOATING_PANEL_W: f32 = 352.0;
 
-/// The right panel sits beside the page (docked) when the page column keeps `MIN_PAGE_W`. Pure.
-fn panel_docks(window_w: f32, sidebar_w: f32, panel_full: f32) -> bool {
-    window_w - sidebar_w - panel_full >= MIN_PAGE_W
+/// The least the Now panel is docked at, unless its owner chose a narrower one: below it the panel floats.
+const DOCK_FLOOR_W: f32 = 280.0;
+/// How far an arrow key moves the right panel's edge, in dp.
+const PANEL_KEY_STEP: f32 = 16.0;
+/// How long a settings snapshot may lag behind the width the shell just stored before it is believed.
+const PANEL_STORE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The right panel's width limits and whether it docks beside the page, for the window `window_w` dp wide
+/// with `sidebar_w` dp of sidebar. The panel docks while the page column keeps `MIN_PAGE_W` and the room is
+/// no less than its floor (`DOCK_FLOOR_W`, or the owner's narrower choice; the queue and lyrics planes need
+/// `FLOATING_PANEL_W` for their close button and three tabs); otherwise it floats over the page, and then
+/// the same floor holds. `desired` is the width asked for. Pure: returns `(min, max, docked)`.
+fn panel_bounds(window_w: f32, sidebar_w: f32, tabbed: bool, desired: f32) -> (f32, f32, bool) {
+    let room = (window_w - sidebar_w - MIN_PAGE_W).min(now_panel::PANEL_MAX_W);
+    let floor = if tabbed { FLOATING_PANEL_W } else { now_panel::clamp_width(desired, DOCK_FLOOR_W) };
+    if room >= floor {
+        let min = if tabbed { FLOATING_PANEL_W } else { now_panel::PANEL_MIN_W };
+        (min, room, true)
+    } else {
+        let max = (window_w - 48.0).clamp(now_panel::PANEL_MIN_W, now_panel::PANEL_MAX_W);
+        (FLOATING_PANEL_W.min(max), max, false)
+    }
+}
+
+/// How the right panel fits the window: see [`panel_bounds`].
+struct PanelFit {
+    /// Its width (with the gutter).
+    width: f32,
+    min: f32,
+    max: f32,
+    docked: bool,
 }
 /// No gutter between the window's planes (D-013): they are flat and meet at a hairline.
 const PANEL_GAP: f32 = 0.0;
@@ -3084,11 +3265,14 @@ impl Render for Shell {
             self.sidebar_rail = shown_rail;
             self.sidebar_view.update(cx, |_, cx| cx.notify());
         }
-        // The right panel (the reference design: `(width - 80) * 0.35 - 8` plus its 8 dp gutter) slides its width open.
-        let panel_full = psytify_design::m3::space::now_panel_width(width).max(280.0) + PANEL_GAP;
-        // The panel sits beside the page if there is room, otherwise it floats over it, wide enough for its
-        // three tabs.
-        let docked = panel_docks(width, flow, panel_full);
+        let PanelFit { width: panel_full, min: panel_min, max: panel_max, docked } =
+            self.right_panel_width(width, flow);
+        self.panel_limits = (panel_min, panel_max);
+        let content_w = (panel_full - PANEL_GAP).max(now_panel::PANEL_MIN_W);
+        if (content_w - self.last_now_panel_w).abs() > 0.5 {
+            self.last_now_panel_w = content_w;
+            self.now_panel.update(cx, |panel, cx| panel.set_panel_width(content_w, cx));
+        }
         if !docked && self.deck_auto && self.panel == Some(SidePanel::Now) {
             // Too narrow for the deck: the capsule is the player.
             self.deck_auto = false;
@@ -3102,10 +3286,13 @@ impl Render for Shell {
             self.panel = Some(SidePanel::Now);
             self.sync_panels(cx);
         }
-        let panel_full = if docked { panel_full } else { panel_full.max(FLOATING_PANEL_W + PANEL_GAP) };
         let panel_target = if self.panel.is_some() && !story { panel_full } else { 0.0 };
-        let panel_w = crate::motion::follow("side-panel-width", panel_target, MOTION_PANEL, window, cx);
-        let panel_w = panel_w.round().min(panel_full);
+        let panel_ms = if self.panel_drag.is_some() { 0 } else { crate::motion::duration(MOTION_PANEL, cx) };
+        let panel_now = std::time::Instant::now();
+        let panel_tween = self.panel_tween.get_or_insert_with(|| crate::motion::Tween::at(panel_target));
+        panel_tween.set(panel_target, panel_ms, panel_now);
+        crate::motion::keep_running(window, panel_tween.running(panel_now));
+        let panel_w = panel_tween.value(panel_now).round().min(panel_full);
         // The stage reveal: while it moves the stage lies over page and bar, uncached.
         let now = std::time::Instant::now();
         let stage_moving = self.stage_t.running(now);
@@ -3280,6 +3467,38 @@ impl Render for Shell {
                 .size_0(),
             );
         }
+        if self.panel_drag.is_some() {
+            // Window-wide listeners while the right panel's left edge is dragged.
+            let shell = cx.entity().downgrade();
+            root = root.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        let moved = shell.clone();
+                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, _, cx| {
+                            // The button went up where no mouse-up reached the window (outside it, over a
+                            // menu): the drag is over, whatever was missed.
+                            let held = event.pressed_button == Some(MouseButton::Left);
+                            moved
+                                .update(cx, |this, cx| {
+                                    if held {
+                                        this.drag_panel(to_dp(event.position.x), cx);
+                                    } else {
+                                        this.end_panel_drag(cx);
+                                    }
+                                })
+                                .ok();
+                        });
+                        let released = shell.clone();
+                        window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, _, cx| {
+                            released.update(cx, |this, cx| this.end_panel_drag(cx)).ok();
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            );
+        }
         #[cfg(feature = "video")]
         {
             if !clip_backdrop {
@@ -3381,14 +3600,39 @@ mod tests {
 
     #[test]
     fn the_panel_docks_only_while_the_page_keeps_its_minimum() {
-        // 900 dp, rail sidebar, 288 dp panel: the page would be 508 dp.
-        assert!(!panel_docks(900.0, 72.0, 288.0));
-        // 1100 dp with the expanded sidebar: 474 dp.
-        assert!(!panel_docks(1100.0, 280.0, 314.0));
+        // 900 dp, rail sidebar: the room beside a 560 dp page is 268 dp, under the 280 floor: it floats.
+        assert!(!panel_bounds(900.0, 72.0, false, 400.0).2);
+        // 1100 dp with the expanded sidebar: 260 dp of room, it floats too.
+        assert!(!panel_bounds(1100.0, 280.0, false, 400.0).2);
         // 1706 dp: plenty.
-        assert!(panel_docks(1706.0, 280.0, 408.0));
+        let (min, max, docked) = panel_bounds(1706.0, 280.0, false, 400.0);
+        assert!(docked && min == now_panel::PANEL_MIN_W && max == now_panel::PANEL_MAX_W);
         // The limit is inclusive.
-        assert!(panel_docks(MIN_PAGE_W + 280.0 + 300.0 + 32.0, 280.0, 300.0));
+        assert!(panel_bounds(MIN_PAGE_W + 280.0 + DOCK_FLOOR_W, 280.0, false, 400.0).2);
+        assert!(!panel_bounds(MIN_PAGE_W + 280.0 + DOCK_FLOOR_W - 1.0, 280.0, false, 400.0).2);
+    }
+
+    #[test]
+    fn a_narrow_choice_docks_where_the_default_would_float() {
+        // 270 dp of room: the automatic width floats, the owner's 260 dp still docks.
+        let window = MIN_PAGE_W + 280.0 + 270.0;
+        assert!(!panel_bounds(window, 280.0, false, 400.0).2);
+        assert!(panel_bounds(window, 280.0, false, 260.0).2);
+    }
+
+    #[test]
+    fn the_floating_panel_and_the_tab_planes_keep_their_floor() {
+        // Floating: the floor is the floating width, in the shown width and in the drag alike.
+        let (min, max, docked) = panel_bounds(800.0, 72.0, false, 260.0);
+        assert!(!docked);
+        assert_eq!(now_panel::clamp_between(260.0, min, max), FLOATING_PANEL_W);
+        assert_eq!(now_panel::clamp_between(540.0, min, max), 540.0_f32.min(max));
+        // The queue and the lyrics need the floating width even when there is room to dock.
+        let (min, _, docked) = panel_bounds(1706.0, 280.0, true, 260.0);
+        assert!(docked);
+        assert_eq!(min, FLOATING_PANEL_W);
+        // And with less room than that they float rather than squeeze.
+        assert!(!panel_bounds(MIN_PAGE_W + 280.0 + FLOATING_PANEL_W - 1.0, 280.0, true, 400.0).2);
     }
 
     #[test]

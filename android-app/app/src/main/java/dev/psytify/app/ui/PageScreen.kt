@@ -27,6 +27,7 @@ import dev.psytify.app.ui.m3.RoundIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +46,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -59,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.rust.Art
@@ -86,6 +90,8 @@ import dev.psytify.app.ui.icon.Edit
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.Insights
+import dev.psytify.app.ui.icon.Globe
+import dev.psytify.app.ui.icon.Lock
 import dev.psytify.app.ui.icon.Logout
 import dev.psytify.app.ui.icon.PlayCircle
 import dev.psytify.app.ui.icon.PlaylistAdd
@@ -221,6 +227,7 @@ private fun BackButton(onBack: () -> Unit) {
  * kicker, the title in display type, the subtitle (the artist link), the mono facts, then
  * the pill «Riproduci» and the round actions, and the note. Left-aligned on the page's gutter, as the Home hero.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit, mix: Boolean = false) {
     val colors = MaterialTheme.colorScheme
@@ -248,8 +255,67 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
             }
         }
         Spacer(Modifier.height(PsytifyLayout.S5))
-        if (header.kicker.isNotBlank()) {
-            MonoMeta(header.kicker, color = colors.primary)
+        val isPublic = header.publicToggle
+        if (isPublic != null) {
+            // Without an account the pill only says why it does not toggle (the hint under it).
+            val hint = header.publicHint
+            val tone = if (hint == null) colors.primary else colors.onSurfaceVariant
+            Surface(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .then(
+                        if (hint == null) {
+                            Modifier.clickable(onClickLabel = "Cambia visibilità della playlist") {
+                                onAction(PageAction.TOGGLE_PUBLIC)
+                            }
+                        } else {
+                            Modifier.semantics { stateDescription = hint }
+                        },
+                    ),
+                shape = CircleShape,
+                color = colors.surfaceContainerHigh,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = PsytifyLayout.S2, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPublic) SimpIcons.Globe else SimpIcons.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = tone,
+                    )
+                    MonoMeta(header.kicker, color = tone)
+                }
+            }
+            if (hint != null) {
+                Spacer(Modifier.height(PsytifyLayout.S1))
+                Text(
+                    hint,
+                    style = PsytifyText.SECONDARY_BODY,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(PsytifyLayout.S2))
+        } else if (header.kicker.isNotBlank()) {
+            if (header.showOwnerStrip) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = SimpIcons.Globe,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = colors.primary,
+                    )
+                    MonoMeta(header.kicker, color = colors.primary)
+                }
+            } else {
+                MonoMeta(header.kicker, color = colors.primary)
+            }
             Spacer(Modifier.height(PsytifyLayout.S2))
         }
         Text(
@@ -260,24 +326,76 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() },
         )
-        header.subtitle?.let { subtitle ->
-            Spacer(Modifier.height(PsytifyLayout.S2))
-            Text(
-                subtitle,
-                style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Medium),
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (header.subtitleOpens) {
-                    Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri l'artista") { onAction(PageAction.OPEN_ARTIST) }
+        if (header.showOwnerStrip) {
+            Spacer(Modifier.height(PsytifyLayout.S3))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
+                verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S1),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                val ownerName = header.subtitle ?: "Tu"
+                val ownerAvatar = header.ownerAvatar
+                if (ownerAvatar != null) {
+                    Artwork(ownerAvatar, Modifier.size(24.dp), shape = CircleShape)
                 } else {
-                    Modifier
-                },
-            )
-        }
-        if (header.meta.isNotBlank()) {
-            Spacer(Modifier.height(PsytifyLayout.S1))
-            MonoMeta(header.meta, maxLines = 2)
+                    val initial = ownerName.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "P"
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            initial,
+                            style = PsytifyText.METADATA.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+                Text(
+                    ownerName,
+                    style = PsytifyText.SECONDARY_BODY.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (header.subtitleOpens) {
+                        Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri il profilo") {
+                            onAction(PageAction.OPEN_ARTIST)
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                if (header.meta.isNotBlank()) {
+                    Text(
+                        "• ${header.meta}",
+                        style = PsytifyText.SECONDARY_BODY,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                }
+            }
+        } else {
+            header.subtitle?.let { subtitle ->
+                Spacer(Modifier.height(PsytifyLayout.S2))
+                Text(
+                    subtitle,
+                    style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (header.subtitleOpens) {
+                        Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri l'artista") { onAction(PageAction.OPEN_ARTIST) }
+                    } else {
+                        Modifier
+                    },
+                )
+            }
+            if (header.meta.isNotBlank()) {
+                Spacer(Modifier.height(PsytifyLayout.S1))
+                MonoMeta(header.meta, maxLines = 2)
+            }
         }
         if (header.buttons.isNotEmpty()) {
             Spacer(Modifier.height(PsytifyLayout.S5))
@@ -311,6 +429,7 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.RELATION,
     PageAction.OPEN_ARTIST,
     PageAction.CLEAR_HISTORY,
+    PageAction.TOGGLE_PUBLIC,
     PageAction.CANCEL_BATCH,
     PageAction.REMOVE_TRACKS,
     PageAction.CANCEL_ALL,

@@ -63,12 +63,14 @@ glyphs! {
     ERROR => "error",
     EXPLICIT => "explicit",
     EXPLORE => "explore",
+    EYE_OFF => "eye_off",
     FAVORITE => "favorite",
     FAVORITE_BORDER => "favorite_border",
     FORMAT_LIST_BULLETED => "format_list_bulleted",
     GRID_VIEW => "grid_view",
     FULLSCREEN => "fullscreen",
     FULLSCREEN_EXIT => "fullscreen_exit",
+    GLOBE => "globe",
     GRAPHIC_EQ => "graphic_eq",
     GROUPS => "groups",
     HEADPHONES => "headphones",
@@ -80,11 +82,15 @@ glyphs! {
     INSIGHTS => "insights",
     KEYBOARD => "keyboard",
     KEYBOARD_ARROW_DOWN => "keyboard_arrow_down",
+    LAPTOP => "laptop",
     LEFT_PANEL_CLOSE => "left_panel_close",
     LEFT_PANEL_OPEN => "left_panel_open",
     LIBRARY_MUSIC => "library_music",
+    LOCK => "lock",
     LOGOUT => "logout",
     LYRICS => "lyrics",
+    MAIL => "mail",
+    MONITOR_SPEAKER => "monitor_speaker",
     MORE_VERT => "more_vert",
     MOON => "moon",
     MOVIE => "movie",
@@ -113,12 +119,17 @@ glyphs! {
     SENSORS => "sensors",
     SETTINGS => "settings",
     SHARE => "share",
+    SHARE_2 => "share_2",
+    SHIELD_CHECK => "shield_check",
     SHUFFLE => "shuffle",
     SKIP_NEXT => "skip_next",
     SKIP_NEXT_OUTLINE => "skip_next_outline",
     SKIP_PREVIOUS => "skip_previous",
     SKIP_PREVIOUS_OUTLINE => "skip_previous_outline",
+    SLIDERS_HORIZONTAL => "sliders_horizontal",
+    SMARTPHONE => "smartphone",
     SORT => "sort",
+    SPARKLES => "sparkles",
     STOP => "stop",
     SPEAKER => "speaker",
     STAR => "star",
@@ -130,9 +141,11 @@ glyphs! {
     TRENDING_UP => "trending_up",
     TUNE => "tune",
     UPDATE => "update",
+    USER_PLUS => "user_plus",
     VOLUME_DOWN => "volume_down",
     VOLUME_OFF => "volume_off",
     VOLUME_UP => "volume_up",
+    WIFI => "wifi",
     ZOOM_IN => "zoom_in",
     ZOOM_OUT => "zoom_out",
 }
@@ -218,7 +231,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         "icon_sparkle" => INSIGHTS,
         "icon_chart" => TRENDING_UP,
         "icon_equalizer" => GRAPHIC_EQ,
-        "icon_user_plus" => PERSON_ADD,
+        "icon_user_plus" => USER_PLUS,
         _ => return None,
     })
 }
@@ -275,8 +288,13 @@ mod tests {
 
     #[test]
     fn every_glyph_is_an_svg_and_every_pixel_icon_has_one() {
+        // The count is not pinned: a glyph added elsewhere must not break this. Each one is its own file (a
+        // unique cache key and a unique key in the table) and an SVG.
+        let mut keys = std::collections::HashSet::new();
         for glyph in ALL {
             assert!(glyph.data.starts_with(b"<svg"), "{}", glyph.key);
+            assert!(glyph.key.starts_with("md-icon/"), "{}", glyph.key);
+            assert!(keys.insert(glyph.key), "{} appears twice", glyph.key);
         }
         for name in psytify_design::sprite::ALL_NAMES.iter().filter(|n| n.starts_with("icon_")) {
             assert!(for_sprite(name).is_some(), "{name}");

@@ -21,6 +21,14 @@ const MARK_SMALL: Glyph = Glyph::from_static(
 const WORDMARK: &str = include_str!("../../../design/assets/brand/psytify-wordmark-on-dark.svg");
 /// The three-layer mark (headphones, fringe, eye) in one colour each, for the opening animation.
 const MARK_LAYERED: &str = include_str!("../../../design/assets/brand/psytify-mark.svg");
+/// The dedicated Psytify DJ app icon (turntable mark).
+const DJ_ICON: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-icon.png");
+
+/// Cached dedicated DJ app icon image.
+pub fn dj_icon() -> Arc<Image> {
+    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+    IMAGE.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, DJ_ICON.to_vec()))).clone()
+}
 
 /// Raster height of the wordmark (its width follows the 762.3 x 240 view box).
 const WORDMARK_H: u32 = 160;
@@ -175,5 +183,10 @@ mod tests {
             assert!(svg.starts_with("<svg"));
             assert!(svg.contains("currentColor") && !svg.contains("Gradient"));
         }
+    }
+
+    #[test]
+    fn the_dj_icon_is_a_valid_png() {
+        assert!(super::DJ_ICON.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

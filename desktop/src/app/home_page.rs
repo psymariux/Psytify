@@ -28,9 +28,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ListState,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
-    div, list,
+    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, div, list,
 };
 use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
@@ -41,13 +41,13 @@ use psytify_core::mixes::PersonalMix;
 use psytify_core::snapshot::{CatalogView, DjView, DownloadsView, LibraryView, PlaybackView, WrappedReport};
 use psytify_design::identity;
 use psytify_design::identity::space::{S1, S2, S3, S4, S5, S6, S7};
-use psytify_design::identity::typography::{BODY, DISPLAY, METADATA, SECTION_TITLE, TRACK_TITLE};
+use psytify_design::identity::typography::{BODY, DISPLAY, METADATA, PAGE_TITLE, SECTION_TITLE, TRACK_TITLE};
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
 use uuid::Uuid;
 
 use self::parts::figures;
-use super::mixes_page::mix_lead;
+use super::mixes_page::mix_covers;
 use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
@@ -68,6 +68,7 @@ use crate::components::tooltip::with_tooltip;
 use crate::components::track_row::{ROW_PAD, TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::swatches::Swatches;
 use crate::motion::{self, Enter};
 use crate::theme::md;
 use crate::theme::{Ap, IdText, dp, r, to_dp};
@@ -428,7 +429,7 @@ impl Feature {
 
 /// A mix, ready: the lead picture, badge, the name and who is in it.
 struct MixText {
-    cover: Option<SharedString>,
+    covers: Vec<SharedString>,
     badge: &'static str,
     title: SharedString,
     subtitle: SharedString,
@@ -470,6 +471,8 @@ pub struct HomePage {
     releases: Vec<ReleaseText>,
     news: Vec<ReleaseText>,
     mixes: Vec<MixText>,
+    /// The colours of the mixes' lead pictures and of the Wrapped card's (D-042).
+    swatches: Swatches,
     top: Arc<[Track]>,
     top_texts: Vec<RowText>,
     listened: Arc<[Track]>,
@@ -545,6 +548,7 @@ impl HomePage {
             releases: Vec::new(),
             news: Vec::new(),
             mixes: Vec::new(),
+            swatches: Swatches::new(),
             top: Arc::clone(&empty),
             top_texts: Vec::new(),
             listened: Arc::clone(&empty),
@@ -563,6 +567,7 @@ impl HomePage {
             _changes: changes,
         };
         page.rebuild();
+        page.follow_colours(cx);
         page
     }
 
@@ -625,8 +630,26 @@ impl HomePage {
         if rebuild {
             self.rebuild();
         }
+        self.follow_colours(cx);
         if rebuild || dirty {
             cx.notify();
+        }
+    }
+
+    /// Asks for the colour of each mix's lead picture and of the Wrapped card's (each once).
+    fn follow_colours(&mut self, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        let mut urls: Vec<String> =
+            self.mixes.iter().filter_map(|mix| mix.covers.first()).map(ToString::to_string).collect();
+        urls.extend(
+            self.wrapped
+                .top_artists
+                .first()
+                .and_then(|artist| artist.cover_url.clone())
+                .or_else(|| self.wrapped.top_tracks.first().and_then(|t| t.track.cover_url.clone())),
+        );
+        for url in urls {
+            self.swatches.follow(&url, &core, |this: &mut Self| &mut this.swatches, cx);
         }
     }
 
@@ -672,7 +695,7 @@ impl HomePage {
             .personal_mixes
             .iter()
             .map(|mix| MixText {
-                cover: mix_lead(mix),
+                covers: mix_covers(mix),
                 badge: mix.kind.badge(),
                 title: mix.title.clone().into(),
                 subtitle: mix.subtitle.clone().into(),
@@ -1396,7 +1419,8 @@ impl HomePage {
                 let tracks = Arc::clone(&self.personal_mixes.get(position)?.tracks);
                 let card = MixCard::new(id, position + 1, mix.badge, mix.title.clone(), mix.subtitle.clone())
                     .side(self.frame.grid.tile)
-                    .cover_url(mix.cover.clone())
+                    .covers(&mix.covers)
+                    .swatch(mix.covers.first().and_then(|lead| self.swatches.get(lead)))
                     .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.play_tracks(&tracks, 0, cx);
                     }))
@@ -1587,7 +1611,7 @@ impl HomePage {
     fn spotlight(&self, cx: &mut Context<Self>) -> AnyElement {
         let dj_card = self.dj_card(cx);
         let wrapped_card = self.wrapped_card(cx);
-        let container = if self.frame.inner >= 720.0 {
+        let container = if self.frame.inner >= SPOTLIGHT_SIDE_BY_SIDE {
             div()
                 .w_full()
                 .flex()
@@ -1599,6 +1623,54 @@ impl HomePage {
             div().w_full().flex().flex_col().gap(dp(S4)).child(dj_card).child(wrapped_card)
         };
         div().px(dp(self.frame.margin)).pb(dp(S7)).child(container).into_any_element()
+    }
+
+    /// The layout both promo cards share (D-042): the art on the left, and beside it the kicker, a bold title,
+    /// two lines of what it is, its data in mono and the labelled action. Balanced, not Expressive: the art
+    /// and the title carry it, the action is one clear pill.
+    fn promo(
+        &self,
+        art: AnyElement,
+        kicker: AnyElement,
+        title: &'static str,
+        body: SharedString,
+        meta: SharedString,
+        cta: Button,
+    ) -> Div {
+        let scheme = md::scheme();
+        div().w_full().flex().items_center().gap(dp(S5)).child(art).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(dp(S1))
+                .child(kicker)
+                .child(
+                    div()
+                        .id_type(PAGE_TITLE)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(md::c(scheme.on_surface))
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id_type(BODY)
+                        .text_color(md::c(scheme.on_surface_variant))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(body),
+                )
+                .child(
+                    div()
+                        .id_type(METADATA)
+                        .text_color(md::c(scheme.on_surface_variant))
+                        .truncate()
+                        .child(meta),
+                )
+                .child(div().pt(dp(S3)).flex().child(cta)),
+        )
     }
 
     fn dj_card(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1617,26 +1689,34 @@ impl HomePage {
             Some(caption) => caption.to_owned().into(),
             None => "Il tuo host musicale personale: commenti dal vivo e cambi di vibe.".into(),
         };
-        let meta = if active {
-            format!("Vibe: {} · Set #{}", self.dj.effective_vibe.label(), self.dj.set_number.max(1))
+        let meta: SharedString = if active {
+            format!(
+                "VIBE {} · SET #{}",
+                self.dj.effective_vibe.label().to_uppercase(),
+                self.dj.set_number.max(1)
+            )
         } else {
-            "Scegli vibe e voce per iniziare un nuovo set".to_owned()
-        };
-        let orb = div()
+            "SCEGLI VIBE E VOCE PER INIZIARE UN SET".to_owned()
+        }
+        .into();
+        // No artwork of its own: a block in the primary container with the Lucide radio mark, large.
+        let art = div()
             .flex_none()
-            .size(dp(52.0))
-            .rounded(r(identity::shape::ROUND))
+            .size(dp(PROMO_ART))
+            .rounded(r(identity::shape::TILE))
             .bg(md::c(scheme.primary_container))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 crate::md::icons::Icon::new(crate::md::icons::SENSORS, md::c(scheme.on_primary_container))
-                    .size(24.0),
-            );
+                    .size(56.0),
+            )
+            .into_any_element();
         let cta_label = if active { "Apri DJ" } else { "Avvia DJ" };
         let cta = Button::new("home-dj-start", cta_label)
             .primary()
+            .large()
             .icon(if active { sprite::ICON_RADIO } else { sprite::ICON_PLAY })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if !active {
@@ -1646,48 +1726,10 @@ impl HomePage {
             }));
         Card::new()
             .soft()
+            .field(scheme.surface_container_high)
             .interactive("home-dj-card")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(dp(S4))
-                    .child(orb)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(dp(S1))
-                            .child(kicker)
-                            .child(
-                                div()
-                                    .id_type(SECTION_TITLE)
-                                    .text_color(md::c(scheme.on_surface))
-                                    .truncate()
-                                    .child("DJ interattivo"),
-                            )
-                            .child(
-                                div()
-                                    .id_type(BODY)
-                                    .text_color(md::c(scheme.on_surface_variant))
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .child(body),
-                            )
-                            .child(
-                                div()
-                                    .id_type(METADATA)
-                                    .text_color(md::c(scheme.on_surface_variant))
-                                    .truncate()
-                                    .child(meta),
-                            ),
-                    )
-                    .child(div().flex_none().child(cta)),
-            )
+            .child(self.promo(art, kicker, "DJ interattivo", body, meta, cta))
             .into_any_element()
     }
 
@@ -1698,13 +1740,18 @@ impl HomePage {
             .top_artists
             .first()
             .and_then(|a| a.cover_url.clone())
-            .or_else(|| self.wrapped.top_tracks.first().and_then(|t| t.track.cover_url.clone()))
-            .map(SharedString::from);
-        let emblem = match top_cover {
-            Some(url) => Cover::new(52.0).url(Some(url)).radius(identity::shape::TILE).into_any_element(),
+            .or_else(|| self.wrapped.top_tracks.first().and_then(|t| t.track.cover_url.clone()));
+        // The card takes the colour of the top artist's picture: it is a listening surface of its own, and the
+        // colour is the artwork's (D-042).
+        let swatch = top_cover.as_deref().and_then(|url| self.swatches.get(url));
+        let art = match top_cover {
+            Some(url) => Cover::new(PROMO_ART)
+                .url(Some(SharedString::from(url)))
+                .radius(identity::shape::TILE)
+                .into_any_element(),
             None => div()
                 .flex_none()
-                .size(dp(52.0))
+                .size(dp(PROMO_ART))
                 .rounded(r(identity::shape::TILE))
                 .bg(md::c(scheme.tertiary_container))
                 .flex()
@@ -1715,11 +1762,11 @@ impl HomePage {
                         crate::md::icons::INSIGHTS,
                         md::c(scheme.on_tertiary_container),
                     )
-                    .size(24.0),
+                    .size(56.0),
                 )
                 .into_any_element(),
         };
-        let summary: SharedString = if self.wrapped.is_empty() {
+        let body: SharedString = if self.wrapped.is_empty() {
             "Ascolta i tuoi brani preferiti per sbloccare le statistiche e il poster dell'anno.".into()
         } else {
             let mins = format::total(self.wrapped.total_minutes.saturating_mul(60_000));
@@ -1730,66 +1777,36 @@ impl HomePage {
             };
             format!("{mins} · {plays} · Aura: {}", self.wrapped.aura.label()).into()
         };
-        let top_line: SharedString = match self.wrapped.top_artists.first() {
-            Some(artist) => format!("Artista #1: {}", artist.name).into(),
-            None => format!("Riepilogo musicale {}", self.wrapped.year).into(),
+        let meta: SharedString = match self.wrapped.top_artists.first() {
+            Some(artist) => format!("ARTISTA N.1 · {}", artist.name.to_uppercase()).into(),
+            None => format!("RIEPILOGO MUSICALE {}", self.wrapped.year).into(),
         };
-        let cta = Button::new("home-wrapped-open", "Scopri")
-            .secondary()
+        let kicker_colour = swatch.map_or(md::c(scheme.tertiary), |swatch| md::c(swatch.bright));
+        let kicker = div()
+            .id_type(METADATA)
+            .text_color(kicker_colour)
+            .child(format!("PSYTIFY WRAPPED {}", self.wrapped.year))
+            .into_any_element();
+        let cta = Button::new("home-wrapped-open", "Scopri il tuo anno")
+            .primary()
+            .large()
             .icon(sprite::ICON_SPARKLE)
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Wrapped))));
         Card::new()
             .soft()
+            .field(swatch.map_or(scheme.surface_container_high, |swatch| swatch.field))
             .interactive("home-wrapped-card")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Wrapped))))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(dp(S4))
-                    .child(emblem)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(dp(S1))
-                            .child(
-                                div()
-                                    .id_type(METADATA)
-                                    .text_color(md::c(scheme.tertiary))
-                                    .child(format!("PSYTIFY WRAPPED {}", self.wrapped.year)),
-                            )
-                            .child(
-                                div()
-                                    .id_type(SECTION_TITLE)
-                                    .text_color(md::c(scheme.on_surface))
-                                    .truncate()
-                                    .child("Il tuo Wrapped"),
-                            )
-                            .child(
-                                div()
-                                    .id_type(BODY)
-                                    .text_color(md::c(scheme.on_surface_variant))
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .child(summary),
-                            )
-                            .child(
-                                div()
-                                    .id_type(METADATA)
-                                    .text_color(md::c(scheme.on_surface_variant))
-                                    .truncate()
-                                    .child(top_line),
-                            ),
-                    )
-                    .child(div().flex_none().child(cta)),
-            )
+            .child(self.promo(art, kicker, "Il tuo Wrapped", body, meta, cta))
             .into_any_element()
     }
 }
+
+/// The art of a promo card.
+const PROMO_ART: f32 = 128.0;
+/// From this content width the two promo cards sit side by side (each keeps room for its text beside the art);
+/// under it they stack.
+const SPOTLIGHT_SIDE_BY_SIDE: f32 = 1000.0;
 
 /// The section of each row, for the staggered enter: the hero, a heading, a shelf, a skeleton shelf
 /// and a note at the top each start one (0 is the top row).

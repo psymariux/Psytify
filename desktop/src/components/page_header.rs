@@ -44,9 +44,6 @@ pub enum HeaderArt {
     /// The covers of a playlist's first tracks: a 2 x 2 mosaic with four different ones, else the first
     /// (or the placeholder).
     Mosaic(Vec<SharedString>),
-    /// A personal mix (D-037): the Home card's artwork, large: the lead picture full bleed under the label
-    /// band, with the mix's number, kind and name.
-    Mix { cover: Option<SharedString>, number: usize, kind: SharedString, name: SharedString },
     /// A sprite on a `surface-elevated` field (liked songs: the filled heart, `text-primary`).
     Sprite(&'static str),
 }
@@ -83,9 +80,6 @@ fn art(art: HeaderArt) -> AnyElement {
             Cover::new(side).url(url).circle().into_any_element()
         }
         HeaderArt::Mosaic(urls) => Collage::new(side, urls).into_any_element(),
-        HeaderArt::Mix { cover, number, kind, name } => {
-            super::mix_card::mix_art(side, number, &kind, &name, cover).into_any_element()
-        }
         HeaderArt::Sprite(name) => div()
             .flex_none()
             .size(dp(side))
@@ -351,9 +345,6 @@ fn hero_art(art: HeaderArt) -> AnyElement {
         HeaderArt::Mosaic(urls) => {
             holder(crate::theme::r(HERO)).child(Collage::new(side, urls).radius(HERO)).into_any_element()
         }
-        HeaderArt::Mix { cover, number, kind, name } => holder(crate::theme::r(HERO))
-            .child(super::mix_card::mix_art(side, number, &kind, &name, cover))
-            .into_any_element(),
         HeaderArt::Sprite(name) => holder(crate::theme::r(HERO))
             .size(dp(side))
             .bg(md::c(md::scheme().surface_container_highest))

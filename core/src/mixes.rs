@@ -100,7 +100,9 @@ pub fn build_personal_mixes_from(
                 kind: MixKind::Daily,
                 title: format!("Daily Mix {}", slot + 1),
                 subtitle: names.clone(),
-                description: format!("La tua selezione quotidiana tra {names}."),
+                description:
+                    "La tua selezione quotidiana, costruita sui tuoi ascolti e sugli artisti che segui."
+                        .to_owned(),
                 covers: covers_with_lead(
                     &tracks,
                     cluster_artists.iter().find_map(|(id, _)| portrait_of(followed, *id)),

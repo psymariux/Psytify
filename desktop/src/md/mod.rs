@@ -11,6 +11,7 @@ pub mod moonlit;
 pub mod paint;
 pub mod progress;
 pub mod shape;
+pub mod swatches;
 pub mod tap;
 pub mod tint;
 

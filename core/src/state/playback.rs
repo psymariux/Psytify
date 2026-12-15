@@ -955,7 +955,7 @@ impl Playback {
                 }
             }
             PlaybackCmd::Warm(id) => self.warm_track(id, effects),
-            PlaybackCmd::Enqueue(track) => self.queue_mut().enqueue(*track),
+            PlaybackCmd::Enqueue(track) => self.queue_mut().add(*track),
             PlaybackCmd::EnqueueNext(track) => self.queue_mut().enqueue_next(*track),
             PlaybackCmd::Remove(position) => {
                 if position >= self.view.queue.len() {

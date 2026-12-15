@@ -916,7 +916,7 @@ impl Stage {
             }
             PlaybackCmd::Volume(volume) => view.volume = volume.clamp(0.0, 1.0),
             PlaybackCmd::ToggleMute => view.muted = !view.muted,
-            PlaybackCmd::Enqueue(track) => queue.enqueue(*track),
+            PlaybackCmd::Enqueue(track) => queue.add(*track),
             PlaybackCmd::EnqueueNext(track) => queue.enqueue_next(*track),
             PlaybackCmd::Remove(order) => {
                 queue.remove(order);

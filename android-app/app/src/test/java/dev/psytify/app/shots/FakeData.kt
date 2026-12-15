@@ -94,11 +94,14 @@ object FakeData {
             ),
             Shelf(
                 ShelfKind.MIXES,
-                "Mix per te",
+                "Creati per te",
+                // As the bridge builds it from the core's personal mixes (D-037): the mix's name, the artists, the lead
+                // cover and the mono kicker as the badge. The last one has no picture: the typographic card.
                 listOf(
-                    Tile("m1", "Notte tranquilla", "Mix · Lo-fi e city pop", FakeArt.FOG),
-                    Tile("m2", "Primavera", "Mix · Indie giapponese", FakeArt.SPRING),
-                    Tile("m3", "Lanterne", "Mix · Shoegaze", FakeArt.LANTERNS),
+                    Tile("mix:daily-1", "Daily Mix 1", "Marea Kuroi, Notturno Haru e altri 3", FakeArt.FOG, "01 · DAILY MIX"),
+                    Tile("mix:daily-2", "Daily Mix 2", "Aoi Gatti e Yuki Brandolini", FakeArt.SPRING, "02 · DAILY MIX"),
+                    Tile("mix:discovery", "Mix Scoperta", "Lagune, Kaze e altri 5", FakeArt.LANTERNS, "04 · SCOPERTA"),
+                    Tile("mix:night", "Mix Notturno", "Notturno Haru e Marea Kuroi", null, "05 · NOTTURNO"),
                 ),
             ),
         ),

@@ -18,6 +18,7 @@ import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.m3.Artwork
+import dev.psytify.app.ui.m3.MixArt
 import dev.psytify.app.ui.m3.MonoMeta
 import dev.psytify.app.ui.m3.MoonShapes
 import dev.psytify.app.ui.m3.PhoneGutter
@@ -85,6 +86,7 @@ import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.Logout
 import dev.psytify.app.ui.icon.PlayCircle
+import dev.psytify.app.ui.icon.PlaylistAdd
 import dev.psytify.app.ui.icon.Refresh
 import dev.psytify.app.ui.icon.Sensors
 import dev.psytify.app.ui.icon.Shuffle
@@ -161,7 +163,9 @@ fun PageScreen(
             jamStart = jamStart,
             top = {
                 if (header != null) {
-                    item(key = "header") { PageHeader(header, back = onBack != null, onAction = act) }
+                    item(key = "header") {
+                        PageHeader(header, back = onBack != null, onAction = act, mix = page.route is Route.Mix)
+                    }
                 } else if (onBack != null) {
                     item(key = "bar-space") { Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(64.dp)) }
                 } else {
@@ -216,7 +220,7 @@ private fun BackButton(onBack: () -> Unit) {
  * the pill «Riproduci» and the round actions, and the note. Left-aligned on the page's gutter, as the Home hero.
  */
 @Composable
-private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit) {
+private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit, mix: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val round = header.art is Art.Round
     Column(
@@ -230,7 +234,13 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
         // Flat (D-019): no light or shadow around the art.
         Box(Modifier.size(side)) {
             when (val art = header.art) {
-                is Art.Cover -> Artwork(art.url, Modifier.fillMaxSize(), shape = MoonShapes.Hero, large = true)
+                // A personal mix (D-037): its lead picture under the Psytify mark, or the typographic card with its
+                // name; with a picture the name is the title just below, so the art does not repeat it.
+                is Art.Cover -> if (mix) {
+                    MixArt(header.kicker, header.title, art.url, side, shape = MoonShapes.Hero, band = false)
+                } else {
+                    Artwork(art.url, Modifier.fillMaxSize(), shape = MoonShapes.Hero, large = true)
+                }
                 is Art.Round -> Artwork(art.url, Modifier.fillMaxSize(), shape = CircleShape, large = true)
                 else -> ArtThumb(art, Modifier.fillMaxSize().clip(MoonShapes.Hero))
             }
@@ -285,6 +295,7 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.SAVE -> if (on) SimpIcons.Favorite else SimpIcons.FavoriteBorder
     PageAction.RADIO -> SimpIcons.Sensors
     PageAction.DOWNLOAD_ALL -> SimpIcons.DownloadForOffline
+    PageAction.SAVE_PLAYLIST -> SimpIcons.PlaylistAdd
     PageAction.NEW_PLAYLIST -> SimpIcons.Add
     PageAction.RENAME -> SimpIcons.Edit
     PageAction.CHANGE_IMAGE -> SimpIcons.AddPhotoAlternate

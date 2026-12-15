@@ -127,10 +127,12 @@ fun HomeScreen(
     val version = home?.version ?: 0UL
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(home?.version, status) { if (status != HomeStatus.Loading) refreshing = false }
-    // The hero is the newest release (the first tile of the first shelf that is not the listens).
-    val heroShelf = shelves.indexOfFirst { it.kind != ShelfKind.LISTENED && it.tiles.isNotEmpty() }
+    // The hero is the newest release (the first tile of the first shelf that is neither the listens nor the mixes).
+    val heroShelf = shelves.indexOfFirst { it.kind != ShelfKind.LISTENED && it.kind != ShelfKind.MIXES && it.tiles.isNotEmpty() }
     val resumeShelf = shelves.indexOfFirst { it.kind == ShelfKind.LISTENED && it.tiles.isNotEmpty() }
-    val others = shelves.indices.filter { it != resumeShelf }
+    // «Creati per te» (D-037) comes right after «Riprendi», before the other shelves.
+    val mixShelf = shelves.indexOfFirst { it.kind == ShelfKind.MIXES && it.tiles.isNotEmpty() }
+    val others = shelves.indices.filter { it != resumeShelf && it != mixShelf }
 
     Box(modifier.background(MaterialTheme.colorScheme.background)) {
         PullToRefreshBox(
@@ -163,7 +165,7 @@ fun HomeScreen(
                             tile = shelf.tiles[0],
                             onOpen = { onTile(version, heroShelf, 0) },
                             onMore = if (shelf.tiles.size > 1) {
-                                { scope.launch { scrollState.animateScrollToItem(shelfItem(others, heroShelf, resumeShelf >= 0)) } }
+                                { scope.launch { scrollState.animateScrollToItem(shelfItem(others, heroShelf, resumeShelf >= 0, mixShelf >= 0)) } }
                             } else {
                                 null
                             },
@@ -174,6 +176,11 @@ fun HomeScreen(
                     val shelf = shelves[resumeShelf]
                     item(key = "resume") {
                         Resume(shelf, playingTitle) { tile -> onTile(version, resumeShelf, tile) }
+                    }
+                }
+                if (mixShelf >= 0) {
+                    item(key = "mixes") {
+                        MixShelf(shelves[mixShelf]) { tile -> onTile(version, mixShelf, tile) }
                     }
                 }
                 others.forEach { index ->
@@ -210,8 +217,9 @@ fun HomeScreen(
 /** The top row's height. */
 private val HomeTopBarHeight = 64.dp
 
-/** The list item of shelf [index] among [others], after the top space, the hero and «Riprendi». */
-private fun shelfItem(others: List<Int>, index: Int, resume: Boolean): Int = 2 + (if (resume) 1 else 0) + others.indexOf(index)
+/** The list item of shelf [index] among [others], after the top space, the hero, «Riprendi» and «Creati per te». */
+private fun shelfItem(others: List<Int>, index: Int, resume: Boolean, mixes: Boolean): Int =
+    2 + (if (resume) 1 else 0) + (if (mixes) 1 else 0) + others.indexOf(index)
 
 /**
  * The hero: the cover at `HERO`, flat (no light or shadow around it, D-019), the mono kicker,

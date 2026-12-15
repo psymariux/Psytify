@@ -1032,3 +1032,80 @@ mod social {
         assert!(jam::jam_code_valid("K7Q2MX") && !jam::jam_code_valid("K7Q"));
     }
 }
+
+/// A core with six liked tracks, so that the personal mixes exist without a server.
+fn with_mixes() -> LocalCore {
+    let mut core = LocalCore::new(Config::default(), 1);
+    for n in 1..=6 {
+        core.send(Command::library(LibraryCmd::ToggleLike(track(n))));
+    }
+    core
+}
+
+#[test]
+fn a_mix_page_has_its_header_description_and_tracks() {
+    let core = with_mixes();
+    let snapshot = core.snapshot();
+    let mix = snapshot.mixes.iter().find(|mix| mix.id == "discovery").expect("a discovery mix");
+    let at = snapshot.mixes.iter().position(|known| known.id == mix.id).unwrap_or(0);
+    let page = mix::build("discovery", &snapshot);
+    assert_eq!(page.status, PageStatus::Ready);
+    assert_eq!(page.title, "Mix");
+    let header = page.header.as_ref().expect("a header");
+    assert_eq!(header.kicker, format!("{:02} · SCOPERTA", at + 1));
+    assert_eq!(header.title, "Mix Scoperta");
+    assert_eq!(header.subtitle.as_deref(), Some(mix.subtitle.as_str()));
+    assert_eq!(header.art, Art::Cover { url: mix.covers.first().cloned() });
+    let labels: Vec<&str> = header.buttons.iter().map(|button| button.label.as_str()).collect();
+    assert_eq!(&labels[..2], ["Riproduci", "Casuale"]);
+    assert_eq!(labels.last(), Some(&"Salva come playlist"));
+    assert!(labels.iter().any(|label| label.starts_with("Scarica")), "{labels:?}");
+    // The description first, then one row per track, in the order of the mix.
+    let rows = kinds(&page);
+    assert_eq!(rows.len(), 1 + mix.tracks.len());
+    assert_eq!(rows[0], format!("- {}", mix.description));
+    assert!(rows[1].starts_with("t "));
+    assert!(matches!(&page.rows[1], Row::Track { art: Some(Art::Cover { .. }), number: None, .. }));
+    let play = page.actions.iter().find(|(action, _)| *action == PageAction::Play).map(|(_, target)| target);
+    assert!(matches!(play, Some(Target::Play(list, 0)) if list.len() == mix.tracks.len()));
+    let shuffle = page.actions.iter().find(|(action, _)| *action == PageAction::Shuffle);
+    assert!(matches!(shuffle, Some((_, Target::Send(Command::Playback(PlaybackCmd::ShufflePlay(_)))))));
+    // A tap on a track plays the mix from it; the description row does nothing.
+    assert!(matches!(&page.targets[0], Target::None));
+    assert!(matches!(&page.targets[2], Target::Play(list, 1) if list.len() == mix.tracks.len()));
+}
+
+#[test]
+fn a_mix_saves_as_a_playlist_once_and_then_opens_it() {
+    let mut core = with_mixes();
+    let snapshot = core.snapshot();
+    let mix = snapshot.mixes[0].clone();
+    let page = mix::build(&mix.id, &snapshot);
+    let save =
+        page.actions.iter().find(|(action, _)| *action == PageAction::SavePlaylist).map(|(_, t)| t.clone());
+    let Some(Target::Notify(Command::Library(command), notice)) = save else { panic!("unexpected {save:?}") };
+    assert_eq!(notice, format!("Mix salvato come playlist «{}»", mix.title));
+    let LibraryCmd::CreatePlaylist { name, tracks, .. } = &*command else { panic!("unexpected {command:?}") };
+    assert_eq!(name, &mix.title);
+    assert_eq!(tracks.len(), mix.tracks.len());
+    core.send(Command::Library(command));
+
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.library.playlists.len(), 1);
+    let page = mix::build(&mix.id, &snapshot);
+    let button = page.header.as_ref().and_then(|h| h.buttons.last().cloned()).expect("the button");
+    assert_eq!((button.label.as_str(), button.on), ("Playlist salvata", true));
+    let open = page.actions.iter().find(|(action, _)| *action == PageAction::SavePlaylist).map(|(_, t)| t);
+    let want = Route::Playlist { id: snapshot.library.playlists[0].id.to_string() };
+    assert!(matches!(open, Some(Target::Open(route)) if *route == want), "{open:?}");
+}
+
+#[test]
+fn a_mix_that_is_gone_says_so_and_a_mix_route_has_no_server_to_ask() {
+    let core = with_mixes();
+    let page = mix::build("daily-9", &core.snapshot());
+    assert!(matches!(page.status, PageStatus::Empty { .. }));
+    assert!(page.header.is_none() && page.rows.is_empty());
+    assert!(Page::of(&Route::mix("daily-1")).ensure(&core.snapshot()).is_empty());
+    assert!(matches!(Page::of(&Route::mix("daily-1")), Page::Mix(id) if id == "daily-1"));
+}

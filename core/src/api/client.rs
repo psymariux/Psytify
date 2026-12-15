@@ -661,14 +661,16 @@ impl ApiClient {
         }
     }
 
-    /// Sends a JSON `POST` expecting raw audio bytes (`audio/mpeg`) in response.
+    /// Sends a JSON `POST` expecting raw audio bytes (`audio/mpeg`) in response, giving up after `timeout`.
+    /// No retry: whoever waits for the audio has its own fallback, and a retry would only arrive late.
     pub(crate) async fn post_audio_bytes(
         &self,
         path: &str,
         token: Option<&str>,
         body: serde_json::Value,
+        timeout: Duration,
     ) -> Result<Vec<u8>, AppError> {
-        let mut request = self.http.post(format!("{}{path}", self.base)).json(&body).timeout(COVER_TIMEOUT);
+        let mut request = self.http.post(format!("{}{path}", self.base)).json(&body).timeout(timeout);
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }

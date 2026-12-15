@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod clip_pick;
 pub mod command;
 pub mod config;
+pub mod connect;
 // Compiled everywhere: its status type is in the core's views; the IPC thread only runs off Android.
 #[allow(dead_code)]
 pub mod discord;

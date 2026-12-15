@@ -19,6 +19,7 @@ use tokio::sync::watch;
 
 use crate::Inner;
 use crate::account::AccountSnapshot;
+use crate::connect::ConnectSnapshot;
 use crate::dj::{self, DjSnapshot};
 use crate::downloads::{self, DownloadsSnapshot, Shape};
 use crate::home::HomeModel;
@@ -51,6 +52,7 @@ pub(crate) async fn run(
         liked: None,
         dj: None,
         wrapped: None,
+        connect: None,
     };
     let mut deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -136,6 +138,8 @@ struct Pump {
     dj: Option<DjSnapshot>,
     /// The year in listening last told.
     wrapped: Option<WrappedSnapshot>,
+    /// LAN Connect state last told.
+    connect: Option<ConnectSnapshot>,
 }
 
 /// The `seq` of the last event of each ring told to the app.
@@ -146,6 +150,7 @@ struct Events {
     social: u64,
     downloads: u64,
     jam: u64,
+    connect: u64,
 }
 
 impl Pump {
@@ -200,6 +205,14 @@ impl Pump {
             if self.wrapped.as_ref() != Some(&wrapped) {
                 self.wrapped = Some(wrapped.clone());
                 inner.listener().wrapped_changed(wrapped);
+            }
+        }
+        if first || old.connect != new.connect || old.library != new.library {
+            let connect =
+                ConnectSnapshot::of(new.connect, &snapshot.connect, &snapshot.library, Instant::now());
+            if self.connect.as_ref() != Some(&connect) {
+                self.connect = Some(connect.clone());
+                inner.listener().connect_changed(connect);
             }
         }
         if first || old.catalog != new.catalog || old.library != new.library || old.mixes != new.mixes {
@@ -277,6 +290,7 @@ impl Pump {
             social: snapshot.social.events.back().map_or(0, |raised| raised.seq),
             downloads: snapshot.downloads.events.back().map_or(0, |raised| raised.seq),
             jam: snapshot.jam.events.back().map_or(0, |raised| raised.seq),
+            connect: snapshot.connect.events.back().map_or(0, |raised| raised.seq),
         };
         if first {
             self.events = latest;
@@ -303,6 +317,9 @@ impl Pump {
             listener.notice(raised.event.message(), raised.event.is_error());
         }
         for raised in snapshot.jam.events.iter().filter(|raised| raised.seq > seen.jam) {
+            listener.notice(raised.event.message(), raised.event.is_error());
+        }
+        for raised in snapshot.connect.events.iter().filter(|raised| raised.seq > seen.connect) {
             listener.notice(raised.event.message(), raised.event.is_error());
         }
         self.tell_cover(inner, snapshot);

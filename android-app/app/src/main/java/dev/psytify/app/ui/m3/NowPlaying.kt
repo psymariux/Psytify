@@ -107,6 +107,7 @@ import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
+import dev.psytify.app.ui.icon.Speaker
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -144,6 +145,8 @@ fun NowPlayingSheet(
     onClipOn: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onMenu: (MenuView) -> Unit,
+    remoteDevice: String? = null,
+    onConnect: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -156,7 +159,7 @@ fun NowPlayingSheet(
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         ForceDarkContent {
-            NowPlayingStage(playback, core, clipOn, onClipOn, onDismiss, onMenu)
+            NowPlayingStage(playback, core, clipOn, onClipOn, onDismiss, onMenu, remoteDevice = remoteDevice, onConnect = onConnect)
         }
     }
 }
@@ -179,6 +182,8 @@ internal fun NowPlayingStage(
     onDismiss: () -> Unit,
     onMenu: (MenuView) -> Unit,
     modifier: Modifier = Modifier,
+    remoteDevice: String? = null,
+    onConnect: (() -> Unit)? = null,
 ) {
     val snapshot = playback.snapshot
     val track = snapshot.track ?: return
@@ -196,14 +201,20 @@ internal fun NowPlayingStage(
     val menu = {
         snapshot.queuePosition?.let { position -> core.queueMenu(snapshot.queueVersion, position)?.let(onMenu) }
     }
-    // «Dopo»: the entry after the current one, asked of the core's queue.
-    var next by remember(snapshot.queueVersion) { mutableStateOf<TrackItem?>(null) }
-    LaunchedEffect(snapshot.queueVersion, snapshot.queuePosition, snapshot.queueLength) {
-        val after = snapshot.queuePosition?.plus(1u)
-        next = if (after == null || after >= snapshot.queueLength) {
-            null
+    val connect by CoreHub.connect.collectAsStateWithLifecycle()
+    val remoteQueue = connect?.target?.queueHead
+    // «Dopo»: the entry after the current one, asked of the remote queue head or core's local queue.
+    var next by remember(snapshot.queueVersion, remoteQueue) { mutableStateOf<TrackItem?>(null) }
+    LaunchedEffect(snapshot.queueVersion, snapshot.queuePosition, snapshot.queueLength, remoteQueue) {
+        next = if (remoteQueue != null) {
+            remoteQueue.getOrNull(1)
         } else {
-            withContext(Dispatchers.Default) { core.queuePage(after, 1u) }.entries.firstOrNull()?.track
+            val after = snapshot.queuePosition?.plus(1u)
+            if (after == null || after >= snapshot.queueLength) {
+                null
+            } else {
+                withContext(Dispatchers.Default) { core.queuePage(after, 1u) }.entries.firstOrNull()?.track
+            }
         }
     }
 
@@ -221,11 +232,16 @@ internal fun NowPlayingStage(
                 album = track.album ?: track.artist,
                 clip = video.offersClip(),
                 clipOn = clipOn,
+                remoteDevice = remoteDevice,
                 onDismiss = onDismiss,
                 onClip = { onClipOn(!clipOn) },
                 onFullVideo = { fullVideo = true },
+                onConnect = onConnect,
                 onMenu = { menu() },
             )
+            if (remoteDevice != null && onConnect != null) {
+                RemotePlayingBar(remoteDevice, onClick = onConnect)
+            }
             // The cover stands on its own, flat (D-019), with no arch or moon around it (D-021).
             Spacer(Modifier.height(PsytifyLayout.S4))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -285,6 +301,7 @@ internal fun NowPlayingStage(
                 fullLyrics = false
                 showQueue = true
             },
+            onConnect = onConnect,
         ) { fullLyrics = false }
     }
     if (fullVideo) {
@@ -305,9 +322,11 @@ private fun StageTopBar(
     album: String,
     clip: Boolean,
     clipOn: Boolean,
+    remoteDevice: String?,
     onDismiss: () -> Unit,
     onClip: () -> Unit,
     onFullVideo: () -> Unit,
+    onConnect: (() -> Unit)?,
     onMenu: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -317,7 +336,7 @@ private fun StageTopBar(
     ) {
         QuietIcon(SimpIcons.KeyboardArrowDown, "Chiudi il player", onDismiss)
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            MonoMeta("In ascolto")
+            MonoMeta(if (remoteDevice != null) "Connect · $remoteDevice" else "In ascolto")
             Text(
                 album,
                 style = PsytifyText.SECONDARY_BODY,
@@ -331,6 +350,13 @@ private fun StageTopBar(
         if (clip) {
             QuietIcon(if (clipOn) SimpIcons.MovieOff else SimpIcons.Movie, if (clipOn) "Mostra la copertina" else "Mostra il videoclip", onClip)
             if (clipOn) QuietIcon(SimpIcons.Fullscreen, "Video a schermo intero", onFullVideo)
+        }
+        if (onConnect != null) {
+            QuietIcon(
+                SimpIcons.Speaker,
+                if (remoteDevice != null) "In riproduzione su $remoteDevice" else "Connetti a un dispositivo",
+                onConnect,
+            )
         }
         QuietIcon(SimpIcons.MoreVert, "Altro", onMenu)
     }

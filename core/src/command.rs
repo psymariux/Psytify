@@ -7,6 +7,7 @@ pub use crate::dj::{DjCmd, DjVibe, DjVoice};
 pub use crate::state::video::VideoCmd;
 pub use crate::state::{
     catalog::{CatalogCmd, Resource},
+    connect::ConnectCmd,
     downloads::{DownloadsCmd, UpdateCheck},
     external::ExternalCmd,
     jam::JamCmd,
@@ -30,6 +31,7 @@ pub enum Command {
     Social(SocialCmd),
     Jam(JamCmd),
     Dj(DjCmd),
+    Connect(ConnectCmd),
     #[cfg(feature = "video")]
     Video(VideoCmd),
 }

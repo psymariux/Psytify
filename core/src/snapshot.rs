@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+pub use crate::connect::DeviceKind;
 pub use crate::dj::{DjPhase, DjVibe, DjView, DjVoice};
 pub use crate::mixes::{MixKind, PersonalMix};
 pub use crate::offline::{LocalFile, Lost, LostReason, SavedTrack};
@@ -11,6 +12,7 @@ pub use crate::offline::{LocalFile, Lost, LostReason, SavedTrack};
 pub use crate::state::video::{Clip, ClipState, VideoView};
 pub use crate::state::{
     catalog::{CatalogEvent, CatalogRaised, CatalogView, HomeView, LibraryListing, OpenLibrary, SearchView},
+    connect::{ConnectDevice, ConnectEvent, ConnectRaised, ConnectView, PinPrompt, RemoteTarget, ThisDevice},
     downloads::{
         Batch, DownloadsEvent, DownloadsRaised, DownloadsView, Item, ItemState, Refusal, UpdateState,
         UpdateStatus, UpdateView,
@@ -47,6 +49,7 @@ pub struct Snapshot {
     pub dj: Arc<DjView>,
     pub wrapped: Arc<WrappedReport>,
     pub mixes: Arc<[PersonalMix]>,
+    pub connect: Arc<ConnectView>,
     #[cfg(feature = "video")]
     pub video: Arc<VideoView>,
 }
@@ -65,6 +68,7 @@ pub struct DomainVersions {
     pub dj: u64,
     pub wrapped: u64,
     pub mixes: u64,
+    pub connect: u64,
     #[cfg(feature = "video")]
     pub video: u64,
 }

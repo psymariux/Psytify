@@ -7,6 +7,7 @@
 //! which domains to publish.
 
 pub mod catalog;
+pub mod connect;
 pub mod downloads;
 pub mod external;
 pub mod jam;
@@ -49,6 +50,8 @@ pub(crate) enum Input {
     /// Something from the jam room (entry, members, the others' state, closing): the host
     /// waits for the link together with everything else, and an idle jam needs no tick.
     Jam(crate::jam::Event),
+    /// Something from LAN Connect (discovered peers, pairing, remote state, incoming control).
+    Connect(crate::connect::Event),
     /// What the system asks about motion, at each real change (after `Effect::WatchMotion`).
     SystemMotion(crate::system_motion::SystemMotion),
     /// What the Discord thread knows about its link, at each real change.
@@ -72,6 +75,7 @@ pub(crate) struct CoreState {
     pub(crate) social: social::Social,
     pub(crate) jam: jam::Jam,
     pub(crate) dj: dj::Dj,
+    pub(crate) connect: connect::Connect,
     pub(crate) wrapped: Arc<WrappedReport>,
     pub(crate) mixes: Arc<[PersonalMix]>,
     server_wrapped: Option<ServerWrapped>,
@@ -105,6 +109,7 @@ impl CoreState {
         let social = social::Social::new(config.core.clerk_app(), config.core.server.clone());
         let jam = jam::Jam::new(config.core.server.clone());
         let dj = dj::Dj::new(config.core.server.clone(), seed, crate::config::taste::now_secs());
+        let connect = connect::Connect::new(false);
         let wrapped = Arc::new(wrapped::compute_wrapped(&library.view, &downloads.view, None));
         let mixes: Arc<[PersonalMix]> = Arc::from(mixes::build_personal_mixes(&library.view, seed));
         let last_library_for_derived = Some(Arc::clone(&library.view));
@@ -121,6 +126,7 @@ impl CoreState {
             social,
             jam,
             dj,
+            connect,
             wrapped,
             mixes,
             server_wrapped: None,
@@ -156,6 +162,13 @@ impl CoreState {
         self
     }
 
+    /// Enables automatic LAN Connect startup (mDNS + ephemeral TCP/WebSocket server).
+    #[must_use]
+    pub(crate) fn with_connect(mut self, auto_start: bool) -> Self {
+        self.connect = connect::Connect::new(auto_start);
+        self
+    }
+
     /// Passes the input to the domain that concerns it and collects the effects it asks for.
     pub(crate) fn apply(&mut self, input: Input, now: Instant) -> Vec<Effect> {
         let mut effects = Vec::new();
@@ -169,7 +182,11 @@ impl CoreState {
                     self.settings.apply(command, now, &mut effects);
                 }
                 Command::Library(command) => self.library.apply(*command, now, &mut effects),
-                Command::Playback(command) => self.playback.apply(command, now, &mut effects),
+                Command::Playback(command) => {
+                    if !self.connect.route_playback(&command, now, &mut effects) {
+                        self.playback.apply(command, now, &mut effects);
+                    }
+                }
                 Command::Catalog(command) => self.catalog.apply(command, now, &mut effects),
                 Command::External(command) => self.external.apply(command, now, &mut effects),
                 Command::Downloads(command) => self.downloads.apply(command, now, &mut effects),
@@ -186,6 +203,9 @@ impl CoreState {
                     now,
                     &mut effects,
                 ),
+                Command::Connect(command) => {
+                    self.connect.apply(command, &self.playback.view, &mut effects);
+                }
                 #[cfg(feature = "video")]
                 Command::Video(command) => self.video.apply(command, now, &mut effects),
             },
@@ -208,6 +228,7 @@ impl CoreState {
             },
             Input::Media(event) => self.playback.media(event, now, &mut effects),
             Input::Jam(event) => self.jam.event(event),
+            Input::Connect(event) => self.connect.event(event, &self.playback.view, now, &mut effects),
             Input::SystemMotion(motion) => self.settings.system_motion(motion),
             Input::Discord(status) => self.settings.discord_status(status),
             Input::Done(done) => match done {
@@ -236,10 +257,12 @@ impl CoreState {
                 self.external.start();
                 self.downloads.start(&mut effects);
                 self.social.start(&mut effects);
+                self.connect.start_if_auto(&mut effects);
             }
             // Each domain saves through the settings: that is where the closing waits for the disk.
             Input::Shutdown => {
                 // Before playback: stopping at close is not to be told to the room.
+                self.connect.close(&mut effects);
                 self.jam.close();
                 self.playback.close(now, &mut effects);
                 self.handoff(now, &mut effects);
@@ -344,6 +367,13 @@ impl CoreState {
             self.library.apply(command, now, effects);
         }
         self.social.sync(&self.playback.view, &self.library.view, now, effects);
+        // LAN Connect: syncs account identity (derived key vs PIN), applies incoming control/transfers
+        // to local playback, and publishes settled local playback state to connected controllers.
+        self.connect.set_account(&self.social.view.account, effects);
+        for command in self.connect.take_playback() {
+            self.playback.apply(command, now, effects);
+        }
+        self.connect.publish_local(&self.playback.view, now, effects);
         if self.library.take_persist() {
             self.settings.store_library(self.library.fields(), effects);
         }
@@ -448,6 +478,7 @@ impl CoreState {
             dj: Arc::clone(&self.dj.view),
             wrapped: Arc::clone(&self.wrapped),
             mixes: Arc::clone(&self.mixes),
+            connect: Arc::clone(&self.connect.view),
             #[cfg(feature = "video")]
             video: Arc::clone(&self.video.view),
         }
@@ -470,6 +501,7 @@ impl CoreState {
         changed |= bump(&previous.dj, &self.dj.view, &mut versions.dj);
         changed |= bump(&previous.wrapped, &self.wrapped, &mut versions.wrapped);
         changed |= bump(&previous.mixes, &self.mixes, &mut versions.mixes);
+        changed |= bump(&previous.connect, &self.connect.view, &mut versions.connect);
         #[cfg(feature = "video")]
         {
             changed |= bump(&previous.video, &self.video.view, &mut versions.video);

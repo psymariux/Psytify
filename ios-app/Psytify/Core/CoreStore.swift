@@ -237,6 +237,8 @@ final class CoreBridge: CoreListener, @unchecked Sendable {
 
     func wrappedChanged(wrapped: WrappedSnapshot) {}
 
+    func connectChanged(connect: ConnectSnapshot) {}
+
     func installUpdate(path: String) {
         Task { @MainActor [weak self] in self?.store?.receive(installUpdate: path) }
     }

@@ -185,6 +185,17 @@ pub enum PlaybackCmd {
     PlayAt(usize),
     /// Play and pause; from stopped or after an error, it restarts the current track.
     Toggle,
+    /// Idempotent pause (also pauses a track still loading once ready).
+    Pause,
+    /// Idempotent play/resume (from paused, stopped, or error).
+    Resume,
+    /// Handed-off queue from LAN Connect at exact index, position, and playing state.
+    TransferIn {
+        tracks: Vec<Track>,
+        index: usize,
+        position: Duration,
+        playing: bool,
+    },
     Next,
     Previous,
     SeekTo(Duration),
@@ -914,6 +925,32 @@ impl Playback {
                 self.start_current(now, effects);
             }
             PlaybackCmd::Toggle => self.toggle(now, effects),
+            PlaybackCmd::Pause => match self.view.state {
+                PlaybackState::Playing => self.pause(now, effects),
+                PlaybackState::Loading { track_id } => match &mut self.target {
+                    Some(target) if target.track == track_id => target.playing = false,
+                    _ => {
+                        self.target =
+                            Some(Target { track: track_id, position: Duration::ZERO, playing: false })
+                    }
+                },
+                PlaybackState::Paused | PlaybackState::Stopped | PlaybackState::Error(_) => {}
+            },
+            PlaybackCmd::Resume => match self.view.state {
+                PlaybackState::Paused => self.resume(now, effects),
+                PlaybackState::Stopped | PlaybackState::Error(_) => self.toggle(now, effects),
+                PlaybackState::Loading { track_id } => {
+                    if let Some(target) = &mut self.target
+                        && target.track == track_id
+                    {
+                        target.playing = true;
+                    }
+                }
+                PlaybackState::Playing => {}
+            },
+            PlaybackCmd::TransferIn { tracks, index, position, playing } => {
+                self.transfer_in(tracks, index, position, playing, now, effects);
+            }
             PlaybackCmd::Next => self.skip(now, effects),
             PlaybackCmd::Previous => {
                 if self.view.is_active() && self.view.clock.at(now) > RESTART_THRESHOLD {
@@ -1622,6 +1659,53 @@ impl Playback {
         if playing != self.view.is_playing() {
             self.toggle(now, effects);
         }
+    }
+
+    /// Applies an incoming LAN Connect transfer at the exact handed-off queue, index, and position.
+    fn transfer_in(
+        &mut self,
+        tracks: Vec<Track>,
+        index: usize,
+        position: Duration,
+        playing: bool,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.next_ticket();
+        let clamped_index = index.min(tracks.len().saturating_sub(1));
+        let target_track_id = tracks[clamped_index].id;
+        let already_same = self.view.is_active()
+            && self.view.queue.position() == Some(clamped_index)
+            && self.view.queue.current().is_some_and(|t| t.id == target_track_id)
+            && self.view.queue.len() == tracks.len()
+            && self
+                .view
+                .queue
+                .entries()
+                .zip(tracks.iter())
+                .all(|((_, existing), incoming)| existing.id == incoming.id);
+        if already_same {
+            if let PlaybackState::Loading { track_id } = self.view.state
+                && track_id == target_track_id
+            {
+                self.target = Some(Target { track: target_track_id, position, playing });
+                return;
+            }
+            self.seek_to(position, now, effects);
+            if playing != self.view.is_playing() {
+                self.toggle(now, effects);
+            }
+            return;
+        }
+        let seed = self.next_seed();
+        let queue = self.queue_mut();
+        queue.set_shuffle(false, seed);
+        queue.replace(tracks, clamped_index, seed);
+        self.target = Some(Target { track: target_track_id, position, playing });
+        self.start_current(now, effects);
     }
 
     // ---------- Tick ----------

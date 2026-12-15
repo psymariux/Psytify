@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         CoreHub.core?.setVisible(true)
+        CoreHub.setMulticastActive(true)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controller = MediaController.Builder(this, token).buildAsync()
     }
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         controller?.let(MediaController::releaseFuture)
         controller = null
+        CoreHub.setMulticastActive(false)
         // Hidden: the core saves now and stops if nothing plays for a while (psytify-mobile).
         CoreHub.core?.setVisible(false)
         super.onStop()

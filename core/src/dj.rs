@@ -39,6 +39,9 @@ const SET_QUEUE_SIZE: usize = 5;
 pub const VOICE_POLL: Duration = Duration::from_millis(100);
 /// How long the first track of a set waits, silent, for the voice to arrive before the music starts anyway.
 pub const SPEAK_DEADLINE: Duration = Duration::from_millis(3_500);
+/// The longest the held song waits for a voice that is playing: a stalled output (device gone, audio
+/// focus lost) must not leave the listener in silence.
+pub const VOICE_LIMIT: Duration = Duration::from_secs(30);
 
 mod script;
 pub use script::{DjScriptContext, generate_dj_script, speakable};
@@ -316,6 +319,9 @@ pub(crate) struct Dj {
     /// The first track of the set, held silent while it speaks: if the listener moves away from it the
     /// speech is cut.
     held_track: Option<Uuid>,
+    /// The track after which the DJ asked playback to stop (`PlaybackCmd::StopAfter`): only a stop there
+    /// moves to the next set, not a sleep timer or the end of the queue.
+    armed_stop: Option<Uuid>,
     voice_polling: bool,
     playback_out: Vec<PlaybackCmd>,
     played_ids: HashSet<Uuid>,
@@ -344,6 +350,7 @@ impl Dj {
             deadline_armed: false,
             prefetch: None,
             held_track: None,
+            armed_stop: None,
             voice_polling: false,
             playback_out: Vec::new(),
             played_ids: HashSet::new(),
@@ -455,8 +462,6 @@ impl Dj {
         if tracks.is_empty() {
             let view = self.view_mut();
             view.error = Some(AppError::InvalidResponse);
-            // Nothing to play after a set that ended: do not try again at every round.
-            view.tracks_played_in_set = 0;
             return None;
         }
         if self.played_ids.len() > 200 {
@@ -524,6 +529,7 @@ impl Dj {
         self.awaiting_set_start = true;
         self.last_track_id = set_tracks.first().map(|t| t.id);
         self.held_track = None;
+        self.armed_stop = None;
 
         // Muted: no voice to wait for, the music starts at once.
         if muted {
@@ -559,6 +565,9 @@ impl Dj {
         self.view_mut().phase = DjPhase::Speaking;
         effects.push(Effect::Audio(AudioOp::PlayVoice(bytes)));
         self.start_voice_polling(effects);
+        self.cancel_deadline(effects);
+        self.deadline_armed = true;
+        effects.push(Effect::Timer { key: TimerKey::Dj(Timer::SpeakDeadline), after: VOICE_LIMIT });
     }
 
     /// The song may start: the voice is over, or there will be none.
@@ -589,6 +598,7 @@ impl Dj {
         self.cancel_deadline(effects);
         self.waiting_for = None;
         self.held_track = None;
+        self.armed_stop = None;
         effects.push(Effect::Audio(AudioOp::StopVoice));
         // The DJ goes, the music stays: a song held for the voice starts, and the stop mark is lifted.
         self.playback_out.push(PlaybackCmd::Release);
@@ -632,9 +642,12 @@ impl Dj {
             }
             Timer::SpeakDeadline => {
                 self.deadline_armed = false;
-                // The voice is late: the music starts, and the speech, if it comes, is not played over it.
-                if self.view.phase == DjPhase::Preparing {
-                    self.release_music(effects);
+                match self.view.phase {
+                    // The voice is late: the music starts, and the speech, if it comes, is not played over it.
+                    DjPhase::Preparing => self.release_music(effects),
+                    // The voice has been playing too long (a stalled output): it is cut and the music goes.
+                    DjPhase::Speaking => self.give_way_to_music(effects),
+                    DjPhase::Idle | DjPhase::Playing => {}
                 }
             }
         }
@@ -729,8 +742,13 @@ impl Dj {
             self.give_way_to_music(effects);
         }
 
-        // Playback stopped where the DJ asked (or the queue ended): the next set takes over.
-        if playback.state == PlaybackState::Stopped && self.view.tracks_played_in_set > 0 {
+        // Playback stopped where the DJ asked: the next set takes over. A stop anywhere else (a sleep timer,
+        // the end of the queue) is the listener's silence and is left alone.
+        if playback.state == PlaybackState::Stopped
+            && self.armed_stop.is_some()
+            && current_id == self.armed_stop
+        {
+            self.armed_stop = None;
             self.advance_auto_set(ctx, now, effects);
             return;
         }
@@ -763,15 +781,21 @@ impl Dj {
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
-        self.playback_out.push(PlaybackCmd::StopAfter(last));
-        if self.view.muted || self.prefetch.is_some() {
-            return;
+        if self.prefetch.is_none() {
+            let next_vibe = self.next_auto_vibe();
+            let voice = self.view.voice;
+            // No next set to move to: the queue carries on (the set's lead-in track) instead of stopping.
+            let Some(plan) = self.plan_set(ctx, now, Some(next_vibe)) else { return };
+            // Muted, the set starts without a voice (`begin_set` does not look at the speech).
+            let speech = if self.view.muted {
+                Speech::Failed
+            } else {
+                Speech::Pending(self.ask_speech(ctx, plan.script.clone(), effects))
+            };
+            self.prefetch = Some(Prefetch { plan, voice, speech });
         }
-        let next_vibe = self.next_auto_vibe();
-        let voice = self.view.voice;
-        let Some(plan) = self.plan_set(ctx, now, Some(next_vibe)) else { return };
-        let ticket = self.ask_speech(ctx, plan.script.clone(), effects);
-        self.prefetch = Some(Prefetch { plan, voice, speech: Speech::Pending(ticket) });
+        self.armed_stop = last;
+        self.playback_out.push(PlaybackCmd::StopAfter(last));
     }
 
     fn next_auto_vibe(&self) -> DjVibe {
@@ -1142,6 +1166,48 @@ mod tests {
         assert!(rig.speak_jobs().is_empty(), "no second request");
         let commands = rig.playback();
         assert!(commands.len() == 1 && is_held_play(&commands[0]), "{commands:?}: the new song is held");
+    }
+
+    #[test]
+    fn without_a_next_set_the_last_track_is_not_stopped_and_the_music_carries_on() {
+        let mut rig = Rig::new();
+        started_and_spoken(&mut rig);
+        let first_set = rig.set();
+        play_tracks(&mut rig, 3);
+        rig.playback();
+        // The catalogue is gone meanwhile: no next set can be made.
+        rig.library = LibraryView::default();
+        rig.observe(&playback_at(&first_set, 3, PlaybackState::Playing, 4));
+        let commands = rig.playback();
+        assert!(!commands.iter().any(|c| matches!(c, PlaybackCmd::StopAfter(_))), "{commands:?}");
+        assert_eq!(rig.dj.view.tracks_played_in_set, TRACKS_PER_SET, "the set count is kept");
+    }
+
+    #[test]
+    fn a_sleep_timer_stop_does_not_start_a_new_set() {
+        let mut rig = Rig::new();
+        started_and_spoken(&mut rig);
+        let first_set = rig.set();
+        play_tracks(&mut rig, 4);
+        rig.playback();
+        // The sleep timer stops at the end of the fourth track and moves the queue to the fifth.
+        rig.observe(&playback_at(&first_set, 4, PlaybackState::Stopped, 4));
+        assert_eq!(rig.dj.view.set_number, 1, "the listener's silence is left alone");
+        assert!(rig.playback().is_empty());
+    }
+
+    #[test]
+    fn a_voice_that_never_ends_gives_way_to_the_music() {
+        let mut rig = Rig::new();
+        rig.command(DjCmd::Start);
+        let ticket = rig.speak_jobs()[0];
+        rig.playback();
+        rig.spoken(ticket, Ok(vec![1, 2, 3]));
+        assert!(rig.timer_armed(Timer::SpeakDeadline), "a limit on the voice too");
+        rig.fire(Timer::SpeakDeadline);
+        assert_eq!(rig.dj.view.phase, DjPhase::Playing);
+        assert!(rig.audio(|op| matches!(op, AudioOp::StopVoice)));
+        assert!(rig.playback().iter().any(is_release));
     }
 
     #[test]

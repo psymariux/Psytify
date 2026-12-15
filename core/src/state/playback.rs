@@ -427,7 +427,7 @@ pub(crate) enum AudioOp {
     Poll,
     /// Plays DJ voice bytes on the secondary mixer channel (the DJ keeps the music held meanwhile).
     PlayVoice(Vec<u8>),
-    /// Stops DJ voice playback and restores music volume.
+    /// Stops DJ voice playback.
     StopVoice,
     /// Polls whether the DJ voice channel is still playing.
     PollVoice,

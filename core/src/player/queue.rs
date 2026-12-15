@@ -156,7 +156,7 @@ impl Queue {
             // Jumping inside what was queued by hand keeps the rest of it next.
             let end = self.position.map_or(0, |p| p + self.added);
             self.added = end.saturating_sub(order_position).min(self.order.len() - 1 - order_position);
-            if self.position.is_none_or(|p| order_position <= p) {
+            if self.position.is_none_or(|p| order_position < p) {
                 self.added = 0;
             }
             self.position = Some(order_position);
@@ -252,8 +252,14 @@ impl Queue {
         }
         let item = self.order.remove(from);
         self.order.insert(to, item);
-        // A reorder by hand is the listener's new order: nothing keeps priority over it.
-        self.added = 0;
+        // A drag that touches the current track or the tracks queued by hand is the listener's new order:
+        // nothing keeps priority over it. A drag further down leaves the queued block as it was.
+        if let Some(position) = self.position {
+            let block = position..=position + self.added;
+            if block.contains(&from) || block.contains(&to) {
+                self.added = 0;
+            }
+        }
         if let Some(position) = self.position {
             self.position = Some(if position == from {
                 to
@@ -459,8 +465,20 @@ mod tests {
         assert_eq!(queue.added(), 1);
         queue.add(track(13));
         assert_eq!(upcoming_ids(&queue), [12, 13, 2, 3]);
+        queue.jump(2);
+        assert_eq!(queue.added(), 2, "tapping the playing track keeps the queue");
         queue.jump(5);
         assert_eq!(queue.added(), 0);
+    }
+
+    #[test]
+    fn dragging_further_down_keeps_the_added_tracks_in_front() {
+        let mut queue = queue_of(6, 0);
+        queue.add(track(10));
+        queue.add(track(11));
+        queue.move_entry(6, 4);
+        queue.add(track(12));
+        assert_eq!(upcoming_ids(&queue)[..3], [10, 11, 12]);
     }
 
     #[test]

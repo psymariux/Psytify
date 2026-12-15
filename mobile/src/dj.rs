@@ -19,7 +19,7 @@ pub enum DjPhase {
     Idle,
     /// The set and the spoken intro are being prepared.
     Preparing,
-    /// The voice is playing over the music.
+    /// The voice is playing; the song waits, silent, until it ends.
     Speaking,
     /// A track of the set plays.
     Playing,

@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.rust.Art
@@ -94,10 +95,8 @@ import dev.psytify.app.ui.icon.PlayCircle
 import dev.psytify.app.ui.icon.PlaylistAdd
 import dev.psytify.app.ui.icon.Refresh
 import dev.psytify.app.ui.icon.Sensors
-import dev.psytify.app.ui.icon.Share2
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
-import dev.psytify.app.ui.icon.UserPlus
 import dev.psytify.app.ui.m3.ArtThumb
 import dev.psytify.app.ui.m3.BottomBarClearance
 import dev.psytify.app.ui.m3.M3PageList
@@ -256,12 +255,21 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
         Spacer(Modifier.height(PsytifyLayout.S5))
         val isPublic = header.publicToggle
         if (isPublic != null) {
+            // Without an account the pill only says why it does not toggle (the hint under it).
+            val hint = header.publicHint
+            val tone = if (hint == null) colors.primary else colors.onSurfaceVariant
             Surface(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(onClickLabel = "Cambia visibilità della playlist") {
-                        onAction(PageAction.TOGGLE_PUBLIC)
-                    },
+                    .then(
+                        if (hint == null) {
+                            Modifier.clickable(onClickLabel = "Cambia visibilità della playlist") {
+                                onAction(PageAction.TOGGLE_PUBLIC)
+                            }
+                        } else {
+                            Modifier.semantics { stateDescription = hint }
+                        },
+                    ),
                 shape = CircleShape,
                 color = colors.surfaceContainerHigh,
                 border = BorderStroke(1.dp, colors.outlineVariant),
@@ -275,10 +283,18 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
                         imageVector = if (isPublic) SimpIcons.Globe else SimpIcons.Lock,
                         contentDescription = null,
                         modifier = Modifier.size(14.dp),
-                        tint = colors.primary,
+                        tint = tone,
                     )
-                    MonoMeta(header.kicker, color = colors.primary)
+                    MonoMeta(header.kicker, color = tone)
                 }
+            }
+            if (hint != null) {
+                Spacer(Modifier.height(PsytifyLayout.S1))
+                Text(
+                    hint,
+                    style = PsytifyText.SECONDARY_BODY,
+                    color = colors.onSurfaceVariant,
+                )
             }
             Spacer(Modifier.height(PsytifyLayout.S2))
         } else if (header.kicker.isNotBlank()) {
@@ -315,28 +331,6 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
                 verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S1),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                if (header.canInvite) {
-                    Surface(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable(onClickLabel = "Invita collaboratori") {
-                                onAction(PageAction.INVITE_COLLABORATORS)
-                            },
-                        shape = CircleShape,
-                        color = colors.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, colors.outlineVariant),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = SimpIcons.Add,
-                                contentDescription = "Invita collaboratori",
-                                modifier = Modifier.size(14.dp),
-                                tint = colors.onSurface,
-                            )
-                        }
-                    }
-                }
                 val ownerName = header.subtitle ?: "Tu"
                 val ownerAvatar = header.ownerAvatar
                 if (ownerAvatar != null) {
@@ -422,8 +416,6 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.SAVE_PLAYLIST -> SimpIcons.PlaylistAdd
     PageAction.NEW_PLAYLIST -> SimpIcons.Add
     PageAction.RENAME -> SimpIcons.Edit
-    PageAction.SHARE -> SimpIcons.Share2
-    PageAction.INVITE_COLLABORATORS -> SimpIcons.UserPlus
     PageAction.CHANGE_IMAGE -> SimpIcons.AddPhotoAlternate
     PageAction.REMOVE_IMAGE -> SimpIcons.HideImage
     PageAction.DELETE -> SimpIcons.Delete

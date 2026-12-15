@@ -166,9 +166,6 @@ pub const ICON_STOP: &str = "icon_stop";
 pub const ICON_PLAYLIST_ADD: &str = "icon_playlist_add";
 pub const ICON_IMAGE_DOWN: &str = "icon_image_down";
 pub const ICON_RESTART: &str = "icon_restart";
-/// Playlist header actions: share and invite collaborators.
-pub const ICON_SHARE: &str = "icon_share";
-pub const ICON_USER_PLUS: &str = "icon_user_plus";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -188,7 +185,6 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_PLAYLIST_ADD => PLAYLIST_ADD,
         ICON_IMAGE_DOWN => IMAGE_DOWN,
         ICON_RESTART => RESTART_ALT,
-        ICON_SHARE => SHARE_2,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,
@@ -235,7 +231,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         "icon_sparkle" => INSIGHTS,
         "icon_chart" => TRENDING_UP,
         "icon_equalizer" => GRAPHIC_EQ,
-        ICON_USER_PLUS => USER_PLUS,
+        "icon_user_plus" => USER_PLUS,
         _ => return None,
     })
 }
@@ -292,9 +288,13 @@ mod tests {
 
     #[test]
     fn every_glyph_is_an_svg_and_every_pixel_icon_has_one() {
-        assert_eq!(ALL.len(), 111);
+        // The count is not pinned: a glyph added elsewhere must not break this. Each one is its own file (a
+        // unique cache key and a unique key in the table) and an SVG.
+        let mut keys = std::collections::HashSet::new();
         for glyph in ALL {
             assert!(glyph.data.starts_with(b"<svg"), "{}", glyph.key);
+            assert!(glyph.key.starts_with("md-icon/"), "{}", glyph.key);
+            assert!(keys.insert(glyph.key), "{} appears twice", glyph.key);
         }
         for name in psytify_design::sprite::ALL_NAMES.iter().filter(|n| n.starts_with("icon_")) {
             assert!(for_sprite(name).is_some(), "{name}");

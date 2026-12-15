@@ -61,8 +61,15 @@ pub const PANEL_MAX_W: f32 = 540.0;
 
 /// Clamps a dragged or persisted right-panel width to whole dp within `[PANEL_MIN_W, max_w]`. Pure.
 pub fn clamp_width(width: f32, max_w: f32) -> f32 {
-    let ceiling = max_w.clamp(PANEL_MIN_W, PANEL_MAX_W);
-    if width.is_finite() { width.round().clamp(PANEL_MIN_W, ceiling) } else { PANEL_MIN_W }
+    clamp_between(width, PANEL_MIN_W, max_w)
+}
+
+/// Clamps a right-panel width to whole dp within `[min_w, max_w]`, both held inside the panel's absolute
+/// limits (and `max_w` never under `min_w`). Pure.
+pub fn clamp_between(width: f32, min_w: f32, max_w: f32) -> f32 {
+    let floor = min_w.clamp(PANEL_MIN_W, PANEL_MAX_W);
+    let ceiling = max_w.clamp(floor, PANEL_MAX_W);
+    if width.is_finite() { width.round().clamp(floor, ceiling) } else { floor }
 }
 
 /// What the panel asks of the window.
@@ -835,6 +842,11 @@ mod tests {
         assert_eq!(clamp_width(500.0, 420.0), 420.0);
         assert_eq!(clamp_width(351.6, 540.0), 352.0);
         assert_eq!(clamp_width(f32::NAN, 540.0), PANEL_MIN_W);
+        // A raised floor holds (the tab planes), and a ceiling under it gives way.
+        assert_eq!(clamp_between(300.0, 352.0, 540.0), 352.0);
+        assert_eq!(clamp_between(500.0, 352.0, 400.0), 400.0);
+        assert_eq!(clamp_between(500.0, 352.0, 300.0), 352.0);
+        assert_eq!(clamp_between(f32::NAN, 352.0, 540.0), 352.0);
     }
 
     #[test]

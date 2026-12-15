@@ -89,6 +89,14 @@ struct Found {
     own_cover: Option<SharedString>,
 }
 
+/// Why the visibility pill does nothing without an account.
+const SIGN_IN_TO_PUBLISH: &str = "Accedi per pubblicare";
+
+/// What the toast says after the visibility pill flips: the state the playlist is in now.
+fn visibility_notice(public: bool) -> &'static str {
+    if public { "Playlist ora pubblica" } else { "Playlist ora privata" }
+}
+
 fn own_owner_name(social: &SocialView) -> SharedString {
     social
         .account
@@ -486,21 +494,11 @@ impl CollectionPage {
         Some(self.frame.row(row))
     }
 
-    /// Toggles `Playlist::public` via `LibraryCmd::SetPlaylistPublic` (synced to the server via `put_playlist`).
+    /// Toggles `Playlist::public` via `LibraryCmd::SetPlaylistPublic` (synced to the server via `put_playlist`)
+    /// and says what the playlist is now.
     fn toggle_public(&self, id: Uuid, current_public: bool, cx: &mut Context<Self>) {
         self.core.read(cx).library(LibraryCmd::SetPlaylistPublic { id, public: !current_public });
-    }
-
-    /// Action slot/hook for sharing a playlist (wired to full share flow by `share-perf`).
-    fn share_playlist(&self, _id: Uuid, name: &str, cx: &mut Context<Self>) {
-        cx.emit(PageEvent::Notice(Notice::info(format!("Link di «{name}» pronto da condividere."))));
-    }
-
-    /// Action slot/hook for inviting collaborators to a playlist (wired by `share-perf`).
-    fn invite_collaborators(&self, _id: Uuid, name: &str, cx: &mut Context<Self>) {
-        cx.emit(PageEvent::Notice(Notice::info(format!(
-            "Invita collaboratori a «{name}» disponibile a breve."
-        ))));
+        cx.emit(PageEvent::Notice(Notice::info(visibility_notice(!current_public))));
     }
 
     fn header(&self, found: &Found, cx: &mut Context<Self>) -> PageHeader {
@@ -510,11 +508,13 @@ impl CollectionPage {
             (_, Some(url)) => HeaderArt::Cover(Some(url.clone())),
             (Collection::Playlist(_) | Collection::Public(_), None) => HeaderArt::Mosaic(self.mosaic.clone()),
         };
+        // A playlist can only be served from an account: signed out it stays private, whatever the flag says.
+        let can_publish = self.social.account.me().is_some();
         let kicker = match self.collection {
             Collection::Liked => "Playlist",
             Collection::Public(_) => "Playlist pubblica",
             Collection::Playlist(_) => {
-                if found.public {
+                if found.public && can_publish {
                     "Playlist pubblica"
                 } else {
                     "Playlist privata"
@@ -530,8 +530,11 @@ impl CollectionPage {
             Collection::Liked => {}
             Collection::Playlist(id) => {
                 let current_public = found.public;
-                let visibility_icon =
-                    if current_public { crate::md::icons::GLOBE } else { crate::md::icons::LOCK };
+                let visibility_icon = if current_public && can_publish {
+                    crate::md::icons::GLOBE
+                } else {
+                    crate::md::icons::LOCK
+                };
                 let owner_link = self.social.account.profile().map(|profile| {
                     let handle = profile.handle.clone();
                     (
@@ -541,27 +544,23 @@ impl CollectionPage {
                         })) as crate::components::control::OnClick,
                     )
                 });
-                let invite_name = found.name.clone();
-                title = title
-                    .kicker_action(
+                title = if can_publish {
+                    title.kicker_action(
                         "col-visibility",
                         visibility_icon,
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.toggle_public(id, current_public, cx);
                         }),
                     )
-                    .owner_strip(crate::components::page_header::OwnerStrip {
-                        name: own_owner_name(&self.social),
-                        avatar: found.owner_avatar.clone(),
-                        owner_click: owner_link,
-                        invite_click: Some((
-                            "col-strip-invite".into(),
-                            std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.invite_collaborators(id, &invite_name, cx);
-                            })),
-                        )),
-                        details: self.meta.clone(),
-                    });
+                } else {
+                    title.kicker_locked("col-visibility", visibility_icon, SIGN_IN_TO_PUBLISH)
+                };
+                title = title.owner_strip(crate::components::page_header::OwnerStrip {
+                    name: own_owner_name(&self.social),
+                    avatar: found.owner_avatar.clone(),
+                    owner_click: owner_link,
+                    details: self.meta.clone(),
+                });
             }
             Collection::Public(_) => {
                 title = title.kicker_icon(crate::md::icons::GLOBE);
@@ -575,7 +574,6 @@ impl CollectionPage {
                                 cx.emit(PageEvent::OpenProfile(handle.clone()))
                             })),
                         )),
-                        invite_click: None,
                         details: self.meta.clone(),
                     });
                 }
@@ -613,37 +611,11 @@ impl CollectionPage {
                 title = title.action(dl_action);
             }
         }
-        if let Collection::Public(id) = self.collection {
-            let share_name = found.name.clone();
-            title = title.action(
-                hero_button("col-share", crate::md::icons::ICON_SHARE).tooltip("Condividi", None).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.share_playlist(id, &share_name, cx);
-                    }),
-                ),
-            );
-        }
         if let Collection::Playlist(id) = self.collection {
-            let share_name = found.name.clone();
-            let invite_name = found.name.clone();
             let rename = found.name.clone();
             let delete = found.name.clone();
             let change = found.name.clone();
             title = title
-                .action(
-                    hero_button("col-share", crate::md::icons::ICON_SHARE)
-                        .tooltip("Condividi", None)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.share_playlist(id, &share_name, cx);
-                        })),
-                )
-                .action(
-                    hero_button("col-invite", crate::md::icons::ICON_USER_PLUS)
-                        .tooltip("Invita collaboratori", None)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.invite_collaborators(id, &invite_name, cx);
-                        })),
-                )
                 .art_action(
                     "col-art",
                     "Cambia immagine",

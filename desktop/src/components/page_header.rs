@@ -99,13 +99,12 @@ fn art(art: HeaderArt) -> AnyElement {
     }
 }
 
-/// Owner metadata strip under a playlist hero title: `+` collaborator button, circular
-/// avatar (or initial fallback), bold owner name, and `• N brani, ...` summary.
+/// Owner metadata strip under a playlist hero title: circular avatar (or initial fallback), bold owner
+/// name, and `• N brani, ...` summary.
 pub struct OwnerStrip {
     pub name: SharedString,
     pub avatar: Option<SharedString>,
     pub owner_click: Option<(ElementId, OnClick)>,
-    pub invite_click: Option<(ElementId, OnClick)>,
     pub details: SharedString,
 }
 
@@ -115,7 +114,9 @@ pub struct PageHeader {
     art: HeaderArt,
     kicker: SharedString,
     kicker_icon: Option<crate::md::icons::Glyph>,
-    kicker_action: Option<(ElementId, OnClick)>,
+    kicker_action: Option<(ElementId, Option<OnClick>)>,
+    /// Why the kicker pill does nothing (shown as its tooltip); set with [`PageHeader::kicker_locked`].
+    kicker_hint: Option<SharedString>,
     title: SharedString,
     link: Option<(ElementId, SharedString, OnClick)>,
     owner_strip: Option<OwnerStrip>,
@@ -140,6 +141,7 @@ impl PageHeader {
             kicker: kicker.into(),
             kicker_icon: None,
             kicker_action: None,
+            kicker_hint: None,
             title: title.into(),
             link: None,
             owner_strip: None,
@@ -169,7 +171,21 @@ impl PageHeader {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.kicker_icon = Some(glyph);
-        self.kicker_action = Some((id.into(), std::rc::Rc::new(handler)));
+        self.kicker_action = Some((id.into(), Some(std::rc::Rc::new(handler))));
+        self
+    }
+
+    /// The same pill without the toggle: dimmed, no hover and no click, and `hint` as its tooltip (for example
+    /// «Accedi per pubblicare» when the playlist cannot be served without an account).
+    pub fn kicker_locked(
+        mut self,
+        id: impl Into<ElementId>,
+        glyph: crate::md::icons::Glyph,
+        hint: impl Into<SharedString>,
+    ) -> Self {
+        self.kicker_icon = Some(glyph);
+        self.kicker_action = Some((id.into(), None));
+        self.kicker_hint = Some(hint.into());
         self
     }
 
@@ -484,6 +500,7 @@ impl PageHeader {
             crate::md::moonlit::title_step(&self.title, room, crate::md::moonlit::OBJECT_STEPS);
         let mut text = div().w_full().flex().flex_col().min_w_0();
         if let Some((id, handler)) = self.kicker_action {
+            let tone = if handler.is_some() { scheme.primary } else { scheme.on_surface_variant };
             let mut pill = div()
                 .id(id)
                 .self_start()
@@ -495,17 +512,23 @@ impl PageHeader {
                 .rounded_full()
                 .bg(md::c(scheme.surface_container_high))
                 .border_1()
-                .border_color(md::c(scheme.outline_variant))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
-                .on_click(move |event, window, cx| handler(event, window, cx));
+                .border_color(md::c(scheme.outline_variant));
+            if let Some(handler) = handler {
+                pill = pill
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
+                    .on_click(move |event, window, cx| handler(event, window, cx));
+            }
             if let Some(glyph) = self.kicker_icon {
-                pill = pill.child(crate::md::icons::Icon::new(glyph, md::c(scheme.primary)).size(13.0));
+                pill = pill.child(crate::md::icons::Icon::new(glyph, md::c(tone)).size(13.0));
             }
             if !self.kicker.is_empty() {
-                pill = pill.child(mono(&self.kicker, md::c(scheme.primary)));
+                pill = pill.child(mono(&self.kicker, md::c(tone)));
             }
-            text = text.child(pill);
+            text = match self.kicker_hint {
+                Some(hint) => text.child(super::tooltip::with_tooltip(pill, hint, None)),
+                None => text.child(pill),
+            };
         } else if !self.kicker.is_empty() {
             if let Some(glyph) = self.kicker_icon {
                 text = text.child(
@@ -541,28 +564,6 @@ impl PageHeader {
                 .gap(dp(identity::space::S2))
                 .min_w_0()
                 .pt(dp(identity::space::S3));
-            if let Some((invite_id, invite_handler)) = strip.invite_click {
-                row = row.child(
-                    div()
-                        .id(invite_id)
-                        .flex_none()
-                        .size(dp(26.0))
-                        .rounded_full()
-                        .bg(md::c(scheme.surface_container_high))
-                        .border_1()
-                        .border_color(md::c(scheme.outline_variant))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
-                        .on_click(move |event, window, cx| invite_handler(event, window, cx))
-                        .child(
-                            crate::md::icons::Icon::new(crate::md::icons::ADD, md::c(scheme.on_surface))
-                                .size(14.0),
-                        ),
-                );
-            }
             let avatar = match strip.avatar {
                 Some(url) => Cover::new(24.0).url(Some(url)).circle().into_any_element(),
                 None => {

@@ -31,6 +31,14 @@ pub(super) fn liked(snapshot: &Snapshot) -> Built {
     page
 }
 
+/// Why the visibility pill does nothing without an account.
+const SIGN_IN_TO_PUBLISH: &str = "Accedi per pubblicare";
+
+/// What the notice says after the visibility pill flips: the state the playlist is in now.
+fn visibility_notice(public: bool) -> String {
+    if public { "Playlist ora pubblica" } else { "Playlist ora privata" }.to_owned()
+}
+
 fn own_owner_name(snapshot: &Snapshot) -> String {
     snapshot
         .social
@@ -59,17 +67,19 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
     let working = cover_work(snapshot, playlist.id);
     let profile = snapshot.social.account.profile();
     let owner_handle = profile.map(|p| p.handle.clone());
+    // A playlist is served from an account: signed out it stays private whatever the flag says, and the pill
+    // only says why it does not toggle.
+    let can_publish = snapshot.social.account.me().is_some();
+    let public = playlist.public && can_publish;
     if let Some(header) = page.header.as_mut() {
-        header.kicker = if playlist.public { "Playlist pubblica" } else { "Playlist privata" }.into();
-        header.public_toggle = Some(playlist.public);
+        header.kicker = if public { "Playlist pubblica" } else { "Playlist privata" }.into();
+        header.public_toggle = Some(public);
+        header.public_hint = (!can_publish).then(|| SIGN_IN_TO_PUBLISH.to_owned());
         header.show_owner_strip = true;
         header.subtitle = Some(own_owner_name(snapshot));
         header.subtitle_opens = owner_handle.is_some();
         header.owner_avatar = profile.and_then(|p| p.avatar_url.clone());
-        header.can_invite = true;
         header.meta = format::playlist_length(tracks.len(), total);
-        header.buttons.push(button(PageAction::Share, "Condividi", false, false));
-        header.buttons.push(button(PageAction::InviteCollaborators, "Invita collaboratori", false, false));
         header.buttons.push(HeaderButton {
             enabled: working.is_none(),
             ..button(PageAction::ChangeImage, "Cambia immagine", false, false)
@@ -88,15 +98,10 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
     if let Some(handle) = owner_handle {
         page.action(PageAction::OpenArtist, Target::Open(Route::Profile { handle }));
     }
-    page.action(
-        PageAction::TogglePublic,
-        Target::Send(Command::library(LibraryCmd::SetPlaylistPublic { id, public: !playlist.public })),
-    );
-    page.action(PageAction::Share, Target::Notice(format!("Link di «{name}» pronto da condividere.")));
-    page.action(
-        PageAction::InviteCollaborators,
-        Target::Notice(format!("Invita collaboratori a «{name}» disponibile a breve.")),
-    );
+    if can_publish {
+        let command = Command::library(LibraryCmd::SetPlaylistPublic { id, public: !playlist.public });
+        page.action(PageAction::TogglePublic, Target::Notify(command, visibility_notice(!playlist.public)));
+    }
     page.action(PageAction::Rename, Target::Dialog(Request::Rename { id, name: name.clone() }));
     page.action(PageAction::RemoveImage, Target::Dialog(Request::RemoveCover { id, name: name.clone() }));
     page.action(PageAction::Delete, Target::Dialog(Request::Delete { id, name }));
@@ -147,11 +152,9 @@ pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
         header.subtitle_opens = true;
         header.owner_avatar = open.owner.avatar_url.clone();
         header.meta = format::playlist_length(tracks.len(), total);
-        header.buttons.push(button(PageAction::Share, "Condividi", false, false));
     }
     let owner = Route::Profile { handle: open.owner.handle.clone() };
     page.action(PageAction::OpenArtist, Target::Open(owner));
-    page.action(PageAction::Share, Target::Notice(format!("Link di «{}» pronto da condividere.", open.name)));
     if tracks.is_empty() {
         page.status = PageStatus::Empty { message: "Questa playlist è vuota.".into() };
     }
@@ -182,7 +185,7 @@ pub(super) fn collection(title: &str, art: Art, tracks: &Arc<[Track]>, snapshot:
         public_toggle: None,
         show_owner_strip: false,
         owner_avatar: None,
-        can_invite: false,
+        public_hint: None,
     });
     page.status = PageStatus::Ready;
     for (index, track) in tracks.iter().enumerate() {
@@ -242,13 +245,36 @@ mod tests {
             assert_eq!(header.kicker, "Playlist privata");
             assert_eq!(header.public_toggle, Some(false));
             assert!(header.show_owner_strip);
-            assert!(header.can_invite);
+            assert_eq!(header.public_hint, None);
             assert_eq!(header.subtitle.as_deref(), Some("Psymariux"));
             assert_eq!(header.owner_avatar.as_deref(), Some("https://cdn.example/a.png"));
             assert_eq!(header.meta, "1 brano, 48 min");
-            assert!(header.buttons.iter().any(|b| b.action == PageAction::Share));
-            assert!(header.buttons.iter().any(|b| b.action == PageAction::InviteCollaborators));
         }
         assert!(built.actions.iter().any(|(a, _)| *a == PageAction::TogglePublic));
+        let toggle = built.actions.iter().find(|(a, _)| *a == PageAction::TogglePublic);
+        assert!(matches!(
+            toggle,
+            Some((_, Target::Notify(_, text))) if text.as_str() == "Playlist ora pubblica"
+        ));
+    }
+
+    #[test]
+    fn signed_out_the_visibility_pill_is_private_and_does_not_toggle() {
+        let mut list = Playlist::new("Sera", vec![track(1)]);
+        list.public = true;
+        let id = list.id;
+        let mut snapshot = Snapshot::default();
+        let mut library = (*snapshot.library).clone();
+        library.playlists = vec![list].into();
+        snapshot.library = Arc::new(library);
+
+        let built = playlist(id, &snapshot);
+        assert!(built.header.is_some());
+        if let Some(header) = built.header.as_ref() {
+            assert_eq!(header.kicker, "Playlist privata");
+            assert_eq!(header.public_toggle, Some(false));
+            assert_eq!(header.public_hint.as_deref(), Some("Accedi per pubblicare"));
+        }
+        assert!(!built.actions.iter().any(|(a, _)| *a == PageAction::TogglePublic));
     }
 }

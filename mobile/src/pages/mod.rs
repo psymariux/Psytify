@@ -255,10 +255,6 @@ pub enum PageAction {
     ClearHistory,
     /// Toggle a user playlist's visibility (`PLAYLIST PUBBLICA` / `PLAYLIST PRIVATA`).
     TogglePublic,
-    /// Share hook for playlists (`share-perf` wires full sharing).
-    Share,
-    /// Invite collaborators hook for playlists (`share-perf` wires invites).
-    InviteCollaborators,
 }
 
 /// A button of a row («Scaricati»).
@@ -324,8 +320,8 @@ pub struct Header {
     pub show_owner_strip: bool,
     /// Circular owner avatar URL (`None` renders the initial fallback when `show_owner_strip` is true).
     pub owner_avatar: Option<String>,
-    /// Shows the `+` invite-collaborators button on the owner strip.
-    pub can_invite: bool,
+    /// Why the visibility pill does nothing («Accedi per pubblicare» without an account); `None` when it toggles.
+    pub public_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Enum)]
@@ -506,8 +502,6 @@ pub(crate) enum Target {
     JoinInvite(String),
     /// Put this text on the clipboard.
     Copy(String),
-    /// Show a non-error status notice (used for Share / InviteCollaborators hooks).
-    Notice(String),
 }
 
 /// What a row watches to show its state: a track of the queue or an import.
@@ -940,10 +934,6 @@ impl PageHandle {
                 Tap::Nothing
             }
             Target::Copy(text) => Tap::Copy { text },
-            Target::Notice(notice) => {
-                self.inner.listener().notice(notice, false);
-                Tap::Nothing
-            }
         }
     }
 }

@@ -95,7 +95,7 @@ pub(super) fn build(id: Uuid, snapshot: &Snapshot, ui: &Ui) -> Built {
         public_toggle: None,
         show_owner_strip: false,
         owner_avatar: None,
-        can_invite: false,
+        public_hint: None,
     });
     page.status = PageStatus::Ready;
 

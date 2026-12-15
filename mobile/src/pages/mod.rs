@@ -437,6 +437,7 @@ impl Page {
     /// again under it).
     fn ensure(&self, snapshot: &Snapshot) -> Vec<Command> {
         match self {
+            Self::Search => vec![Command::Catalog(CatalogCmd::EnsureGenres)],
             Self::Album(id) => vec![Command::Catalog(CatalogCmd::Ensure(Resource::Album(*id)))],
             Self::Artist(id) => vec![Command::Catalog(CatalogCmd::Ensure(Resource::Artist(*id)))],
             Self::Source(playlist) => {

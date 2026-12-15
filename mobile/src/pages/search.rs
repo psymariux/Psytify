@@ -5,6 +5,7 @@
 //! and Internet Archive. The field sends `CatalogCmd::SearchInput`: the 300 ms wait and «the last
 //! search wins» are the core's. With nothing searched, clearable past searches and «Esplora» genres.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use psytify_core::Command;
@@ -12,10 +13,14 @@ use psytify_core::Snapshot;
 use psytify_core::api::{
     AlbumSummary, ArtistSummary, DiscoverItem, MetaArtist, SourceItem, SourceKind, SourcePlaylist, Track,
 };
-use psytify_core::catalog::Load;
+use psytify_core::catalog::{EXPLORE_GENRES, Load};
 use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd};
 use psytify_core::error::AppError;
+use psytify_core::search::{
+    BestCandidates, BestMatch, LocalPlaylist, LocalTrack, local_search, pick_best_match,
+};
 use psytify_core::snapshot::Importing;
+use uuid::Uuid;
 
 use super::{
     Art, Built, Chip, Mark, PageAction, PageStatus, Route, Row, RowAction, RowState, SourceRef, Target, Tone,
@@ -29,9 +34,10 @@ const OFFICIAL_TRACKS: usize = 12;
 /// Artists, albums and playlists shown per section.
 const CARDS: usize = 6;
 
-/// Quick genre and mood chips for the idle Search screen («Esplora»).
-pub(crate) const EXPLORE_GENRES: [&str; 8] =
-    ["Hip-Hop", "Rock", "Pop", "Elettronica", "Indie", "Jazz", "Italiano", "Lo-Fi"];
+/// Quick genre and mood titles for the idle Search screen («Esplora»).
+pub(crate) fn explore_genres() -> Vec<String> {
+    EXPLORE_GENRES.iter().map(|genre| genre.title.to_owned()).collect()
+}
 
 /// Filter chips for search results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,81 +76,6 @@ impl Kind {
             Self::Lossless => "Nessun brano lossless trovato per questa ricerca.",
         }
     }
-}
-
-/// Which item in `Kind::All` is featured as «Risultato migliore».
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BestMatch {
-    OfficialArtist(usize),
-    ServerArtist(usize),
-    Track(usize),
-    Source(usize),
-    ServerAlbum(usize),
-    OfficialAlbum(usize),
-    OfficialPlaylist(usize),
-}
-
-struct BestCandidates<'a> {
-    official_artists: &'a [MetaArtist],
-    server_artists: &'a [ArtistSummary],
-    tracks: &'a [Track],
-    sources: &'a [SourceItem],
-    official_albums: &'a [&'a SourcePlaylist],
-    server_albums: &'a [AlbumSummary],
-    official_playlists: &'a [&'a SourcePlaylist],
-}
-
-/// Match quality of `candidate` against a lowercased query: 3 exact, 2 prefix, 1 substring, 0 none.
-fn match_rank(candidate: &str, query_lower: &str) -> u8 {
-    if query_lower.is_empty() {
-        return 0;
-    }
-    let normalized = candidate.trim().to_lowercase();
-    if normalized == query_lower {
-        3
-    } else if normalized.starts_with(query_lower) {
-        2
-    } else if normalized.contains(query_lower) {
-        1
-    } else {
-        0
-    }
-}
-
-/// Picks the best single result for «Risultato migliore» against `query`.
-fn pick_best_match(query: &str, candidates: &BestCandidates<'_>) -> Option<BestMatch> {
-    let q = query.trim().to_lowercase();
-    let mut best: Option<((u8, u8), BestMatch)> = None;
-    let mut consider = |rank: u8, priority: u8, candidate: BestMatch| {
-        let key = (rank, priority);
-        if best.is_none_or(|(current, _)| key > current) {
-            best = Some((key, candidate));
-        }
-    };
-
-    if let Some(artist) = candidates.official_artists.first() {
-        let rich = u8::from(artist.fans > 0 || artist.image_url.is_some());
-        consider(match_rank(&artist.name, &q), 70 + rich, BestMatch::OfficialArtist(0));
-    }
-    if let Some(artist) = candidates.server_artists.first() {
-        consider(match_rank(&artist.name, &q), 69, BestMatch::ServerArtist(0));
-    }
-    if let Some(track) = candidates.tracks.first() {
-        consider(match_rank(&track.title, &q), 60, BestMatch::Track(0));
-    }
-    if let Some(source) = candidates.sources.first() {
-        consider(match_rank(&source.title, &q), 58, BestMatch::Source(0));
-    }
-    if let Some(album) = candidates.server_albums.first() {
-        consider(match_rank(&album.title, &q), 50, BestMatch::ServerAlbum(0));
-    }
-    if let Some(album) = candidates.official_albums.first() {
-        consider(match_rank(&album.title, &q), 48, BestMatch::OfficialAlbum(0));
-    }
-    if let Some(playlist) = candidates.official_playlists.first() {
-        consider(match_rank(&playlist.title, &q), 40, BestMatch::OfficialPlaylist(0));
-    }
-    best.map(|(_, item)| item)
 }
 
 fn is_lossless(track: &Track) -> bool {
@@ -190,6 +121,11 @@ pub(super) fn build(snapshot: &Snapshot, ui: &Ui) -> Built {
     let server_albums: Vec<&AlbumSummary> = server_albums_slice.iter().take(CARDS).collect();
     let archive_items = search.discover.ready().map_or(&[][..], |items| &items[..]);
 
+    let extra_lib = snapshot.catalog.library.tracks.ready().map_or(&[][..], |t| t.as_slice());
+    let mut local = local_search(&search.submitted, &snapshot.library, extra_lib);
+    let server_ids: HashSet<Uuid> = server_tracks_slice.iter().map(|t| t.id).collect();
+    local.tracks.retain(|item| !server_ids.contains(&item.track.id));
+
     let any_overall = !official_artists.is_empty()
         || !official_sources.is_empty()
         || !official_albums.is_empty()
@@ -197,6 +133,8 @@ pub(super) fn build(snapshot: &Snapshot, ui: &Ui) -> Built {
         || !server_tracks_slice.is_empty()
         || !server_artists.is_empty()
         || !server_albums.is_empty()
+        || !local.tracks.is_empty()
+        || !local.playlists.is_empty()
         || !archive_items.is_empty()
         || matches!(search.sources, Load::Loading | Load::Failed(_))
         || matches!(search.discover, Load::Loading | Load::Failed(_));
@@ -248,6 +186,28 @@ pub(super) fn build(snapshot: &Snapshot, ui: &Ui) -> Built {
             official_artists,
             official_artist,
         );
+    }
+
+    if matches!(kind, Kind::All | Kind::Playlists) && !local.playlists.is_empty() {
+        let refs: Vec<&LocalPlaylist> = local.playlists.iter().collect();
+        cards(
+            &mut page,
+            "local-playlists",
+            "Le tue playlist",
+            format!("{} playlist", refs.len()),
+            refs,
+            local_playlist_row,
+        );
+    }
+
+    if matches!(kind, Kind::All | Kind::Songs) && !local.tracks.is_empty() {
+        push_local_tracks(&mut page, &local.tracks);
+    } else if kind == Kind::Lossless {
+        let lossless_local: Vec<LocalTrack> =
+            local.tracks.iter().filter(|item| is_lossless(&item.track)).cloned().collect();
+        if !lossless_local.is_empty() {
+            push_local_tracks(&mut page, &lossless_local);
+        }
     }
 
     if matches!(kind, Kind::All | Kind::Songs) {
@@ -316,6 +276,28 @@ pub(super) fn build(snapshot: &Snapshot, ui: &Ui) -> Built {
             server_albums,
             server_album,
         );
+    }
+
+    if matches!(kind, Kind::All | Kind::Playlists) && !local.playlists.is_empty() {
+        let refs: Vec<&LocalPlaylist> = local.playlists.iter().collect();
+        cards(
+            &mut page,
+            "local-playlists",
+            "Le tue playlist",
+            format!("{} playlist", refs.len()),
+            refs,
+            local_playlist_row,
+        );
+    }
+
+    if matches!(kind, Kind::All | Kind::Songs) && !local.tracks.is_empty() {
+        push_local_tracks(&mut page, &local.tracks);
+    } else if kind == Kind::Lossless {
+        let lossless_local: Vec<LocalTrack> =
+            local.tracks.iter().filter(|item| is_lossless(&item.track)).cloned().collect();
+        if !lossless_local.is_empty() {
+            push_local_tracks(&mut page, &lossless_local);
+        }
     }
 
     if matches!(kind, Kind::All | Kind::Songs) {
@@ -504,6 +486,40 @@ fn push_server_tracks(page: &mut Built, tracks: &Arc<[Track]>) {
         };
         page.push(row, Mark::Track(track.id), Target::Play(Arc::clone(tracks), index));
     }
+}
+
+fn push_local_tracks(page: &mut Built, items: &[LocalTrack]) {
+    let tracks: Arc<[Track]> = items.iter().map(|item| item.track.clone()).collect();
+    page.heading("local-tracks", "Nella tua libreria", format::tracks(items.len()));
+    for (index, local) in items.iter().enumerate() {
+        let track = &local.track;
+        let row = Row::Track {
+            key: format!("local:{index}:{}", track.id),
+            number: None,
+            art: Some(Art::Cover { url: track.cover_url.clone() }),
+            title: track.title.clone(),
+            subtitle: format!("{} · {}", track.artist.name, local.source.label()),
+            duration: format::clock(track.duration_ms),
+            state: RowState::Idle,
+            more: true,
+            download: DownloadMark::None,
+        };
+        page.push(row, Mark::Track(track.id), Target::Play(Arc::clone(&tracks), index));
+    }
+}
+
+fn local_playlist_row(page: &mut Built, index: usize, local: &LocalPlaylist) {
+    let playlist = &local.playlist;
+    let cover = playlist.art_url().or_else(|| playlist.tracks.iter().find_map(|t| t.cover_url.clone()));
+    let detail = format!("Playlist · {}", format::tracks(playlist.tracks.len()));
+    item(
+        page,
+        format!("local-playlist:{index}:{}", playlist.id),
+        Art::Cover { url: cover },
+        &playlist.name,
+        detail,
+        Target::Open(Route::Playlist { id: playlist.id.to_string() }),
+    );
 }
 
 fn archive_lossless_section(page: &mut Built, load: &Load<Arc<[DiscoverItem]>>) {

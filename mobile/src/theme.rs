@@ -3,6 +3,8 @@
 //! are `0xAARRGGBB`, ready for Compose's `Color(Int)`.
 
 use psytify_core::artwork::ArtworkTheme as CoreTheme;
+use psytify_design::contrast::contrast_ratio;
+use psytify_design::identity::palette::{TEXT_PRIMARY, TEXT_SECONDARY};
 use psytify_design::m3::Scheme;
 use psytify_design::tokens::color::Rgba;
 
@@ -89,6 +91,62 @@ pub struct ArtworkTheme {
     pub backdrop: Cover,
 }
 
+/// Legible artwork-derived colour field and accent for genre cards, keeping WCAG AA contrast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ArtSwatch {
+    pub field: u32,
+    pub bright: u32,
+    pub subtitle: u32,
+}
+
+fn rgba_from_argb(argb_val: u32) -> Rgba {
+    Rgba::rgb(((argb_val >> 16) & 0xFF) as u8, ((argb_val >> 8) & 0xFF) as u8, (argb_val & 0xFF) as u8)
+}
+
+fn lerp_rgb(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round().clamp(0.0, 255.0) as u8
+    };
+    Rgba::rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// Derives an AA-legible field, bright kicker, and subtitle colour from `theme`. Pure.
+#[uniffi::export]
+pub fn artwork_swatch(theme: &ArtworkTheme) -> ArtSwatch {
+    let raw_field = rgba_from_argb(theme.immersive);
+    let mut field = Rgba::rgb(0, 0, 0);
+    for step in 0..=20u8 {
+        let candidate = lerp_rgb(raw_field, Rgba::rgb(0, 0, 0), f32::from(step) * 0.05);
+        if contrast_ratio(TEXT_PRIMARY, candidate) >= 6.5 {
+            field = candidate;
+            break;
+        }
+    }
+
+    let raw_bright =
+        theme.palette.light_vibrant.or(theme.palette.vibrant).map(rgba_from_argb).unwrap_or(TEXT_PRIMARY);
+    let mut bright = TEXT_PRIMARY;
+    for step in 0..=10u8 {
+        let candidate = lerp_rgb(raw_bright, Rgba::rgb(255, 255, 255), f32::from(step) * 0.08);
+        if contrast_ratio(candidate, field) >= 4.5 {
+            bright = candidate;
+            break;
+        }
+    }
+
+    let mut subtitle = TEXT_PRIMARY;
+    for step in 0..=10u8 {
+        let candidate = lerp_rgb(TEXT_SECONDARY, TEXT_PRIMARY, f32::from(step) * 0.10);
+        if contrast_ratio(candidate, field) >= 4.5 {
+            subtitle = candidate;
+            break;
+        }
+    }
+
+    ArtSwatch { field: argb(field), bright: argb(bright), subtitle: argb(subtitle) }
+}
+
 impl From<&CoreTheme> for ArtworkTheme {
     fn from(theme: &CoreTheme) -> Self {
         let swatch = |s: Option<psytify_core::artwork::palette::Swatch>| {
@@ -168,5 +226,9 @@ mod tests {
         assert_eq!(theme.backdrop.side, 32);
         assert_eq!(theme.backdrop.rgba.len(), 32 * 32 * 4);
         assert!(theme.glow_dark.is_some() && theme.glow_light.is_some());
+        let swatch = artwork_swatch(&theme);
+        assert!(contrast_ratio(TEXT_PRIMARY, rgba_from_argb(swatch.field)) >= 6.5);
+        assert!(contrast_ratio(rgba_from_argb(swatch.bright), rgba_from_argb(swatch.field)) >= 4.5);
+        assert!(contrast_ratio(rgba_from_argb(swatch.subtitle), rgba_from_argb(swatch.field)) >= 4.5);
     }
 }

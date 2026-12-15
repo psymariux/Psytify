@@ -170,7 +170,7 @@ fn past_searches_are_rows_that_search_again_and_can_be_cleared() {
     ));
     assert_eq!(
         crate::search_explore_genres(),
-        ["Hip-Hop", "Rock", "Pop", "Elettronica", "Indie", "Jazz", "Italiano", "Lo-Fi"]
+        ["Hip-Hop", "Rock", "Pop", "Elettronica", "Indie", "Jazz", "Classica", "Italiano", "Lo-Fi", "J-Pop"]
     );
 }
 
@@ -241,6 +241,28 @@ fn search_filter_chips_filter_sections_and_lossless() {
         ["c 6", "- Nessuna playlist trovata per questa ricerca.", "a Mostra tutto"]
     );
     assert!(matches!(empty_filter.targets.last(), Some(Target::ResetFilter)));
+}
+
+#[test]
+fn search_includes_local_fuzzy_matches_when_server_is_empty_or_failed() {
+    let mut liked = track(10);
+    liked.title = "Ocha e caffè".into();
+    liked.artist.name = "Marea Kuroi".into();
+    let mut core = LocalCore::new(Config::default(), 1);
+    core.send(Command::library(LibraryCmd::ToggleLike(liked)));
+    core.send(Command::Catalog(CatalogCmd::SearchInput("caffe".into())));
+    core.fire_search();
+    let jobs = core.take_jobs();
+    let search_t = jobs
+        .iter()
+        .find_map(|job| if let PendingJob::Search { ticket, .. } = job { Some(*ticket) } else { None })
+        .unwrap();
+    core.searched(search_t, Err(psytify_core::error::AppError::Network));
+
+    let page = search::build(&core.snapshot(), &Ui::default());
+    assert_eq!(page.status, PageStatus::Ready);
+    assert!(kinds(&page).iter().any(|k| k == "# Nella tua libreria"));
+    assert!(kinds(&page).iter().any(|k| k.contains("Ocha e caffè")));
 }
 
 fn album_track(n: u128, album: u128) -> Track {

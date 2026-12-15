@@ -22,7 +22,7 @@ use super::indicators::{DownloadSteps, Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use super::tile::Cover;
 use super::track_row::{INDEX_W, ROW_PAD, corner_of, row_hover_fill, row_rule};
-use crate::md::icons::{self, Icon};
+use crate::md::icons::{self, Glyph, Icon};
 use crate::md::shape::inset_ring;
 use crate::theme::md;
 use crate::theme::{IdText, dp};
@@ -36,6 +36,8 @@ pub enum RowArt {
     Round(Option<SharedString>),
     /// A sprite on a `GRAPHITE` field (the heart of «Brani che ti piacciono»), tinted `ICON_ACTIVE`.
     Sprite(&'static str),
+    /// A monochrome glyph or brand mark on a `surface-container-highest` tile.
+    Glyph(Glyph),
     /// No art (a ranking of names, where the index is already there).
     None,
 }
@@ -215,6 +217,19 @@ pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .child(Icon::new(glyph, tint).size((side * 0.5).clamp(16.0, 32.0)))
+                .into_any_element()
+        }
+        RowArt::Glyph(glyph) => {
+            let tint = md::c(scheme.on_surface);
+            div()
+                .flex_none()
+                .size(dp(side))
+                .rounded(dp(radius))
+                .bg(md::c(scheme.surface_container_highest))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(glyph, tint).size((side * 0.5).clamp(16.0, 28.0)))
                 .into_any_element()
         }
         RowArt::None => div().into_any_element(),

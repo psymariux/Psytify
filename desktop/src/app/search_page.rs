@@ -13,27 +13,29 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
+    AnyElement, ClickEvent, Context, Corners, Entity, InteractiveElement, IntoElement, ListAlignment,
+    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, div, list,
 };
 use psytify_core::api::{
     AlbumSummary, ArtistSummary, DiscoverItem, MetaArtist, SearchResults, SourceItem, SourceKind,
     SourcePlaylist, Track,
 };
-use psytify_core::catalog::Load;
+use psytify_core::catalog::{EXPLORE_GENRES, ExploreGenre, Load};
 use psytify_core::command::{CatalogCmd, ExternalCmd, LibraryCmd, PlaybackCmd};
 use psytify_core::config::taste::SavedAlbum;
-use psytify_core::import_link::{PlaylistLink, playlist_link, video_link};
+use psytify_core::import_link::{extract_playlist_link, extract_video_link};
+use psytify_core::search::{BestCandidates, BestMatch, LocalSearchResults, local_search, pick_best_match};
 use psytify_core::shared::Shared;
-use psytify_core::snapshot::{CatalogView, DownloadsView, ExternalView, SearchView};
+use psytify_core::snapshot::{CatalogView, DownloadsView, ExternalView, LibraryView, SearchView};
+use psytify_design::brand;
+use psytify_design::contrast::contrast_ratio;
 use psytify_design::identity;
-use psytify_design::identity::palette::ACCENT_WARM;
-use psytify_design::identity::typography::{
-    BODY, METADATA, PAGE_TITLE, SECONDARY_BODY, SECTION_TITLE, TRACK_TITLE,
-};
+use psytify_design::identity::palette::{self, ACCENT_WARM};
+use psytify_design::identity::typography::{BODY, METADATA, PAGE_TITLE, SECONDARY_BODY, SECTION_TITLE};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
-    CONTROL_BORDER_HOVER, LINE_SUBTLE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_ERROR, TEXT_PRIMARY,
+    CONTROL_BORDER_HOVER, LINE_SUBTLE, Rgba, SURFACE_RAISED, SURFACE_SELECTED, TEXT_ERROR, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use psytify_design::tokens::size::{TILE_GAP, tile_grid};
@@ -61,10 +63,15 @@ use crate::components::tile::{AlbumTile, Cover, TILE_PAD};
 use crate::components::tooltip::with_tooltip;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
+use crate::covers::Covers;
 use crate::format;
 use crate::md::icons::{self, Glyph, Icon};
 use crate::md::shape::{focus_ring, hairline_border, static_ring};
+use crate::md::swatches::{Swatch, Swatches};
 use crate::theme::{IdText, TypeStyle, col, dp, geist_weight, hairline, md, mix, r, raw};
+
+const SPOTIFY_GLYPH: Glyph = Glyph::from_static("brand/spotify", brand::SPOTIFY);
+const YOUTUBE_GLYPH: Glyph = Glyph::from_static("brand/youtube", brand::YOUTUBE);
 
 /// Official catalogue tracks shown below the hero/shelves: the others are found by refining the search.
 const OFFICIAL_TRACKS: usize = 12;
@@ -92,6 +99,8 @@ enum Section {
     Server,
     ServerArtists,
     ServerAlbums,
+    LocalTracks,
+    LocalPlaylists,
     Archive,
 }
 
@@ -105,6 +114,8 @@ impl Section {
             Self::Server => "Già nel catalogo",
             Self::ServerArtists => "Artisti nel catalogo",
             Self::ServerAlbums => "Album nel catalogo",
+            Self::LocalTracks => "Nella tua libreria",
+            Self::LocalPlaylists => "Le tue playlist",
             Self::Archive => "Da Internet Archive",
         }
     }
@@ -115,8 +126,8 @@ impl Section {
             Self::OfficialArtists | Self::ServerArtists if count == 1 => "1 artista".to_owned(),
             Self::OfficialArtists | Self::ServerArtists => format!("{count} artisti"),
             Self::OfficialAlbums | Self::ServerAlbums => format!("{count} album"),
-            Self::OfficialPlaylists => format!("{count} playlist"),
-            Self::Official | Self::Server | Self::Archive => format::tracks(count),
+            Self::OfficialPlaylists | Self::LocalPlaylists => format!("{count} playlist"),
+            Self::Official | Self::Server | Self::LocalTracks | Self::Archive => format::tracks(count),
         }
     }
 
@@ -136,21 +147,10 @@ impl Section {
             Self::OfficialAlbums => Some(2),
             Self::ServerAlbums => Some(3),
             Self::OfficialPlaylists => Some(4),
-            Self::Official | Self::Server | Self::Archive => None,
+            Self::LocalPlaylists => Some(5),
+            Self::Official | Self::Server | Self::LocalTracks | Self::Archive => None,
         }
     }
-}
-
-/// Which item in `Kind::All` is featured as «Risultato migliore».
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BestMatch {
-    OfficialArtist(usize),
-    ServerArtist(usize),
-    Track(usize),
-    Source(usize),
-    ServerAlbum(usize),
-    OfficialAlbum(usize),
-    OfficialPlaylist(usize),
 }
 
 /// A track shown in the hero «Brani» panel next to «Risultato migliore».
@@ -176,6 +176,7 @@ enum Row {
     Problem(Section, String),
     Source(usize),
     Track(usize),
+    LocalTrack(usize),
     Archive(usize),
     /// Empty filter state when a specific chip has zero matches.
     EmptyFilter(Kind),
@@ -227,11 +228,11 @@ impl Kind {
         use Section::*;
         match self {
             Self::All => true,
-            Self::Songs => matches!(section, Official | Server | Archive),
+            Self::Songs => matches!(section, Official | Server | LocalTracks | Archive),
             Self::Artists => matches!(section, OfficialArtists | ServerArtists),
             Self::Albums => matches!(section, OfficialAlbums | ServerAlbums),
-            Self::Playlists => matches!(section, OfficialPlaylists),
-            Self::Lossless => matches!(section, Server | Archive),
+            Self::Playlists => matches!(section, OfficialPlaylists | LocalPlaylists),
+            Self::Lossless => matches!(section, Server | LocalTracks | Archive),
         }
     }
 }
@@ -268,70 +269,6 @@ fn tile_layout(inner: f32) -> (usize, f32) {
     (columns.max(1), tile.clamp(TILE_MIN_SIDE, TILE_MAX_SIDE))
 }
 
-/// Match quality of `candidate` against a lowercased query: 3 exact, 2 prefix, 1 substring, 0 none.
-fn match_rank(candidate: &str, query_lower: &str) -> u8 {
-    if query_lower.is_empty() {
-        return 0;
-    }
-    let normalized = candidate.trim().to_lowercase();
-    if normalized == query_lower {
-        3
-    } else if normalized.starts_with(query_lower) {
-        2
-    } else if normalized.contains(query_lower) {
-        1
-    } else {
-        0
-    }
-}
-
-/// Candidate slices evaluated for «Risultato migliore».
-struct BestCandidates<'a> {
-    official_artists: &'a [MetaArtist],
-    server_artists: &'a [ArtistSummary],
-    tracks: &'a [Track],
-    sources: &'a [SourceItem],
-    official_albums: &'a [SourcePlaylist],
-    server_albums: &'a [AlbumSummary],
-    official_playlists: &'a [SourcePlaylist],
-}
-
-/// Picks the best single result for «Risultato migliore» against `query`. Pure.
-fn pick_best_match(query: &str, candidates: &BestCandidates<'_>) -> Option<BestMatch> {
-    let q = query.trim().to_lowercase();
-    let mut best: Option<((u8, u8), BestMatch)> = None;
-    let mut consider = |rank: u8, priority: u8, candidate: BestMatch| {
-        let key = (rank, priority);
-        if best.is_none_or(|(current, _)| key > current) {
-            best = Some((key, candidate));
-        }
-    };
-
-    if let Some(artist) = candidates.official_artists.first() {
-        let rich = u8::from(artist.fans > 0 || artist.image_url.is_some());
-        consider(match_rank(&artist.name, &q), 70 + rich, BestMatch::OfficialArtist(0));
-    }
-    if let Some(artist) = candidates.server_artists.first() {
-        consider(match_rank(&artist.name, &q), 69, BestMatch::ServerArtist(0));
-    }
-    if let Some(track) = candidates.tracks.first() {
-        consider(match_rank(&track.title, &q), 60, BestMatch::Track(0));
-    }
-    if let Some(source) = candidates.sources.first() {
-        consider(match_rank(&source.title, &q), 58, BestMatch::Source(0));
-    }
-    if let Some(album) = candidates.server_albums.first() {
-        consider(match_rank(&album.title, &q), 50, BestMatch::ServerAlbum(0));
-    }
-    if let Some(album) = candidates.official_albums.first() {
-        consider(match_rank(&album.title, &q), 48, BestMatch::OfficialAlbum(0));
-    }
-    if let Some(playlist) = candidates.official_playlists.first() {
-        consider(match_rank(&playlist.title, &q), 40, BestMatch::OfficialPlaylist(0));
-    }
-    best.map(|(_, item)| item)
-}
-
 /// Collects up to `HERO_TRACKS` tracks for the «Brani» column beside «Risultato migliore», preferring
 /// directly playable server tracks and filling remaining slots from official catalogue tracks without
 /// repeating the same `(title, artist)`. Pure.
@@ -354,7 +291,7 @@ fn collect_hero_tracks(tracks: &[Track], sources: &[SourceItem]) -> Vec<HeroTrac
     out
 }
 
-/// Artists, albums and playlists besides the tracks (already capped to [`CARDS`]).
+/// Artists, albums, playlists and local fuzzy matches besides the tracks (already capped).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Cards {
     official_artists: usize,
@@ -362,6 +299,8 @@ struct Cards {
     official_playlists: usize,
     server_artists: usize,
     server_albums: usize,
+    local_tracks: usize,
+    local_playlists: usize,
 }
 
 /// What the page shows.
@@ -447,6 +386,7 @@ fn card_section(rows: &mut Vec<Row>, which: Section, count: usize, kind: Kind, g
 #[derive(Clone, Copy, Debug, Default)]
 struct LosslessRows<'a> {
     tracks: &'a [usize],
+    local_tracks: &'a [usize],
     archive: &'a [usize],
 }
 
@@ -495,6 +435,9 @@ fn plan_all(
     if kind.keeps(Section::OfficialPlaylists) {
         card_section(&mut all_rows, Section::OfficialPlaylists, extra.official_playlists, kind, grid_cols);
     }
+    if kind.keeps(Section::LocalPlaylists) {
+        card_section(&mut all_rows, Section::LocalPlaylists, extra.local_playlists, kind, grid_cols);
+    }
 
     if kind.keeps(Section::Official) {
         let shown = sources.rows().min(OFFICIAL_TRACKS);
@@ -512,6 +455,17 @@ fn plan_all(
                 all_rows.push(Row::Heading(Section::Server, tracks));
                 all_rows.extend((0..tracks).map(Row::Track));
             }
+        }
+    }
+    if kind.keeps(Section::LocalTracks) {
+        if kind == Kind::Lossless {
+            if !lossless.local_tracks.is_empty() {
+                all_rows.push(Row::Heading(Section::LocalTracks, lossless.local_tracks.len()));
+                all_rows.extend(lossless.local_tracks.iter().copied().map(Row::LocalTrack));
+            }
+        } else if extra.local_tracks > 0 {
+            all_rows.push(Row::Heading(Section::LocalTracks, extra.local_tracks));
+            all_rows.extend((0..extra.local_tracks).map(Row::LocalTrack));
         }
     }
     if kind.keeps(Section::Archive) {
@@ -545,6 +499,8 @@ fn plan_all(
         || extra.official_albums > 0
         || extra.server_albums > 0
         || extra.official_playlists > 0
+        || extra.local_playlists > 0
+        || extra.local_tracks > 0
         || sources.rows() > 0
         || results.rows() > 0
         || discover.rows() > 0
@@ -573,17 +529,14 @@ fn link_plan(video: bool, playlist: bool) -> Plan {
     Plan { screen: Screen::List, rows }
 }
 
-/// The text of the field as a link to a YouTube video to play: the link.
+/// The text of the field as a link to a YouTube video to play: the extracted link.
 pub fn pasted_video(text: &str) -> Option<String> {
-    video_link(text).map(|_| text.trim().to_owned())
+    extract_video_link(text).map(|(url, _)| url)
 }
 
-/// The text of the field as a playlist link to import: the link and the service's name.
+/// The text of the field as a playlist link to import: the extracted link and the service's name.
 pub fn pasted_link(text: &str) -> Option<(String, &'static str)> {
-    match playlist_link(text) {
-        PlaylistLink::Supported(service) => Some((text.trim().to_owned(), service)),
-        _ => None,
-    }
+    extract_playlist_link(text)
 }
 
 /// The texts of a track row, ready: the view does not format or allocate strings per row at every draw.
@@ -700,6 +653,7 @@ fn release_card(release: &SourcePlaylist) -> CardMeta {
 pub struct SearchPage {
     core: Entity<CoreModel>,
     catalog: Arc<CatalogView>,
+    library: Arc<LibraryView>,
     downloads: Arc<DownloadsView>,
     external: Arc<ExternalView>,
     /// A right click on a result waiting for its track to open the menu.
@@ -715,6 +669,9 @@ pub struct SearchPage {
     tracks: Vec<RowText>,
     sources: Vec<SourceData>,
     archive: Vec<SourceData>,
+    local: LocalSearchResults,
+    local_track_rows: Vec<RowText>,
+    local_playlist_cards: Vec<CardMeta>,
     official_artists: Vec<CardMeta>,
     server_artists: Vec<CardMeta>,
     official_albums: Vec<SourcePlaylist>,
@@ -722,7 +679,8 @@ pub struct SearchPage {
     server_albums: Vec<CardMeta>,
     official_playlists: Vec<SourcePlaylist>,
     official_playlist_cards: Vec<CardMeta>,
-    shelves: [ShelfState; 5],
+    shelves: [ShelfState; 6],
+    swatches: Swatches,
     list: ListState,
     frame: PageFrame,
     /// The enter step of each row (a heading or shelf starts one).
@@ -754,6 +712,7 @@ impl SearchPage {
         let snapshot = core.read(cx).snapshot();
         let mut page = Self {
             catalog: Arc::clone(&snapshot.catalog),
+            library: Arc::clone(&snapshot.library),
             downloads: Arc::clone(&snapshot.downloads),
             external: Arc::clone(&snapshot.external),
             source_menu: Default::default(),
@@ -768,6 +727,9 @@ impl SearchPage {
             tracks: Vec::new(),
             sources: Vec::new(),
             archive: Vec::new(),
+            local: LocalSearchResults::default(),
+            local_track_rows: Vec::new(),
+            local_playlist_cards: Vec::new(),
             official_artists: Vec::new(),
             server_artists: Vec::new(),
             official_albums: Vec::new(),
@@ -775,7 +737,8 @@ impl SearchPage {
             server_albums: Vec::new(),
             official_playlists: Vec::new(),
             official_playlist_cards: Vec::new(),
-            shelves: [ShelfState::default(); 5],
+            shelves: [ShelfState::default(); 6],
+            swatches: Swatches::new(),
             list: ListState::new(0, ListAlignment::Top, dp(LIST_OVERDRAW)),
             frame: PageFrame::default(),
             sections: Vec::new(),
@@ -787,13 +750,25 @@ impl SearchPage {
             kind: Kind::All,
             _changes: changes,
         };
+        page.core.read(cx).catalog(CatalogCmd::EnsureGenres);
+        page.follow_genre_swatches(cx);
         page.rebuild_rows(true);
         page.autoplay(cx);
         page
     }
 
+    /// Asks the core for each genre cover's colour swatch once per URL.
+    fn follow_genre_swatches(&mut self, cx: &mut Context<Self>) {
+        let urls: Vec<String> = self.catalog.genre_covers.values().cloned().collect();
+        for url in urls {
+            self.swatches.follow(&url, &self.core, |this| &mut this.swatches, cx);
+        }
+    }
+
     /// The page comes into view (`Shell::page_shown`).
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
+        self.core.read(cx).catalog(CatalogCmd::EnsureGenres);
+        self.follow_genre_swatches(cx);
         self.frame.enter(rise, cx);
         cx.notify();
     }
@@ -830,8 +805,13 @@ impl SearchPage {
         let mut dirty = false;
         if changed.catalog && !Arc::ptr_eq(&snapshot.catalog, &self.catalog) {
             let same = same_search(&snapshot.catalog.search, &self.catalog.search);
+            let genres_changed = !Arc::ptr_eq(&snapshot.catalog.genre_covers, &self.catalog.genre_covers);
             let query_changed = snapshot.catalog.search.submitted != self.catalog.search.submitted;
             self.catalog = Arc::clone(&snapshot.catalog);
+            if genres_changed {
+                self.follow_genre_swatches(cx);
+                dirty = true;
+            }
             if !same {
                 let empty = self.rows.is_empty();
                 self.rebuild_rows(query_changed);
@@ -858,9 +838,13 @@ impl SearchPage {
             }
         }
         if changed.library {
+            self.library = Arc::clone(&snapshot.library);
             self.liked = core.read(cx).liked();
             if !snapshot.library.search_history.same(&self.search_history) {
                 self.search_history = snapshot.library.search_history.clone();
+            }
+            if !self.catalog.search.submitted.is_empty() {
+                self.rebuild_rows(false);
             }
             dirty = true;
         }
@@ -892,7 +876,7 @@ impl SearchPage {
 
     fn rebuild_rows(&mut self, reset_shelves: bool) {
         if reset_shelves {
-            self.shelves = [ShelfState::default(); 5];
+            self.shelves = [ShelfState::default(); 6];
         }
         let search = &self.catalog.search;
         let lists = search.playlists.ready().map_or(&[][..], |lists| &lists[..]);
@@ -912,6 +896,35 @@ impl SearchPage {
         self.server_albums = server_albums.iter().take(CARDS).map(server_album_card).collect();
         self.official_playlist_cards = self.official_playlists.iter().map(release_card).collect();
 
+        let extra_lib = self.catalog.library.tracks.ready().map_or(&[][..], |t| t.as_slice());
+        let mut local = local_search(&search.submitted, &self.library, extra_lib);
+        let server_ids: HashSet<Uuid> = server_tracks.iter().map(|t| t.id).collect();
+        local.tracks.retain(|item| !server_ids.contains(&item.track.id));
+        self.local_track_rows = local
+            .tracks
+            .iter()
+            .map(|item| {
+                let mut row = RowText::of(&item.track);
+                row.artist = format!("{} · {}", item.track.artist.name, item.source.label()).into();
+                row
+            })
+            .collect();
+        self.local_playlist_cards = local
+            .playlists
+            .iter()
+            .map(|item| {
+                let count = format::tracks(item.playlist.tracks.len());
+                let cover = item
+                    .playlist
+                    .art_url()
+                    .or_else(|| item.playlist.tracks.iter().find_map(|t| t.cover_url.clone()));
+                card_meta(&item.playlist.name, format!("Playlist · {count}"), cover.as_deref())
+            })
+            .collect();
+        self.local = local;
+
+        let official_album_refs: Vec<&SourcePlaylist> = self.official_albums.iter().collect();
+        let official_playlist_refs: Vec<&SourcePlaylist> = self.official_playlists.iter().collect();
         self.best = pick_best_match(
             &search.submitted,
             &BestCandidates {
@@ -919,9 +932,9 @@ impl SearchPage {
                 server_artists,
                 tracks: server_tracks,
                 sources: official_sources,
-                official_albums: &self.official_albums,
+                official_albums: &official_album_refs,
                 server_albums,
-                official_playlists: &self.official_playlists,
+                official_playlists: &official_playlist_refs,
             },
         );
         self.hero_tracks = collect_hero_tracks(server_tracks, official_sources);
@@ -932,12 +945,21 @@ impl SearchPage {
             official_playlists: self.official_playlist_cards.len(),
             server_artists: self.server_artists.len(),
             server_albums: self.server_albums.len(),
+            local_tracks: self.local.tracks.len(),
+            local_playlists: self.local.playlists.len(),
         };
         let (grid_cols, _) = tile_layout(self.frame.frame.inner);
         let lossless_tracks: Vec<usize> = server_tracks
             .iter()
             .enumerate()
             .filter_map(|(ix, track)| is_lossless_track(track).then_some(ix))
+            .collect();
+        let lossless_local: Vec<usize> = self
+            .local
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| is_lossless_track(&item.track).then_some(ix))
             .collect();
         let lossless_archive: Vec<usize> = search.discover.ready().map_or_else(Vec::new, |items| {
             items.iter().enumerate().filter_map(|(ix, item)| item.lossless.then_some(ix)).collect()
@@ -953,7 +975,11 @@ impl SearchPage {
                 self.kind,
                 grid_cols,
                 self.best.is_some(),
-                LosslessRows { tracks: &lossless_tracks, archive: &lossless_archive },
+                LosslessRows {
+                    tracks: &lossless_tracks,
+                    local_tracks: &lossless_local,
+                    archive: &lossless_archive,
+                },
             )
         };
         self.screen = screen;
@@ -1016,6 +1042,29 @@ impl SearchPage {
         self.core.read(cx).external(ExternalCmd::PlayArchive { identifier: item.identifier.clone() });
     }
 
+    fn play_local(&self, start: usize, cx: &gpui::App) {
+        if self.kind == Kind::Lossless {
+            let lossless: Vec<Track> = self
+                .local
+                .tracks
+                .iter()
+                .map(|item| &item.track)
+                .filter(|track| is_lossless_track(track))
+                .cloned()
+                .collect();
+            if let Some(target) = self.local.tracks.get(start)
+                && let Some(pos) = lossless.iter().position(|track| track.id == target.track.id)
+            {
+                self.core.read(cx).playback(PlaybackCmd::Play { tracks: lossless.into(), start: pos });
+                return;
+            }
+        }
+        let tracks: Arc<[Track]> = self.local.tracks.iter().map(|item| item.track.clone()).collect();
+        if start < tracks.len() {
+            self.core.read(cx).playback(PlaybackCmd::Play { tracks, start });
+        }
+    }
+
     /// If an official artist name matches a server artist already in search results, return its server record
     /// so the artist context menu can offer «Segui l'artista» / «Smetti di seguire».
     fn matching_server_artist(&self, name: &str) -> Option<&ArtistSummary> {
@@ -1051,8 +1100,10 @@ impl SearchPage {
             Section::OfficialAlbums => self.official_album_cards.len(),
             Section::ServerAlbums => self.server_albums.len(),
             Section::OfficialPlaylists => self.official_playlist_cards.len(),
+            Section::LocalPlaylists => self.local_playlist_cards.len(),
             Section::Official => self.sources.len(),
             Section::Server => self.tracks.len(),
+            Section::LocalTracks => self.local_track_rows.len(),
             Section::Archive => self.archive.len(),
         }
     }
@@ -1061,8 +1112,10 @@ impl SearchPage {
         match section {
             Section::OfficialArtists | Section::ServerArtists => Some(Kind::Artists),
             Section::OfficialAlbums | Section::ServerAlbums => Some(Kind::Albums),
-            Section::OfficialPlaylists => Some(Kind::Playlists),
-            Section::Official | Section::Server | Section::Archive => Some(Kind::Songs),
+            Section::OfficialPlaylists | Section::LocalPlaylists => Some(Kind::Playlists),
+            Section::Official | Section::Server | Section::LocalTracks | Section::Archive => {
+                Some(Kind::Songs)
+            }
         }
     }
 
@@ -1128,6 +1181,55 @@ impl SearchPage {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if super::track_list::plays(event) {
                     this.play(position, cx);
+                }
+            }))
+            .on_like(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.core.read(cx).library(LibraryCmd::ToggleLike(liked_track.clone()));
+            }))
+            .on_download(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.core.read(cx).downloads(download_command(&this.downloads, &download_track));
+            }));
+        row = with_links(row, track, cx);
+        if let Some((id, state)) = self.now
+            && id == track.id
+        {
+            row = row.playing_at(state, &self.spot);
+        }
+        Some(row.into_any_element())
+    }
+
+    /// Renders a track row from the local fuzzy matches (liked, recent, playlists, library).
+    fn local_track_row(&self, position: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let local = self.local.tracks.get(position)?;
+        let track = &local.track;
+        let text = self.local_track_rows.get(position)?;
+        let data = TrackData {
+            index: u32::try_from(position + 1).unwrap_or(u32::MAX),
+            title: text.title.clone(),
+            artist: text.artist.clone(),
+            album: SharedString::default(),
+            duration: text.duration.clone(),
+            liked: self.liked.contains(&track.id),
+            download: download_state(&self.downloads, track),
+            available: true,
+            cover_url: text.cover_url.clone(),
+        };
+        let liked_track = track.clone();
+        let download_track = track.clone();
+        let menu_track = track.clone();
+        let mut row = TrackRow::new(("search-local-track", position), data)
+            .soft()
+            .show_album(false)
+            .on_more(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
+                    track: menu_track.clone(),
+                    at: event.position(),
+                    from_playlist: None,
+                })));
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if super::track_list::plays(event) {
+                    this.play_local(position, cx);
                 }
             }))
             .on_like(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1282,7 +1384,37 @@ impl SearchPage {
                         })));
                     }))
             }
-            Section::Official | Section::Server | Section::Archive => return None,
+            Section::LocalPlaylists => {
+                let local = self.local.playlists.get(position)?;
+                let meta = self.local_playlist_cards.get(position)?;
+                let playlist_id = local.playlist.id;
+                let playlist_name = local.playlist.name.clone();
+                let tracks: Arc<[Track]> = local.playlist.tracks.clone().into();
+                let mut tile = AlbumTile::new(id, meta.title.clone(), meta.detail.clone())
+                    .side(side)
+                    .cover_url(meta.cover_url.clone())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::Open(Page::Playlist(playlist_id)));
+                    }))
+                    .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::LibraryPlaylist {
+                                id: playlist_id,
+                                name: playlist_name.clone(),
+                            },
+                            at: event.position(),
+                        })));
+                    }));
+                if !tracks.is_empty() {
+                    tile = tile.on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.core
+                            .read(cx)
+                            .playback(PlaybackCmd::Play { tracks: Arc::clone(&tracks), start: 0 });
+                    }));
+                }
+                tile
+            }
+            Section::Official | Section::Server | Section::LocalTracks | Section::Archive => return None,
         };
         Some(tile.into_any_element())
     }
@@ -1691,16 +1823,12 @@ impl SearchPage {
             Row::PlayVideo => {
                 let url = self.pasted_video.clone()?;
                 self.frame.row(
-                    ListRow::new(
-                        "search-play-video",
-                        RowArt::Sprite(sprite::ICON_PLAY),
-                        "Riproduci da YouTube",
-                    )
-                    .soft()
-                    .detail("Il video del link diventa un brano del catalogo e parte subito")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(PageEvent::PlayVideoLink(url.clone()))
-                    })),
+                    ListRow::new("search-play-video", RowArt::Glyph(YOUTUBE_GLYPH), "Riproduci da YouTube")
+                        .soft()
+                        .detail("Il video del link diventa un brano del catalogo e parte subito")
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(PageEvent::PlayVideoLink(url.clone()))
+                        })),
                 )
             }
             Row::ImportLink => {
@@ -1708,7 +1836,7 @@ impl SearchPage {
                 self.frame.row(
                     ListRow::new(
                         "search-import-link",
-                        RowArt::Sprite(sprite::ICON_LIST),
+                        RowArt::Glyph(playlist_brand_glyph(service)),
                         "Importa questa playlist",
                     )
                     .soft()
@@ -1736,6 +1864,7 @@ impl SearchPage {
                 )
             }
             Row::Track(position) => self.frame.row(self.track_row("search-row", *position, cx)?),
+            Row::LocalTrack(position) => self.frame.row(self.local_track_row(*position, cx)?),
             Row::EmptyFilter(kind) => centered(
                 EmptyState::crate_(kind.empty_label(), "Prova un altro filtro o torna a tutti i risultati.")
                     .action(
@@ -1800,40 +1929,54 @@ fn filter_chip(
     with_click(chip, Some(std::rc::Rc::new(on_click))).into_any_element()
 }
 
-struct ExploreGenre {
-    num: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    glyph: Glyph,
+/// Height (dp) of each Apple Music / Spotify-style «Esplora generi e mood» visual card.
+const GENRE_CARD_H: f32 = 114.0;
+/// Unrotated square side (dp) of the tilted cover art in the bottom-right corner of a genre card.
+const GENRE_COVER_SIDE: f32 = 74.0;
+/// Clockwise tilt angle (degrees) for the genre card cover art.
+const GENRE_TILT_DEG: f32 = 20.0;
+/// Minimum WCAG AA contrast for genre card subtitles over artwork-derived fields.
+const GENRE_SUBTITLE_CONTRAST: f64 = 4.5;
+
+fn playlist_brand_glyph(service: &str) -> Glyph {
+    match service {
+        "Spotify" => SPOTIFY_GLYPH,
+        "YouTube" | "YouTube Music" => YOUTUBE_GLYPH,
+        _ => icons::FORMAT_LIST_BULLETED,
+    }
 }
 
-const EXPLORE_GENRES: [ExploreGenre; 10] = [
-    ExploreGenre { num: "01", title: "Hip-Hop", subtitle: "Beat, flow e classici", glyph: icons::GRAPHIC_EQ },
-    ExploreGenre { num: "02", title: "Rock", subtitle: "Chitarre, riff e live", glyph: icons::MUSIC_NOTE },
-    ExploreGenre { num: "03", title: "Pop", subtitle: "Melodie e produzioni", glyph: icons::TRENDING_UP },
-    ExploreGenre {
-        num: "04",
-        title: "Elettronica",
-        subtitle: "Synth, club e ambient",
-        glyph: icons::SENSORS,
-    },
-    ExploreGenre { num: "05", title: "Indie", subtitle: "Scene indipendenti", glyph: icons::ALBUM },
-    ExploreGenre {
-        num: "06",
-        title: "Jazz",
-        subtitle: "Improvvisazione e note blu",
-        glyph: icons::HEADPHONES,
-    },
-    ExploreGenre { num: "07", title: "Classica", subtitle: "Orchestra e pianoforte", glyph: icons::LYRICS },
-    ExploreGenre {
-        num: "08",
-        title: "Italiano",
-        subtitle: "Cantautori e nuova onda",
-        glyph: icons::FAVORITE_BORDER,
-    },
-    ExploreGenre { num: "09", title: "Lo-Fi", subtitle: "Calma, studio e vinile", glyph: icons::AV_TIMER },
-    ExploreGenre { num: "10", title: "J-Pop", subtitle: "Tokyo e suoni moderni", glyph: icons::INSIGHTS },
-];
+fn genre_icon(title: &str) -> Glyph {
+    match title {
+        "Hip-Hop" => icons::GRAPHIC_EQ,
+        "Rock" => icons::MUSIC_NOTE,
+        "Pop" => icons::TRENDING_UP,
+        "Elettronica" => icons::SENSORS,
+        "Indie" => icons::ALBUM,
+        "Jazz" => icons::HEADPHONES,
+        "Classica" => icons::LYRICS,
+        "Italiano" => icons::FAVORITE_BORDER,
+        "Lo-Fi" => icons::AV_TIMER,
+        "J-Pop" => icons::INSIGHTS,
+        _ => icons::MUSIC_NOTE,
+    }
+}
+
+/// Subtitle colour over a genre card's artwork-derived `field`, ensuring >= 4.5:1 AA contrast. Pure.
+fn legible_genre_subtitle(field: Option<Rgba>) -> Rgba {
+    let Some(field) = field else {
+        return md::scheme().on_surface_variant;
+    };
+    let text = palette::TEXT_PRIMARY;
+    let base = palette::TEXT_SECONDARY;
+    for step in 0..=10u8 {
+        let candidate = md::lerp(base, text, f32::from(step) * 0.10);
+        if contrast_ratio(candidate, field) >= GENRE_SUBTITLE_CONTRAST {
+            return candidate;
+        }
+    }
+    text
+}
 
 /// Responsive columns for the Esplora genre/mood grid. Pure.
 fn explore_columns(inner: f32) -> usize {
@@ -1849,7 +1992,167 @@ fn explore_columns(inner: f32) -> usize {
 }
 
 impl SearchPage {
-    /// Rich editorial Esplora idle view: recent searches (with clear/remove) + Moonlit genre/mood cards.
+    fn genre_card(
+        &self,
+        ix: usize,
+        genre: &ExploreGenre,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scheme = md::scheme();
+        let accent = raw(ACCENT_WARM);
+        let wired = wire(&("search-genre", ix).into(), false, Preview::Live, window, cx);
+        let v = wired.visual;
+        let cover_url = self.catalog.genre_covers.get(genre.title).cloned();
+        let swatch: Option<Swatch> = cover_url.as_deref().and_then(|url| self.swatches.get(url));
+
+        let fill = match swatch {
+            Some(swatch) if v.pressed => md::c(swatch.field_towards(scheme.on_surface, 0.14)),
+            Some(swatch) if v.hover_t > 0.0 => {
+                md::c(swatch.field_towards(scheme.on_surface, 0.08 * v.hover_t))
+            }
+            Some(swatch) => md::c(swatch.field),
+            None if v.pressed => md::c(scheme.surface_container_highest),
+            None if v.hover_t > 0.0 => {
+                md::c(md::lerp(scheme.surface_container_high, scheme.surface_container_highest, v.hover_t))
+            }
+            None => md::c(scheme.surface_container_high),
+        };
+        let border = match swatch {
+            Some(swatch) => md::alpha(swatch.bright, if v.hovered || v.pressed { 0.55 } else { 0.24 }),
+            None if v.hovered || v.pressed => accent.opacity(0.45),
+            None => md::c(scheme.outline_variant),
+        };
+        let num_color = match swatch {
+            Some(swatch) => md::c(swatch.bright),
+            None if v.hovered || v.pressed => accent,
+            None => md::c(scheme.on_surface_variant),
+        };
+        let subtitle_color = md::c(legible_genre_subtitle(swatch.map(|s| s.field)));
+        let icon_color =
+            if v.hovered || v.pressed { md::c(scheme.on_surface) } else { md::c(scheme.on_surface_variant) };
+        let ring = if v.force_ring {
+            static_ring(identity::shape::TILE)
+        } else {
+            focus_ring(identity::shape::TILE, wired.focus.clone())
+        };
+
+        let art_box_side = GENRE_COVER_SIDE * 1.48;
+        let has_ready_art = cover_url.as_deref().is_some_and(|url| {
+            let cover_px = f32::from(dp(GENRE_COVER_SIDE)) * window.scale_factor();
+            let corner_px = f32::from(dp(identity::shape::XS * 2.0)) * window.scale_factor();
+            Covers::rotated(url, cover_px, GENRE_TILT_DEG, corner_px, cx).is_some()
+        });
+
+        let art_layer: AnyElement = if let Some(url) = cover_url.filter(|_| has_ready_art) {
+            let corner_dp = identity::shape::XS * 2.0;
+            div()
+                .absolute()
+                .bottom(dp(-14.0))
+                .right(dp(-10.0))
+                .size(dp(art_box_side))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, cx| {
+                            let scale = window.scale_factor();
+                            let cover_px = f32::from(dp(GENRE_COVER_SIDE)) * scale;
+                            let corner_px = f32::from(dp(corner_dp)) * scale;
+                            if let Some((image, _)) =
+                                Covers::rotated(&url, cover_px, GENRE_TILT_DEG, corner_px, cx)
+                            {
+                                Covers::drain_retired(window, cx);
+                                let _ =
+                                    window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element()
+        } else {
+            // Refined typographic + icon fallback while artwork is loading or offline.
+            let badge_bg = match swatch {
+                Some(s) => md::alpha(s.bright, 0.16),
+                None => md::alpha(scheme.on_surface, 0.06),
+            };
+            let badge_icon = match swatch {
+                Some(s) => md::c(s.bright),
+                None => icon_color,
+            };
+            div()
+                .absolute()
+                .top(dp(SPACE_3))
+                .right(dp(SPACE_3))
+                .size(dp(32.0))
+                .rounded(r(identity::shape::ROUND))
+                .bg(badge_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(genre_icon(genre.title), badge_icon).size(16.0))
+                .into_any_element()
+        };
+
+        let text_pad_r = if has_ready_art { 64.0 } else { 36.0 };
+        let card = wired
+            .element
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(dp(GENRE_CARD_H))
+            .p(dp(SPACE_4))
+            .rounded(r(identity::shape::TILE))
+            .overflow_hidden()
+            .bg(fill)
+            .child(art_layer)
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .pr(dp(text_pad_r))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(div().id_type(METADATA).text_color(num_color).child(genre.num))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(dp(2.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id_type(SECTION_TITLE)
+                                    .text_size(dp(SECTION_TITLE.min_size))
+                                    .font_weight(geist_weight(600))
+                                    .text_color(md::c(scheme.on_surface))
+                                    .truncate()
+                                    .child(genre.title),
+                            )
+                            .child(
+                                div()
+                                    .id_type(METADATA)
+                                    .text_color(subtitle_color)
+                                    .line_clamp(2)
+                                    .child(genre.subtitle),
+                            ),
+                    ),
+            )
+            .child(ring);
+        let card = hairline_border(card, hairline(window)).border_color(border);
+        let query = SharedString::from(genre.title);
+        with_click(
+            card,
+            Some(std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.kind = Kind::All;
+                cx.emit(PageEvent::Search(query.clone()));
+            }))),
+        )
+        .into_any_element()
+    }
+
+    /// Rich editorial Esplora idle view: recent searches (with clear/remove) + visual genre/mood cards.
     fn idle_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
         let margin = self.frame.margin();
@@ -1995,88 +2298,7 @@ impl SearchPage {
                 let mut cards: Vec<AnyElement> = chunk
                     .iter()
                     .enumerate()
-                    .map(|(col_ix, genre)| {
-                        let ix = row_ix * cols + col_ix;
-                        let wired = wire(&("search-genre", ix).into(), false, Preview::Live, window, cx);
-                        let v = wired.visual;
-                        let fill = if v.pressed {
-                            md::c(scheme.surface_container_highest)
-                        } else if v.hover_t > 0.0 {
-                            md::c(md::lerp(scheme.surface, scheme.surface_container_high, v.hover_t))
-                        } else {
-                            md::alpha(scheme.on_surface, 0.045)
-                        };
-                        let border = if v.hovered || v.pressed {
-                            accent.opacity(0.45)
-                        } else {
-                            md::c(scheme.outline_variant)
-                        };
-                        let num_color =
-                            if v.hovered || v.pressed { accent } else { md::c(scheme.on_surface_variant) };
-                        let icon_color = if v.hovered || v.pressed {
-                            md::c(scheme.on_surface)
-                        } else {
-                            md::c(scheme.on_surface_variant)
-                        };
-                        let ring = if v.force_ring {
-                            static_ring(identity::shape::TILE)
-                        } else {
-                            focus_ring(identity::shape::TILE, wired.focus.clone())
-                        };
-                        let card = wired
-                            .element
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .p(dp(SPACE_4))
-                            .rounded(r(identity::shape::TILE))
-                            .bg(fill)
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .gap(dp(SPACE_5))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().id_type(METADATA).text_color(num_color).child(genre.num))
-                                    .child(Icon::new(genre.glyph, icon_color).size(16.0)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(dp(2.0))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .id_type(TRACK_TITLE)
-                                            .text_size(dp(TRACK_TITLE.max_size))
-                                            .text_color(md::c(scheme.on_surface))
-                                            .truncate()
-                                            .child(genre.title),
-                                    )
-                                    .child(
-                                        div()
-                                            .id_type(METADATA)
-                                            .text_color(md::c(scheme.on_surface_variant))
-                                            .truncate()
-                                            .child(genre.subtitle),
-                                    ),
-                            )
-                            .child(ring);
-                        let card = hairline_border(card, hairline(window)).border_color(border);
-                        let query = SharedString::from(genre.title);
-                        with_click(
-                            card,
-                            Some(std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.kind = Kind::All;
-                                cx.emit(PageEvent::Search(query.clone()));
-                            }))),
-                        )
-                        .into_any_element()
-                    })
+                    .map(|(col_ix, genre)| self.genre_card(row_ix * cols + col_ix, genre, window, cx))
                     .collect();
                 while cards.len() < cols {
                     cards.push(div().flex_1().min_w_0().into_any_element());
@@ -2112,7 +2334,7 @@ impl SearchPage {
                 .child(div().w_full().flex().flex_col().gap(dp(SPACE_3)).children(genre_rows)),
         );
 
-        let hint = |icon: Glyph, title: &'static str, detail: &'static str| {
+        let hint = |icons_row: AnyElement, title: &'static str, detail: &'static str| {
             div()
                 .flex_1()
                 .min_w(dp(220.0))
@@ -2125,7 +2347,7 @@ impl SearchPage {
                 .bg(md::alpha(scheme.on_surface, 0.03))
                 .border_1()
                 .border_color(md::c(scheme.outline_variant))
-                .child(div().pt(dp(2.0)).child(Icon::new(icon, accent).size(16.0)))
+                .child(div().pt(dp(2.0)).flex().items_center().gap(dp(6.0)).child(icons_row))
                 .child(
                     div()
                         .flex_1()
@@ -2145,18 +2367,25 @@ impl SearchPage {
                 )
         };
 
+        let brand_tint = md::c(scheme.on_surface);
         column = column.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap(dp(SPACE_3))
                 .child(hint(
-                    icons::FORMAT_LIST_BULLETED,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(6.0))
+                        .child(Icon::new(SPOTIFY_GLYPH, brand_tint).size(16.0))
+                        .child(Icon::new(YOUTUBE_GLYPH, brand_tint).size(16.0))
+                        .into_any_element(),
                     "Link playlist Spotify o YouTube",
                     "Incolla l'URL per importare i brani in una playlist",
                 ))
                 .child(hint(
-                    icons::PLAY_ARROW,
+                    Icon::new(YOUTUBE_GLYPH, brand_tint).size(16.0).into_any_element(),
                     "Link video YouTube",
                     "Incolla l'URL di un video per riprodurlo subito",
                 )),
@@ -2358,6 +2587,7 @@ mod tests {
             official_playlists: 2,
             server_artists: 2,
             server_albums: 3,
+            ..Cards::default()
         };
         let all = plan_all(
             Counted::Ready(2),
@@ -2599,7 +2829,7 @@ mod tests {
             Kind::Lossless,
             4,
             true,
-            LosslessRows { tracks: &[1], archive: &[0, 3] },
+            LosslessRows { tracks: &[1], archive: &[0, 3], ..LosslessRows::default() },
         );
         assert_eq!(filtered.screen, Screen::List);
         assert_eq!(
@@ -2650,5 +2880,51 @@ mod tests {
         assert_eq!(explore_columns(720.0), 4);
         assert_eq!(explore_columns(500.0), 3);
         assert_eq!(explore_columns(360.0), 2);
+    }
+
+    #[test]
+    fn embedded_links_in_search_text_are_detected_and_mapped_to_brand_logos() {
+        assert_eq!(
+            pasted_link("ascolta https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1 oggi"),
+            Some(("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1".to_owned(), "Spotify"))
+        );
+        assert_eq!(
+            pasted_video("video Live https://music.youtube.com/watch?v=oWfGOVWrueo&si=1").as_deref(),
+            Some("https://music.youtube.com/watch?v=oWfGOVWrueo&si=1")
+        );
+        assert_eq!(playlist_brand_glyph("Spotify"), SPOTIFY_GLYPH);
+        assert_eq!(playlist_brand_glyph("YouTube"), YOUTUBE_GLYPH);
+        assert_eq!(playlist_brand_glyph("YouTube Music"), YOUTUBE_GLYPH);
+        assert_eq!(playlist_brand_glyph("Deezer"), icons::FORMAT_LIST_BULLETED);
+    }
+
+    #[test]
+    fn genre_subtitle_keeps_aa_contrast_over_every_swatch_field() {
+        for field in
+            [Rgba::rgb(12, 18, 28), Rgba::rgb(42, 24, 18), Rgba::rgb(18, 44, 32), Rgba::rgb(64, 58, 30)]
+        {
+            let sub = legible_genre_subtitle(Some(field));
+            assert!(contrast_ratio(sub, field) >= GENRE_SUBTITLE_CONTRAST, "{field:?} -> {sub:?}");
+        }
+    }
+
+    #[test]
+    fn local_fuzzy_matches_surface_even_when_server_fails_or_returns_empty() {
+        let extra = Cards { local_tracks: 2, local_playlists: 1, ..Cards::default() };
+        let offline = plan_all(
+            Counted::Failed(&AppError::Network),
+            Counted::Idle,
+            Counted::Idle,
+            extra,
+            Kind::All,
+            4,
+            false,
+            LosslessRows::default(),
+        );
+        assert_eq!(offline.screen, Screen::List);
+        assert!(offline.rows.contains(&Row::Shelf(Section::LocalPlaylists)));
+        assert!(offline.rows.contains(&Row::Heading(Section::LocalTracks, 2)));
+        assert!(offline.rows.contains(&Row::LocalTrack(0)));
+        assert!(offline.rows.contains(&Row::LocalTrack(1)));
     }
 }

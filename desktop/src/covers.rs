@@ -47,6 +47,8 @@ pub const MAX_TIER_BYTES: usize = 28 * 1024 * 1024;
 const TIER_STRETCH: f32 = 1.25;
 /// Remembered tier requests (failed or ready), at most.
 const MAX_TIERS_KNOWN: usize = 512;
+/// Rotated cover textures kept ready (for genre tiles), at most.
+const MAX_ROTATED: usize = 32;
 /// A cover drawn this recently is never evicted: with more covers on screen than the bounds, evicting one
 /// still drawn made it ask again, show its placeholder and push out another one, frame after frame (the
 /// covers flickered). The bounds give way to what is on screen and are met again once it scrolls away.
@@ -106,6 +108,12 @@ enum TierEntry {
     Failed,
 }
 
+struct RotatedEntry {
+    image: Arc<RenderImage>,
+    used: u64,
+    seen: Instant,
+}
+
 /// The deposit logic, without GPUI: entries, use clock, bounds and eviction.
 struct Cache {
     entries: HashMap<String, Entry>,
@@ -115,6 +123,8 @@ struct Cache {
     retired: Vec<Arc<RenderImage>>,
     tiers: HashMap<(String, u32), TierEntry>,
     tier_bytes: usize,
+    /// Cached rotated covers keyed by `(url, dst_side_px, angle_tenths_deg)`.
+    rotated: HashMap<(String, u32, i16), RotatedEntry>,
     /// How long a drawn cover is protected from eviction ([`IN_USE`]; zero in the tests of the bounds).
     in_use: Duration,
 }
@@ -127,6 +137,7 @@ impl Default for Cache {
             retired: Vec::new(),
             tiers: HashMap::new(),
             tier_bytes: 0,
+            rotated: HashMap::new(),
             in_use: IN_USE,
         }
     }
@@ -269,6 +280,34 @@ impl Cache {
             self.tiers.retain(|_, entry| !matches!(entry, TierEntry::Failed));
         }
     }
+
+    fn rotated_lookup(&mut self, key: &(String, u32, i16)) -> Option<Arc<RenderImage>> {
+        let now = self.tick();
+        let entry = self.rotated.get_mut(key)?;
+        entry.used = now;
+        entry.seen = Instant::now();
+        Some(Arc::clone(&entry.image))
+    }
+
+    fn rotated_store(&mut self, key: (String, u32, i16), image: Arc<RenderImage>) {
+        let used = self.tick();
+        if let Some(old) = self.rotated.insert(key, RotatedEntry { image, used, seen: Instant::now() }) {
+            self.retired.push(old.image);
+        }
+        while self.rotated.len() > MAX_ROTATED {
+            let oldest = self
+                .rotated
+                .iter()
+                .filter_map(|(k, entry)| {
+                    (entry.seen.elapsed() >= self.in_use).then_some((entry.used, k.clone()))
+                })
+                .min();
+            let Some((_, k)) = oldest else { break };
+            if let Some(old) = self.rotated.remove(&k) {
+                self.retired.push(old.image);
+            }
+        }
+    }
 }
 
 /// The global cover deposit.
@@ -370,6 +409,131 @@ impl Covers {
             let _ = window.drop_image(image);
         }
     }
+
+    /// A square cover rotated clockwise by `angle_deg` into a transparent `dst_side x dst_side`
+    /// texture with rounded corners and a subtle drop shadow, cached in the deposit. Returns
+    /// `(image, dst_side_device_px)` once ready.
+    pub fn rotated(
+        url: &str,
+        cover_px: f32,
+        angle_deg: f32,
+        corner_radius_px: f32,
+        cx: &mut App,
+    ) -> Option<(Arc<RenderImage>, u32)> {
+        let cover_px = cover_px.max(16.0);
+        let dst_side = (cover_px * 1.48).ceil().max(24.0) as u32;
+        let angle_key = (angle_deg * 10.0).round() as i16;
+        let key = (url.to_owned(), dst_side, angle_key);
+        if let Some(cached) = Self::with(cx, |covers| covers.cache.rotated_lookup(&key)).flatten() {
+            return Some((cached, dst_side));
+        }
+        let art = Self::art(url, cx)?;
+        let source = Self::tier(url, cover_px, cx).unwrap_or_else(|| art.for_device_px(cover_px));
+        let src_size = source.size(0);
+        let src_side = u32::try_from(src_size.width.0.max(0)).ok().filter(|s| *s > 0)?;
+        let src_bytes = source.as_bytes(0)?;
+        let bgra = rotate_cover_bgra(src_bytes, src_side, dst_side, cover_px, angle_deg, corner_radius_px)?;
+        let image = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(bgra), 1)));
+        Self::with(cx, |covers| covers.cache.rotated_store(key, Arc::clone(&image)));
+        Some((image, dst_side))
+    }
+}
+
+/// Signed distance to an axis-aligned rounded square centred at `(0, 0)` with half-extent `half`
+/// and corner radius `radius`. Negative inside, positive outside. Pure.
+fn rounded_square_sdf(x: f32, y: f32, half: f32, radius: f32) -> f32 {
+    let r = radius.clamp(0.0, half);
+    let inner = (half - r).max(0.0);
+    let qx = x.abs() - inner;
+    let qy = y.abs() - inner;
+    let out_len = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    out_len + qx.max(qy).min(0.0) - r
+}
+
+/// Rotates a square BGRA cover (`src_side x src_side`) clockwise by `angle_deg` into a transparent
+/// `dst_side x dst_side` BGRA buffer (straight alpha) with anti-aliased rounded corners and a subtle
+/// shadow behind the card. Pure.
+pub fn rotate_cover_bgra(
+    src_bgra: &[u8],
+    src_side: u32,
+    dst_side: u32,
+    cover_px: f32,
+    angle_deg: f32,
+    corner_radius_px: f32,
+) -> Option<RgbaImage> {
+    if src_side == 0 || dst_side == 0 || src_bgra.len() < (src_side as usize) * (src_side as usize) * 4 {
+        return None;
+    }
+    let half = (cover_px * 0.5).max(1.0);
+    let center = dst_side as f32 * 0.5;
+    let rad = angle_deg.to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let shadow_dy = (cover_px * 0.04).max(2.0);
+    let shadow_blur = (cover_px * 0.12).max(4.0);
+    let mut out = vec![0u8; (dst_side as usize) * (dst_side as usize) * 4];
+    let max_idx = (src_side - 1) as f32;
+
+    for py in 0..dst_side {
+        let dy = (py as f32 + 0.5) - center;
+        for px in 0..dst_side {
+            let dx = (px as f32 + 0.5) - center;
+            // Inverse-rotate into cover-local coordinates.
+            let lx = dx * cos_a + dy * sin_a;
+            let ly = -dx * sin_a + dy * cos_a;
+            let dist = rounded_square_sdf(lx, ly, half, corner_radius_px);
+
+            let idx = ((py as usize) * (dst_side as usize) + (px as usize)) * 4;
+            if dist <= 0.75 {
+                let coverage = (0.75 - dist).clamp(0.0, 1.0);
+                let u = ((lx + half) / (2.0 * half) * max_idx).clamp(0.0, max_idx);
+                let v = ((ly + half) / (2.0 * half) * max_idx).clamp(0.0, max_idx);
+                let bgra = sample_bgra_bilinear(src_bgra, src_side, u, v);
+                let a = (f32::from(bgra[3]) * coverage).round().clamp(0.0, 255.0) as u8;
+                out[idx] = bgra[0];
+                out[idx + 1] = bgra[1];
+                out[idx + 2] = bgra[2];
+                out[idx + 3] = a;
+            } else {
+                // Soft drop shadow beneath the card.
+                let s_dx = dx;
+                let s_dy = dy - shadow_dy;
+                let s_lx = s_dx * cos_a + s_dy * sin_a;
+                let s_ly = -s_dx * sin_a + s_dy * cos_a;
+                let s_dist = rounded_square_sdf(s_lx, s_ly, half, corner_radius_px);
+                if s_dist < shadow_blur {
+                    let t = (1.0 - (s_dist.max(0.0) / shadow_blur)).clamp(0.0, 1.0);
+                    let shadow_a = (t * t * 0.38 * 255.0).round().clamp(0.0, 255.0) as u8;
+                    out[idx + 3] = shadow_a;
+                }
+            }
+        }
+    }
+    RgbaImage::from_raw(dst_side, dst_side, out)
+}
+
+fn sample_bgra_bilinear(src: &[u8], side: u32, u: f32, v: f32) -> [u8; 4] {
+    let x0 = (u.floor() as u32).min(side - 1);
+    let y0 = (v.floor() as u32).min(side - 1);
+    let x1 = (x0 + 1).min(side - 1);
+    let y1 = (y0 + 1).min(side - 1);
+    let fx = u - x0 as f32;
+    let fy = v - y0 as f32;
+    let at = |x: u32, y: u32| -> [f32; 4] {
+        let i = ((y as usize) * (side as usize) + (x as usize)) * 4;
+        [f32::from(src[i]), f32::from(src[i + 1]), f32::from(src[i + 2]), f32::from(src[i + 3])]
+    };
+    let p00 = at(x0, y0);
+    let p10 = at(x1, y0);
+    let p01 = at(x0, y1);
+    let p11 = at(x1, y1);
+    let mut out = [0u8; 4];
+    for c in 0..4 {
+        let top = p00[c] + (p10[c] - p00[c]) * fx;
+        let bot = p01[c] + (p11[c] - p01[c]) * fx;
+        let val = top + (bot - top) * fy;
+        out[c] = val.round().clamp(0.0, 255.0) as u8;
+    }
+    out
 }
 
 /// What one answer of the core gives: the small versions, and the 256 tier when it was waited for.
@@ -592,5 +756,24 @@ mod tests {
         cache.in_use = Duration::ZERO;
         cache.store("later".to_owned(), Some(art));
         assert_eq!(cache.ready_len(), MAX_READY);
+    }
+
+    #[test]
+    fn rotate_cover_bgra_rotates_with_transparent_corners_and_opaque_center() {
+        let src_side = 64u32;
+        let mut src = vec![0u8; (src_side * src_side * 4) as usize];
+        for px in src.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[80, 140, 220, 255]);
+        }
+        let dst_side = 96u32;
+        let rotated = rotate_cover_bgra(&src, src_side, dst_side, 60.0, 22.0, 8.0).expect("rotated");
+        assert_eq!(rotated.width(), dst_side);
+        assert_eq!(rotated.height(), dst_side);
+        // Center pixel must stay opaque with the source colour.
+        let center = rotated.get_pixel(dst_side / 2, dst_side / 2);
+        assert_eq!(center.0, [80, 140, 220, 255]);
+        // Outer corner of the destination canvas must be transparent.
+        let corner = rotated.get_pixel(0, 0);
+        assert_eq!(corner.0[3], 0);
     }
 }

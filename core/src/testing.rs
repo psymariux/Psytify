@@ -133,6 +133,10 @@ pub enum PendingJob {
     MetaArtist {
         id: u64,
     },
+    /// Representative covers for the 10 «Esplora generi e mood» tiles.
+    GenreCovers {
+        epoch: u64,
+    },
     /// A missing track to find again in the catalog.
     Heal {
         track: Uuid,
@@ -656,6 +660,7 @@ impl LocalCore {
                         PendingJob::ArchiveLibrary { identifier: identifier.clone(), page: *page }
                     }
                     catalog::Job::MetaArtist { id, .. } => PendingJob::MetaArtist { id: *id },
+                    catalog::Job::GenreCovers { epoch, .. } => PendingJob::GenreCovers { epoch: *epoch },
                     catalog::Job::Heal { track, .. } => PendingJob::Heal { track: track.id },
                     catalog::Job::Refresh { id, .. } => PendingJob::Refresh { id: *id },
                 }),

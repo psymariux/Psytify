@@ -1,14 +1,16 @@
-//! MixCard: the Home's *Creati per te* card for a personal mix (D-037). A square of artwork with `TILE`
-//! corners that shows the mix's lead picture full bleed (the lead artist's portrait, else the first cover) and,
-//! over its bottom, an editorial label band on a scrim of the window colour: the mix number and kind in Geist
-//! Mono (`01 · DAILY MIX`) over the mix name in Geist Sans. Under the card, the artists in secondary text
-//! (two lines): the name is already on the artwork. A mix with no picture at all is a typographic card: the name, large, on
-//! `surface-container-high`, never a grid of placeholder notes.
+//! MixCard: the Home's *Creati per te* card for a personal mix (D-037, redone in D-040). A square of artwork
+//! with `TILE` corners that reads as a family with its siblings through colour: the mix's lead picture (the lead
+//! artist's portrait, else the first cover) fills the square, and a flat band in *the mix's own colour* (the
+//! `field` of that picture, `md::swatches`) carries the label: the number and kind in Geist Mono, lifted to the
+//! picture's `bright`, over the mix name in Geist Sans, set bold. At the band's right, up to two more covers of
+//! the mix overlap as small circles: who is in it. Under the card, the artists in secondary text (two lines).
+//! A mix with no picture is a typographic card: the name large on its colour; until the colour has arrived
+//! (the core computes it off the UI thread) the band is `surface-container-high`.
 //!
 //! Hover: a 6 % `text-primary` layer over the artwork and a round play button at its top right. A click opens
 //! the mix; the play button (or Enter or Space on the focused card) plays it; the right button opens the menu.
-//! The one colour that comes from the artwork is the artwork itself, inside the square: the label band is the
-//! scheme's own colour on a darkened scrim. The small mark at the top left is the Psytify logo.
+//! The one colour that comes from the artwork is the artwork's own, inside the square; the text is the scheme's
+//! `text-primary` on a field it reads on at 6.5:1 or more. The small mark at the top left is the Psytify logo.
 
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
@@ -23,11 +25,19 @@ use super::tile::{Cover, TILE_PAD};
 use crate::md::brand;
 use crate::md::paint::smooth_vertical;
 use crate::md::shape::{focus_ring, static_ring};
+use crate::md::swatches::Swatch;
 use crate::theme::md;
 use crate::theme::{IdText, dp, r};
 
-/// The share of the square the bottom scrim covers.
-const SCRIM_SHARE: f32 = 0.66;
+/// The share of the square the top scrim covers (it keeps the mark readable on a bright picture).
+const TOP_SCRIM: f32 = 0.3;
+/// The side of the small round covers at the band's right, and how far each overlaps the one before.
+const FACE: f32 = 30.0;
+const FACE_OVERLAP: f32 = 10.0;
+/// The ring around a small cover, in the band's colour, so that the circles read as stacked.
+const FACE_RING: f32 = 2.0;
+/// From this side the band has room for the small covers.
+const FACES_FROM: f32 = 170.0;
 /// The label band's padding inside the artwork.
 const BAND_PAD: f32 = 12.0;
 /// The round play button's side.
@@ -49,7 +59,8 @@ pub struct MixCard {
     kind: SharedString,
     title: SharedString,
     subtitle: SharedString,
-    cover_url: Option<SharedString>,
+    covers: Vec<SharedString>,
+    swatch: Option<Swatch>,
     side: f32,
     on_play: Option<OnClick>,
     on_click: Option<OnClick>,
@@ -72,7 +83,8 @@ impl MixCard {
             kind: kind.into(),
             title: title.into(),
             subtitle: subtitle.into(),
-            cover_url: None,
+            covers: Vec::new(),
+            swatch: None,
             side: 160.0,
             on_play: None,
             on_click: None,
@@ -81,9 +93,15 @@ impl MixCard {
         }
     }
 
-    /// The lead picture; none makes the typographic card.
-    pub fn cover_url(mut self, url: Option<SharedString>) -> Self {
-        self.cover_url = url.filter(|url| !url.trim().is_empty());
+    /// The mix's pictures, the lead first; none makes the typographic card. Blank addresses are no picture.
+    pub fn covers(mut self, covers: &[SharedString]) -> Self {
+        self.covers = usable_covers(covers);
+        self
+    }
+
+    /// The mix's colour, once the core has it.
+    pub fn swatch(mut self, swatch: Option<Swatch>) -> Self {
+        self.swatch = swatch;
         self
     }
 
@@ -113,39 +131,35 @@ impl MixCard {
     }
 }
 
+/// The pictures of a mix that are really addresses, in order. Pure.
+pub fn usable_covers(covers: &[SharedString]) -> Vec<SharedString> {
+    covers.iter().filter(|url| !url.trim().is_empty()).cloned().collect()
+}
+
 /// The artwork square of a mix, `side` dp wide with `TILE` corners (the Home card) or `HERO` ones (the mix's
-/// page): the lead picture full bleed under the scrims, the mark at the top left and the label band at the
-/// bottom, or the typographic card when there is no picture. It is a `Div` so that the card can lay its hover
-/// layer, play button and focus ring over it.
+/// page): the lead picture full bleed, the mark at the top left and, at the bottom, the band in the mix's
+/// colour with the kicker and the name and, from [`FACES_FROM`], the next covers as small circles. With no
+/// picture the whole square is the colour and the name is set large. It is a `Div` so that the card can lay its
+/// hover layer, play button and focus ring over it.
 pub fn mix_art(
     side: f32,
     number: usize,
     kind: &str,
     name: &SharedString,
-    cover: Option<SharedString>,
+    covers: &[SharedString],
+    swatch: Option<Swatch>,
 ) -> gpui::Div {
     let scheme = md::scheme();
     let radius = if side >= LARGE { identity::shape::HERO } else { identity::shape::TILE };
-    let has_art = cover.is_some();
-    let mut art = div()
-        .relative()
-        .flex_none()
-        .size(dp(side))
-        .overflow_hidden()
-        .rounded(r(radius))
-        .bg(md::c(scheme.surface_container_high));
-    if let Some(url) = cover {
-        art = art.child(Cover::new(side).url(Some(url)).radius(radius));
-        // The top scrim keeps the mark readable on a bright picture; the bottom one carries the band.
-        art = art
-            .child(div().absolute().top_0().left_0().w_full().h(dp(side * 0.3)).child(smooth_vertical(
-                md::alpha(scheme.background, 0.45),
-                md::alpha(scheme.background, 0.0),
-                6,
-            )))
-            .child(div().absolute().bottom_0().left_0().w_full().h(dp(side * SCRIM_SHARE)).child(
-                smooth_vertical(md::alpha(scheme.background, 0.0), md::alpha(scheme.background, 0.92), 10),
-            ));
+    let ground = swatch.map_or(scheme.surface_container_high, |swatch| swatch.field);
+    let has_art = !covers.is_empty();
+    let mut art =
+        div().relative().flex_none().size(dp(side)).overflow_hidden().rounded(r(radius)).bg(md::c(ground));
+    if let Some(lead) = covers.first() {
+        art = art.child(Cover::new(side).url(Some(lead.clone())).radius(radius));
+        art = art.child(div().absolute().top_0().left_0().w_full().h(dp(side * TOP_SCRIM)).child(
+            smooth_vertical(md::alpha(scheme.background, 0.45), md::alpha(scheme.background, 0.0), 6),
+        ));
     }
     let pad = if side >= LARGE { BAND_PAD + 6.0 } else { BAND_PAD };
     art = art.child(
@@ -155,37 +169,56 @@ pub fn mix_art(
             16.0
         })),
     );
-    // The label band: the kicker in mono over the name; the typographic card, and the large one, set the
-    // name a step larger.
+    // The band: the kicker in mono, lifted to the picture's bright, over the name, set bold; the typographic
+    // card and the large one set the name a step larger.
     let name_role = if side >= BOLD || !has_art {
         identity::typography::PAGE_TITLE
     } else {
         identity::typography::SECTION_TITLE
     };
+    let kicker_colour = swatch.map_or(md::alpha(scheme.on_surface, 0.78), |swatch| md::c(swatch.bright));
     let kicker = div()
         .id_type(identity::typography::METADATA)
-        .text_color(md::alpha(scheme.on_surface, 0.78))
+        .text_color(kicker_colour)
         .truncate()
         .child(kicker(number, kind));
     let name = div()
         .id_type(name_role)
+        .font_weight(gpui::FontWeight::BOLD)
         .text_color(md::c(scheme.on_surface))
-        .line_clamp(if has_art { 2 } else { 4 })
+        .line_clamp(if has_art { 2 } else { 5 })
         .child(name.clone());
-    art.child(
-        div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .w_full()
-            .px(dp(pad))
-            .pb(dp(pad))
-            .flex()
-            .flex_col()
-            .gap(dp(identity::space::S1))
-            .child(kicker)
-            .child(name),
-    )
+    let text =
+        div().flex_1().min_w_0().flex().flex_col().gap(dp(identity::space::S1)).child(kicker).child(name);
+    let mut band = div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .px(dp(pad))
+        .pt(dp(pad))
+        .pb(dp(pad))
+        .flex()
+        .items_end()
+        .gap(dp(identity::space::S2))
+        .child(text);
+    if has_art {
+        band = band.bg(md::c(ground));
+    }
+    if side >= FACES_FROM && covers.len() > 1 {
+        let faces = covers.iter().skip(1).take(2).enumerate().map(|(ix, url)| {
+            div()
+                .flex_none()
+                .ml(dp(if ix > 0 { -FACE_OVERLAP } else { 0.0 }))
+                .size(dp(FACE + 2.0 * FACE_RING))
+                .rounded(r(identity::shape::ROUND))
+                .bg(md::c(ground))
+                .p(dp(FACE_RING))
+                .child(Cover::new(FACE).circle().url(Some(url.clone())))
+        });
+        band = band.child(div().flex_none().flex().items_center().children(faces));
+    }
+    art.child(band)
 }
 
 /// A button inside the card must not also open it.
@@ -204,7 +237,7 @@ impl RenderOnce for MixCard {
         let side = self.side;
         let radius = if side >= LARGE { identity::shape::HERO } else { identity::shape::TILE };
 
-        let mut art = mix_art(side, self.number, &self.kind, &self.title, self.cover_url.clone());
+        let mut art = mix_art(side, self.number, &self.kind, &self.title, &self.covers, self.swatch);
 
         // The hover layer sits over the artwork and the band.
         let layer = if v.pressed {
@@ -293,9 +326,11 @@ mod tests {
 
     #[test]
     fn a_blank_address_is_no_picture() {
-        let card = MixCard::new("m", 1, "Daily Mix", "Daily Mix 1", "A e B").cover_url(Some("  ".into()));
-        assert!(card.cover_url.is_none());
-        let card = card.cover_url(Some("https://cdn.example/a.jpg".into()));
-        assert!(card.cover_url.is_some());
+        let card = MixCard::new("m", 1, "Daily Mix", "Daily Mix 1", "A e B").covers(&["  ".into()]);
+        assert!(card.covers.is_empty());
+        let card =
+            card.covers(&["https://cdn.example/a.jpg".into(), "".into(), "https://cdn.example/b.jpg".into()]);
+        assert_eq!(card.covers.len(), 2);
+        assert_eq!(card.covers[0].as_ref(), "https://cdn.example/a.jpg");
     }
 }

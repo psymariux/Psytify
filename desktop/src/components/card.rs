@@ -30,6 +30,8 @@ pub struct Card {
     children: Vec<AnyElement>,
     /// The Moonlit card (D-017), see [`Card::soft`].
     soft: bool,
+    /// A solid ground for the soft card instead of the wash, see [`Card::field`].
+    field: Option<psytify_design::tokens::color::Rgba>,
 }
 
 impl Card {
@@ -43,7 +45,16 @@ impl Card {
             on_menu: None,
             children: Vec::new(),
             soft: false,
+            field: None,
         }
+    }
+
+    /// A solid ground for the soft card (a promo card's own colour, D-040): the card is `field` instead of the
+    /// faint wash, a touch towards `text-primary` on hover and pressed. The caller keeps `text-primary` legible
+    /// on it (`md::swatches` guarantees 6.5:1 for a cover's field).
+    pub fn field(mut self, field: psytify_design::tokens::color::Rgba) -> Self {
+        self.field = Some(field);
+        self
     }
 
     /// The Moonlit card (D-017): `TILE` corners, a faint `text-primary` wash (stronger on hover, pressed
@@ -149,7 +160,7 @@ impl Card {
                 .relative()
                 .p(dp(SPACE_5))
                 .rounded(crate::theme::r(radius))
-                .bg(md::alpha(scheme.on_surface, WASH))
+                .bg(self.field.map_or_else(|| md::alpha(scheme.on_surface, WASH), md::c))
                 .text_color(md::c(scheme.on_surface))
                 .children(self.children)
                 .into_any_element();
@@ -157,13 +168,20 @@ impl Card {
         let wired = wire(&id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
         let wash = if v.pressed || self.selected { WASH * 2.5 } else { WASH * (1.0 + v.hover_t) };
+        let ground = match self.field {
+            Some(field) => {
+                let toward = if v.pressed || self.selected { 0.10 } else { 0.05 * v.hover_t };
+                md::c(md::lerp(field, scheme.on_surface, toward))
+            }
+            None => md::alpha(scheme.on_surface, wash),
+        };
         let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let element = wired
             .element
             .relative()
             .p(dp(SPACE_5))
             .rounded(crate::theme::r(radius))
-            .bg(md::alpha(scheme.on_surface, wash))
+            .bg(ground)
             .text_color(if self.disabled {
                 md::alpha(scheme.on_surface, 0.38)
             } else {

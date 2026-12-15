@@ -58,7 +58,7 @@ impl Tint {
         }
     }
 
-    fn of(theme: &ArtworkTheme) -> Self {
+    pub(crate) fn of(theme: &ArtworkTheme) -> Self {
         let swatch = |swatch: Option<&psytify_core::artwork::palette::Swatch>| {
             swatch.map(|swatch| Rgba::rgb(swatch.rgb[0], swatch.rgb[1], swatch.rgb[2]))
         };

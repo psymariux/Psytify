@@ -47,7 +47,7 @@ Canonical tokens (approved starting palette; contrast tested in `identity::palet
 - Black is structural, not an effect. Surfaces differ subtly and intentionally.
 - The warm accent is restrained: selection, focus, quiet emphasis. Not everywhere.
 - Status colours (error, success, warning) are independent of the palette.
-- Album artwork colours never recolour the whole interface. Artwork-derived colour is allowed only inside artwork-presenting regions (expanded player, album and artist headers). Since D-017 the playing cover may also cast a soft, low-opacity light around the desktop player stage that spills faintly behind the Home; never behind Settings, forms or dialogs, and text keeps AA contrast.
+- Album artwork colours never recolour the whole interface. Artwork-derived colour is allowed only inside artwork-presenting regions (expanded player, album and artist headers). Since D-017 the playing cover may also cast a soft, low-opacity light around the desktop player stage that spills faintly behind the Home; never behind Settings, forms or dialogs, and text keeps AA contrast. Since D-040 the same holds for listening surfaces that present a mix or the year's listening: the Home's mix cards and Wrapped card, a personal mix's header and the Wrapped story take a flat field from a cover (`md::swatches`, `text-primary` at 6.5:1 or more on it); the text roles stay the palette's.
 - Gradients need a purpose. No excessive glow. No unnecessary glass.
 - Code uses semantic tokens, never scattered hex values. New colours are documented with purpose and relation to the palette.
 - Dark first. A light theme and user-configurable accents are supported through tokens later; the default accent is `accent-warm`.

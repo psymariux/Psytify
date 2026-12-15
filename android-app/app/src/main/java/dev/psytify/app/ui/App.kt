@@ -15,7 +15,12 @@ import androidx.compose.ui.unit.dp
 import dev.psytify.app.rust.PlayerState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onSizeChanged
+import dev.psytify.app.rust.DjAction
+import dev.psytify.app.ui.m3.DjStageDialog
+import dev.psytify.app.ui.m3.ListeningLauncher
 import dev.psytify.app.ui.m3.LocalBottomOverlay
+import dev.psytify.app.ui.m3.LocalListening
+import dev.psytify.app.ui.m3.WrappedStoryDialog
 import dev.psytify.app.ui.m3.BottomBarFade
 import androidx.compose.ui.platform.LocalDensity
 import dev.psytify.app.design.PsytifyM3Motion
@@ -99,6 +104,10 @@ private const val MAX_STACK = 50
 /** The settings screen in a back stack: not a page of the core, so not a `routeKey`. */
 private const val SETTINGS_KEY = "settings-screen"
 
+/** The full-screen listening surfaces that can be open over the shell (the DJ's stage and the Wrapped story). */
+private const val STAGE_DJ = "dj"
+private const val STAGE_WRAPPED = "wrapped"
+
 /** A place of the navigation: the tab, how deep its stack is and the key on top (none at the tab's first screen). */
 private fun placeKey(tab: Tab, depth: Int, top: String?): String = "${tab.name}/$depth/${top.orEmpty()}"
 
@@ -154,7 +163,21 @@ internal fun Shell() {
         val home by CoreHub.home.collectAsStateWithLifecycle()
         val marks by CoreHub.marks.collectAsStateWithLifecycle()
         val playback by CoreHub.playback.collectAsStateWithLifecycle()
+        val dj by CoreHub.dj.collectAsStateWithLifecycle()
+        val wrapped by CoreHub.wrapped.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+        // The DJ's stage or the Wrapped story, open over the shell (null: neither).
+        var stage by rememberSaveable { mutableStateOf<String?>(null) }
+        val listening = remember(core) {
+            ListeningLauncher(
+                openDj = { stage = STAGE_DJ },
+                startDj = {
+                    core.dj(DjAction.Start)
+                    stage = STAGE_DJ
+                },
+                openWrapped = { stage = STAGE_WRAPPED },
+            )
+        }
         var playerOpen by rememberSaveable { mutableStateOf(false) }
         val settings by CoreHub.settings.collectAsStateWithLifecycle()
         // «Video» in place of the lyrics (D-027), a UI preference in config.json: shown until the core says it.
@@ -245,7 +268,7 @@ internal fun Shell() {
         BackHandler(enabled = !showPlayer && stack.isEmpty() && tab != Tab.HOME) { select(Tab.HOME) }
         // With Home at its root no handler is on: Android plays its own back-to-home animation.
 
-        val covered = menu != null || dialog != null || importing != null || showPlayer
+        val covered = menu != null || dialog != null || importing != null || showPlayer || stage != null
         // What a sheet or the player covers is out of TalkBack's reach: focus stays on top.
         val hidden = Modifier.clearAndSetSemantics {}
         val still = LocalReduceMotion.current
@@ -263,7 +286,7 @@ internal fun Shell() {
         Box(Modifier.fillMaxSize().then(if (covered) hidden else Modifier)) {
             val top = stack.lastOrNull()
             val place = placeKey(tab, stack.size, top)
-            CompositionLocalProvider(LocalBottomOverlay provides overlay) {
+            CompositionLocalProvider(LocalBottomOverlay provides overlay, LocalListening provides listening) {
                 AnimatedContent(
                     targetState = place,
                     modifier = Modifier.fillMaxSize(),
@@ -410,6 +433,10 @@ internal fun Shell() {
                 onDismiss = { playerOpen = false },
                 onMenu = ::showMenu,
             )
+        }
+        when (stage) {
+            STAGE_DJ -> DjStageDialog(dj, core, onClose = { stage = null })
+            STAGE_WRAPPED -> WrappedStoryDialog(wrapped, core, onClose = { stage = null })
         }
         menu?.let { open ->
             TrackSheet(

@@ -119,7 +119,7 @@ fun HomeScreen(
     val atTop by remember { derivedStateOf { scrollState.firstVisibleItemIndex == 0 && scrollState.firstVisibleItemScrollOffset < 24 } }
     LaunchedEffect(scrollState) {
         snapshotFlow { scrollState.firstVisibleItemIndex }.collect {
-            onScrolling(if (it <= 1) true else isScrollingUp)
+            onScrolling(if (it <= 2) true else isScrollingUp)
         }
     }
     val status = home?.status ?: HomeStatus.Loading
@@ -147,6 +147,8 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 item(key = "top-space") { Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(HomeTopBarHeight)) }
+                // The DJ and Wrapped entries (ListeningKit.kt): their own composable, nothing of the shelves.
+                item(key = "listening-entries") { HomeListeningEntries() }
                 when {
                     status is HomeStatus.Failed && shelves.isEmpty() -> item(key = "failed") {
                         EmptyState(status.message, button = "Riprova", onButton = onRetry)
@@ -210,8 +212,8 @@ fun HomeScreen(
 /** The top row's height. */
 private val HomeTopBarHeight = 64.dp
 
-/** The list item of shelf [index] among [others], after the top space, the hero and «Riprendi». */
-private fun shelfItem(others: List<Int>, index: Int, resume: Boolean): Int = 2 + (if (resume) 1 else 0) + others.indexOf(index)
+/** The list item of shelf [index] among [others], after the top space, the listening entries, the hero and «Riprendi». */
+private fun shelfItem(others: List<Int>, index: Int, resume: Boolean): Int = 3 + (if (resume) 1 else 0) + others.indexOf(index)
 
 /**
  * The hero: the cover at `HERO`, flat (no light or shadow around it, D-019), the mono kicker,

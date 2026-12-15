@@ -25,6 +25,7 @@ mod account;
 mod android;
 mod cover;
 mod dialog;
+mod dj;
 mod downloads;
 #[cfg(feature = "fixtures")]
 mod fixtures;
@@ -44,10 +45,12 @@ mod test_support;
 mod theme;
 mod update;
 mod video;
+mod wrapped;
 
 pub use account::{AccountSnapshot, AccountState, SignInMode, SignInProvider, SignInStep};
 pub use cover::CoverPreview;
 pub use dialog::DialogView;
+pub use dj::{DjAction, DjPhase, DjSnapshot, DjVibe, DjVibeOption, DjVoice, DjVoiceOption};
 pub use downloads::{DownloadMark, DownloadsSnapshot, Quality};
 use home::HomeModel;
 pub use home::{HomeAction, HomeSnapshot, HomeStatus, Shelf, ShelfKind, Tile};
@@ -68,6 +71,9 @@ pub use social::SocialMarks;
 pub use theme::{AccentSwatch, ArtPalette, ArtworkTheme, M3Scheme};
 pub use update::{UpdateControl, UpdateLine};
 pub use video::{ClipStatus, VideoAdjust, VideoMeasure, VideoSnapshot, VideoSync};
+pub use wrapped::{
+    AuraKind, DayPart, DayPeriod, WrappedArtistItem, WrappedSlide, WrappedSnapshot, WrappedTrackItem,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -122,6 +128,11 @@ pub trait CoreListener: Send + Sync {
     fn lyrics_changed(&self, lyrics: LyricsSnapshot);
     /// The clip of the current track as the media slot sees it; only when it changed.
     fn video_changed(&self, video: VideoSnapshot);
+    /// The DJ: its phase, words, set and the track on air; only when it changed (the track on air
+    /// follows the playback), and at each start.
+    fn dj_changed(&self, dj: DjSnapshot);
+    /// The year in listening, shaped for the story's slides; only when it changed, and at each start.
+    fn wrapped_changed(&self, wrapped: WrappedSnapshot);
     /// The app's update package is downloaded at `path` (the app's files): hand it to the system's
     /// installer, which asks the person to confirm.
     fn install_update(&self, path: String);
@@ -545,6 +556,24 @@ fn bridge_thread() -> std::io::Result<(tokio::runtime::Handle, oneshot::Sender<(
 }
 
 impl PsytifyCore {
+    /// A new playlist `name` of `tracks`, and the notice that says so; `none` is the notice when there
+    /// is nothing to save, and the playlist limit is checked as the new-playlist dialog does.
+    fn save_playlist(&self, snapshot: &psytify_core::Snapshot, name: String, tracks: Vec<Track>, none: &str) {
+        let listener = &self.inner.listener;
+        if tracks.is_empty() {
+            listener.notice(none.to_owned(), true);
+            return;
+        }
+        if snapshot.library.playlists.len() >= config::MAX_PLAYLISTS {
+            listener.notice(format!("Al massimo {} playlist", config::MAX_PLAYLISTS), true);
+            return;
+        }
+        let name = config::clean_name(&name);
+        listener.notice(format!("Playlist «{name}» creata in Libreria"), false);
+        let create = LibraryCmd::CreatePlaylist { id: Uuid::new_v4(), name, tracks, pending: Vec::new() };
+        self.inner.send(Command::library(create));
+    }
+
     fn social(&self, command: SocialCmd) {
         self.inner.send(Command::Social(command));
     }
@@ -924,6 +953,66 @@ impl PsytifyCore {
     /// The alignment of a new ExoPlayer to the audio: one per player opened.
     pub fn video_sync(&self) -> Arc<VideoSync> {
         VideoSync::new(&self.inner)
+    }
+
+    /// A control of the DJ stage («Avvia il DJ», Stop, a vibe or a voice, mute, «Cambia set»). Start and
+    /// a vibe start a set, the voice and the music being the core's.
+    pub fn dj(&self, action: DjAction) {
+        self.inner.send(Command::Dj(action.command()));
+    }
+
+    /// The vibes of the picker, in order, with their names.
+    pub fn dj_vibes(&self) -> Vec<DjVibeOption> {
+        dj::vibes()
+    }
+
+    /// The voices of the picker, in order, with their names.
+    pub fn dj_voices(&self) -> Vec<DjVoiceOption> {
+        dj::voices()
+    }
+
+    /// A tap on track `index` of the DJ's set: the set plays from it, or the track toggles if it is the
+    /// one playing. A position outside the set does nothing.
+    pub fn dj_play(&self, index: u32) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let playing = dj::playing(&snapshot.playback);
+        if let Some(command) = dj::play_command(&snapshot.dj.set_tracks, index as usize, playing) {
+            self.inner.send(command);
+        }
+    }
+
+    /// «Salva come playlist» on the DJ's set: a new playlist of its tracks, and a notice that says so.
+    pub fn dj_save_set(&self) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let tracks = snapshot.dj.set_tracks.to_vec();
+        let name = dj::playlist_name(&snapshot.dj);
+        self.save_playlist(&snapshot, name, tracks, "Nessun brano nel set corrente da salvare.");
+    }
+
+    /// The Wrapped story opens: the core refreshes the year from the server (the story reads
+    /// `CoreListener::wrapped_changed`).
+    pub fn wrapped_open(&self) {
+        self.inner.send(Command::library(LibraryCmd::RefreshWrapped));
+    }
+
+    /// The story's soundtrack: the year's songs play from `start` (the first is the top song); nothing
+    /// to play does nothing.
+    pub fn wrapped_play(&self, start: u32) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let tracks = snapshot.wrapped.playlist_tracks();
+        if (start as usize) < tracks.len() {
+            self.inner
+                .send(Command::Playback(PlaybackCmd::Play { tracks: tracks.into(), start: start as usize }));
+        }
+    }
+
+    /// «Salva come playlist» on the summary card: «Psytify Wrapped 2026», a new playlist of the year's
+    /// songs, and a notice that says so.
+    pub fn wrapped_save_playlist(&self) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let name = wrapped::playlist_name(&snapshot.wrapped);
+        let tracks = snapshot.wrapped.playlist_tracks();
+        self.save_playlist(&snapshot, name, tracks, "Nessun brano disponibile per la playlist.");
     }
 
     /// Debug builds with the `fixtures` feature: shows the fake social and jam views `name`

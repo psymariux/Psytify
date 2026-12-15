@@ -8,7 +8,7 @@ icon as a list of [tag, attrs]). Point `LUCIDE_PKG` (or argv[1]) at the unpacked
 Writes
   design/assets/icons/lucide/<key>.svg                                the 98 desktop icons, painted as an alpha mask
                                                                       (`desktop/src/md/icons.rs`), so black is enough;
-  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 129 Android `SimpIcons.<Name>` icons;
+  android-app/app/src/main/java/dev/psytify/app/ui/icon/<Name>.kt     the 133 Android `SimpIcons.<Name>` icons;
   android-app/.../ui/icon/PsytifyMark.kt                              the mono brand mark as an ImageVector.
   android-app/.../ui/icon/PsytifyWord.kt                              the wordmark's letters and tittle as two ImageVectors.
 
@@ -172,7 +172,7 @@ MAP = {
     "receipt_long": ("receipt-text", S),
     "palette": ("palette", S),
     "keyboard": ("keyboard", S),
-    # the DJ's vibes and transport (D-038): Energia, Notturno, Scoperta, Focus, and stop
+    # the DJ's vibes and transport (D-038, desktop and the phone's DJ stage): Energia, Scoperta, Focus, and stop
     "bolt": ("zap", S),
     "explore": ("compass", S),
     "center_focus": ("focus", S),
@@ -200,7 +200,7 @@ MAP = {
 }
 
 # Present on one platform only (the rest are on both).
-DESKTOP_ONLY = {"bolt", "center_focus", "crop_square", "explore", "grid_view", "keyboard", "palette", "stop"}
+DESKTOP_ONLY = {"crop_square", "grid_view", "keyboard", "palette"}
 ANDROID_ONLY = {
     "access_alarm", "auto_graph", "calendar_today", "comment_outline", "done",
     "download_for_offline_outlined", "fast_forward", "fast_rewind", "forward5", "help", "ios_share",
@@ -210,7 +210,7 @@ ANDROID_ONLY = {
     "subtitles_off", "sync", "sync_disabled", "thumb_down", "thumb_down_outline", "thumb_up", "thumb_up_outline",
     "thumbs_up_down", "tips_and_updates", "unfold_less", "unfold_more",
 }
-EXPECT_DESKTOP, EXPECT_ANDROID = 98, 129
+EXPECT_DESKTOP, EXPECT_ANDROID = 98, 133
 
 
 def pascal(key):

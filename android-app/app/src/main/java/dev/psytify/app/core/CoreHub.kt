@@ -10,6 +10,7 @@ import android.util.Log
 import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.CoreFailure
 import dev.psytify.app.rust.CoreListener
+import dev.psytify.app.rust.DjSnapshot
 import dev.psytify.app.rust.sharedVideoLink
 import dev.psytify.app.rust.DownloadsSnapshot
 import dev.psytify.app.rust.HomeSnapshot
@@ -22,6 +23,7 @@ import dev.psytify.app.rust.SettingsSnapshot
 import dev.psytify.app.rust.SocialMarks
 import dev.psytify.app.rust.UpdateControl
 import dev.psytify.app.rust.VideoSnapshot
+import dev.psytify.app.rust.WrappedSnapshot
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -96,6 +98,14 @@ object CoreHub : CoreListener {
     private val videoState = MutableStateFlow<VideoSnapshot?>(null)
     /** The current track's clip as the media slot sees it (never its address). */
     val video: StateFlow<VideoSnapshot?> = videoState.asStateFlow()
+
+    private val djState = MutableStateFlow<DjSnapshot?>(null)
+    /** The DJ: its phase and words, the set and the track on air. */
+    val dj: StateFlow<DjSnapshot?> = djState.asStateFlow()
+
+    private val wrappedState = MutableStateFlow<WrappedSnapshot?>(null)
+    /** The year in listening, shaped for the Wrapped story's slides. */
+    val wrapped: StateFlow<WrappedSnapshot?> = wrappedState.asStateFlow()
 
     /** The application context, for the browser the core asks to open. */
     @Volatile
@@ -236,6 +246,14 @@ object CoreHub : CoreListener {
 
     override fun videoChanged(video: VideoSnapshot) {
         videoState.value = video
+    }
+
+    override fun djChanged(dj: DjSnapshot) {
+        djState.value = dj
+    }
+
+    override fun wrappedChanged(wrapped: WrappedSnapshot) {
+        wrappedState.value = wrapped
     }
 
     override fun installUpdate(path: String) {

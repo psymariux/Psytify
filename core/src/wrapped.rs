@@ -158,17 +158,29 @@ pub fn compute_wrapped(
     let local_plays: u64 = local_stats.iter().map(|s| u64::from(s.plays)).sum();
     let stat_ms: u64 =
         local_stats.iter().map(|s| s.track.duration_ms.saturating_mul(u64::from(s.plays))).sum();
-    let local_minutes = if !library.stats.is_empty() && local_stats.is_empty() {
-        0
-    } else {
-        library.listened_ms.max(stat_ms) / 60_000
-    };
+    // `listened_ms` counts excluded listening too, so it only backs the total while nothing is excluded.
+    let local_minutes =
+        if excluded.is_empty() { library.listened_ms.max(stat_ms) / 60_000 } else { stat_ms / 60_000 };
+
+    // Server aggregates still include excluded tracks: subtract what the local stats say they contributed.
+    let mut ex_plays = 0u64;
+    let mut ex_ms = 0u64;
+    let mut ex_by_artist: HashMap<String, u32> = HashMap::new();
+    if server.is_some() && !excluded.is_empty() {
+        for stat in library.stats.iter().filter(|s| excluded.contains(&s.track.id)) {
+            ex_plays = ex_plays.saturating_add(u64::from(stat.plays));
+            ex_ms = ex_ms.saturating_add(stat.track.duration_ms.saturating_mul(u64::from(stat.plays)));
+            let entry = ex_by_artist.entry(stat.track.artist.name.to_lowercase()).or_insert(0);
+            *entry = entry.saturating_add(stat.plays);
+        }
+    }
+    let ex_minutes = ex_ms / 60_000;
 
     let mut total_plays = local_plays;
     let mut total_minutes = local_minutes;
     if let Some(srv) = server {
-        total_plays = total_plays.max(srv.total_plays);
-        total_minutes = total_minutes.max(srv.total_minutes);
+        total_plays = total_plays.max(srv.total_plays.saturating_sub(ex_plays));
+        total_minutes = total_minutes.max(srv.total_minutes.saturating_sub(ex_minutes));
     }
 
     // Aggregate tracks.
@@ -272,26 +284,33 @@ pub fn compute_wrapped(
     if let Some(srv) = server {
         for srv_artist in &srv.top_artists {
             let key = srv_artist.name.to_lowercase();
+            let excluded_plays = ex_by_artist.get(&key).copied().unwrap_or(0);
+            let srv_plays = srv_artist.plays.saturating_sub(excluded_plays);
+            if excluded_plays > 0 && srv_plays == 0 {
+                continue;
+            }
+            // The server's top track for this artist may be an excluded one; do not trust it then.
+            let srv_top_track = srv_artist.top_track.clone().filter(|_| excluded_plays == 0);
             let entry = artist_acc.entry(key).or_insert_with(|| ArtistAcc {
                 id: srv_artist.id.unwrap_or_else(Uuid::nil),
                 name: srv_artist.name.clone(),
                 plays: 0,
                 cover_url: srv_artist.cover_url.clone(),
-                top_track: srv_artist.top_track.clone().map(|t| (t, srv_artist.plays)),
+                top_track: srv_top_track.clone().map(|t| (t, srv_plays)),
             });
             if entry.id.is_nil()
                 && let Some(id) = srv_artist.id
             {
                 entry.id = id;
             }
-            entry.plays = entry.plays.max(srv_artist.plays);
+            entry.plays = entry.plays.max(srv_plays);
             if entry.cover_url.is_none() {
                 entry.cover_url.clone_from(&srv_artist.cover_url);
             }
             if entry.top_track.is_none()
-                && let Some(title) = &srv_artist.top_track
+                && let Some(title) = srv_top_track
             {
-                entry.top_track = Some((title.clone(), srv_artist.plays));
+                entry.top_track = Some((title, srv_plays));
             }
         }
     }
@@ -336,8 +355,10 @@ pub fn compute_wrapped(
     top_artists.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.name.cmp(&b.name)));
 
     let unique_tracks_local: HashSet<Uuid> = top_tracks.iter().map(|t| t.track.id).collect();
-    let unique_tracks = unique_tracks_local.len().max(server.map_or(0, |s| s.unique_tracks as usize));
-    let unique_artists = unique_artists_local.max(server.map_or(0, |s| s.unique_artists as usize));
+    // Server unique counts include excluded tracks and cannot be filtered, so ignore them while excluding.
+    let server_uniques = server.filter(|_| excluded.is_empty());
+    let unique_tracks = unique_tracks_local.len().max(server_uniques.map_or(0, |s| s.unique_tracks as usize));
+    let unique_artists = unique_artists_local.max(server_uniques.map_or(0, |s| s.unique_artists as usize));
 
     top_artists.truncate(10);
     top_tracks.truncate(10);
@@ -895,5 +916,131 @@ mod tests {
         assert_eq!(report.top_tracks[0].track.id, t3.id);
         assert_eq!(report.top_artists.len(), 1);
         assert_eq!(report.top_artists[0].id, t3.artist.id);
+    }
+
+    #[test]
+    fn wrapped_signed_in_does_not_readd_excluded_plays_from_server() {
+        let mut t1 = track(1);
+        t1.duration_ms = 60_000;
+        let mut t3 = track(3);
+        t3.duration_ms = 60_000;
+        let library = LibraryView {
+            excluded_taste_tracks: vec![t1.id].into(),
+            stats: vec![
+                PlayStat { track: t1.clone(), plays: 50, last_played: 1_700_000_000 + 3600 },
+                PlayStat { track: t3.clone(), plays: 3, last_played: 1_700_000_000 + 10 * 3600 },
+            ]
+            .into(),
+            // Total listening includes the excluded track and must not feed Wrapped.
+            listened_ms: 53 * 60_000,
+            ..LibraryView::default()
+        };
+        // Server aggregates include the excluded track's 50 plays / 50 minutes.
+        let server = ServerWrapped {
+            year: Some(2026),
+            total_plays: 53,
+            total_minutes: 53,
+            unique_tracks: 2,
+            unique_artists: 2,
+            top_artists: vec![
+                ServerWrappedArtist {
+                    id: Some(t1.artist.id),
+                    name: t1.artist.name.clone(),
+                    plays: 50,
+                    minutes: 50,
+                    cover_url: None,
+                    top_track: Some(t1.title.clone()),
+                },
+                ServerWrappedArtist {
+                    id: Some(t3.artist.id),
+                    name: t3.artist.name.clone(),
+                    plays: 3,
+                    minutes: 3,
+                    cover_url: None,
+                    top_track: Some(t3.title.clone()),
+                },
+            ],
+            top_tracks: vec![ServerWrappedTrack {
+                track: Some(t1.clone()),
+                id: None,
+                title: None,
+                artist: None,
+                plays: 50,
+                duration_ms: t1.duration_ms,
+                cover_url: None,
+            }],
+            lossless_percent: None,
+            peak_hour: None,
+            monthly_plays: Vec::new(),
+        };
+        let report = compute_wrapped(&library, &DownloadsView::default(), Some(&server));
+        assert_eq!(report.total_plays, 3);
+        assert_eq!(report.total_minutes, 3);
+        assert_eq!(report.unique_tracks, 1);
+        assert_eq!(report.unique_artists, 1);
+        assert_eq!(report.top_tracks.len(), 1);
+        assert_eq!(report.top_tracks[0].track.id, t3.id);
+        assert_eq!(report.top_artists.len(), 1);
+        assert_eq!(report.top_artists[0].id, t3.artist.id);
+        assert_eq!(report.top_artists[0].plays, 3);
+    }
+
+    #[test]
+    fn wrapped_signed_in_keeps_server_plays_beyond_the_excluded_ones() {
+        let mut t1 = track(1);
+        t1.duration_ms = 60_000;
+        let library = LibraryView {
+            excluded_taste_tracks: vec![t1.id].into(),
+            stats: vec![PlayStat { track: t1.clone(), plays: 10, last_played: 1_700_000_000 }].into(),
+            ..LibraryView::default()
+        };
+        // 25 server plays on the artist, 10 of them on the excluded track.
+        let server = ServerWrapped {
+            year: Some(2026),
+            total_plays: 25,
+            total_minutes: 25,
+            unique_tracks: 4,
+            unique_artists: 1,
+            top_artists: vec![ServerWrappedArtist {
+                id: Some(t1.artist.id),
+                name: t1.artist.name.clone(),
+                plays: 25,
+                minutes: 25,
+                cover_url: None,
+                top_track: Some(t1.title.clone()),
+            }],
+            top_tracks: Vec::new(),
+            lossless_percent: None,
+            peak_hour: None,
+            monthly_plays: Vec::new(),
+        };
+        let report = compute_wrapped(&library, &DownloadsView::default(), Some(&server));
+        assert_eq!(report.total_plays, 15);
+        assert_eq!(report.total_minutes, 15);
+        assert_eq!(report.top_artists.len(), 1);
+        assert_eq!(report.top_artists[0].plays, 15);
+        assert_eq!(report.top_artists[0].top_track, None);
+    }
+
+    #[test]
+    fn wrapped_minutes_ignore_total_listening_while_excluding() {
+        let mut t1 = track(1);
+        t1.duration_ms = 60_000;
+        let mut t3 = track(3);
+        t3.duration_ms = 120_000;
+        let base = LibraryView {
+            stats: vec![
+                PlayStat { track: t1.clone(), plays: 30, last_played: 1_700_000_000 },
+                PlayStat { track: t3.clone(), plays: 2, last_played: 1_700_000_000 },
+            ]
+            .into(),
+            listened_ms: 100 * 60_000,
+            ..LibraryView::default()
+        };
+        let all = compute_wrapped(&base, &DownloadsView::default(), None);
+        assert_eq!(all.total_minutes, 100);
+        let excluding = LibraryView { excluded_taste_tracks: vec![t1.id].into(), ..base };
+        let report = compute_wrapped(&excluding, &DownloadsView::default(), None);
+        assert_eq!(report.total_minutes, 4);
     }
 }

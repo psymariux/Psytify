@@ -44,8 +44,10 @@ const AUTO_EQ_DAMPING: f32 = 0.55;
 const SILENCE_GATE_POWER: f64 = 1e-7;
 /// Frames between silence-gate evaluations.
 const GATE_BLOCK_FRAMES: usize = 256;
-/// Frames between coefficient updates during the 300 ms gain ramp (~1.4 ms at 44.1 kHz).
-const RAMP_UPDATE_FRAMES: usize = 64;
+/// Frames between coefficient updates during the 300 ms gain ramp (~5.8 ms at 44.1 kHz). Each update
+/// recomputes the ten biquads and the preamp on the audio thread, so it is kept sparse: with at
+/// most 12 dB to cross in about 13 000 frames, a step stays below ~0.25 dB per band.
+const RAMP_UPDATE_FRAMES: usize = 256;
 /// Minimum active audio needed to finalize Auto EQ on a short track (< 5s) at EOF.
 const MIN_EOF_ANALYSIS_SECS: f32 = 0.5;
 
@@ -370,7 +372,10 @@ impl AutoEqAnalyzer {
         self.active_frames >= self.min_eof_frames
     }
 
-    /// Feeds one mono-mixed PCM frame. Returns `true` on the frame the analysis window completes.
+    /// Feeds one mono-mixed PCM frame. Returns `true` on the frame the analysis window completes
+    /// with enough active audio to trust a curve. When the window ends (the 12 s cap) with too little
+    /// audio, e.g. a silent or near-silent intro, the analyzer is marked finished and `false` is returned,
+    /// so nothing is published.
     pub fn push_frame(&mut self, mono: f32) -> bool {
         if self.finished {
             return false;
@@ -391,7 +396,7 @@ impl AutoEqAnalyzer {
         if self.active_frames >= self.target_frames || self.total_frames >= self.max_frames {
             self.flush_block();
             self.finished = true;
-            return true;
+            return self.has_enough_audio();
         }
         false
     }
@@ -671,8 +676,11 @@ impl<S: Source<Item = f32>> Equalized<S> {
         if self.channel + 1 == self.channels {
             let mono = self.frame_sum / self.channels as f32;
             self.frame_sum = 0.0;
-            if self.analyzer.push_frame(mono) {
+            let publish = self.analyzer.push_frame(mono);
+            if publish || self.analyzer.is_finished() {
                 self.analyzer_done = true;
+            }
+            if publish {
                 let curve = self.analyzer.finish();
                 self.control.finish_auto_eq(track_id, curve);
             }
@@ -1029,6 +1037,47 @@ mod tests {
         let max_step = during_ramp.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
         // Continuous 500 Hz sine at 44.1 kHz has max delta ~0.036 per sample; no click spike!
         assert!(max_step < 0.06, "max sample-to-sample jump during ramp: {max_step}");
+    }
+
+    #[test]
+    fn auto_eq_does_not_publish_a_curve_from_silence_or_a_near_silent_intro() {
+        let rate = 44_100.0;
+        let window = (rate * 12.0) as usize + 10;
+
+        // Fully silent: the window ends at the cap, nothing is published.
+        let mut silent = AutoEqAnalyzer::new(rate);
+        let completed = (0..window).any(|_| silent.push_frame(0.0));
+        assert!(!completed, "a silent window must not complete with a curve");
+        assert!(silent.is_finished());
+        assert!(!silent.has_enough_audio());
+
+        // A few hundred loud frames, then silence until the cap: still too little audio.
+        let mut brief = AutoEqAnalyzer::new(rate);
+        let completed = (0..window).any(|n| brief.push_frame(if n < 512 { 0.5 } else { 0.0 }));
+        assert!(!completed);
+        assert!(brief.is_finished());
+
+        // Enough audio at the cap still publishes.
+        let mut quiet_then_music = AutoEqAnalyzer::new(rate);
+        let completed = (0..window).any(|n| {
+            quiet_then_music.push_frame(if n < (rate * 11.0) as usize {
+                0.0
+            } else {
+                (n as f32 * 0.05).sin() * 0.4
+            })
+        });
+        assert!(completed);
+
+        // Through the filter: the cache stays empty and the analysis is not retried per sample.
+        let control = EqControl::new(Settings { enabled: true, auto_eq: true, gains: [0.0; BANDS] });
+        let track_id = Uuid::from_u128(4242);
+        control.start_track(track_id, None);
+        let samples = vec![0.0f32; window];
+        let out: Vec<f32> =
+            Equalized::with_track(Samples(samples.into_iter()), Arc::clone(&control), Some(track_id), false)
+                .collect();
+        assert_eq!(out.len(), window);
+        assert!(control.take_measured_auto_eq().is_none());
     }
 
     #[test]

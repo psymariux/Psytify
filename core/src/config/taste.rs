@@ -21,6 +21,8 @@ pub const MAX_SAVED_ALBUMS: usize = 200;
 pub const MAX_STATS: usize = 150;
 /// Tracks of a mix.
 pub const MIX_SIZE: usize = 24;
+/// Tracks, and playlists, excluded from the taste profile, each list at most.
+pub const MAX_EXCLUDED: usize = 5000;
 
 /// A followed artist, with what is needed to show them without asking the backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +158,7 @@ pub fn toggle_excluded(ids: &mut Vec<Uuid>, id: Uuid) -> bool {
         false
     } else {
         ids.insert(0, id);
+        ids.truncate(MAX_EXCLUDED);
         true
     }
 }

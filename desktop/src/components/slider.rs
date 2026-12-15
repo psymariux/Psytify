@@ -35,6 +35,9 @@ const THUMB_LIT: f32 = 18.0;
 /// The room above and below the track inside the band's pill, so the thumb never leaves it.
 const BAND_PAD: f32 = THUMB_LIT / 2.0 + 4.0;
 
+/// The alpha of a disabled control's ink, as `Toggle` and the other controls use.
+const DISABLED_ALPHA: f32 = 0.38;
+
 /// Callback with the band and the new value (0..=1).
 pub type OnBand = Rc<dyn Fn(usize, f32, &mut Window, &mut App)>;
 
@@ -199,6 +202,12 @@ fn band(id: ElementId, opts: BandOptions, window: &mut Window, cx: &mut App) -> 
             .h(dp(height))
             .rounded(r(identity::shape::PILL))
     };
+    // Disabled: the fill, the dot and the thumb dim to the disabled ink, the faint track stays.
+    let (fill, ink) = if disabled {
+        (md::alpha(scheme.on_surface, DISABLED_ALPHA), md::alpha(scheme.on_surface, DISABLED_ALPHA))
+    } else {
+        (md::alpha(scheme.on_surface, if lit { 0.95 } else { 0.78 }), md::c(scheme.on_surface))
+    };
     let thumb_side = if lit { THUMB_LIT } else { THUMB };
     let thumb_y = (1.0 - shown) * BAND_TRACK - thumb_side / 2.0;
     let mut track = div()
@@ -208,10 +217,7 @@ fn band(id: ElementId, opts: BandOptions, window: &mut Window, cx: &mut App) -> 
         .top(dp(BAND_PAD))
         .h(dp(BAND_TRACK))
         .child(pill(0.0, BAND_TRACK).bg(md::alpha(scheme.on_surface, if lit { 0.16 } else { 0.10 })))
-        .child(
-            pill(top * BAND_TRACK, ((bottom - top) * BAND_TRACK).max(0.0))
-                .bg(md::alpha(scheme.on_surface, if lit { 0.95 } else { 0.78 })),
-        );
+        .child(pill(top * BAND_TRACK, ((bottom - top) * BAND_TRACK).max(0.0)).bg(fill));
     if let Some(tick) = tick {
         let dot = 4.0;
         track = track.child(
@@ -221,7 +227,11 @@ fn band(id: ElementId, opts: BandOptions, window: &mut Window, cx: &mut App) -> 
                 .top(dp((1.0 - tick) * BAND_TRACK - dot / 2.0))
                 .size(dp(dot))
                 .rounded(r(identity::shape::ROUND))
-                .bg(md::c(scheme.on_surface_variant)),
+                .bg(if disabled {
+                    md::alpha(scheme.on_surface_variant, DISABLED_ALPHA)
+                } else {
+                    md::c(scheme.on_surface_variant)
+                }),
         );
     }
     let track = track.child(measure).child(
@@ -231,7 +241,7 @@ fn band(id: ElementId, opts: BandOptions, window: &mut Window, cx: &mut App) -> 
             .top(dp(thumb_y))
             .size(dp(thumb_side))
             .rounded(r(identity::shape::ROUND))
-            .bg(md::c(scheme.on_surface)),
+            .bg(ink),
     );
     // The global drag listeners exist only while dragging.
     let drag_listeners = {
@@ -379,13 +389,21 @@ impl RenderOnce for SliderBank {
                         div()
                             .pt(dp(identity::space::S1))
                             .id_type(identity::typography::NUMERIC)
-                            .text_color(md::c(scheme.on_surface))
+                            .text_color(if self.disabled {
+                                md::alpha(scheme.on_surface, DISABLED_ALPHA)
+                            } else {
+                                md::c(scheme.on_surface)
+                            })
                             .child(value_text),
                     )
                     .child(
                         div()
                             .id_type(identity::typography::METADATA)
-                            .text_color(md::c(scheme.on_surface_variant))
+                            .text_color(if self.disabled {
+                                md::alpha(scheme.on_surface_variant, DISABLED_ALPHA)
+                            } else {
+                                md::c(scheme.on_surface_variant)
+                            })
                             .child(name),
                     ),
             );

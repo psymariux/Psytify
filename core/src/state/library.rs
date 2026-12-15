@@ -568,7 +568,9 @@ impl Library {
         let recent = view.recent.iter().any(stale);
         let playlists = view.playlists.iter().any(|p| p.tracks.iter().any(stale));
         let stats = view.stats.iter().any(|s| stale(&s.track));
-        if !(liked || recent || playlists || stats) {
+        // The exclusion lives by id: a healed track keeps its place outside the taste profile.
+        let excluded = old != new.id && view.excluded_taste_tracks.contains(&old);
+        if !(liked || recent || playlists || stats || excluded) {
             return;
         }
         let swap = |t: &mut Track| {
@@ -590,8 +592,17 @@ impl Library {
                 playlist.tracks.iter_mut().for_each(swap);
             }
         }
+        if excluded {
+            let ids = view.excluded_taste_tracks.make_mut();
+            for id in ids.iter_mut().filter(|id| **id == old) {
+                *id = new.id;
+            }
+            config::dedup_ids(ids);
+        }
         if stats {
             view.stats.make_mut().iter_mut().for_each(|s| swap(&mut s.track));
+        }
+        if stats || excluded {
             self.feed_stale = true;
         }
     }
@@ -968,6 +979,25 @@ mod tests {
         assert_eq!(view.liked[0].id, healed.id);
         assert_eq!(view.playlists[0].tracks[0].id, healed.id);
         assert_eq!(view.stats[0].track.id, healed.id);
+        assert!(!changes(&mut library, LibraryCmd::ReplaceTrack { old: old.id, new: healed }));
+    }
+
+    #[test]
+    fn healed_track_stays_excluded_from_the_taste_profile() {
+        let mut library = library();
+        let old = track(1);
+        let healed = track(50);
+        send(&mut library, LibraryCmd::ToggleExcludeTrack(old.id));
+        send(&mut library, LibraryCmd::ToggleExcludeTrack(healed.id));
+        assert!(library.persist);
+        library.persist = false;
+
+        // The excluded id is the only thing holding the old id: the heal still has to move it.
+        assert!(changes(&mut library, LibraryCmd::ReplaceTrack { old: old.id, new: healed.clone() }));
+        assert!(library.persist, "the config is written again");
+        assert_eq!(*library.view.excluded_taste_tracks, [healed.id], "remapped to the new id, no duplicate");
+        assert!(library.view.is_taste_excluded(healed.id));
+        assert!(!library.view.is_taste_excluded(old.id));
         assert!(!changes(&mut library, LibraryCmd::ReplaceTrack { old: old.id, new: healed }));
     }
 

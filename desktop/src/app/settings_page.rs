@@ -1276,7 +1276,7 @@ impl SettingsPage {
                         )
                         .pill()
                         .placeholder(if auto_active { "Automatico" } else { "Personalizzato" })
-                        .disabled(!m.eq.enabled || m.eq.auto_eq)
+                        .disabled(auto_active)
                         .min_width(MENU_W / 2.0)
                         .on_select(self.select(|this, ix, cx| {
                             if let Some((_, gains)) = PRESETS.get(ix) {
@@ -1404,7 +1404,7 @@ impl SettingsPage {
             .names(BAND_LABELS.iter().map(|label| SharedString::from(*label)).collect())
             .tick(0.5)
             .step(0.5 / (2.0 * eq::MAX_GAIN_DB))
-            .disabled(!self.mirror.eq.enabled || auto_active);
+            .disabled(auto_active);
         if !auto_active {
             bank = bank
                 .on_change(move |band, fraction, window, cx| change(&(band, fraction), window, cx))

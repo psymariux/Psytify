@@ -1005,6 +1005,9 @@ impl Playback {
                 self.sync_auto_eq_view(effects);
                 self.persist = true;
             }
+            // While Automatico is in charge the manual gains are not edited.
+            PlaybackCmd::EqualizerBand { .. } | PlaybackCmd::EqualizerGains(_)
+                if self.view.equalizer.enabled && self.view.equalizer.auto_eq => {}
             PlaybackCmd::EqualizerBand { band, gain } => {
                 let mut settings = self.view.equalizer;
                 if let Some(slot) = settings.gains.get_mut(band) {
@@ -3330,6 +3333,14 @@ mod tests {
         assert_eq!(rig.view().equalizer.gains, manual, "manual gains must stay intact");
         assert_eq!(rig.view().auto_eq_gains, Some([0.0; eq::BANDS]));
         assert!(rig.playback.take_persist());
+
+        // Edits aimed at the manual curve are ignored while Automatico is active.
+        let before = Arc::clone(&rig.playback.view);
+        rig.cmd(PlaybackCmd::EqualizerBand { band: 0, gain: -6.0 });
+        rig.cmd(PlaybackCmd::EqualizerGains([5.0; eq::BANDS]));
+        assert_eq!(rig.view().equalizer.gains, manual);
+        assert!(Arc::ptr_eq(&before, &rig.playback.view), "nothing changed, nothing published");
+        assert!(!rig.playback.take_persist());
 
         let t1 = track(1, 180);
         let t2 = track(2, 180);

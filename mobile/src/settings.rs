@@ -490,6 +490,12 @@ pub(crate) fn apply(action: &SettingsAction, snapshot: &Snapshot) -> (Vec<Comman
         }
         SettingsAction::EqEnabled { on } => (playback(PlaybackCmd::EqualizerEnabled(on)), None),
         SettingsAction::EqAuto { on } => (playback(PlaybackCmd::EqualizerAuto(on)), None),
+        // The manual curve is not edited while Automatico is in charge.
+        SettingsAction::EqPreset { .. } | SettingsAction::EqBand { .. }
+            if snapshot.playback.equalizer.enabled && snapshot.playback.equalizer.auto_eq =>
+        {
+            (Vec::new(), None)
+        }
         SettingsAction::EqPreset { index } => match PRESETS.get(at(index)) {
             Some((_, gains)) => (
                 vec![
@@ -624,6 +630,8 @@ mod tests {
         assert!(apply(&SettingsAction::Sleep { index: 99 }, &core.snapshot()).0.is_empty());
 
         send(&mut core, SettingsAction::EqAuto { on: true });
+        assert!(apply(&SettingsAction::EqBand { band: 0, gain_db: 4.0 }, &core.snapshot()).0.is_empty());
+        assert!(apply(&SettingsAction::EqPreset { index: 0 }, &core.snapshot()).0.is_empty());
         let auto_shown = SettingsSnapshot::of(&core.snapshot(), None);
         assert!(auto_shown.eq_auto);
         assert!(auto_shown.bands.iter().all(|b| b.gain_db == 0.0));

@@ -461,6 +461,8 @@ impl CoreConfig {
         self.stats.make_mut().truncate(taste::MAX_STATS);
         dedup_ids(self.excluded_taste_tracks.make_mut());
         dedup_ids(self.excluded_taste_playlists.make_mut());
+        self.excluded_taste_tracks.make_mut().truncate(taste::MAX_EXCLUDED);
+        self.excluded_taste_playlists.make_mut().truncate(taste::MAX_EXCLUDED);
         self
     }
 }
@@ -1025,6 +1027,22 @@ mod tests {
         let loaded = load_from(&path);
         assert_eq!(loaded.core.excluded_taste_tracks, core.excluded_taste_tracks);
         assert_eq!(loaded.core.excluded_taste_playlists, core.excluded_taste_playlists);
+    }
+
+    #[test]
+    fn taste_exclusion_lists_are_capped() {
+        let ids = |base: u128| -> Vec<Uuid> {
+            (0..taste::MAX_EXCLUDED as u128 + 10).map(|n| Uuid::from_u128(base + n)).collect()
+        };
+        let core = CoreConfig {
+            excluded_taste_tracks: ids(1_000_000).into(),
+            excluded_taste_playlists: ids(2_000_000).into(),
+            ..CoreConfig::default()
+        }
+        .sanitize();
+        assert_eq!(core.excluded_taste_tracks.len(), taste::MAX_EXCLUDED);
+        assert_eq!(core.excluded_taste_playlists.len(), taste::MAX_EXCLUDED);
+        assert_eq!(core.excluded_taste_tracks[0], Uuid::from_u128(1_000_000), "the newest, first, are kept");
     }
 
     #[tokio::test]

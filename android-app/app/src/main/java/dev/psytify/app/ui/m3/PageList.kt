@@ -102,7 +102,10 @@ fun M3PageList(
     val view by page.view.collectAsStateWithLifecycle()
     val shown = view
     val version = shown?.version ?: 0UL
-    val more = remember(version) { mutableStateMapOf<Int, RowPage>() }
+    // The rows past the first ones, by chunk. Kept across versions: a page republished (a track started, a
+    // like, a download's progress) keeps showing its loaded rows until the new ones arrive, instead of
+    // emptying and refilling them (the list flickered).
+    val more = remember(page) { mutableStateMapOf<Int, RowPage>() }
     val handle = page.handle
     LazyColumn(modifier, state = state, contentPadding = PaddingValues(bottom = bottom)) {
         top?.invoke(this)
@@ -132,11 +135,11 @@ fun M3PageList(
             }
             end
         }
-        items(count = total, key = { index -> first.getOrNull(index)?.rowKey() ?: "row:$version:$index" }) { index ->
+        items(count = total, key = { index -> first.getOrNull(index)?.rowKey() ?: "row:$index" }) { index ->
             val row = first.getOrNull(index) ?: run {
                 val chunk = index / ROW_PAGE
                 LaunchedEffect(version, chunk) {
-                    if (more[chunk] == null) {
+                    if (more[chunk]?.version != version) {
                         val loaded = withContext(Dispatchers.Default) {
                             handle.rows((chunk * ROW_PAGE).toUInt(), ROW_PAGE.toUInt())
                         }

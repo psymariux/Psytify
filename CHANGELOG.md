@@ -19,6 +19,8 @@ All notable changes are documented here. The format follows
 - Desktop: mix cards and the mix page take the colour of the mix's artwork, the Wrapped slides are larger, on a colour field from the year's covers, with entry motion and big ranked lists, and the DJ and Wrapped cards on the Home are proper promo cards.
 
 ### Fixed
+- Covers no longer flicker on screens with many of them: the desktop never evicts a cover it is still drawing, and the phone keeps far more covers in memory.
+- Phone: long lists keep their rows while the page updates (a new track, a like, a download) instead of emptying and refilling them.
 - Phone: the mixes no longer disappear without listening history, offline or when the server does not answer.
 
 ## [0.8.6] - 2026-12-15

@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, AsyncApp, Entity, Global, RenderImage, Window};
 use image::{Frame, RgbaImage, imageops};
@@ -46,6 +47,10 @@ pub const MAX_TIER_BYTES: usize = 28 * 1024 * 1024;
 const TIER_STRETCH: f32 = 1.25;
 /// Remembered tier requests (failed or ready), at most.
 const MAX_TIERS_KNOWN: usize = 512;
+/// A cover drawn this recently is never evicted: with more covers on screen than the bounds, evicting one
+/// still drawn made it ask again, show its placeholder and push out another one, frame after frame (the
+/// covers flickered). The bounds give way to what is on screen and are met again once it scrolls away.
+const IN_USE: Duration = Duration::from_millis(1_500);
 
 /// A ready cover: the small and the medium version, already in BGRA as the atlas wants them.
 #[derive(Clone)]
@@ -74,7 +79,7 @@ pub fn tier_for(device_px: f32) -> Option<u32> {
 
 enum Entry {
     Loading,
-    Ready { art: CoverArt, used: u64 },
+    Ready { art: CoverArt, used: u64, seen: Instant },
     Failed,
 }
 
@@ -96,12 +101,12 @@ enum TierEntry {
         image: Arc<RenderImage>,
         bytes: usize,
         used: u64,
+        seen: Instant,
     },
     Failed,
 }
 
 /// The deposit logic, without GPUI: entries, use clock, bounds and eviction.
-#[derive(Default)]
 struct Cache {
     entries: HashMap<String, Entry>,
     /// Use clock: every access takes the next number.
@@ -110,6 +115,21 @@ struct Cache {
     retired: Vec<Arc<RenderImage>>,
     tiers: HashMap<(String, u32), TierEntry>,
     tier_bytes: usize,
+    /// How long a drawn cover is protected from eviction ([`IN_USE`]; zero in the tests of the bounds).
+    in_use: Duration,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+            retired: Vec::new(),
+            tiers: HashMap::new(),
+            tier_bytes: 0,
+            in_use: IN_USE,
+        }
+    }
 }
 
 impl Cache {
@@ -121,8 +141,9 @@ impl Cache {
     fn lookup(&mut self, url: &str) -> Lookup {
         let now = self.tick();
         match self.entries.get_mut(url) {
-            Some(Entry::Ready { art, used }) => {
+            Some(Entry::Ready { art, used, seen }) => {
                 *used = now;
+                *seen = Instant::now();
                 Lookup::Ready(art.clone())
             }
             Some(Entry::Loading | Entry::Failed) => Lookup::Pending,
@@ -141,7 +162,7 @@ impl Cache {
     fn store(&mut self, url: String, art: Option<CoverArt>) {
         let used = self.tick();
         let entry = match art {
-            Some(art) => Entry::Ready { art, used },
+            Some(art) => Entry::Ready { art, used, seen: Instant::now() },
             None => Entry::Failed,
         };
         self.entries.insert(url, entry);
@@ -156,7 +177,9 @@ impl Cache {
                 .entries
                 .iter()
                 .filter_map(|(url, entry)| match entry {
-                    Entry::Ready { used, .. } => Some((*used, url.clone())),
+                    Entry::Ready { used, seen, .. } if seen.elapsed() >= self.in_use => {
+                        Some((*used, url.clone()))
+                    }
                     _ => None,
                 })
                 .min();
@@ -177,8 +200,9 @@ impl Cache {
         let mut unknown = false;
         for tier in [TIER_512, TIER_256].into_iter().filter(|tier| *tier <= side) {
             match self.tiers.get_mut(&(url.to_owned(), tier)) {
-                Some(TierEntry::Ready { image, used, .. }) => {
+                Some(TierEntry::Ready { image, used, seen, .. }) => {
                     *used = now;
+                    *seen = Instant::now();
                     return (Some(Arc::clone(image)), unknown);
                 }
                 Some(TierEntry::Loading { .. } | TierEntry::Failed) => {}
@@ -209,7 +233,7 @@ impl Cache {
                 let size = image.size(0);
                 let bytes = usize::try_from(size.width.0.max(0) * size.height.0.max(0) * 4).unwrap_or(0);
                 self.tier_bytes += bytes;
-                TierEntry::Ready { image, bytes, used }
+                TierEntry::Ready { image, bytes, used, seen: Instant::now() }
             }
             None => TierEntry::Failed,
         };
@@ -229,7 +253,9 @@ impl Cache {
                 .tiers
                 .iter()
                 .filter_map(|(key, entry)| match entry {
-                    TierEntry::Ready { used, .. } => Some((*used, key.clone())),
+                    TierEntry::Ready { used, seen, .. } if seen.elapsed() >= self.in_use => {
+                        Some((*used, key.clone()))
+                    }
                     _ => None,
                 })
                 .min();
@@ -456,7 +482,7 @@ mod tests {
     #[test]
     fn the_cache_keeps_at_most_max_ready_covers_and_retires_the_least_recent() {
         let art = build(&pixels(64), false).expect("cover").art;
-        let mut cache = Cache::default();
+        let mut cache = Cache { in_use: Duration::ZERO, ..Cache::default() };
         for n in 0..MAX_READY {
             cache.store(format!("u{n}"), Some(art.clone()));
         }
@@ -475,7 +501,7 @@ mod tests {
     #[test]
     fn tiers_are_bounded_by_bytes_and_the_least_recent_is_retired() {
         let big = whole(&pixels(512)).expect("cover");
-        let mut cache = Cache::default();
+        let mut cache = Cache { in_use: Duration::ZERO, ..Cache::default() };
         let fits = MAX_TIER_BYTES / (512 * 512 * 4);
         for n in 0..fits {
             let url = format!("u{n}");
@@ -496,7 +522,7 @@ mod tests {
     #[test]
     fn tiers_are_bounded_by_count_too() {
         let mid = whole(&pixels(256)).expect("cover");
-        let mut cache = Cache::default();
+        let mut cache = Cache { in_use: Duration::ZERO, ..Cache::default() };
         for n in 0..=MAX_TIERS {
             let url = format!("u{n}");
             cache.tier_begin(&url, TIER_256, false);
@@ -509,7 +535,7 @@ mod tests {
     #[test]
     fn a_smaller_ready_tier_stands_in_and_a_tier_is_asked_once() {
         let mid = whole(&pixels(256)).expect("cover");
-        let mut cache = Cache::default();
+        let mut cache = Cache { in_use: Duration::ZERO, ..Cache::default() };
         assert!(cache.tier_lookup("a", TIER_512).1, "never asked");
         cache.tier_begin("a", TIER_256, false);
         cache.tier_store("a", TIER_256, Some(mid));
@@ -523,7 +549,7 @@ mod tests {
 
     #[test]
     fn the_256_tier_rides_on_the_small_versions_and_a_late_answer_is_dropped() {
-        let mut cache = Cache::default();
+        let mut cache = Cache { in_use: Duration::ZERO, ..Cache::default() };
         cache.begin("a");
         cache.tier_begin("a", TIER_256, true);
         assert!(cache.tier_waits_on_base("a"));
@@ -539,7 +565,7 @@ mod tests {
 
     #[test]
     fn a_failed_or_pending_address_is_not_asked_again_and_failures_are_forgotten_in_bulk() {
-        let mut cache = Cache::default();
+        let mut cache = Cache { in_use: Duration::ZERO, ..Cache::default() };
         assert!(matches!(cache.lookup("a"), Lookup::Unknown));
         cache.begin("a");
         assert!(matches!(cache.lookup("a"), Lookup::Pending));
@@ -549,5 +575,22 @@ mod tests {
             cache.store(format!("bad{n}"), None);
         }
         assert!(cache.entries.len() <= MAX_KNOWN, "failures are forgotten beyond the bound");
+    }
+
+    #[test]
+    fn covers_still_on_screen_are_not_evicted_and_the_bound_comes_back_later() {
+        let art = build(&pixels(64), false).expect("cover").art;
+        let mut cache = Cache::default();
+        for n in 0..MAX_READY + 10 {
+            cache.store(format!("u{n}"), Some(art.clone()));
+        }
+        // Everything was drawn just now: nothing goes, so nothing has to be asked again and flash.
+        assert_eq!(cache.ready_len(), MAX_READY + 10);
+        assert!(cache.retired.is_empty());
+        assert!(matches!(cache.lookup("u0"), Lookup::Ready(_)));
+        // Off screen for a while: the next arrival brings the deposit back to its bound.
+        cache.in_use = Duration::ZERO;
+        cache.store("later".to_owned(), Some(art));
+        assert_eq!(cache.ready_len(), MAX_READY);
     }
 }

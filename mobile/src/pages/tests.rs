@@ -930,6 +930,9 @@ mod social {
         assert!(
             matches!(opens, Some(Target::Open(Route::FriendPlaylist { handle, .. })) if handle == "luca")
         );
+        assert!(
+            matches!(page.rows.get(2), Some(Row::Item { key, .. }) if key.starts_with("friend-playlist:"))
+        );
 
         core.send(Command::Social(SocialCmd::ReloadProfile));
         core.user_opened("luca", Ok(user(Relation::None)));

@@ -56,6 +56,7 @@ import dev.psytify.app.design.PsytifyShape
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.SimpIcons
+import dev.psytify.app.ui.icon.Speaker
 import dev.psytify.app.rust.PlaybackAction
 import dev.psytify.app.rust.PlayerState
 import dev.psytify.app.rust.SocialMarks
@@ -79,6 +80,8 @@ fun MiniPlayer(
     onOpen: () -> Unit,
     onJam: () -> Unit,
     modifier: Modifier = Modifier,
+    remoteDevice: String? = null,
+    onConnect: (() -> Unit)? = null,
 ) {
     val snapshot = playback.snapshot
     val track = snapshot.track ?: return
@@ -181,16 +184,27 @@ fun MiniPlayer(
                                     LiveMark(marks, onJam)
                                 }
                                 Text(
-                                    text = shown.artist,
+                                    text = if (remoteDevice != null) "In riproduzione su $remoteDevice" else shown.artist,
                                     style = PsytifyText.SECONDARY_BODY,
                                     maxLines = 1,
-                                    color = colors.onSurfaceVariant,
+                                    color = if (remoteDevice != null) colors.primary else colors.onSurfaceVariant,
                                     modifier = Modifier.weight(1f).titleMarquee(),
                                 )
                             }
                         }
                     }
                 }
+            }
+            if (onConnect != null) {
+                RoundIconButton(
+                    SimpIcons.Speaker,
+                    if (remoteDevice != null) "In riproduzione su $remoteDevice" else "Connetti a un dispositivo",
+                    onConnect,
+                    size = PsytifyLayout.S7,
+                    tint = if (remoteDevice != null) colors.primary else colors.onSurfaceVariant,
+                    container = Color.Transparent,
+                    iconSize = PsytifyLayout.S5,
+                )
             }
             RoundIconButton(
                 if (snapshot.liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,

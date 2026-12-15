@@ -27,8 +27,10 @@ import dev.psytify.app.design.PsytifyM3Motion
 import dev.psytify.app.ui.m3.BarTab
 import dev.psytify.app.ui.m3.PsytifyBottomBar
 import dev.psytify.app.ui.m3.LibraryScreen
+import dev.psytify.app.ui.m3.ConnectSheet
 import dev.psytify.app.ui.m3.MiniPlayer
 import dev.psytify.app.ui.m3.NowPlayingSheet
+import dev.psytify.app.ui.m3.RemotePlayingBar
 import dev.psytify.app.ui.m3.CoreProblem
 import dev.psytify.app.ui.m3.EmptyState
 import dev.psytify.app.ui.m3.ImportPlaylistDialog
@@ -163,6 +165,7 @@ internal fun Shell() {
         val home by CoreHub.home.collectAsStateWithLifecycle()
         val marks by CoreHub.marks.collectAsStateWithLifecycle()
         val playback by CoreHub.playback.collectAsStateWithLifecycle()
+        val connect by CoreHub.connect.collectAsStateWithLifecycle()
         val dj by CoreHub.dj.collectAsStateWithLifecycle()
         val wrapped by CoreHub.wrapped.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
@@ -179,6 +182,7 @@ internal fun Shell() {
             )
         }
         var playerOpen by rememberSaveable { mutableStateOf(false) }
+        var showConnect by rememberSaveable { mutableStateOf(false) }
         val settings by CoreHub.settings.collectAsStateWithLifecycle()
         // «Video» in place of the lyrics (D-027), a UI preference in config.json: shown until the core says it.
         var clipChosen by remember { mutableStateOf<Boolean?>(null) }
@@ -261,14 +265,15 @@ internal fun Shell() {
             core.home(HomeAction.ENSURE)
             onStopOrDispose {}
         }
-        val current = playback?.takeIf { it.snapshot.track != null }
+        val effectivePlayback = remember(playback, connect) { CoreHub.effectivePlayback(playback, connect) }
+        val current = effectivePlayback?.takeIf { it.snapshot.track != null }
         val showPlayer = playerOpen && current != null
 
         BackHandler(enabled = !showPlayer && stack.isNotEmpty()) { setStack(tab, stack.dropLast(1)) }
         BackHandler(enabled = !showPlayer && stack.isEmpty() && tab != Tab.HOME) { select(Tab.HOME) }
         // With Home at its root no handler is on: Android plays its own back-to-home animation.
 
-        val covered = menu != null || dialog != null || importing != null || showPlayer || stage != null
+        val covered = menu != null || dialog != null || importing != null || showPlayer || showConnect || stage != null
         // What a sheet or the player covers is out of TalkBack's reach: focus stays on top.
         val hidden = Modifier.clearAndSetSemantics {}
         val still = LocalReduceMotion.current
@@ -379,6 +384,9 @@ internal fun Shell() {
                     )
                 }
                 Notices()
+                connect?.target?.let { remote ->
+                    RemotePlayingBar(remote.deviceName, onClick = { showConnect = true })
+                }
                 failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }, modifier = Modifier.onSizeChanged { problemPx = it.height }) }
                 PsytifyBottomBar(
                     modifier = Modifier.onSizeChanged { barPx = it.height },
@@ -415,6 +423,8 @@ internal fun Shell() {
                                     if (profile.lastOrNull() != jam) setStack(Tab.PROFILE, (profile + jam).takeLast(MAX_STACK))
                                 },
                                 modifier = modifier,
+                                remoteDevice = connect?.target?.deviceName,
+                                onConnect = { showConnect = true },
                             )
                         }
                     },
@@ -432,6 +442,15 @@ internal fun Shell() {
                 },
                 onDismiss = { playerOpen = false },
                 onMenu = ::showMenu,
+                remoteDevice = connect?.target?.deviceName,
+                onConnect = { showConnect = true },
+            )
+        }
+        if (showConnect) {
+            ConnectSheet(
+                connect = connect,
+                core = core,
+                onDismiss = { showConnect = false },
             )
         }
         when (stage) {

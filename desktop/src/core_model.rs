@@ -15,10 +15,11 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Task};
 use psytify_core::artwork::CoverPixels;
 use psytify_core::command::{
-    CatalogCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, SettingsCmd, SocialCmd,
+    CatalogCmd, ConnectCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, SettingsCmd,
+    SocialCmd,
 };
 use psytify_core::config;
-use psytify_core::snapshot::{DomainVersions, JamView, SocialView, UpdateView};
+use psytify_core::snapshot::{ConnectView, DomainVersions, JamView, SocialView, UpdateView};
 use psytify_core::{
     AudioChoice, Command, Core, CoreError, CoreOptions, RuntimeChoice, Snapshot, SystemChoice,
 };
@@ -44,6 +45,7 @@ pub struct Changed {
     pub dj: bool,
     pub wrapped: bool,
     pub mixes: bool,
+    pub connect: bool,
     #[cfg(feature = "video")]
     pub video: bool,
 }
@@ -63,6 +65,7 @@ impl Changed {
             dj: old.dj != new.dj,
             wrapped: old.wrapped != new.wrapped,
             mixes: old.mixes != new.mixes,
+            connect: old.connect != new.connect,
             #[cfg(feature = "video")]
             video: old.video != new.video,
         }
@@ -80,7 +83,8 @@ impl Changed {
             || self.jam
             || self.dj
             || self.wrapped
-            || self.mixes;
+            || self.mixes
+            || self.connect;
         #[cfg(feature = "video")]
         let any = any || self.video;
         any
@@ -477,6 +481,14 @@ impl CoreModel {
         self.send(Command::Jam(command));
     }
 
+    pub fn connect(&self, command: ConnectCmd) {
+        self.send(Command::Connect(command));
+    }
+
+    pub fn connect_view(&self) -> Arc<ConnectView> {
+        Arc::clone(&self.snapshot.connect)
+    }
+
     /// Asks the core for a cover (downloaded and decoded on its runtime). `None` if the core
     /// is no longer there.
     pub fn artwork(&self, url: String) -> Option<oneshot::Receiver<Option<CoverPixels>>> {
@@ -564,8 +576,9 @@ mod tests {
             dj: 9,
             wrapped: 10,
             mixes: 11,
+            connect: 12,
             #[cfg(feature = "video")]
-            video: 12,
+            video: 13,
             ..DomainVersions::default()
         }
     }
@@ -581,7 +594,7 @@ mod tests {
     #[test]
     fn each_domain_is_reported_alone_and_wakes_the_models_listeners() {
         let old = versions();
-        let cases: [(DomainVersions, Changed); 11] = [
+        let cases: [(DomainVersions, Changed); 12] = [
             (DomainVersions { settings: 20, ..old }, Changed { settings: true, ..Changed::default() }),
             (DomainVersions { library: 20, ..old }, Changed { library: true, ..Changed::default() }),
             (DomainVersions { playback: 20, ..old }, Changed { playback: true, ..Changed::default() }),
@@ -593,6 +606,7 @@ mod tests {
             (DomainVersions { dj: 20, ..old }, Changed { dj: true, ..Changed::default() }),
             (DomainVersions { wrapped: 20, ..old }, Changed { wrapped: true, ..Changed::default() }),
             (DomainVersions { mixes: 20, ..old }, Changed { mixes: true, ..Changed::default() }),
+            (DomainVersions { connect: 20, ..old }, Changed { connect: true, ..Changed::default() }),
         ];
         for (new, expected) in cases {
             let changed = Changed::between(&old, &new);

@@ -166,6 +166,8 @@ pub const ICON_STOP: &str = "icon_stop";
 pub const ICON_PLAYLIST_ADD: &str = "icon_playlist_add";
 pub const ICON_IMAGE_DOWN: &str = "icon_image_down";
 pub const ICON_RESTART: &str = "icon_restart";
+/// LAN Connect device picker button on the player bar.
+pub const ICON_SPEAKER: &str = "icon_speaker";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -185,6 +187,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_PLAYLIST_ADD => PLAYLIST_ADD,
         ICON_IMAGE_DOWN => IMAGE_DOWN,
         ICON_RESTART => RESTART_ALT,
+        ICON_SPEAKER => SPEAKER,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,

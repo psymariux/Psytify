@@ -19,6 +19,7 @@ mod album_page;
 mod artist_page;
 mod chrome;
 mod collection_page;
+mod connect_panel;
 mod cover_dialog;
 mod dj_page;
 mod downloads_page;
@@ -98,6 +99,7 @@ use album_page::AlbumPage;
 use artist_page::ArtistPage;
 use chrome::{Chrome, Key as ChromeKey, Part};
 use collection_page::{Collection, CollectionPage};
+use connect_panel::{ConnectEvent, ConnectPanel};
 use dj_page::DjPage;
 use downloads_page::DownloadsPage;
 use friends_page::FriendsPage;
@@ -137,6 +139,7 @@ pub enum SidePanel {
     Now,
     Lyrics,
     Queue,
+    Connect,
 }
 
 impl SidePanel {
@@ -147,6 +150,7 @@ impl SidePanel {
             SidePanel::Now => "In riproduzione",
             SidePanel::Lyrics => "Testo",
             SidePanel::Queue => "Coda",
+            SidePanel::Connect => "Connect",
         }
     }
 
@@ -514,6 +518,7 @@ pub struct Shell {
     /// *Testo* and *In riproduzione* in the side panel.
     lyrics: Entity<LyricsView>,
     now_panel: Entity<NowPanel>,
+    connect_panel: Entity<ConnectPanel>,
     /// The stage: in place of page, panel and bar when open; over them while it moves.
     stage_view: Entity<StageView>,
     stage_open: bool,
@@ -712,6 +717,7 @@ impl Shell {
         let banner_shown = banner.update(cx, |banner, cx| banner.set(banner_line, cx));
         let queue = cx.new(|cx| QueuePanel::new(core.clone(), cx));
         let lyrics = cx.new(|cx| LyricsView::new(core.clone(), Look::Panel, cx));
+        let connect_panel = cx.new(|cx| ConnectPanel::new(core.clone(), cx));
         #[cfg(feature = "video")]
         let video = cx.new(|cx| VideoStage::new(core.clone(), cx));
         let now_panel = cx.new(|cx| {
@@ -781,6 +787,7 @@ impl Shell {
             queue,
             lyrics,
             now_panel,
+            connect_panel,
             stage_view,
             stage_open: false,
             stage_t: Tween::at(0.0),
@@ -903,6 +910,7 @@ impl Shell {
         shell._subscriptions.push(cx.subscribe(&shell.bar, |this, _, event: &BarEvent, cx| match event {
             BarEvent::ToggleQueue => this.toggle_panel(SidePanel::Queue, cx),
             BarEvent::ToggleLyrics => this.toggle_panel(SidePanel::Lyrics, cx),
+            BarEvent::ToggleConnect => this.toggle_panel(SidePanel::Connect, cx),
             BarEvent::ToggleNow => this.toggle_panel(SidePanel::Now, cx),
             BarEvent::ToggleFocus => this.toggle_focus(cx),
             BarEvent::OpenArtist(id) => this.show(Page::Artist(*id), cx),
@@ -912,6 +920,15 @@ impl Shell {
             BarEvent::ToggleVideo => this.toggle_video(cx),
             #[cfg(feature = "video")]
             BarEvent::FullVideo => this.set_video_full(true, cx),
+        }));
+        shell._subscriptions.push(cx.subscribe(&shell.connect_panel, |this, _, event: &ConnectEvent, cx| {
+            match event {
+                ConnectEvent::Close => {
+                    if this.panel == Some(SidePanel::Connect) {
+                        this.toggle_panel(SidePanel::Connect, cx);
+                    }
+                }
+            }
         }));
         shell._subscriptions.push(cx.subscribe(
             &shell.queue,
@@ -1185,12 +1202,15 @@ impl Shell {
             }
             self.resync_panel_width(snapshot.settings.config.now_panel_width, cx);
         }
-        if changed.playback {
-            let playing = snapshot.playback.is_playing();
+        if changed.playback || changed.connect {
+            let playing =
+                snapshot.playback.is_playing() || snapshot.connect.target.as_ref().is_some_and(|t| t.playing);
             if playing != self.playing {
                 self.playing = playing;
                 cx.notify();
             }
+        }
+        if changed.playback {
             let has_track = snapshot.playback.queue.current().is_some();
             if has_track != self.has_track {
                 self.has_track = has_track;
@@ -2922,9 +2942,10 @@ impl Shell {
                 .child(spot_overlay(self.spots.queue.clone())),
             SidePanel::Lyrics => div().size_full().child(self.lyrics.clone().cached(fill())),
             SidePanel::Now => div().relative().size_full().child(self.now_panel.clone().cached(fill())),
+            SidePanel::Connect => div().size_full().child(self.connect_panel.clone().cached(fill())),
         };
         let mut column = div().size_full().flex().flex_col();
-        if tab != SidePanel::Now {
+        if tab != SidePanel::Now && tab != SidePanel::Connect {
             let shell = cx.entity().downgrade();
             let tabs = Tabs::new(
                 SidePanel::ALL

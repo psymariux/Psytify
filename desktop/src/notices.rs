@@ -70,6 +70,7 @@ pub struct Seen {
     downloads: u64,
     social: u64,
     jam: u64,
+    connect: u64,
     /// The last settings write error already shown.
     save_error: Option<AppError>,
 }
@@ -84,6 +85,7 @@ impl Seen {
             downloads: snapshot.downloads.events.back().map_or(0, |raised| raised.seq),
             social: snapshot.social.events.back().map_or(0, |raised| raised.seq),
             jam: snapshot.jam.events.back().map_or(0, |raised| raised.seq),
+            connect: snapshot.connect.events.back().map_or(0, |raised| raised.seq),
             save_error: snapshot.settings.save_error.clone(),
         }
     }
@@ -145,6 +147,13 @@ impl Seen {
             let from = self.jam;
             for raised in snapshot.jam.events.iter().filter(|raised| raised.seq > from) {
                 self.jam = self.jam.max(raised.seq);
+                heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+            }
+        }
+        if changed.connect {
+            let from = self.connect;
+            for raised in snapshot.connect.events.iter().filter(|raised| raised.seq > from) {
+                self.connect = self.connect.max(raised.seq);
                 heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
             }
         }
@@ -352,6 +361,7 @@ mod tests {
             dj: true,
             wrapped: true,
             mixes: true,
+            connect: true,
             #[cfg(feature = "video")]
             video: true,
         }

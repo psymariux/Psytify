@@ -96,6 +96,8 @@ impl CoreListener for Recorder {
         }
     }
 
+    fn connect_changed(&self, _connect: ConnectSnapshot) {}
+
     fn install_update(&self, _path: String) {}
 
     fn update_offered(&self, _tag: String) {}

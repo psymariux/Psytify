@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.util.Log
 import dev.psytify.app.rust.AccountSnapshot
+import dev.psytify.app.rust.ConnectSnapshot
 import dev.psytify.app.rust.CoreFailure
 import dev.psytify.app.rust.CoreListener
 import dev.psytify.app.rust.DjSnapshot
@@ -107,6 +108,13 @@ object CoreHub : CoreListener {
     /** The year in listening, shaped for the Wrapped story's slides. */
     val wrapped: StateFlow<WrappedSnapshot?> = wrappedState.asStateFlow()
 
+    private val connectState = MutableStateFlow<ConnectSnapshot?>(null)
+    /** LAN Connect state: discovered devices, pairing PIN, active remote target. */
+    val connect: StateFlow<ConnectSnapshot?> = connectState.asStateFlow()
+
+    @Volatile
+    private var multicast: LanMulticast? = null
+
     /** The application context, for the browser the core asks to open. */
     @Volatile
     private var appContext: Context? = null
@@ -156,6 +164,7 @@ object CoreHub : CoreListener {
     fun start(context: Context) {
         if (core != null || startError != null) return
         appContext = context.applicationContext
+        if (multicast == null) multicast = LanMulticast(context.applicationContext)
         try {
             NativeContext.init(context.applicationContext)
             // App-specific external storage: no permission, the files leave with the app. Null while
@@ -169,6 +178,43 @@ object CoreHub : CoreListener {
             startError = "libpsytify_mobile.so did not load"
             Log.e(TAG, startError, e)
         }
+    }
+
+    fun setMulticastActive(active: Boolean) {
+        multicast?.setActive(active)
+        if (active) core?.connectRefresh()
+    }
+
+    /**
+     * Effective playback for the UI: when controlling a remote LAN device, projects the remote
+     * target's track, clock, and state into [Playback] while keeping local audio/MediaSession idle.
+     */
+    fun effectivePlayback(local: Playback?, connect: ConnectSnapshot?): Playback? {
+        val target = connect?.target ?: return local
+        val state = when {
+            target.loading -> dev.psytify.app.rust.PlayerState.Loading
+            target.running -> dev.psytify.app.rust.PlayerState.Playing
+            else -> dev.psytify.app.rust.PlayerState.Paused
+        }
+        val hasNext = target.queueIndex?.let { it + 1u < target.queueLen } ?: false
+        val snapshot = PlaybackSnapshot(
+            version = connect.version,
+            state = state,
+            track = target.track,
+            positionMs = target.positionMs,
+            running = target.running,
+            queueLength = target.queueLen,
+            queuePosition = target.queueIndex,
+            queueVersion = connect.version,
+            hasNext = hasNext,
+            shuffle = target.shuffle,
+            repeat = target.repeat,
+            volume = target.volume,
+            muted = target.muted,
+            deviceError = null,
+            liked = target.liked,
+        )
+        return Playback(snapshot, SystemClock.elapsedRealtime())
     }
 
     /** Stops the core now, after its last write of config.json; the next command starts it again. */
@@ -254,6 +300,10 @@ object CoreHub : CoreListener {
 
     override fun wrappedChanged(wrapped: WrappedSnapshot) {
         wrappedState.value = wrapped
+    }
+
+    override fun connectChanged(connect: ConnectSnapshot) {
+        connectState.value = connect
     }
 
     override fun installUpdate(path: String) {

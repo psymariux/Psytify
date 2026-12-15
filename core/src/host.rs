@@ -26,6 +26,7 @@ use crate::artwork::theme::ThemeCache;
 use crate::artwork::{self, ArtworkTheme, CoverPixels};
 use crate::command::Command;
 use crate::config;
+use crate::connect::{self, ConnectOp};
 use crate::effect::{Done, Effect, TimerKey};
 use crate::error::AppError;
 use crate::jam;
@@ -324,7 +325,8 @@ fn host(options: CoreOptions, inbox: mpsc::UnboundedReceiver<Control>, ready: st
     let state = CoreState::new(config, path, mix_seed())
         .with_device_error(device_error)
         .with_dirs(downloads, updates)
-        .with_session(session_file, session_stored);
+        .with_session(session_file, session_stored)
+        .with_connect(options.system == SystemChoice::Desktop);
     let (publish, changes) = watch::channel(Arc::new(state.snapshot()));
     if ready.send(Ok((changes, handle.clone()))).is_err() {
         return;
@@ -387,6 +389,8 @@ struct Integrations {
     /// depend on `SystemChoice`: it is not a system widget, it is network, and a test checks it with a
     /// fake room.
     jam: Option<jam::Link>,
+    /// The LAN Connect link (mDNS discovery/advertisement and local WebSocket control).
+    connect: Option<connect::Link>,
     /// The link that listens to the motion requested by the system, while a frontend wants it
     /// (`Effect::WatchMotion`); `None` if it is off or if the stream has ended (no bus).
     motion: Option<Pin<Box<dyn Stream<Item = SystemMotion> + Send>>>,
@@ -413,6 +417,7 @@ impl Integrations {
             #[cfg(not(target_os = "android"))]
             discord_reports,
             jam: None,
+            connect: None,
             motion: None,
         }
     }
@@ -435,7 +440,7 @@ impl Integrations {
     /// The next command from the system or event from the room; without links it never arrives.
     /// The two waits sit together, on different fields, so they can be awaited with a single borrow.
     async fn next(&mut self) -> Heard {
-        let Self { commands, jam, motion, discord_status, .. } = self;
+        let Self { commands, jam, connect, motion, discord_status, .. } = self;
         tokio::select! {
             event = async {
                 match commands {
@@ -449,6 +454,12 @@ impl Integrations {
                     None => std::future::pending().await,
                 }
             } => Heard::Jam(event),
+            event = async {
+                match connect {
+                    Some(link) => link.events.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => Heard::Connect(event),
             reading = async {
                 match motion {
                     Some(motion) => motion.next().await,
@@ -464,6 +475,7 @@ impl Integrations {
         match heard {
             Heard::System(event) => self.received(event, inputs),
             Heard::Jam(event) => self.jam_received(event, inputs),
+            Heard::Connect(event) => self.connect_received(event, inputs),
             Heard::Motion(Some(reading)) => inputs.push(Input::SystemMotion(reading)),
             // The stream has ended (no session bus): the view stays without a preference.
             Heard::Motion(None) => self.motion = None,
@@ -508,6 +520,27 @@ impl Integrations {
                 }
             }
             JamOp::Leave => self.jam = None,
+        }
+    }
+
+    fn connect_received(&mut self, event: Option<connect::Event>, inputs: &mut Vec<Input>) {
+        match event {
+            Some(event) => inputs.push(Input::Connect(event)),
+            None => self.connect = None,
+        }
+    }
+
+    fn connect(&mut self, op: ConnectOp) {
+        match op {
+            ConnectOp::Stop => {
+                if let Some(link) = self.connect.take() {
+                    link.send(ConnectOp::Stop);
+                }
+            }
+            op => {
+                let link = self.connect.get_or_insert_with(connect::Link::start);
+                link.send(op);
+            }
         }
     }
 
@@ -565,6 +598,7 @@ impl Integrations {
 enum Heard {
     System(Option<media::Event>),
     Jam(Option<jam::Event>),
+    Connect(Option<connect::Event>),
     /// A reading of the motion requested by the system (`None`: the stream has ended).
     Motion(Option<SystemMotion>),
     /// What the Discord thread says about its link.
@@ -619,6 +653,7 @@ async fn actor(
                         Effect::Media(op) => system.media(op),
                         Effect::Discord(op) => system.discord(op),
                         Effect::Jam(op) => system.jam(op),
+                        Effect::Connect(op) => system.connect(op),
                         Effect::WatchMotion(on) => system.watch_motion(on),
                         Effect::OpenUrl(url) => {
                             // If the browser does not open, the domain stops waiting for it.
@@ -687,6 +722,7 @@ fn run(
         | Effect::Media(_)
         | Effect::Discord(_)
         | Effect::Jam(_)
+        | Effect::Connect(_)
         | Effect::OpenUrl(_)
         | Effect::WatchMotion(_) => {}
     }

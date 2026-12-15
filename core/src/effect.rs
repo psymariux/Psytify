@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::api::ApiClient;
 use crate::api::wrapped::ServerWrapped;
 use crate::auth::Session;
+use crate::connect::ConnectOp;
 use crate::dj;
 use crate::error::AppError;
 use crate::state::jam::JamOp;
@@ -35,6 +36,8 @@ pub(crate) enum Effect {
     /// An operation on the jam room link, which the host holds on its own thread: it starts it,
     /// sends it the local state, closes it. The room's events come back as `Input::Jam`.
     Jam(JamOp),
+    /// An operation on the LAN Connect link (mDNS discovery/advertisement and WebSocket control).
+    Connect(ConnectOp),
     /// Opens an address in the system browser (sign-in with GitHub, Google or Discord): the host
     /// runs it at once with `platform::open_url`, and if it does not open it answers with
     /// `Done::Social(BrowserFailed)`. The address is a `Secret`: it does not appear in logs.

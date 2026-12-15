@@ -14,7 +14,8 @@ use std::time::Duration;
 use psytify_core::api::Track;
 use psytify_core::auth::Secret;
 use psytify_core::command::{
-    CatalogCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd, VideoCmd,
+    CatalogCmd, ConnectCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd,
+    VideoCmd,
 };
 use psytify_core::{AudioChoice, Command, Core, CoreOptions, RuntimeChoice, SystemChoice, config};
 use tokio::sync::{oneshot, watch};
@@ -23,6 +24,7 @@ use uuid::Uuid;
 mod account;
 #[cfg(target_os = "android")]
 mod android;
+mod connect;
 mod cover;
 mod dialog;
 mod dj;
@@ -48,6 +50,9 @@ mod video;
 mod wrapped;
 
 pub use account::{AccountSnapshot, AccountState, SignInMode, SignInProvider, SignInStep};
+pub use connect::{
+    ConnectAction, ConnectDeviceItem, ConnectDeviceKind, ConnectPinPrompt, ConnectSnapshot, RemotePlayback,
+};
 pub use cover::CoverPreview;
 pub use dialog::DialogView;
 pub use dj::{DjAction, DjPhase, DjSnapshot, DjVibe, DjVibeOption, DjVoice, DjVoiceOption};
@@ -133,6 +138,8 @@ pub trait CoreListener: Send + Sync {
     fn dj_changed(&self, dj: DjSnapshot);
     /// The year in listening, shaped for the story's slides; only when it changed, and at each start.
     fn wrapped_changed(&self, wrapped: WrappedSnapshot);
+    /// LAN Connect state (discovered peers, PIN pairing, active remote target); only when changed.
+    fn connect_changed(&self, connect: ConnectSnapshot);
     /// The app's update package is downloaded at `path` (the app's files): hand it to the system's
     /// installer, which asks the person to confirm.
     fn install_update(&self, path: String);
@@ -708,9 +715,37 @@ impl PsytifyCore {
     /// The heart of the player: adds the current track to «Brani che ti piacciono», or takes it out.
     pub fn toggle_like(&self) {
         let Some(snapshot) = self.inner.snapshot() else { return };
-        if let Some(track) = snapshot.playback.queue.current() {
+        let current = snapshot
+            .connect
+            .target
+            .as_ref()
+            .and_then(|target| target.track.as_ref())
+            .or_else(|| snapshot.playback.queue.current());
+        if let Some(track) = current {
             self.inner.send(Command::library(LibraryCmd::ToggleLike(track.clone())));
         }
+    }
+
+    /// Sends a LAN Connect action (device selection, PIN pairing, transfer back, disconnect, refresh).
+    pub fn connect(&self, action: ConnectAction) {
+        if let Some(cmd) = action.command() {
+            self.inner.send(Command::Connect(cmd));
+        }
+    }
+
+    /// Adjusts volume on the controlled remote device (or locally if none).
+    pub fn connect_set_volume(&self, volume: f32) {
+        self.inner.send(Command::Playback(PlaybackCmd::Volume(volume)));
+    }
+
+    /// Toggles mute on the controlled remote device (or locally if none).
+    pub fn connect_toggle_mute(&self) {
+        self.inner.send(Command::Playback(PlaybackCmd::ToggleMute));
+    }
+
+    /// Refreshes LAN Connect discovery (useful when network / MulticastLock becomes active).
+    pub fn connect_refresh(&self) {
+        self.inner.send(Command::Connect(ConnectCmd::Refresh));
     }
 
     pub fn home(&self, action: HomeAction) {

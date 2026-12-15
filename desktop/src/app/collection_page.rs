@@ -28,9 +28,9 @@ use gpui::{
 };
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
+use psytify_core::command::{CollabCmd, LibraryCmd, PlaybackCmd, SocialCmd};
 use psytify_core::error::AppError;
-use psytify_core::snapshot::{DownloadsView, LibraryView, SocialView};
+use psytify_core::snapshot::{CollabView, DownloadsView, LibraryView, SocialView};
 use psytify_design::sprite;
 use psytify_design::tokens::color::TEXT_SECONDARY;
 use psytify_design::tokens::space::SPACE_5;
@@ -85,7 +85,12 @@ struct Found {
     own_cover: Option<SharedString>,
 }
 
-fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Option<Found> {
+fn find(
+    view: &LibraryView,
+    social: &SocialView,
+    collab: &CollabView,
+    collection: Collection,
+) -> Option<Found> {
     match collection {
         Collection::Liked => Some(Found {
             name: "Brani che ti piacciono".to_owned(),
@@ -109,7 +114,19 @@ fn find(view: &LibraryView, social: &SocialView, collection: Collection) -> Opti
                 owner: Some((playlist.owner.handle.clone(), playlist.owner.display_name.clone().into())),
                 own_cover: playlist.cover_url.clone().map(Into::into),
             }),
-            _ => None,
+            _ => match &collab.opened_shared {
+                Some(Load::Ready(bundle)) if bundle.playlist.id == id => Some(Found {
+                    name: bundle.playlist.title.clone(),
+                    tracks: Arc::from(bundle.tracks.iter().cloned().map(Track::from).collect::<Vec<_>>()),
+                    pending: None,
+                    owner: Some((
+                        bundle.playlist.owner_handle.clone(),
+                        bundle.playlist.owner_name.clone().into(),
+                    )),
+                    own_cover: bundle.playlist.cover_url.clone().map(Into::into),
+                }),
+                _ => None,
+            },
         },
     }
 }
@@ -140,6 +157,7 @@ pub struct CollectionPage {
     library: Arc<LibraryView>,
     /// The social view (the open public playlist) and its owner's handle.
     social: Arc<SocialView>,
+    collab: Arc<CollabView>,
     public_handle: String,
     downloads: Arc<DownloadsView>,
     liked: Arc<HashSet<Uuid>>,
@@ -183,6 +201,7 @@ impl CollectionPage {
         let mut page = Self {
             library: Arc::clone(&snapshot.library),
             social: core.read(cx).social_view(),
+            collab: Arc::clone(&snapshot.collab),
             public_handle: String::new(),
             downloads: Arc::clone(&snapshot.downloads),
             liked: core.read(cx).liked(),
@@ -246,9 +265,13 @@ impl CollectionPage {
 
     /// Shows `handle`'s public playlist `id` and asks the core for it.
     pub fn show_public(&mut self, handle: &str, id: Uuid, cx: &mut Context<Self>) {
-        self.core.read(cx).social(SocialCmd::OpenFriendPlaylist { handle: handle.to_owned(), id });
+        if self.social.account.me().is_some() {
+            self.core.read(cx).social(SocialCmd::OpenFriendPlaylist { handle: handle.to_owned(), id });
+        }
+        self.core.read(cx).collab(CollabCmd::OpenShared { handle: handle.to_owned(), id });
         self.public_handle = handle.to_owned();
         self.social = self.core.read(cx).social_view();
+        self.collab = Arc::clone(&self.core.read(cx).snapshot().collab);
         if self.collection == Collection::Public(id) {
             self.rebuild();
             cx.notify();
@@ -295,6 +318,13 @@ impl CollectionPage {
                 dirty = true;
             }
         }
+        if changed.collab && !Arc::ptr_eq(&snapshot.collab, &self.collab) {
+            self.collab = Arc::clone(&snapshot.collab);
+            if matches!(self.collection, Collection::Public(_) | Collection::Playlist(_)) {
+                self.rebuild();
+                dirty = true;
+            }
+        }
         if changed.downloads && !Arc::ptr_eq(&snapshot.downloads, &self.downloads) {
             self.downloads = Arc::clone(&snapshot.downloads);
             let batch = batch_label(&self.downloads);
@@ -319,7 +349,7 @@ impl CollectionPage {
     }
 
     fn rebuild(&mut self) {
-        self.found = find(&self.library, &self.social, self.collection);
+        self.found = find(&self.library, &self.social, &self.collab, self.collection);
         self.fill();
         let rows = self.found.as_ref().map_or(0, |found| found.tracks.len()) + self.offset();
         set_rows(&self.list, rows);
@@ -339,7 +369,21 @@ impl CollectionPage {
         self.mosaic = mosaic_urls(found.tracks.iter().map(|t| t.cover_url.as_deref()));
         self.texts = found.tracks.iter().map(RowText::of).collect();
         let total: u64 = found.tracks.iter().map(|t| t.duration_ms).sum();
-        self.meta = format!("{} · {}", format::tracks(found.tracks.len()), format::total(total)).into();
+        let collab_suffix = match self.collection {
+            Collection::Playlist(id) => self
+                .collab
+                .playlists
+                .get(&id)
+                .filter(|c| c.contributors.len() > 1)
+                .map(|c| format!(" · {} collaboratori", c.contributors.len())),
+            _ => None,
+        };
+        self.meta = match collab_suffix {
+            Some(suffix) => {
+                format!("{} · {}{suffix}", format::tracks(found.tracks.len()), format::total(total)).into()
+            }
+            None => format!("{} · {}", format::tracks(found.tracks.len()), format::total(total)).into(),
+        };
         self.pending_note = found.pending.map(|(count, source)| {
             format!(
                 "Altri {count} brani in arrivo da {source}: entrano uno alla volta, anche se chiudi l'app."
@@ -503,6 +547,15 @@ impl CollectionPage {
             let rename = found.name.clone();
             let delete = found.name.clone();
             let change = found.name.clone();
+            let collab_name = found.name.clone();
+            let share_base = self.collab.share_base_url.clone();
+            let share_handle =
+                self.collab.playlists.get(&id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
+                    psytify_core::collab::effective_handle(
+                        self.social.account.profile().map(|p| p.handle.as_str()),
+                    )
+                });
+            let remote_id = self.collab.playlists.get(&id).map_or(id, |c| c.remote_playlist_id);
             title = title.art_action(
                 "col-art",
                 "Cambia immagine",
@@ -511,6 +564,33 @@ impl CollectionPage {
                     move |this, _: &ClickEvent, _, cx| this.pick_cover(id, name.clone(), cx)
                 }),
             );
+            title = title
+                .action(
+                    hero_button("col-share", crate::md::icons::ICON_SHARE)
+                        .tooltip("Condividi link playlist", None)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let url = psytify_core::collab::playlist_share_url(
+                                &share_base,
+                                &share_handle,
+                                remote_id,
+                            );
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                            cx.emit(PageEvent::Notice(Notice::info("Link della playlist copiato")));
+                            // Puts the playlist on the share site so the link opens; if the Worker
+                            // is down the core raises a notice.
+                            this.core.read(cx).collab(CollabCmd::Share { id });
+                        })),
+                )
+                .action(
+                    hero_button("col-collab", sprite::ICON_PEOPLE)
+                        .tooltip("Invita collaboratori", None)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(PageEvent::Dialog(DialogRequest::Collab {
+                                id,
+                                name: collab_name.clone(),
+                            }));
+                        })),
+                );
             title = title.action(
                 hero_button("col-image", sprite_image_add()).tooltip("Cambia immagine…", None).on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_cover(id, change.clone(), cx)),
@@ -539,6 +619,19 @@ impl CollectionPage {
                             cx.emit(PageEvent::Dialog(DialogRequest::Delete { id, name: delete.clone() }))
                         })),
                 );
+        } else if let Collection::Public(id) = self.collection {
+            let share_base = self.collab.share_base_url.clone();
+            let share_handle =
+                found.owner.as_ref().map_or_else(|| self.public_handle.clone(), |(h, _)| h.clone());
+            title = title.action(
+                hero_button("col-share", crate::md::icons::ICON_SHARE)
+                    .tooltip("Condividi link playlist", None)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        let url = psytify_core::collab::playlist_share_url(&share_base, &share_handle, id);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                        cx.emit(PageEvent::Notice(Notice::info("Link della playlist copiato")));
+                    })),
+            );
         }
         title
     }
@@ -558,14 +651,31 @@ impl Render for CollectionPage {
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         let Some(found) = self.found.as_ref() else {
             if let Collection::Public(id) = self.collection {
-                // A friend's playlist comes from the network: the skeleton, or the error with «Riprova».
-                return match &self.social.playlist {
-                    Some(Load::Failed(error)) => page.child(super::album_page::failure(
+                // A friend's or shared playlist comes from the network: the skeleton, or the error with «Riprova».
+                let failed = self
+                    .social
+                    .playlist
+                    .as_ref()
+                    .and_then(|load| match load {
+                        Load::Failed(error) => Some(error.to_string()),
+                        _ => None,
+                    })
+                    .or_else(|| match &self.collab.opened_shared {
+                        Some(Load::Failed(error)) => Some(error.to_string()),
+                        _ => None,
+                    });
+                return match failed {
+                    Some(msg) => page.child(super::album_page::failure(
                         "col-public-retry",
-                        error.to_string().into(),
+                        msg.into(),
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let handle = this.public_handle.clone();
-                            this.core.read(cx).social(SocialCmd::OpenFriendPlaylist { handle, id });
+                            if this.social.account.me().is_some() {
+                                this.core
+                                    .read(cx)
+                                    .social(SocialCmd::OpenFriendPlaylist { handle: handle.clone(), id });
+                            }
+                            this.core.read(cx).collab(CollabCmd::OpenShared { handle, id });
                         }),
                     )),
                     _ => page.child(PageHeader::loading_hero(false, self.frame.margin())),
@@ -633,12 +743,13 @@ mod tests {
         let id = list.id;
         let view = library(vec![fixtures::track(3)], vec![list]);
         let social = SocialView::default();
-        let liked = find(&view, &social, Collection::Liked).map(|found| found.tracks.len());
+        let collab = CollabView::default();
+        let liked = find(&view, &social, &collab, Collection::Liked).map(|found| found.tracks.len());
         assert_eq!(liked, Some(1));
-        let playlist = find(&view, &social, Collection::Playlist(id));
+        let playlist = find(&view, &social, &collab, Collection::Playlist(id));
         assert_eq!(playlist.as_ref().map(|found| found.name.as_str()), Some("Sera"));
         assert_eq!(playlist.map(|found| found.tracks.len()), Some(2));
-        assert!(find(&view, &social, Collection::Playlist(Uuid::from_u128(99))).is_none());
+        assert!(find(&view, &social, &collab, Collection::Playlist(Uuid::from_u128(99))).is_none());
     }
 
     #[test]
@@ -646,8 +757,9 @@ mod tests {
         use psytify_core::api::social::{Profile, PublicPlaylist};
         let id = Uuid::from_u128(7);
         let view = library(Vec::new(), Vec::new());
+        let collab = CollabView::default();
         let mut social = SocialView { playlist: Some(Load::Loading), ..SocialView::default() };
-        assert!(find(&view, &social, Collection::Public(id)).is_none());
+        assert!(find(&view, &social, &collab, Collection::Public(id)).is_none());
         let loading = public_key(&social);
         social.playlist = Some(Load::Ready(Arc::new(PublicPlaylist {
             id,
@@ -657,10 +769,13 @@ mod tests {
             tracks: Arc::from(vec![fixtures::track(1)]),
         })));
         assert_ne!(public_key(&social), loading);
-        let found = find(&view, &social, Collection::Public(id));
+        let found = find(&view, &social, &collab, Collection::Public(id));
         assert_eq!(found.as_ref().map(|f| f.tracks.len()), Some(1));
         assert_eq!(found.and_then(|f| f.owner).map(|(handle, _)| handle).as_deref(), Some("luca"));
-        assert!(find(&view, &social, Collection::Public(Uuid::nil())).is_none(), "un'altra playlist");
+        assert!(
+            find(&view, &social, &collab, Collection::Public(Uuid::nil())).is_none(),
+            "un'altra playlist"
+        );
     }
 
     #[test]

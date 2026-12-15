@@ -84,11 +84,13 @@ import dev.psytify.app.ui.icon.DownloadForOffline
 import dev.psytify.app.ui.icon.Edit
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
+import dev.psytify.app.ui.icon.Groups
 import dev.psytify.app.ui.icon.Logout
 import dev.psytify.app.ui.icon.PlayCircle
 import dev.psytify.app.ui.icon.PlaylistAdd
 import dev.psytify.app.ui.icon.Refresh
 import dev.psytify.app.ui.icon.Sensors
+import dev.psytify.app.ui.icon.Share
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.m3.ArtThumb
@@ -304,6 +306,8 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.SIGN_OUT -> SimpIcons.Logout
     PageAction.VERIFY -> SimpIcons.CheckCircle
     PageAction.RETRY -> SimpIcons.Refresh
+    PageAction.SHARE -> SimpIcons.Share
+    PageAction.COLLABORATE -> SimpIcons.Groups
     PageAction.FOLLOW,
     PageAction.RELATION,
     PageAction.OPEN_ARTIST,

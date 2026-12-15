@@ -59,6 +59,13 @@ pub const API_URL_ENV: &str = "PSYTIFY_API_URL";
 /// Environment variables that replace `clerk_issuer` and `clerk_client_id`.
 pub const CLERK_ISSUER_ENV: &str = "PSYTIFY_CLERK_ISSUER";
 pub const CLERK_CLIENT_ID_ENV: &str = "PSYTIFY_CLERK_CLIENT_ID";
+/// Public share & collaborative playlists site (`https://sharemusic.psymariux.dev` by default).
+pub const DEFAULT_SHARE_BASE_URL: &str = match option_env!("PSYTIFY_DEFAULT_SHARE_BASE_URL") {
+    Some(url) if !url.is_empty() => url,
+    _ => "https://sharemusic.psymariux.dev",
+};
+/// Environment variable that replaces `share_base_url` without touching `config.json`.
+pub const SHARE_BASE_URL_ENV: &str = "PSYTIFY_SHARE_BASE_URL";
 /// Loopback port for the return from the browser (GitHub, Google, Discord).
 pub const DEFAULT_OAUTH_PORT: u16 = 53682;
 pub const MAX_PLAYLIST_NAME: usize = 80;
@@ -247,6 +254,17 @@ pub struct CoreConfig {
     /// none, and shows the cover. The key keeps its first name (the owner's first request was «in place of the
     /// lyrics», D-027): renaming it would orphan every saved config for no gain.
     pub video_instead_of_lyrics: bool,
+    /// Public base URL for share links, collaborative playlists, and Discord Rich Presence buttons.
+    #[serde(default = "default_share_base_url", skip_serializing_if = "is_default_share_base_url")]
+    pub share_base_url: String,
+}
+
+fn default_share_base_url() -> String {
+    DEFAULT_SHARE_BASE_URL.to_owned()
+}
+
+fn is_default_share_base_url(value: &str) -> bool {
+    normalize_share_url(value) == DEFAULT_SHARE_BASE_URL
 }
 
 impl Default for CoreConfig {
@@ -278,6 +296,7 @@ impl Default for CoreConfig {
             autoplay: true,
             search_history: Shared::default(),
             video_instead_of_lyrics: true,
+            share_base_url: default_share_base_url(),
         }
     }
 }
@@ -439,6 +458,7 @@ impl CoreConfig {
         self.followed.make_mut().truncate(taste::MAX_FOLLOWED);
         self.saved_albums.make_mut().truncate(taste::MAX_SAVED_ALBUMS);
         self.stats.make_mut().truncate(taste::MAX_STATS);
+        self.share_base_url = normalize_share_url(&self.share_base_url);
         self
     }
 }
@@ -520,6 +540,31 @@ pub fn api_url(server: Option<&str>) -> String {
 pub fn normalize_server(input: &str) -> Option<String> {
     let url = input.trim().trim_end_matches('/');
     (!url.is_empty() && url != default_api_url()).then(|| url.to_owned())
+}
+
+/// Normalizes a share site URL, falling back to [`DEFAULT_SHARE_BASE_URL`] if empty or invalid.
+pub fn normalize_share_url(input: &str) -> String {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_SHARE_BASE_URL.to_owned();
+    }
+    if let Ok(parsed) = reqwest::Url::parse(trimmed)
+        && matches!(parsed.scheme(), "https" | "http")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+    {
+        return trimmed.to_owned();
+    }
+    DEFAULT_SHARE_BASE_URL.to_owned()
+}
+
+/// Share base URL in effect: `PSYTIFY_SHARE_BASE_URL` env override, then configured `share_base_url`,
+/// defaulting to [`DEFAULT_SHARE_BASE_URL`].
+pub fn share_base_url(configured: &str) -> String {
+    std::env::var(SHARE_BASE_URL_ENV)
+        .ok()
+        .map(|v| normalize_share_url(&v))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| normalize_share_url(configured))
 }
 
 // Desktop folders. Android passes its own in `CoreOptions` and never calls these.
@@ -750,6 +795,19 @@ mod tests {
         let mut expected: Value = serde_json::from_str(text).unwrap();
         expected.as_object_mut().unwrap().remove("api_base_url");
         assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn share_base_url_defaults_and_preserves_custom_override() {
+        assert_eq!(CoreConfig::default().share_base_url, DEFAULT_SHARE_BASE_URL);
+        assert_eq!(share_base_url(""), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(share_base_url("https://share.custom.dev/"), "https://share.custom.dev");
+        let parsed: Config =
+            serde_json::from_str(r#"{"share_base_url": "https://share.custom.dev/"}"#).unwrap();
+        assert_eq!(parsed.core.share_base_url, "https://share.custom.dev/");
+        let sanitized = parsed.core.sanitize();
+        assert_eq!(sanitized.share_base_url, "https://share.custom.dev");
+        assert!(is_core_key("share_base_url"));
     }
 
     #[tokio::test]

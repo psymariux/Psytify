@@ -74,10 +74,12 @@ class MainActivity : ComponentActivity() {
         takeShared(intent)
     }
 
-    /** A YouTube link shared to the app plays (the core says if it cannot). */
+    /** Handles shared YouTube links (ACTION_SEND) and Psytify deep links (ACTION_VIEW). */
     private fun takeShared(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        intent.getStringExtra(Intent.EXTRA_TEXT)?.let(CoreHub::share)
+        when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let(CoreHub::share)
+            Intent.ACTION_VIEW -> intent.dataString?.let(CoreHub::openDeepLink)
+        }
     }
 
     override fun onStart() {

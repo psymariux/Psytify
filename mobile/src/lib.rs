@@ -14,7 +14,8 @@ use std::time::Duration;
 use psytify_core::api::Track;
 use psytify_core::auth::Secret;
 use psytify_core::command::{
-    CatalogCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd, VideoCmd,
+    CatalogCmd, CollabCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd,
+    VideoCmd,
 };
 use psytify_core::{AudioChoice, Command, Core, CoreOptions, RuntimeChoice, SystemChoice, config};
 use tokio::sync::{oneshot, watch};
@@ -297,6 +298,13 @@ impl Inner {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<std::sync::Arc<psytify_core::artwork::ArtworkTheme>>>>
     {
         self.current(|core| core.artwork_theme(url))
+    }
+
+    pub(crate) fn fetch_track(
+        &self,
+        id: Uuid,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<Track, psytify_core::error::AppError>>> {
+        self.current(|core| core.track(id))
     }
 
     /// Stops the core after its last write of `config.json`: start `generation` only, or whichever
@@ -1098,6 +1106,139 @@ impl PsytifyCore {
     /// Stops the core now, after it has written `config.json`. The next command starts it again.
     pub async fn stop(&self) -> Result<(), CoreFailure> {
         self.inner.stop(None).await
+    }
+
+    /// Parses and handles a `psytify://...` or `https://sharemusic.psymariux.dev/...` deep link.
+    /// Returns `true` if the URI was recognized as a valid Psytify deep link.
+    pub fn open_deep_link(&self, uri: String) -> bool {
+        let Some(link) = psytify_core::deep_link::parse_deep_link(&uri) else {
+            return false;
+        };
+        match link {
+            psytify_core::deep_link::DeepLink::Jam { code } => {
+                self.inner.send(Command::Jam(JamCmd::Join { code, name: String::new() }));
+                self.inner.listener().open(Route::Jam);
+            }
+            psytify_core::deep_link::DeepLink::Playlist { handle, id } => {
+                let local =
+                    self.inner.snapshot().is_some_and(|s| s.library.playlists.iter().any(|p| p.id == id));
+                if local {
+                    self.inner.listener().open(Route::Playlist { id: id.to_string() });
+                } else {
+                    self.inner.listener().open(Route::FriendPlaylist { handle, id: id.to_string() });
+                }
+            }
+            psytify_core::deep_link::DeepLink::Collab { invite_code } => {
+                self.inner.send(Command::Collab(CollabCmd::AcceptInvite { code: invite_code }));
+                self.inner.listener().notice("Accetto invito collaborativo…".to_owned(), false);
+            }
+            psytify_core::deep_link::DeepLink::Listen { track_id, seek } => {
+                if let Some(snapshot) = self.inner.snapshot()
+                    && let Some(track) = find_track_in_snapshot(&snapshot, track_id)
+                {
+                    play_deep_link_track_with(&self.inner, track, seek);
+                    return true;
+                }
+                drop(self.inner.running());
+                let Some(rx) = self.inner.fetch_track(track_id) else {
+                    self.inner.listener().notice("Impossibile caricare il brano.".to_owned(), true);
+                    return true;
+                };
+                self.inner.listener().notice("Caricamento brano…".to_owned(), false);
+                let inner = Arc::clone(&self.inner);
+                self.inner.bridge.spawn(async move {
+                    match rx.await {
+                        Ok(Ok(track)) => play_deep_link_track_with(&inner, track, seek),
+                        Ok(Err(err)) => {
+                            inner.listener().notice(format!("Brano non disponibile: {err}"), true)
+                        }
+                        Err(_) => inner.listener().notice("Richiesta brano annullata.".to_owned(), true),
+                    }
+                });
+            }
+        }
+        true
+    }
+
+    /// Generates a share link for a local playlist (`https://sharemusic.psymariux.dev/p/<handle>/<id>`).
+    pub fn playlist_share_url(&self, playlist_id: String) -> Option<String> {
+        let id = playlist_id.parse::<Uuid>().ok()?;
+        let snapshot = self.inner.snapshot()?;
+        let handle =
+            snapshot.collab.playlists.get(&id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
+                psytify_core::collab::effective_handle(
+                    snapshot.social.account.profile().map(|p| p.handle.as_str()),
+                )
+            });
+        let remote_id = snapshot.collab.playlists.get(&id).map_or(id, |c| c.remote_playlist_id);
+        Some(psytify_core::collab::playlist_share_url(&snapshot.collab.share_base_url, &handle, remote_id))
+    }
+
+    /// Generates or refreshes a collaborative invite link for `playlist_id`.
+    pub fn collab_invite(&self, playlist_id: String) {
+        if let Ok(id) = playlist_id.parse::<Uuid>() {
+            self.inner.send(Command::Collab(CollabCmd::CreateInvite { id }));
+        }
+    }
+
+    /// Refreshes contributors and tracks for a collaborative playlist.
+    pub fn collab_refresh(&self, playlist_id: String) {
+        if let Ok(id) = playlist_id.parse::<Uuid>() {
+            self.inner.send(Command::Collab(CollabCmd::Refresh(id)));
+        }
+    }
+
+    /// Revokes a collaborator by handle (owner only).
+    pub fn collab_revoke(&self, playlist_id: String, handle: String) {
+        if let Ok(id) = playlist_id.parse::<Uuid>() {
+            self.inner.send(Command::Collab(CollabCmd::RevokeCollaborator { id, handle }));
+        }
+    }
+}
+
+fn find_track_in_snapshot(snapshot: &psytify_core::Snapshot, id: Uuid) -> Option<Track> {
+    if let Some((_, track)) = snapshot.playback.queue.entries().find(|(_, t)| t.id == id) {
+        return Some(track.clone());
+    }
+    if let Some(track) = snapshot.library.liked.iter().find(|t| t.id == id) {
+        return Some(track.clone());
+    }
+    if let Some(track) = snapshot.library.recent.iter().find(|t| t.id == id) {
+        return Some(track.clone());
+    }
+    for playlist in snapshot.library.playlists.iter() {
+        if let Some(track) = playlist.tracks.iter().find(|t| t.id == id) {
+            return Some(track.clone());
+        }
+    }
+    if let Some(tracks) = snapshot.catalog.home.recent.ready()
+        && let Some(track) = tracks.iter().find(|t| t.id == id)
+    {
+        return Some(track.clone());
+    }
+    if let Some(tracks) = snapshot.catalog.home.alphabetical.ready()
+        && let Some(track) = tracks.iter().find(|t| t.id == id)
+    {
+        return Some(track.clone());
+    }
+    for mix in snapshot.mixes.iter() {
+        if let Some(track) = mix.tracks.iter().find(|t| t.id == id) {
+            return Some(track.clone());
+        }
+    }
+    snapshot.dj.set_tracks.iter().find(|t| t.id == id).cloned()
+}
+
+fn play_deep_link_track_with(inner: &Arc<Inner>, track: Track, seek: psytify_core::deep_link::DeepLinkSeek) {
+    let duration_ms = track.duration_ms;
+    inner.send(Command::Playback(PlaybackCmd::Play { tracks: Arc::from([track]), start: 0 }));
+    let target = psytify_core::deep_link::resolve_deep_seek(
+        seek,
+        psytify_core::deep_link::now_epoch_ms(),
+        duration_ms,
+    );
+    if !target.is_zero() {
+        inner.send(Command::Playback(PlaybackCmd::SeekTo(target)));
     }
 }
 

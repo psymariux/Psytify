@@ -15,7 +15,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Task};
 use psytify_core::artwork::CoverPixels;
 use psytify_core::command::{
-    CatalogCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, SettingsCmd, SocialCmd,
+    CatalogCmd, CollabCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, SettingsCmd, SocialCmd,
 };
 use psytify_core::config;
 use psytify_core::snapshot::{DomainVersions, JamView, SocialView, UpdateView};
@@ -42,6 +42,7 @@ pub struct Changed {
     pub social: bool,
     pub jam: bool,
     pub dj: bool,
+    pub collab: bool,
     pub wrapped: bool,
     pub mixes: bool,
     #[cfg(feature = "video")]
@@ -61,6 +62,7 @@ impl Changed {
             social: old.social != new.social,
             jam: old.jam != new.jam,
             dj: old.dj != new.dj,
+            collab: old.collab != new.collab,
             wrapped: old.wrapped != new.wrapped,
             mixes: old.mixes != new.mixes,
             #[cfg(feature = "video")]
@@ -79,6 +81,7 @@ impl Changed {
             || self.social
             || self.jam
             || self.dj
+            || self.collab
             || self.wrapped
             || self.mixes;
         #[cfg(feature = "video")]
@@ -209,7 +212,7 @@ impl CoreModel {
         let changed = Changed::between(&self.snapshot.versions, &next.versions);
         #[cfg(feature = "fixtures")]
         let (next, changed) = self.keep_stage(next, changed);
-        if changed.library {
+        if changed.library && !next.library.liked.same(&self.snapshot.library.liked) {
             self.liked = Arc::new(next.library.liked.iter().map(|track| track.id).collect());
         }
         #[cfg(feature = "video")]
@@ -453,6 +456,10 @@ impl CoreModel {
 
     pub fn external(&self, command: ExternalCmd) {
         self.send(Command::External(command));
+    }
+
+    pub fn collab(&self, command: CollabCmd) {
+        self.send(Command::Collab(command));
     }
 
     pub fn settings(&self, command: SettingsCmd) {

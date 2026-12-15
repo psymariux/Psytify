@@ -321,10 +321,12 @@ fn host(options: CoreOptions, inbox: mpsc::UnboundedReceiver<Control>, ready: st
     // social domain already starts on "sign-in in progress" and resumes it at startup.
     let session_file = options.data_dir.as_ref().map(|dir| dir.join("session.json"));
     let session_stored = session_file.as_deref().is_some_and(std::path::Path::exists);
+    let collab_file = options.data_dir.as_deref().map(crate::collab::CollabStore::file_in);
     let state = CoreState::new(config, path, mix_seed())
         .with_device_error(device_error)
         .with_dirs(downloads, updates)
-        .with_session(session_file, session_stored);
+        .with_session(session_file, session_stored)
+        .with_collab(collab_file);
     let (publish, changes) = watch::channel(Arc::new(state.snapshot()));
     if ready.send(Ok((changes, handle.clone()))).is_err() {
         return;

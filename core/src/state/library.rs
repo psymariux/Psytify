@@ -59,6 +59,12 @@ pub enum LibraryCmd {
         id: Uuid,
         public: bool,
     },
+    /// Creates or updates a collaborative playlist synced from the share Worker.
+    SyncCollabPlaylist {
+        id: Uuid,
+        name: String,
+        tracks: Vec<Track>,
+    },
     /// The server has accepted the playlist's own image (`Some`), or has dropped it (`None`): the
     /// playlist now draws that one, or its tracks' cover again. The social domain sends it; a playlist
     /// that has meanwhile been deleted ignores it.
@@ -290,6 +296,21 @@ impl Library {
                     && let Some(playlist) = self.playlist_mut(id)
                 {
                     playlist.public = public;
+                }
+            }
+            LibraryCmd::SyncCollabPlaylist { id, name, tracks } => {
+                let name = config::clean_name(&name);
+                if let Some(existing) = self.view.playlists.iter().find(|p| p.id == id) {
+                    if (existing.name != name || existing.tracks != tracks)
+                        && let Some(playlist) = self.playlist_mut(id)
+                    {
+                        playlist.name = name;
+                        playlist.tracks = tracks;
+                    }
+                } else if self.view.playlists.len() < MAX_PLAYLISTS {
+                    let playlist =
+                        Playlist { id, name, tracks, pending: Vec::new(), public: false, cover: None };
+                    self.edit().playlists.make_mut().push(playlist);
                 }
             }
             LibraryCmd::SetPlaylistCover { id, cover } => {

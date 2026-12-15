@@ -15,7 +15,7 @@ use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::{CatalogCmd, ExternalCmd, PlaybackCmd, Resource, SocialCmd};
+use psytify_core::command::{CatalogCmd, CollabCmd, ExternalCmd, PlaybackCmd, Resource, SocialCmd};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{ExternalView, ImportLinks, Importing, ImportsView};
 use uuid::Uuid;
@@ -253,6 +253,10 @@ pub enum PageAction {
     Relation,
     /// Search: clear all recent searches.
     ClearHistory,
+    /// Playlist: copy public share link.
+    Share,
+    /// Playlist: invite collaborators and view contributors.
+    Collaborate,
 }
 
 /// A button of a row («Scaricati»).
@@ -453,11 +457,20 @@ impl Page {
                 vec![Command::Social(SocialCmd::RefreshFriends)]
             }
             Self::Public { handle, id } => {
-                let open = matches!(&snapshot.social.playlist, Some(Load::Ready(open)) if open.id == *id);
+                let open = matches!(&snapshot.social.playlist, Some(Load::Ready(open)) if open.id == *id)
+                    || matches!(&snapshot.collab.opened_shared, Some(Load::Ready(open)) if open.playlist.id == *id);
                 if open {
                     Vec::new()
                 } else {
-                    vec![Command::Social(SocialCmd::OpenFriendPlaylist { handle: handle.clone(), id: *id })]
+                    let mut cmds =
+                        vec![Command::Collab(CollabCmd::OpenShared { handle: handle.clone(), id: *id })];
+                    if snapshot.social.account.me().is_some() {
+                        cmds.push(Command::Social(SocialCmd::OpenFriendPlaylist {
+                            handle: handle.clone(),
+                            id: *id,
+                        }));
+                    }
+                    cmds
                 }
             }
             _ => Vec::new(),
@@ -493,6 +506,10 @@ pub(crate) enum Target {
     JoinInvite(String),
     /// Put this text on the clipboard.
     Copy(String),
+    /// Put this text on the clipboard and show a notice.
+    CopyNotify(String, String),
+    /// Copy the public link of a library playlist and publish it on the share site.
+    SharePlaylist(String, Uuid),
 }
 
 /// What a row watches to show its state: a track of the queue or an import.
@@ -925,6 +942,17 @@ impl PageHandle {
                 Tap::Nothing
             }
             Target::Copy(text) => Tap::Copy { text },
+            Target::CopyNotify(text, notice) => {
+                self.inner.listener().notice(notice, false);
+                Tap::Copy { text }
+            }
+            Target::SharePlaylist(text, id) => {
+                self.inner.listener().notice("Link della playlist copiato".to_owned(), false);
+                // The share site must have the playlist for the link to open; a Worker that is
+                // down comes back as a collab notice.
+                self.inner.send(Command::Collab(CollabCmd::Share { id }));
+                Tap::Copy { text }
+            }
         }
     }
 }

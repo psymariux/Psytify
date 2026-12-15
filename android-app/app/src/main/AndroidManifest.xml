@@ -39,6 +39,26 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Deep links: psytify://listen, psytify://jam, psytify://playlist, psytify://collab. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="psytify" android:host="listen" />
+                <data android:scheme="psytify" android:host="jam" />
+                <data android:scheme="psytify" android:host="playlist" />
+                <data android:scheme="psytify" android:host="collab" />
+            </intent-filter>
+            <!-- Share site HTTPS links on sharemusic.psymariux.dev. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="sharemusic.psymariux.dev" android:pathPrefix="/listen" />
+                <data android:scheme="https" android:host="sharemusic.psymariux.dev" android:pathPrefix="/jam" />
+                <data android:scheme="https" android:host="sharemusic.psymariux.dev" android:pathPrefix="/p/" />
+                <data android:scheme="https" android:host="sharemusic.psymariux.dev" android:pathPrefix="/collab/" />
+            </intent-filter>
         </activity>
 
         <service

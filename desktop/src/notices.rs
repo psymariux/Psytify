@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use gpui::SharedString;
 use psytify_core::api::Downloaded;
 use psytify_core::error::AppError;
-use psytify_core::snapshot::{CatalogEvent, DownloadsEvent, PlaybackEvent, Refusal, Snapshot};
+use psytify_core::snapshot::{CatalogEvent, CollabEvent, DownloadsEvent, PlaybackEvent, Refusal, Snapshot};
 
 use crate::core_model::Changed;
 
@@ -59,6 +59,10 @@ pub struct Heard {
     /// The official catalogue's artist now asked for has a page on the server: it is opened (the last, if
     /// there are more than one).
     pub open_artist: Option<uuid::Uuid>,
+    /// Invite URL ready from `CollabEvent::InviteReady` to copy to clipboard.
+    pub copy_collab_invite: Option<String>,
+    /// Collaborative playlist joined via `CollabEvent::Accepted` to open.
+    pub open_collab_playlist: Option<uuid::Uuid>,
 }
 
 /// The last `seq` shown of each event ring.
@@ -70,6 +74,7 @@ pub struct Seen {
     downloads: u64,
     social: u64,
     jam: u64,
+    collab: u64,
     /// The last settings write error already shown.
     save_error: Option<AppError>,
 }
@@ -84,6 +89,7 @@ impl Seen {
             downloads: snapshot.downloads.events.back().map_or(0, |raised| raised.seq),
             social: snapshot.social.events.back().map_or(0, |raised| raised.seq),
             jam: snapshot.jam.events.back().map_or(0, |raised| raised.seq),
+            collab: snapshot.collab.events.back().map_or(0, |raised| raised.seq),
             save_error: snapshot.settings.save_error.clone(),
         }
     }
@@ -146,6 +152,23 @@ impl Seen {
             for raised in snapshot.jam.events.iter().filter(|raised| raised.seq > from) {
                 self.jam = self.jam.max(raised.seq);
                 heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+            }
+        }
+        if changed.collab {
+            let from = self.collab;
+            for raised in snapshot.collab.events.iter().filter(|raised| raised.seq > from) {
+                self.collab = self.collab.max(raised.seq);
+                heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+                match &raised.event {
+                    CollabEvent::InviteReady { url, .. } => heard.copy_collab_invite = Some(url.clone()),
+                    CollabEvent::Accepted { playlist_id, .. } => {
+                        heard.open_collab_playlist = Some(*playlist_id);
+                    }
+                    CollabEvent::Synced { .. }
+                    | CollabEvent::Shared { .. }
+                    | CollabEvent::Revoked { .. }
+                    | CollabEvent::Failed(_) => {}
+                }
             }
         }
         heard
@@ -350,6 +373,7 @@ mod tests {
             social: true,
             jam: true,
             dj: true,
+            collab: true,
             wrapped: true,
             mixes: true,
             #[cfg(feature = "video")]

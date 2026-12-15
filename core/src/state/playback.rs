@@ -819,17 +819,17 @@ impl Playback {
         }
     }
 
-    /// Updates the backend URL, active Jam, and DJ state used for Discord Rich Presence metadata.
+    /// Updates the share URL, active Jam, and DJ state used for Discord Rich Presence metadata.
     pub(crate) fn set_discord_context(
         &mut self,
-        api_base_url: &str,
+        share_base_url: &str,
         jam_code: Option<&str>,
         jam_members: usize,
         dj_active: bool,
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
-        if self.system.set_discord_context(api_base_url, jam_code, jam_members, dj_active) {
+        if self.system.set_discord_context(share_base_url, jam_code, jam_members, dj_active) {
             self.system.sync(&self.view, now, effects);
         }
     }

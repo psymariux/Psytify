@@ -858,11 +858,15 @@ impl SearchPage {
             }
         }
         if changed.library {
-            self.liked = core.read(cx).liked();
+            let liked = core.read(cx).liked();
+            if !Arc::ptr_eq(&self.liked, &liked) {
+                self.liked = liked;
+                dirty = true;
+            }
             if !snapshot.library.search_history.same(&self.search_history) {
                 self.search_history = snapshot.library.search_history.clone();
+                dirty = true;
             }
-            dirty = true;
         }
         if changed.downloads {
             self.downloads = Arc::clone(&snapshot.downloads);

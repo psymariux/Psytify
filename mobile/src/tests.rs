@@ -525,3 +525,18 @@ fn the_dj_and_wrapped_pickers_and_empty_saves_answer_without_a_set() {
     drop(core);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn deep_links_and_playlist_share_url_work_via_mobile_bridge() {
+    let dir = data_dir();
+    let (core, _rx) = start(&dir);
+    assert!(!core.open_deep_link("https://example.com/nope".into()));
+    assert!(core.open_deep_link("psytify://jam?code=K7QXM3".into()));
+    let id = uuid::Uuid::from_u128(42);
+    assert!(core.open_deep_link(format!("psytify://playlist/mario/{id}")));
+    assert!(core.open_deep_link("psytify://collab/INVITE42".into()));
+    let url = core.playlist_share_url(id.to_string()).expect("share url");
+    assert_eq!(url, format!("https://sharemusic.psymariux.dev/p/psytify/{id}"));
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -153,6 +153,8 @@ pub struct NowPanel {
     visible: bool,
     /// The position the seek line draws at each frame.
     position: PositionTrack,
+    /// Cached formatted elapsed time so steady frames skip string allocations.
+    elapsed: (u64, SharedString),
     #[cfg(feature = "video")]
     stage: Entity<VideoStage>,
     #[cfg(feature = "video")]
@@ -177,8 +179,11 @@ impl NowPanel {
                 this.refresh(&core, cx);
             }
             if changed.library {
-                this.liked = core.read(cx).liked();
-                cx.notify();
+                let liked = core.read(cx).liked();
+                if !Arc::ptr_eq(&this.liked, &liked) {
+                    this.liked = liked;
+                    cx.notify();
+                }
             }
             if changed.jam {
                 let jam = jam_chip(&core.read(cx).jam_view());
@@ -208,6 +213,7 @@ impl NowPanel {
             offered: false,
             visible: false,
             position: PositionTrack::default(),
+            elapsed: (u64::MAX, SharedString::new_static("")),
             #[cfg(feature = "video")]
             spot: stage.read(cx).spot(Surface::Panel),
             #[cfg(feature = "video")]
@@ -525,8 +531,21 @@ impl Render for NowPanel {
         let duration = now.duration;
         let position = self.position.at(&view.clock, active, duration, Instant::now());
         let fraction = fraction_of(position, duration);
-        // Frames only while the track plays in a deck that shows: the line and the times move with the audio.
-        crate::motion::keep_running(window, view.is_playing() && self.visible);
+        let secs = position.as_secs();
+        if secs != self.elapsed.0 {
+            self.elapsed = (secs, format::clock(position).into());
+        }
+        let elapsed = self.elapsed.1.clone();
+        // Vsync frames only while smoothing after a seek; steady playback refreshes at 5 Hz / 1 s ticks.
+        let animate = view.is_playing() && self.visible && self.position.is_smoothing();
+        crate::motion::keep_running(window, animate);
+        if !animate && view.is_playing() && self.visible {
+            crate::md::anim::request_refresh(
+                window,
+                cx,
+                crate::components::progress::playback_step_ms(position),
+            );
+        }
         let time = |text: SharedString| {
             div().id_type(identity::typography::METADATA).text_color(secondary).child(text)
         };
@@ -542,13 +561,7 @@ impl Render for NowPanel {
                     .label(move |fraction| format::clock(duration.mul_f32(fraction)))
                     .on_change(seeker(self.core.clone(), self.position.asked(), duration)),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(time(format::clock(position).into()))
-                    .child(time(now.total.clone())),
-            );
+            .child(div().flex().justify_between().child(time(elapsed)).child(time(now.total.clone())));
 
         // The lyrics first (D-022): a soft card right under the transport that takes the rest of the deck's
         // height, «TESTO» and «Ingrandisci» over the synced lines. A click anywhere on it enlarges the lyrics

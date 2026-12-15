@@ -19,7 +19,8 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, div,
 };
 use psytify_core::api::Track;
-use psytify_core::command::{ExternalCmd, LibraryCmd, SocialCmd};
+use psytify_core::collab::CollabRole;
+use psytify_core::command::{CollabCmd, ExternalCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
 use psytify_core::import_link::{PlaylistLink, SUPPORTED, playlist_link, video_link};
 use psytify_core::snapshot::CoverPhase;
@@ -68,6 +69,11 @@ pub enum DialogRequest {
     },
     /// Taking the playlist's own image away.
     RemoveCover {
+        id: Uuid,
+        name: String,
+    },
+    /// Collaborative invite link and contributors management.
+    Collab {
         id: Uuid,
         name: String,
     },
@@ -187,7 +193,8 @@ impl PlaylistDialog {
             DialogRequest::Delete { .. }
             | DialogRequest::Unfriend { .. }
             | DialogRequest::PlaylistCover { .. }
-            | DialogRequest::RemoveCover { .. } => None,
+            | DialogRequest::RemoveCover { .. }
+            | DialogRequest::Collab { .. } => None,
         };
         let placeholder = match &request {
             DialogRequest::ImportLink => "https://open.spotify.com/playlist/…",
@@ -243,14 +250,23 @@ impl PlaylistDialog {
                 .find(|p| p.id == id)
                 .and_then(|p| p.cover.clone())
         });
-        // Only the image dialogs wait for the core: the others answer at once.
-        let changes = cover_id.map(|id| {
-            cx.subscribe(&core, move |this, core, changed: &Changed, cx| {
+        let watch_collab = matches!(&request, DialogRequest::Collab { .. });
+        // Only the image & collab dialogs wait for the core: the others answer at once.
+        let changes = if let Some(id) = cover_id {
+            Some(cx.subscribe(&core, move |this, core, changed: &Changed, cx| {
                 if changed.social || changed.library {
                     this.cover_moved(id, &core, cx);
                 }
-            })
-        });
+            }))
+        } else if watch_collab {
+            Some(cx.subscribe(&core, move |_this, _, changed: &Changed, cx| {
+                if changed.collab || changed.library {
+                    cx.notify();
+                }
+            }))
+        } else {
+            None
+        };
         Self {
             core,
             request,
@@ -372,6 +388,20 @@ impl PlaylistDialog {
                 cx.notify();
                 return;
             }
+            DialogRequest::Collab { id, .. } => {
+                let snapshot = self.core.read(cx).snapshot();
+                if let Some(url) = snapshot.collab.playlists.get(id).and_then(|c| c.invite_url.clone()) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                    DialogEvent::Done {
+                        notice: Some(Notice::info("Link invito collaborativo copiato")),
+                        open: None,
+                        deleted: None,
+                    }
+                } else {
+                    self.core.read(cx).collab(CollabCmd::CreateInvite { id: *id });
+                    return;
+                }
+            }
             DialogRequest::ImportLink => {
                 if let Some(refusal) = import_refusal(&typed) {
                     self.error = Some(refusal.into());
@@ -492,6 +522,117 @@ impl Render for PlaylistDialog {
                 };
                 let confirm = ok("Rimuovi").destructive().loading(working);
                 if working { dialog.button(confirm) } else { dialog.button(cancel).button(confirm) }
+            }
+            DialogRequest::Collab { id, name } => {
+                let snapshot = self.core.read(cx).snapshot();
+                let info = snapshot.collab.playlists.get(id).cloned();
+                let busy = snapshot.collab.busy.contains(id);
+                let id_copy = *id;
+                let core = self.core.clone();
+                let scheme = crate::theme::md::scheme();
+                let mut body = div().flex().flex_col().gap(dp(SPACE_3));
+                if let Some(info) = &info {
+                    if let Some(url) = &info.invite_url {
+                        let url_copy = url.clone();
+                        body = body.child(
+                            div()
+                                .p(dp(SPACE_3))
+                                .rounded(crate::theme::r(psytify_design::identity::shape::SOFT))
+                                .bg(crate::theme::md::c(scheme.surface_container_high))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(dp(SPACE_3))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .id_type(psytify_design::identity::typography::METADATA)
+                                        .text_color(crate::theme::md::c(scheme.on_surface))
+                                        .truncate()
+                                        .child(SharedString::from(url_copy)),
+                                )
+                                .child(
+                                    Button::new("collab-refresh", "Sincronizza")
+                                        .secondary()
+                                        .loading(busy)
+                                        .on_click(move |_, _, cx| {
+                                            core.read(cx).collab(CollabCmd::Refresh(id_copy));
+                                        }),
+                                ),
+                        );
+                    }
+                    if !info.contributors.is_empty() {
+                        let mut list = div().flex().flex_col().gap(dp(6.0));
+                        let is_owner = info.role == CollabRole::Owner;
+                        for member in &info.contributors {
+                            let handle = member.handle.clone();
+                            let role_label = if member.role == CollabRole::Owner {
+                                "Proprietario"
+                            } else {
+                                "Collaboratore"
+                            };
+                            let revoke_core = self.core.clone();
+                            let revoke_handle = handle.clone();
+                            let mut row =
+                                div().flex().items_center().justify_between().gap(dp(SPACE_3)).child(
+                                    div()
+                                        .id_type(psytify_design::identity::typography::SECONDARY_BODY)
+                                        .text_color(crate::theme::md::c(scheme.on_surface))
+                                        .child(SharedString::from(format!(
+                                            "{} (@{}) · {role_label}",
+                                            member.display_name, member.handle
+                                        ))),
+                                );
+                            if is_owner && member.role == CollabRole::Collaborator {
+                                row = row.child(
+                                    Button::new(
+                                        SharedString::from(format!("collab-revoke-{handle}")),
+                                        "Rimuovi",
+                                    )
+                                    .destructive()
+                                    .on_click(move |_, _, cx| {
+                                        revoke_core.read(cx).collab(CollabCmd::RevokeCollaborator {
+                                            id: id_copy,
+                                            handle: revoke_handle.clone(),
+                                        });
+                                    }),
+                                );
+                            }
+                            list = list.child(row);
+                        }
+                        body = body.child(list);
+                    }
+                } else {
+                    body = body.child(
+                        div()
+                            .type_role(TYPE_META)
+                            .text_color(crate::theme::md::c(scheme.on_surface_variant))
+                            .child("Genera un link invito per condividere questa playlist e permettere ad altri di aggiungere o rimuovere brani."),
+                    );
+                }
+                let primary_label = if info.as_ref().and_then(|i| i.invite_url.as_ref()).is_some() {
+                    "Copia link invito"
+                } else {
+                    "Genera link invito"
+                };
+                let mut dialog = Dialog::new(
+                    SharedString::from(format!("Collaboratori · {name}")),
+                    "Chi accetta l'invito può aggiungere e rimuovere brani in sincronia.",
+                )
+                .content(body)
+                .button(cancel);
+                if info.as_ref().is_some_and(|i| i.role == CollabRole::Owner) {
+                    let rotate_core = self.core.clone();
+                    dialog = dialog.button(
+                        Button::new("collab-rotate", "Nuovo link").secondary().loading(busy).on_click(
+                            move |_, _, cx| {
+                                rotate_core.read(cx).collab(CollabCmd::RotateInvite { id: id_copy });
+                            },
+                        ),
+                    );
+                }
+                dialog.button(ok(primary_label).primary().loading(busy))
             }
         };
         let dialog = match (&self.field, &self.error) {

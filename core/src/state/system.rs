@@ -15,8 +15,8 @@ use bytes::Bytes;
 use uuid::Uuid;
 
 use crate::api::Quality;
-use crate::config::DEFAULT_DISCORD_APP_ID;
-use crate::discord::{format_quality_label, public_listen_base};
+use crate::config::{DEFAULT_DISCORD_APP_ID, DEFAULT_SHARE_BASE_URL};
+use crate::discord::{build_jam_url, build_listen_url, format_quality_label, public_listen_base};
 use crate::effect::Effect;
 use crate::media::Now;
 use crate::state::playback::PlaybackView;
@@ -82,7 +82,7 @@ pub struct DiscordNow {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct DiscordContext {
-    api_base_url: String,
+    share_base_url: String,
     jam_code: Option<String>,
     jam_members: usize,
     dj_active: bool,
@@ -136,13 +136,13 @@ impl System {
 
     pub(crate) fn set_discord_context(
         &mut self,
-        api_base_url: &str,
+        share_base_url: &str,
         jam_code: Option<&str>,
         jam_members: usize,
         dj_active: bool,
     ) -> bool {
         let next = DiscordContext {
-            api_base_url: api_base_url.to_owned(),
+            share_base_url: share_base_url.to_owned(),
             jam_code: jam_code.map(str::to_owned),
             jam_members,
             dj_active,
@@ -235,13 +235,20 @@ impl System {
                 } else {
                     None
                 };
-                let listen_base = public_listen_base(&self.discord_context.api_base_url);
+                let listen_base = public_listen_base(&self.discord_context.share_base_url)
+                    .unwrap_or_else(|| DEFAULT_SHARE_BASE_URL.to_owned());
                 let activity = on_air.map(|track| {
-                    let listen_url =
-                        listen_base.as_deref().map(|base| match self.discord_context.jam_code.as_deref() {
-                            Some(code) => format!("{base}/listen?jam={code}"),
-                            None => format!("{base}/listen?track={}", track.id),
-                        });
+                    let listen_url = match self.discord_context.jam_code.as_deref() {
+                        Some(code) => build_jam_url(&listen_base, code),
+                        None => build_listen_url(
+                            &listen_base,
+                            track.id,
+                            None,
+                            &track.title,
+                            &track.artist.name,
+                            track.cover_url.as_deref(),
+                        ),
+                    };
                     Box::new(DiscordNow {
                         title: track.title.clone(),
                         artist: track.artist.name.clone(),

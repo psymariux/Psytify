@@ -7,7 +7,7 @@
 //! counting that silence, so the position comes from the frames actually read.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rodio::source::SeekError;
@@ -22,10 +22,6 @@ pub const HEADROOM: f32 = 0.841_395;
 
 /// Length of a fade: short enough to feel immediate, long enough not to click.
 pub const FADE: Duration = Duration::from_millis(8);
-/// Music volume multiplier while the DJ voice channel is speaking (~22%).
-pub const DUCK_TARGET: f32 = 0.22;
-/// Duration of the smooth duck / restore ramp.
-pub const DUCK_FADE: Duration = Duration::from_millis(160);
 
 const PLAYING: u8 = 0;
 const PAUSED: u8 = 1;
@@ -37,32 +33,21 @@ pub struct FadeControl {
     target: AtomicU8,
     /// Position of the last frame read, in nanoseconds.
     position: AtomicU64,
-    /// Whether the DJ voice channel is currently speaking (ducks music to [`DUCK_TARGET`]).
-    ducked: Arc<AtomicBool>,
-    /// Current duck multiplier as `f32::to_bits`, updated on each audio frame.
-    duck_gain_bits: AtomicU32,
 }
 
 impl Default for FadeControl {
     fn default() -> Self {
-        Self::with_duck(Arc::new(AtomicBool::new(false)))
+        Self { target: AtomicU8::new(PLAYING), position: AtomicU64::new(0) }
     }
 }
 
 impl FadeControl {
-    pub fn with_duck(ducked: Arc<AtomicBool>) -> Self {
-        let initial = if ducked.load(Ordering::Acquire) { DUCK_TARGET } else { 1.0 };
-        Self {
-            target: AtomicU8::new(PLAYING),
-            position: AtomicU64::new(0),
-            ducked,
-            duck_gain_bits: AtomicU32::new(initial.to_bits()),
-        }
+    /// A control that starts paused: [`Faded`] starts at zero gain, so not one sample of the track is heard
+    /// (nor read) until [`Self::resume`]. The DJ holds a track this way while the voice speaks.
+    pub fn held() -> Self {
+        Self { target: AtomicU8::new(PAUSED), position: AtomicU64::new(0) }
     }
 
-    pub fn duck_factor(&self) -> f32 {
-        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed))
-    }
     pub fn pause(&self) {
         self.target.store(PAUSED, Ordering::Release);
     }
@@ -88,8 +73,6 @@ pub struct Faded<S> {
     rate: u64,
     gain: f32,
     step: f32,
-    duck_gain: f32,
-    duck_step: f32,
     /// Channel of the next sample, and whether the current frame is silence not read from the input.
     channel: u16,
     silent: bool,
@@ -103,19 +86,16 @@ impl<S: Source<Item = f32>> Faded<S> {
         let channels = input.channels().get();
         let rate = u64::from(input.sample_rate().get());
         let step = 1.0 / (FADE.as_secs_f32() * rate as f32).max(1.0);
-        let duck_step = (1.0 - DUCK_TARGET) / (DUCK_FADE.as_secs_f32() * rate as f32).max(1.0);
-        let duck_gain = if control.ducked.load(Ordering::Acquire) { DUCK_TARGET } else { 1.0 };
+        // A held control starts silent: the first sample out is already zero, not a ramp down from full.
+        let gain = if control.target.load(Ordering::Acquire) == PLAYING { 1.0 } else { 0.0 };
         control.position.store(0, Ordering::Release);
-        control.duck_gain_bits.store(duck_gain.to_bits(), Ordering::Relaxed);
         Self {
             input,
             control,
             channels,
             rate,
-            gain: 1.0,
+            gain,
             step,
-            duck_gain,
-            duck_step,
             channel: 0,
             silent: false,
             base: Duration::ZERO,
@@ -148,19 +128,12 @@ impl<S: Source<Item = f32>> Iterator for Faded<S> {
                 self.frames += 1;
                 self.publish();
             }
-            let want_duck = self.control.ducked.load(Ordering::Acquire);
-            self.duck_gain = if want_duck {
-                (self.duck_gain - self.duck_step).max(DUCK_TARGET)
-            } else {
-                (self.duck_gain + self.duck_step).min(1.0)
-            };
-            self.control.duck_gain_bits.store(self.duck_gain.to_bits(), Ordering::Relaxed);
         }
         self.channel = (self.channel + 1) % self.channels.max(1);
         if self.silent {
             return Some(0.0);
         }
-        Some(self.input.next()? * self.gain * self.duck_gain * HEADROOM)
+        Some(self.input.next()? * self.gain * HEADROOM)
     }
 }
 
@@ -246,6 +219,21 @@ mod tests {
         assert_eq!(out.last(), Some(&(0.5 * HEADROOM)), "playing again at full level, less the headroom");
         // A cut would be a step of 0.5; an 8 ms ramp moves 0.5 / 384 per frame.
         assert!(largest_step(&out) < 0.002, "step {}", largest_step(&out));
+    }
+
+    #[test]
+    fn a_held_source_is_silent_from_the_first_sample_and_fades_in_on_resume() {
+        let control = Arc::new(FadeControl::held());
+        let mut faded = Faded::new(Level { left: 2 * 48_000 }, Arc::clone(&control));
+        let held: Vec<f32> = faded.by_ref().take(2 * 4800).collect();
+        assert!(held.iter().all(|s| *s == 0.0), "not a single sample of the track is heard");
+        assert_eq!(control.position(), Duration::ZERO, "nothing was read");
+        control.resume();
+        let out: Vec<f32> = faded.by_ref().take(2 * 4800).collect();
+        assert_eq!(out.last(), Some(&(0.5 * HEADROOM)), "full level once the ramp is done");
+        assert!(largest_step(&out) < 0.002, "ramped in, not cut in: {}", largest_step(&out));
+        // The whole track is still there: the hold read none of it.
+        assert!(control.position() >= Duration::from_millis(90));
     }
 
     #[test]

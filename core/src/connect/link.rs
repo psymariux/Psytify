@@ -273,7 +273,7 @@ async fn actor(mut ops: mpsc::UnboundedReceiver<ConnectOp>, events: mpsc::Unboun
                             }
                         }
                     }
-                    ConnectOp::Connect { peer_id, addr, device_name, device_kind, pin } => {
+                    ConnectOp::Connect { peer_id, addr, device_name, device_kind: _, pin } => {
                         if let Some(old) = client.take() {
                             let _ = old.abort.send(());
                         }
@@ -292,7 +292,6 @@ async fn actor(mut ops: mpsc::UnboundedReceiver<ConnectOp>, events: mpsc::Unboun
                                 peer_id,
                                 addr,
                                 fallback_name: device_name,
-                                fallback_kind: device_kind,
                                 local_id,
                                 local_name,
                                 account,
@@ -366,6 +365,11 @@ async fn actor(mut ops: mpsc::UnboundedReceiver<ConnectOp>, events: mpsc::Unboun
     }
 }
 
+enum PinFailure {
+    Unavailable,
+    Wrong { locked: bool, rotated: Option<String> },
+}
+
 async fn handle_incoming(stream: TcpStream, shared: ServerShared) {
     let Ok(mut ws) = accept_async(stream).await else { return };
     let server_nonce = random_nonce();
@@ -394,7 +398,7 @@ async fn handle_incoming(stream: TcpStream, shared: ServerShared) {
 
     // Must authenticate before receiving state or sending any control command.
     let auth_frame = match timeout(HANDSHAKE_TIMEOUT, ws.next()).await {
-        Ok(Some(Ok(Message::Text(text)))) => match decode_frame(&text) {
+        Ok(Some(Ok(Message::Text(text)))) if text.len() <= MAX_FRAME_BYTES => match decode_frame(&text) {
             Ok(frame) => frame,
             Err(_) => return,
         },
@@ -433,33 +437,48 @@ async fn handle_incoming(stream: TcpStream, shared: ServerShared) {
             let now_ms = now_unix_ms();
             let outcome = {
                 let mut auth = shared.auth.lock().unwrap_or_else(PoisonError::into_inner);
-                let pin_key = derive_pin_key(auth.device_id, &auth.pin);
-                let pin_check = HelloAuth {
-                    shared_key: &pin_key,
-                    domain: "pair",
-                    server_nonce: &server_nonce,
-                    client_nonce: &client_nonce,
-                    client_id,
-                    timestamp_ms,
-                };
-                if verify_hello_hmac(&pin_check, now_ms, &hmac) {
-                    auth.failed_pin_attempts = 0;
-                    Ok(derive_session_key(&pin_key, &server_nonce, &client_nonce))
+                if auth.account.is_some() || auth.pin.trim().is_empty() {
+                    // PIN pairing exists only for signed-out devices. A signed-in server keeps a hidden
+                    // PIN internally, which must never be a way in; an empty PIN is a key anyone can derive.
+                    Err(PinFailure::Unavailable)
                 } else {
-                    auth.failed_pin_attempts += 1;
-                    if auth.failed_pin_attempts >= MAX_PIN_ATTEMPTS {
+                    let pin_key = derive_pin_key(auth.device_id, &auth.pin);
+                    let pin_check = HelloAuth {
+                        shared_key: &pin_key,
+                        domain: "pair",
+                        server_nonce: &server_nonce,
+                        client_nonce: &client_nonce,
+                        client_id,
+                        timestamp_ms,
+                    };
+                    if verify_hello_hmac(&pin_check, now_ms, &hmac) {
                         auth.failed_pin_attempts = 0;
-                        let next_pin = generate_pin();
-                        auth.pin = next_pin.clone();
-                        Err((true, Some(next_pin)))
+                        Ok(derive_session_key(&pin_key, &server_nonce, &client_nonce))
                     } else {
-                        Err((false, None))
+                        auth.failed_pin_attempts += 1;
+                        if auth.failed_pin_attempts >= MAX_PIN_ATTEMPTS {
+                            auth.failed_pin_attempts = 0;
+                            let next_pin = generate_pin();
+                            auth.pin = next_pin.clone();
+                            Err(PinFailure::Wrong { locked: true, rotated: Some(next_pin) })
+                        } else {
+                            Err(PinFailure::Wrong { locked: false, rotated: None })
+                        }
                     }
                 }
             };
             match outcome {
                 Ok(session_key) => (client_id, client_name, session_key, false),
-                Err((locked, rotated)) => {
+                Err(PinFailure::Unavailable) => {
+                    let _ = send_auth_failed(
+                        &mut ws,
+                        "Accesso con PIN non disponibile su questo dispositivo",
+                        false,
+                    )
+                    .await;
+                    return;
+                }
+                Err(PinFailure::Wrong { locked, rotated }) => {
                     if let Some(pin) = rotated {
                         let _ = shared.events.send(Event::PinRotated(pin));
                     }
@@ -607,7 +626,6 @@ struct ClientConfig {
     peer_id: Uuid,
     addr: SocketAddr,
     fallback_name: String,
-    fallback_kind: DeviceKind,
     local_id: Uuid,
     local_name: String,
     account: Option<AccountSecret>,
@@ -620,8 +638,7 @@ async fn run_client(
     mut abort: tokio::sync::oneshot::Receiver<()>,
     events: mpsc::UnboundedSender<Event>,
 ) {
-    let ClientConfig { peer_id, addr, fallback_name, fallback_kind, local_id, local_name, account, pin } =
-        cfg;
+    let ClientConfig { peer_id, addr, fallback_name, local_id, local_name, account, pin } = cfg;
     let url = format!("ws://{addr}");
     let mut ws = match timeout(CONNECT_TIMEOUT, connect_async(&url)).await {
         Ok(Ok((ws, _))) => ws,
@@ -666,7 +683,6 @@ async fn run_client(
 
     let (target_id, target_name, target_kind, requires_pin, server_nonce) = hello;
     let display_name = if target_name.is_empty() { fallback_name } else { target_name };
-    let kind = target_kind;
     let client_nonce = random_nonce();
     let now_ms = now_unix_ms();
 
@@ -688,6 +704,13 @@ async fn run_client(
         };
         let key = derive_session_key(&account.key, &server_nonce, &client_nonce);
         (frame, key)
+    } else if !requires_pin {
+        // The target is signed in and only accepts the same account; it has no PIN to type.
+        let _ = events.send(Event::ConnectionFailed {
+            peer_id,
+            reason: "Dispositivo collegato a un account: accedi con lo stesso account".into(),
+        });
+        return;
     } else if let Some(pin) = pin {
         let pin_key = derive_pin_key(target_id, &pin);
         let hmac = compute_hello_hmac(&HelloAuth {
@@ -752,11 +775,7 @@ async fn run_client(
         }
     }
 
-    let _ = events.send(Event::Connected {
-        peer_id,
-        device_name: display_name,
-        device_kind: if kind == DeviceKind::Desktop { kind } else { fallback_kind },
-    });
+    let _ = events.send(Event::Connected { peer_id, device_name: display_name, device_kind: target_kind });
 
     let mut out_seq: u64 = 1;
     let mut expected_in_seq: u64 = 1;
@@ -818,5 +837,235 @@ async fn run_client(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use tokio::net::TcpStream;
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+    use super::*;
+    use crate::connect::auth::derive_account_key;
+
+    type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+    const WAIT: Duration = Duration::from_secs(5);
+    const PIN: &str = "123456";
+
+    fn account(user: &str) -> AccountSecret {
+        AccountSecret { fingerprint: format!("fp-{user}"), key: derive_account_key(user) }
+    }
+
+    async fn next_event(link: &mut Link) -> Event {
+        timeout(WAIT, link.events.recv()).await.expect("timed out waiting for a Connect event").unwrap()
+    }
+
+    /// Starts a loopback server and returns it with its device id and port.
+    async fn start_server(kind: DeviceKind, account: Option<AccountSecret>, pin: &str) -> (Link, Uuid, u16) {
+        let mut link = Link::start();
+        let device_id = Uuid::new_v4();
+        link.send(ConnectOp::Start {
+            device_id,
+            device_name: "Server".into(),
+            device_kind: kind,
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            mdns: false,
+            account,
+            pin: pin.into(),
+        });
+        let Event::Listening { port } = next_event(&mut link).await else { panic!("server did not listen") };
+        (link, device_id, port)
+    }
+
+    async fn read_frame(ws: &mut Ws) -> Option<WireFrame> {
+        match timeout(WAIT, ws.next()).await.expect("timed out waiting for a frame") {
+            Some(Ok(Message::Text(text))) => decode_frame(&text).ok(),
+            _ => None,
+        }
+    }
+
+    /// Opens a raw socket and reads the `ServerHello`: returns it with its `requires_pin` and nonce.
+    async fn raw_client(port: u16) -> (Ws, bool, String) {
+        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}")).await.unwrap();
+        let Some(WireFrame::ServerHello { requires_pin, server_nonce, .. }) = read_frame(&mut ws).await
+        else {
+            panic!("expected ServerHello")
+        };
+        (ws, requires_pin, server_nonce)
+    }
+
+    async fn send_frame(ws: &mut Ws, frame: &WireFrame) {
+        ws.send(Message::Text(encode_frame(frame).unwrap().into())).await.unwrap();
+    }
+
+    fn auth_pin_frame(server_id: Uuid, server_nonce: &str, pin: &str) -> WireFrame {
+        let key = derive_pin_key(server_id, pin);
+        let client_nonce = random_nonce();
+        let client_id = Uuid::new_v4();
+        let timestamp_ms = now_unix_ms();
+        let hmac = compute_hello_hmac(&HelloAuth {
+            shared_key: &key,
+            domain: "pair",
+            server_nonce,
+            client_nonce: &client_nonce,
+            client_id,
+            timestamp_ms,
+        });
+        WireFrame::AuthPin { client_id, client_name: "Raw".into(), client_nonce, timestamp_ms, hmac }
+    }
+
+    fn auth_account_frame(secret: &AccountSecret, server_nonce: &str) -> WireFrame {
+        let client_nonce = random_nonce();
+        let client_id = Uuid::new_v4();
+        let timestamp_ms = now_unix_ms();
+        let hmac = compute_hello_hmac(&HelloAuth {
+            shared_key: &secret.key,
+            domain: "auth",
+            server_nonce,
+            client_nonce: &client_nonce,
+            client_id,
+            timestamp_ms,
+        });
+        WireFrame::AuthAccount { client_id, client_name: "Raw".into(), client_nonce, timestamp_ms, hmac }
+    }
+
+    async fn assert_auth_failed(ws: &mut Ws, expect_locked: bool) {
+        match read_frame(ws).await {
+            Some(WireFrame::AuthFailed { locked, .. }) => assert_eq!(locked, expect_locked),
+            other => panic!("expected AuthFailed, got {other:?}"),
+        }
+    }
+
+    /// Runs a real client link against `port` and returns its first terminal event.
+    async fn dial(
+        port: u16,
+        fallback_kind: DeviceKind,
+        account: Option<AccountSecret>,
+        pin: Option<String>,
+        server_id: Uuid,
+    ) -> Event {
+        let mut client = Link::start();
+        if account.is_some() {
+            client.send(ConnectOp::Start {
+                device_id: Uuid::new_v4(),
+                device_name: "Client".into(),
+                device_kind: DeviceKind::Desktop,
+                bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                mdns: false,
+                account,
+                pin: String::new(),
+            });
+            assert!(matches!(next_event(&mut client).await, Event::Listening { .. }));
+        }
+        client.send(ConnectOp::Connect {
+            peer_id: server_id,
+            addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            device_name: "Fallback".into(),
+            device_kind: fallback_kind,
+            pin,
+        });
+        let event = next_event(&mut client).await;
+        client.send(ConnectOp::Stop);
+        event
+    }
+
+    #[tokio::test]
+    async fn signed_in_server_rejects_pin_auth_even_with_its_hidden_pin() {
+        let (mut server, id, port) = start_server(DeviceKind::Desktop, Some(account("alice")), PIN).await;
+        let (mut ws, requires_pin, nonce) = raw_client(port).await;
+        assert!(!requires_pin, "a signed-in server advertises no PIN");
+
+        send_frame(&mut ws, &auth_pin_frame(id, &nonce, PIN)).await;
+        assert_auth_failed(&mut ws, false).await;
+        assert!(
+            timeout(Duration::from_millis(200), server.events.recv()).await.is_err(),
+            "a rejected PIN login must not attach a controller"
+        );
+    }
+
+    #[tokio::test]
+    async fn signed_in_server_still_accepts_account_auth() {
+        let (mut server, _, port) = start_server(DeviceKind::Desktop, Some(account("alice")), PIN).await;
+        let (mut ws, _, nonce) = raw_client(port).await;
+        send_frame(&mut ws, &auth_account_frame(&account("alice"), &nonce)).await;
+        assert!(matches!(read_frame(&mut ws).await, Some(WireFrame::AuthOk { .. })));
+        assert!(matches!(next_event(&mut server).await, Event::ControllerAttached { .. }));
+    }
+
+    #[tokio::test]
+    async fn signed_out_server_accepts_the_pin_and_rejects_account_auth() {
+        let (_server, id, port) = start_server(DeviceKind::Desktop, None, PIN).await;
+
+        let (mut ws, requires_pin, nonce) = raw_client(port).await;
+        assert!(requires_pin);
+        send_frame(&mut ws, &auth_account_frame(&account("alice"), &nonce)).await;
+        assert_auth_failed(&mut ws, false).await;
+
+        let (mut ws, _, nonce) = raw_client(port).await;
+        send_frame(&mut ws, &auth_pin_frame(id, &nonce, "000000")).await;
+        assert_auth_failed(&mut ws, false).await;
+
+        let (mut ws, _, nonce) = raw_client(port).await;
+        send_frame(&mut ws, &auth_pin_frame(id, &nonce, PIN)).await;
+        assert!(matches!(read_frame(&mut ws).await, Some(WireFrame::AuthOk { .. })));
+    }
+
+    #[tokio::test]
+    async fn signed_out_server_without_a_pin_rejects_the_empty_pin_key() {
+        let (_server, id, port) = start_server(DeviceKind::Desktop, None, "").await;
+        let (mut ws, _, nonce) = raw_client(port).await;
+        send_frame(&mut ws, &auth_pin_frame(id, &nonce, "")).await;
+        assert_auth_failed(&mut ws, false).await;
+    }
+
+    #[tokio::test]
+    async fn wrong_pins_rotate_the_pin_after_the_attempt_limit() {
+        let (mut server, id, port) = start_server(DeviceKind::Desktop, None, PIN).await;
+        for attempt in 1..=MAX_PIN_ATTEMPTS {
+            let (mut ws, _, nonce) = raw_client(port).await;
+            send_frame(&mut ws, &auth_pin_frame(id, &nonce, "000000")).await;
+            assert_auth_failed(&mut ws, attempt == MAX_PIN_ATTEMPTS).await;
+        }
+        let Event::PinRotated(next) = next_event(&mut server).await else { panic!("expected PinRotated") };
+        assert_ne!(next, PIN);
+        let (mut ws, _, nonce) = raw_client(port).await;
+        send_frame(&mut ws, &auth_pin_frame(id, &nonce, PIN)).await;
+        assert_auth_failed(&mut ws, false).await;
+    }
+
+    #[tokio::test]
+    async fn connected_event_keeps_the_kind_the_server_advertised() {
+        let (_mobile, mobile_id, mobile_port) = start_server(DeviceKind::Mobile, None, PIN).await;
+        let event = dial(mobile_port, DeviceKind::Desktop, None, Some(PIN.into()), mobile_id).await;
+        assert!(
+            matches!(event, Event::Connected { device_kind: DeviceKind::Mobile, .. }),
+            "a Mobile server must stay Mobile, got {event:?}"
+        );
+
+        let (_desktop, desktop_id, desktop_port) = start_server(DeviceKind::Desktop, None, PIN).await;
+        let event = dial(desktop_port, DeviceKind::Mobile, None, Some(PIN.into()), desktop_id).await;
+        assert!(
+            matches!(event, Event::Connected { device_kind: DeviceKind::Desktop, .. }),
+            "a Desktop server must stay Desktop, got {event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn signed_out_client_gets_a_failure_not_a_pin_prompt_from_a_signed_in_server() {
+        let (_server, id, port) = start_server(DeviceKind::Desktop, Some(account("alice")), PIN).await;
+        let event = dial(port, DeviceKind::Desktop, None, Some(PIN.into()), id).await;
+        assert!(matches!(event, Event::ConnectionFailed { .. }), "got {event:?}");
+    }
+
+    #[tokio::test]
+    async fn signed_in_clients_connect_only_with_the_same_account() {
+        let (_server, id, port) = start_server(DeviceKind::Desktop, Some(account("alice")), PIN).await;
+        let wrong = dial(port, DeviceKind::Desktop, Some(account("bob")), None, id).await;
+        assert!(matches!(wrong, Event::ConnectionFailed { .. }), "got {wrong:?}");
+        let right = dial(port, DeviceKind::Desktop, Some(account("alice")), None, id).await;
+        assert!(matches!(right, Event::Connected { .. }), "got {right:?}");
     }
 }

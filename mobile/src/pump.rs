@@ -179,9 +179,10 @@ impl Pump {
                 inner.listener().video_changed(video);
             }
         }
-        if first || old.catalog != new.catalog || old.library != new.library {
+        if first || old.catalog != new.catalog || old.library != new.library || old.mixes != new.mixes {
             let version = inner.next_home_version();
-            let (home, model) = HomeModel::build(version, &snapshot.catalog, &snapshot.library);
+            let (home, model) =
+                HomeModel::build(version, &snapshot.catalog, &snapshot.library, &snapshot.mixes);
             *inner.home() = model;
             inner.listener().home_changed(home);
         }
@@ -203,6 +204,7 @@ impl Pump {
         }
         let pages = old.catalog != new.catalog
             || old.library != new.library
+            || old.mixes != new.mixes
             || old.external != new.external
             || old.playback != new.playback
             || old.social != new.social

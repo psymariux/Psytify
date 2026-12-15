@@ -33,6 +33,7 @@ mod downloads;
 pub(crate) mod friends;
 pub(crate) mod jam;
 mod library;
+pub(crate) mod mix;
 mod profile;
 pub(crate) mod route;
 pub(crate) mod search;
@@ -233,6 +234,8 @@ pub enum PageAction {
     RemoveImage,
     /// One's own profile: sign out.
     SignOut,
+    /// A mix's page: «Salva come playlist» (once saved, it opens the playlist).
+    SavePlaylist,
     /// «Scarica tutto» on an album or a playlist.
     DownloadAll,
     /// «Annulla download» on an album or a playlist while a batch is active.
@@ -397,6 +400,8 @@ pub(crate) enum Page {
     Downloads,
     Friends,
     Jam,
+    /// A personal mix, by id.
+    Mix(String),
     /// A friend's public playlist.
     Public {
         handle: String,
@@ -421,6 +426,7 @@ impl Page {
             Route::Downloads => Self::Downloads,
             Route::Friends => Self::Friends,
             Route::Jam => Self::Jam,
+            Route::Mix { id } => Self::Mix(id.clone()),
             Route::FriendPlaylist { handle, id: text } => {
                 id(text).map_or(Self::Invalid, |id| Self::Public { handle: handle.clone(), id })
             }
@@ -573,6 +579,7 @@ fn build(page: &Page, snapshot: &Snapshot, ui: &Ui, memo: &mut downloads::Memo) 
         Page::Liked => collection::liked(snapshot),
         Page::Playlist(id) => collection::playlist(*id, snapshot),
         Page::Profile(handle) => profile::build(handle, snapshot),
+        Page::Mix(id) => mix::build(id, snapshot),
         Page::Downloads => downloads::build(snapshot, memo),
         Page::Invalid => Built {
             status: PageStatus::Failed { message: "Questa pagina non esiste.".into() },

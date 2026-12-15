@@ -2,7 +2,12 @@
 //! derives from them (`LibraryView::feed`), in the order of the phone Home. The
 //! app draws the tiles; what a tap does is decided here ([`HomeModel::activate`]), with the rules of
 //! the phone Home: an album opens its page, a single plays (or pauses if it is the current
-//! track), a mix plays the feed's mix, a track plays its shelf from there.
+//! track), a mix opens its page, a track plays its shelf from there.
+//!
+//! «Creati per te» is the core's personal mixes (`Snapshot::mixes`, D-037), not the feed's «Mix di …»: those
+//! needed plays of an artist and the catalogue's recent tracks, so a new listener, or one offline, saw no mix
+//! at all, while the personal mixes are made of what was listened to, liked, followed or fetched and need no
+//! server. The shelf is built from them alone, so it is there in every [`HomeStatus`].
 
 use std::sync::Arc;
 
@@ -10,11 +15,13 @@ use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
 use psytify_core::command::PlaybackCmd;
 use psytify_core::feed::{Feed, Opens, Release};
+use psytify_core::mixes::PersonalMix;
 use psytify_core::player::PlaybackState;
 use psytify_core::shared::Shared;
 use psytify_core::snapshot::{CatalogView, LibraryView, PlaybackView};
 use uuid::Uuid;
 
+use crate::pages::mix;
 use crate::pages::{Route, SourceRef};
 
 /// The latest releases in «Aggiunti di recente».
@@ -28,6 +35,8 @@ const LISTENED: usize = 20;
 pub enum ShelfKind {
     Releases,
     News,
+    /// «Creati per te»: the personal mixes. A tile's `badge` is its mono kicker («01 · DAILY MIX»), its
+    /// `title` the name and its `subtitle` the artists; a tap opens the mix's page.
     Mixes,
     Listened,
     Albums,
@@ -43,6 +52,7 @@ pub struct Tile {
     pub subtitle: String,
     pub cover_url: Option<String>,
     /// «Nuova uscita · 04.12.2026»: only for a release that is really new, with its original release date.
+    /// On a mix tile (`ShelfKind::Mixes`) it is the mono kicker instead («01 · DAILY MIX»).
     /// The first tile of «Aggiunti di recente» (the phone's hero, the feed's feature) says «Scelto per te»
     /// when it is not new. `None` for everything else, including old music added to the catalogue recently.
     #[uniffi(default = None)]
@@ -101,7 +111,8 @@ enum Target {
     /// Boxed: a release (with what the backend's list says of it) is much larger than the other targets.
     Release(Box<Release>),
     Album(Uuid),
-    Mix(usize),
+    /// A personal mix, by its id.
+    Mix(String),
     Listened(usize),
     Alphabetical(usize),
 }
@@ -117,7 +128,12 @@ pub(crate) struct HomeModel {
 
 impl HomeModel {
     /// The Home for these views. `version` is the bridge's counter, not a core version.
-    pub(crate) fn build(version: u64, catalog: &CatalogView, library: &LibraryView) -> (HomeSnapshot, Self) {
+    pub(crate) fn build(
+        version: u64,
+        catalog: &CatalogView,
+        library: &LibraryView,
+        mixes: &[PersonalMix],
+    ) -> (HomeSnapshot, Self) {
         let mut shelves = Vec::new();
         let mut model = Self { version, listened: library.recent.clone(), ..Self::default() };
         let feed: &Feed = &library.feed;
@@ -138,18 +154,9 @@ impl HomeModel {
             tile.badge = Some(feature_kicker(lead));
         }
         push(ShelfKind::Releases, "Aggiunti di recente", shelf);
+        // Right after the hero's shelf, whatever the server said: the mixes do not need it.
+        push(ShelfKind::Mixes, "Creati per te", mix_tiles(mixes));
         push(ShelfKind::News, "Dai tuoi artisti", releases(feed.news.iter(), NEWS));
-        let mixes = feed.mixes.iter().enumerate().map(|(index, mix)| {
-            let tile = Tile {
-                key: format!("mix:{index}"),
-                title: mix.title.clone(),
-                subtitle: mix.subtitle.clone(),
-                cover_url: mix.tracks.iter().find_map(|track| track.cover_url.clone()),
-                badge: None,
-            };
-            (tile, Target::Mix(index))
-        });
-        push(ShelfKind::Mixes, "Mix per te", mixes.collect());
         let listened = library.recent.iter().take(LISTENED).enumerate();
         push(
             ShelfKind::Listened,
@@ -204,7 +211,7 @@ impl HomeModel {
                 Opens::Track(single) => play_in(Arc::from([single.clone()]), 0, current)?,
             },
             Target::Album(id) => return Some(HomeTap::Open(Route::album(*id))),
-            Target::Mix(index) => PlaybackCmd::PlayMix(*index),
+            Target::Mix(id) => return Some(HomeTap::Open(Route::mix(id))),
             Target::Listened(index) => {
                 let list: Arc<[Track]> = Arc::from(&self.listened[..self.listened.len().min(LISTENED)]);
                 play_in(list, *index, current)?
@@ -245,6 +252,25 @@ fn releases<'a>(releases: impl Iterator<Item = &'a Release>, limit: usize) -> Ve
                 badge: release.new_on().map(|date| format!("Nuova uscita · {}", date.dotted())),
             };
             (tile, Target::Release(Box::new(release.clone())))
+        })
+        .collect()
+}
+
+/// The tiles of «Creati per te»: the mix's lead picture (none makes the app's typographic card), its name, the
+/// artists and the kicker with its number as listed.
+fn mix_tiles(mixes: &[PersonalMix]) -> Vec<(Tile, Target)> {
+    mixes
+        .iter()
+        .enumerate()
+        .map(|(at, mix)| {
+            let tile = Tile {
+                key: format!("mix:{}", mix.id),
+                title: mix.title.clone(),
+                subtitle: mix.subtitle.clone(),
+                cover_url: mix::lead(mix),
+                badge: Some(mix::kicker(at + 1, mix.kind.badge())),
+            };
+            (tile, Target::Mix(mix.id.clone()))
         })
         .collect()
 }
@@ -316,7 +342,7 @@ mod tests {
 
     fn build(core: &LocalCore) -> (HomeSnapshot, HomeModel) {
         let snapshot = core.snapshot();
-        HomeModel::build(1, &snapshot.catalog, &snapshot.library)
+        HomeModel::build(1, &snapshot.catalog, &snapshot.library, &snapshot.mixes)
     }
 
     fn playing(tracks: Vec<Track>, start: usize) -> PlaybackView {
@@ -356,9 +382,11 @@ mod tests {
     fn a_loaded_home_has_the_phone_shelves_in_order() {
         let (home, _) = build(&loaded());
         assert_eq!(home.status, HomeStatus::Ready);
-        let kinds: Vec<ShelfKind> =
-            home.shelves.iter().map(|shelf| shelf.kind).filter(|k| *k != ShelfKind::Mixes).collect();
-        assert_eq!(kinds, [ShelfKind::Releases, ShelfKind::Albums, ShelfKind::Alphabetical]);
+        let kinds: Vec<ShelfKind> = home.shelves.iter().map(|shelf| shelf.kind).collect();
+        assert_eq!(
+            kinds,
+            [ShelfKind::Releases, ShelfKind::Mixes, ShelfKind::Albums, ShelfKind::Alphabetical]
+        );
         let releases = &home.shelves[0];
         assert_eq!(releases.title, "Aggiunti di recente");
         // The two tracks of album 50 are one release; the single is another.
@@ -556,5 +584,94 @@ mod tests {
             played(model.activate(1, at, 0, &PlaybackView::default())),
             Some(PlaybackCmd::Play { .. })
         ));
+    }
+
+    /// A core that has only been listened to: six liked tracks, no catalogue loaded and no plays at all.
+    fn only_liked() -> LocalCore {
+        let mut core = LocalCore::new(Config::default(), 1);
+        for n in 1..=6 {
+            core.send(Command::library(psytify_core::command::LibraryCmd::ToggleLike(track(n))));
+        }
+        core
+    }
+
+    /// The cause of the phone's missing mixes: the feed's «Mix di …» are one per most played artist and the
+    /// feed is empty without the catalogue, so a listener with no plays, or with the server out of reach, had
+    /// none. The personal mixes are made of what is on the device and are there in every state.
+    #[test]
+    fn the_mixes_shelf_is_there_without_plays_and_without_the_catalogue() {
+        let core = only_liked();
+        let snapshot = core.snapshot();
+        assert!(snapshot.library.feed.mixes.is_empty(), "the old shelf's source: no plays, no catalogue");
+        let (home, _) = build(&core);
+        assert_eq!(home.status, HomeStatus::Loading, "the catalogue has not answered");
+        let shelf = home.shelves.iter().find(|shelf| shelf.kind == ShelfKind::Mixes).expect("the mixes");
+        assert_eq!(shelf.title, "Creati per te");
+        assert_eq!(shelf.tiles.len(), snapshot.mixes.len());
+        // And with the server's failure on top of it.
+        let mut failed = only_liked();
+        failed.send(Command::Catalog(CatalogCmd::Ensure(Resource::Home)));
+        failed.home_loaded(Section::Recent, Err(AppError::Network));
+        let (home, _) = build(&failed);
+        assert!(matches!(home.status, HomeStatus::Failed { .. }));
+        assert!(home.shelves.iter().any(|shelf| shelf.kind == ShelfKind::Mixes));
+    }
+
+    #[test]
+    fn a_mix_tile_has_the_kicker_the_lead_cover_and_opens_the_mix_page() {
+        let core = only_liked();
+        let snapshot = core.snapshot();
+        let (home, model) = build(&core);
+        let at = home.shelves.iter().position(|shelf| shelf.kind == ShelfKind::Mixes).unwrap_or(9);
+        let tiles = &home.shelves[at].tiles;
+        let first = &snapshot.mixes[0];
+        assert_eq!(first.title, "Daily Mix 1");
+        assert_eq!(tiles[0].title, "Daily Mix 1");
+        assert_eq!(tiles[0].badge.as_deref(), Some("01 · DAILY MIX"));
+        assert_eq!(tiles[0].subtitle, first.subtitle);
+        assert_eq!(tiles[0].cover_url, first.covers.first().cloned());
+        assert!(tiles.iter().all(|tile| tile.badge.is_some() && tile.cover_url.is_some()));
+        let keys: std::collections::HashSet<&str> = tiles.iter().map(|tile| tile.key.as_str()).collect();
+        assert_eq!(keys.len(), tiles.len());
+        let kinds: Vec<&str> = tiles.iter().filter_map(|tile| tile.badge.as_deref()).collect();
+        assert!(kinds.iter().any(|kicker| kicker.ends_with("SCOPERTA")), "{kinds:?}");
+        for (tile, mix) in tiles.iter().zip(snapshot.mixes.iter()) {
+            // A tap opens the page and plays nothing: Riproduci is on the page.
+            match model.activate(
+                1,
+                at,
+                tiles.iter().position(|t| t.key == tile.key).unwrap_or(99),
+                &PlaybackView::default(),
+            ) {
+                Some(HomeTap::Open(route)) => assert_eq!(route, Route::mix(&mix.id)),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_mixes_follow_the_hero_shelf_and_lead_the_others() {
+        let mut core = loaded();
+        for n in 1..=4 {
+            core.send(Command::library(psytify_core::command::LibraryCmd::RememberListen(track(n))));
+        }
+        let (home, _) = build(&core);
+        let kinds: Vec<ShelfKind> = home.shelves.iter().map(|shelf| shelf.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ShelfKind::Releases,
+                ShelfKind::Mixes,
+                ShelfKind::Listened,
+                ShelfKind::Albums,
+                ShelfKind::Alphabetical
+            ]
+        );
+    }
+
+    #[test]
+    fn with_nothing_to_make_a_mix_from_there_is_no_shelf() {
+        let (home, _) = build(&LocalCore::new(Config::default(), 1));
+        assert!(home.shelves.is_empty());
     }
 }

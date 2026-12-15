@@ -107,6 +107,11 @@ pub enum Route {
         handle: String,
         id: String,
     },
+    /// One of the personal mixes of the Home's «Creati per te», by its id (`daily-1`, `discovery`…): the id
+    /// stays the same when the mixes are rebuilt, the position does not.
+    Mix {
+        id: String,
+    },
 }
 
 impl Route {
@@ -116,6 +121,10 @@ impl Route {
 
     pub(crate) fn artist(id: Uuid) -> Self {
         Self::Artist { id: id.to_string() }
+    }
+
+    pub(crate) fn mix(id: &str) -> Self {
+        Self::Mix { id: id.to_owned() }
     }
 }
 
@@ -137,6 +146,7 @@ pub fn route_key(route: &Route) -> String {
         Route::Artist { id } => format!("artist:{id}"),
         Route::Playlist { id } => format!("playlist:{id}"),
         Route::Profile { handle } => format!("profile:{handle}"),
+        Route::Mix { id } => format!("mix:{id}"),
         Route::Source { source } => {
             let fields = [
                 source.source.kind().as_str(),
@@ -172,6 +182,7 @@ pub fn route_of_key(key: &str) -> Option<Route> {
         "artist" => Route::Artist { id: rest.to_owned() },
         "playlist" => Route::Playlist { id: rest.to_owned() },
         "profile" => Route::Profile { handle: rest.to_owned() },
+        "mix" => Route::Mix { id: some(rest)? },
         "source" => {
             let fields: Vec<&str> = rest.split(SEP).collect();
             let [source, id, title, owner, cover, kind, released] = fields.as_slice() else { return None };
@@ -221,6 +232,7 @@ mod tests {
             Route::album(Uuid::from_u128(7)),
             Route::artist(Uuid::from_u128(8)),
             Route::Playlist { id: Uuid::from_u128(9).to_string() },
+            Route::mix("daily-1"),
             Route::Source { source },
         ];
         for route in routes {
@@ -228,5 +240,6 @@ mod tests {
         }
         assert_eq!(route_of_key("nowhere"), None);
         assert_eq!(route_of_key("source:youtube"), None);
+        assert_eq!(route_of_key("mix:"), None, "a mix has an id");
     }
 }

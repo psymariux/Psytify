@@ -112,7 +112,7 @@ pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
     page
 }
 
-fn collection(title: &str, art: Art, tracks: &Arc<[Track]>, snapshot: &Snapshot) -> Built {
+pub(super) fn collection(title: &str, art: Art, tracks: &Arc<[Track]>, snapshot: &Snapshot) -> Built {
     let mut page = Built::titled("Playlist");
     let total = tracks.iter().map(|t| t.duration_ms).sum();
     let mut buttons = Vec::new();

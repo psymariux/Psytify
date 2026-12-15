@@ -1,5 +1,4 @@
-//! The pieces of the sign-in screen that the kit does not have: the Material icons of the fields (mail, lock,
-//! person, shield; 24 dp paths, the Material Icons of the rest of the kit), the segmented tabs, the tonal
+//! The pieces of the sign-in screen that the kit does not have: the segmented tabs, the tonal
 //! provider button and the animated check of the confirmation. Colours and type come from `theme::md`.
 
 use std::rc::Rc;
@@ -15,36 +14,7 @@ use crate::md::anim::request_refresh;
 use crate::theme::dp;
 use crate::theme::md::{self, MdText};
 
-/// An icon as an SVG mask (the colour is the element's text colour).
-macro_rules! svg_icon {
-    ($name:ident, $path:literal) => {
-        pub const $name: &[u8] = concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d=""##,
-            $path,
-            r#""/></svg>"#
-        )
-        .as_bytes();
-    };
-}
-
-svg_icon!(
-    MAIL,
-    "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"
-);
-svg_icon!(
-    LOCK,
-    "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"
-);
-svg_icon!(
-    PERSON,
-    "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"
-);
-svg_icon!(
-    SHIELD,
-    "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"
-);
-
-/// An icon of this file, `size` dp, in `color`.
+/// A brand mark SVG, `size` dp, in `color`.
 pub fn icon(svg: &'static [u8], size: f32, color: Hsla) -> gpui::Svg {
     gpui::svg().data(svg).flex_none().size(dp(size)).text_color(color)
 }
@@ -292,13 +262,5 @@ mod tests {
         assert!((short - 1.0).abs() < 1e-5 && long < 1e-5);
         assert_eq!(check_progress(1.0), (1.0, 1.0, 1.0));
         assert_eq!(check_progress(7.0), (1.0, 1.0, 1.0), "past the end it stays drawn");
-    }
-
-    #[test]
-    fn the_icons_are_single_path_svgs() {
-        for svg in [MAIL, LOCK, PERSON, SHIELD] {
-            let text = std::str::from_utf8(svg).unwrap_or_default();
-            assert!(text.starts_with("<svg") && text.ends_with("</svg>"), "{text}");
-        }
     }
 }

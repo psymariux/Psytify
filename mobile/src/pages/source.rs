@@ -55,6 +55,10 @@ pub(super) fn build(playlist: &SourcePlaylist, snapshot: &Snapshot) -> Built {
         art: Art::Cover { url: playlist.cover_url.clone() },
         buttons,
         note: Some(note),
+        public_toggle: None,
+        show_owner_strip: false,
+        owner_avatar: None,
+        can_invite: false,
     });
     let Some(items) = items else { return page };
     page.status = if items.is_empty() {

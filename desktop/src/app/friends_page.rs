@@ -536,6 +536,7 @@ impl Render for FriendsPage {
                         "Accedi per trovare i tuoi amici",
                         "Vedi cosa ascoltano, le loro playlist e gli artisti che amano.",
                     )
+                    .glyph(crate::md::icons::GROUPS)
                     .action(Button::new("friends-signin", "Accedi").on_click(
                         cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::SignIn))),
                     )),

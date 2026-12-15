@@ -168,6 +168,10 @@ fn header(user: &UserPage, pending: bool) -> Header {
         art: Art::Round { url: profile.avatar_url.clone() },
         buttons,
         note: None,
+        public_toggle: None,
+        show_owner_strip: false,
+        owner_avatar: None,
+        can_invite: false,
     }
 }
 

@@ -515,7 +515,16 @@ fn a_playlist_row_knows_its_place_for_the_menu() {
     let labels: Vec<&str> = header.buttons.iter().map(|button| button.label.as_str()).collect();
     assert_eq!(
         labels,
-        ["Riproduci", "Casuale", "Scarica i brani disponibili", "Cambia immagine", "Rinomina", "Elimina"]
+        [
+            "Riproduci",
+            "Casuale",
+            "Scarica i brani disponibili",
+            "Condividi",
+            "Invita collaboratori",
+            "Cambia immagine",
+            "Rinomina",
+            "Elimina",
+        ]
     );
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Delete),
@@ -956,10 +965,8 @@ mod social {
         })));
         let page = collection::public("luca", id, &core.snapshot());
         let header = page.header.clone().unwrap_or_else(|| panic!("no header"));
-        assert_eq!(
-            (header.kicker.as_str(), header.subtitle.as_deref()),
-            ("Playlist pubblica", Some("di LUCA"))
-        );
+        assert_eq!((header.kicker.as_str(), header.subtitle.as_deref()), ("Playlist pubblica", Some("LUCA")));
+        assert!(header.show_owner_strip);
         assert!(header.subtitle_opens);
         assert_eq!(kinds(&page), ["t Track 1", "t Track 2"]);
         let owner = page.actions.iter().find(|(action, _)| *action == PageAction::OpenArtist);

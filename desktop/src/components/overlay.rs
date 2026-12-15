@@ -139,6 +139,7 @@ pub fn dialog_surface(_cx: &App) -> gpui::Div {
 #[derive(IntoElement)]
 pub struct EmptyState {
     sprite: &'static str,
+    glyph: Option<crate::md::icons::Glyph>,
     title: SharedString,
     body: SharedString,
     action: Option<AnyElement>,
@@ -146,12 +147,18 @@ pub struct EmptyState {
 
 impl EmptyState {
     pub fn new(sprite: &'static str, title: impl Into<SharedString>, body: impl Into<SharedString>) -> Self {
-        Self { sprite, title: title.into(), body: body.into(), action: None }
+        Self { sprite, glyph: None, title: title.into(), body: body.into(), action: None }
     }
 
     /// Mascot that listens to the user: empty playlists and collections use `empty_crate`.
     pub fn crate_(title: impl Into<SharedString>, body: impl Into<SharedString>) -> Self {
         Self::new(sprite::EMPTY_CRATE, title, body)
+    }
+
+    /// Explicit Lucide glyph for this empty state.
+    pub fn glyph(mut self, glyph: crate::md::icons::Glyph) -> Self {
+        self.glyph = Some(glyph);
+        self
     }
 
     pub fn action(mut self, button: Button) -> Self {
@@ -162,7 +169,10 @@ impl EmptyState {
 
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let glyph = crate::md::icons::for_sprite(self.sprite).unwrap_or(crate::md::icons::LIBRARY_MUSIC);
+        let glyph = self
+            .glyph
+            .or_else(|| crate::md::icons::for_sprite(self.sprite))
+            .unwrap_or(crate::md::icons::LIBRARY_MUSIC);
         div()
             .max_w(dp(360.0))
             .flex()

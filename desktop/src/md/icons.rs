@@ -63,12 +63,14 @@ glyphs! {
     ERROR => "error",
     EXPLICIT => "explicit",
     EXPLORE => "explore",
+    EYE_OFF => "eye_off",
     FAVORITE => "favorite",
     FAVORITE_BORDER => "favorite_border",
     FORMAT_LIST_BULLETED => "format_list_bulleted",
     GRID_VIEW => "grid_view",
     FULLSCREEN => "fullscreen",
     FULLSCREEN_EXIT => "fullscreen_exit",
+    GLOBE => "globe",
     GRAPHIC_EQ => "graphic_eq",
     GROUPS => "groups",
     HEADPHONES => "headphones",
@@ -80,11 +82,15 @@ glyphs! {
     INSIGHTS => "insights",
     KEYBOARD => "keyboard",
     KEYBOARD_ARROW_DOWN => "keyboard_arrow_down",
+    LAPTOP => "laptop",
     LEFT_PANEL_CLOSE => "left_panel_close",
     LEFT_PANEL_OPEN => "left_panel_open",
     LIBRARY_MUSIC => "library_music",
+    LOCK => "lock",
     LOGOUT => "logout",
     LYRICS => "lyrics",
+    MAIL => "mail",
+    MONITOR_SPEAKER => "monitor_speaker",
     MORE_VERT => "more_vert",
     MOON => "moon",
     MOVIE => "movie",
@@ -113,12 +119,17 @@ glyphs! {
     SENSORS => "sensors",
     SETTINGS => "settings",
     SHARE => "share",
+    SHARE_2 => "share_2",
+    SHIELD_CHECK => "shield_check",
     SHUFFLE => "shuffle",
     SKIP_NEXT => "skip_next",
     SKIP_NEXT_OUTLINE => "skip_next_outline",
     SKIP_PREVIOUS => "skip_previous",
     SKIP_PREVIOUS_OUTLINE => "skip_previous_outline",
+    SLIDERS_HORIZONTAL => "sliders_horizontal",
+    SMARTPHONE => "smartphone",
     SORT => "sort",
+    SPARKLES => "sparkles",
     STOP => "stop",
     SPEAKER => "speaker",
     STAR => "star",
@@ -130,9 +141,11 @@ glyphs! {
     TRENDING_UP => "trending_up",
     TUNE => "tune",
     UPDATE => "update",
+    USER_PLUS => "user_plus",
     VOLUME_DOWN => "volume_down",
     VOLUME_OFF => "volume_off",
     VOLUME_UP => "volume_up",
+    WIFI => "wifi",
     ZOOM_IN => "zoom_in",
     ZOOM_OUT => "zoom_out",
 }
@@ -153,6 +166,9 @@ pub const ICON_STOP: &str = "icon_stop";
 pub const ICON_PLAYLIST_ADD: &str = "icon_playlist_add";
 pub const ICON_IMAGE_DOWN: &str = "icon_image_down";
 pub const ICON_RESTART: &str = "icon_restart";
+/// Playlist header actions: share and invite collaborators.
+pub const ICON_SHARE: &str = "icon_share";
+pub const ICON_USER_PLUS: &str = "icon_user_plus";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -172,6 +188,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_PLAYLIST_ADD => PLAYLIST_ADD,
         ICON_IMAGE_DOWN => IMAGE_DOWN,
         ICON_RESTART => RESTART_ALT,
+        ICON_SHARE => SHARE_2,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,
@@ -218,7 +235,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         "icon_sparkle" => INSIGHTS,
         "icon_chart" => TRENDING_UP,
         "icon_equalizer" => GRAPHIC_EQ,
-        "icon_user_plus" => PERSON_ADD,
+        ICON_USER_PLUS => USER_PLUS,
         _ => return None,
     })
 }
@@ -275,6 +292,7 @@ mod tests {
 
     #[test]
     fn every_glyph_is_an_svg_and_every_pixel_icon_has_one() {
+        assert_eq!(ALL.len(), 111);
         for glyph in ALL {
             assert!(glyph.data.starts_with(b"<svg"), "{}", glyph.key);
         }

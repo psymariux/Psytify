@@ -99,6 +99,10 @@ pub(super) fn build(snapshot: &Snapshot, memo: &mut Memo) -> Built {
         art: Art::Downloads,
         buttons,
         note: Some(storage(view, free_bytes(&view.folder))),
+        public_toggle: None,
+        show_owner_strip: false,
+        owner_avatar: None,
+        can_invite: false,
     });
     page.status = if view.items.is_empty() && view.saved.is_empty() {
         PageStatus::Empty {

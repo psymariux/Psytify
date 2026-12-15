@@ -168,7 +168,7 @@ fn muted() -> Hsla {
 
 /// The small mono caps label (`METADATA`), in the lifted secondary colour.
 fn mono(text: impl Into<SharedString>) -> gpui::Div {
-    div().id_type(METADATA).text_color(muted()).whitespace_nowrap().child(text.into())
+    div().min_w_0().id_type(METADATA).text_color(muted()).child(text.into())
 }
 
 pub struct DjPage {
@@ -346,6 +346,7 @@ impl DjPage {
         div()
             .w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(dp(S3))
@@ -354,6 +355,13 @@ impl DjPage {
                     .flex()
                     .items_center()
                     .gap(dp(S2))
+                    .children(self.dj.is_active().then(|| {
+                        gpui::img(crate::md::brand::dj_icon())
+                            .flex_none()
+                            .size(dp(24.0))
+                            .rounded(r(identity::shape::S))
+                            .object_fit(gpui::ObjectFit::Cover)
+                    }))
                     .children(live.then(|| {
                         div()
                             .flex_none()
@@ -378,20 +386,28 @@ impl DjPage {
                     this.send_dj(DjCmd::Start, cx);
                 }),
             );
+        let mark = gpui::img(crate::md::brand::dj_icon())
+            .flex_none()
+            .size(dp(88.0))
+            .rounded(r(identity::shape::TILE))
+            .object_fit(gpui::ObjectFit::Cover);
         div()
             .w_full()
             .flex()
             .flex_col()
             .items_start()
             .gap(dp(S4))
-            .child(mono("PSYTIFY · RADIO PERSONALE"))
             .child(
-                div()
-                    .id_type(identity::typography::DISPLAY)
-                    .text_size(dp(88.0))
-                    .line_height(dp(88.0))
-                    .text_color(md::c(scheme.on_surface))
-                    .child("DJ"),
+                div().flex().items_center().gap(dp(S5)).child(mark).child(
+                    div().flex().flex_col().gap(dp(S1)).child(mono("PSYTIFY · RADIO PERSONALE")).child(
+                        div()
+                            .id_type(identity::typography::DISPLAY)
+                            .text_size(dp(88.0))
+                            .line_height(dp(88.0))
+                            .text_color(md::c(scheme.on_surface))
+                            .child("DJ"),
+                    ),
+                ),
             )
             .child(
                 div()

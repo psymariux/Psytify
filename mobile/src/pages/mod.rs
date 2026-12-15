@@ -253,6 +253,12 @@ pub enum PageAction {
     Relation,
     /// Search: clear all recent searches.
     ClearHistory,
+    /// Toggle a user playlist's visibility (`PLAYLIST PUBBLICA` / `PLAYLIST PRIVATA`).
+    TogglePublic,
+    /// Share hook for playlists (`share-perf` wires full sharing).
+    Share,
+    /// Invite collaborators hook for playlists (`share-perf` wires invites).
+    InviteCollaborators,
 }
 
 /// A button of a row («Scaricati»).
@@ -303,16 +309,23 @@ pub struct Header {
     /// «Album · 2024», «Artista», «Playlist».
     pub kicker: String,
     pub title: String,
-    /// The artist or the owner; it opens the artist when `PageAction::OpenArtist` is among the
-    /// links.
+    /// The artist or the owner; it opens the artist or owner profile when `PageAction::OpenArtist` is registered.
     pub subtitle: Option<String>,
     pub subtitle_opens: bool,
-    /// «12 brani · 48 min · Lossless».
+    /// «12 brani · 48 min · Lossless» or playlist duration.
     pub meta: String,
     pub art: Art,
     pub buttons: Vec<HeaderButton>,
     /// A line under the buttons (how the audio of an external album arrives).
     pub note: Option<String>,
+    /// `Some(true)` -> interactive `PLAYLIST PUBBLICA` toggle, `Some(false)` -> `PLAYLIST PRIVATA`.
+    pub public_toggle: Option<bool>,
+    /// Shows the Spotify-style playlist owner metadata strip (avatar + bold owner + `• meta`).
+    pub show_owner_strip: bool,
+    /// Circular owner avatar URL (`None` renders the initial fallback when `show_owner_strip` is true).
+    pub owner_avatar: Option<String>,
+    /// Shows the `+` invite-collaborators button on the owner strip.
+    pub can_invite: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Enum)]
@@ -493,6 +506,8 @@ pub(crate) enum Target {
     JoinInvite(String),
     /// Put this text on the clipboard.
     Copy(String),
+    /// Show a non-error status notice (used for Share / InviteCollaborators hooks).
+    Notice(String),
 }
 
 /// What a row watches to show its state: a track of the queue or an import.
@@ -925,6 +940,10 @@ impl PageHandle {
                 Tap::Nothing
             }
             Target::Copy(text) => Tap::Copy { text },
+            Target::Notice(notice) => {
+                self.inner.listener().notice(notice, false);
+                Tap::Nothing
+            }
         }
     }
 }

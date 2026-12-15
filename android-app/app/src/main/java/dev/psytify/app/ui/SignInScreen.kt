@@ -79,7 +79,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -108,6 +107,12 @@ import dev.psytify.app.rust.PsytifyCore
 import dev.psytify.app.rust.SignInMode
 import dev.psytify.app.rust.SignInProvider
 import dev.psytify.app.rust.SignInStep
+import dev.psytify.app.ui.icon.Error
+import dev.psytify.app.ui.icon.Lock
+import dev.psytify.app.ui.icon.Mail
+import dev.psytify.app.ui.icon.Person
+import dev.psytify.app.ui.icon.ShieldCheck
+import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.rust.canSubmitSignIn
 import dev.psytify.app.rust.codeChars
 import dev.psytify.app.rust.handleChars
@@ -175,18 +180,6 @@ private val SignInProvider.mark: Int
         SignInProvider.GIT_HUB -> R.drawable.brand_github
         SignInProvider.DISCORD -> R.drawable.brand_discord
     }
-
-/** Material icons of the fields (24 dp paths), built once. */
-private fun pathIcon(name: String, data: String): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
-        .addPath(addPathNodes(data), fill = SolidColor(Color.Black))
-        .build()
-
-private val MailIcon = pathIcon("mail", "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z")
-private val LockIcon = pathIcon("lock", "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z")
-private val PersonIcon = pathIcon("person", "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z")
-private val ShieldIcon = pathIcon("shield", "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z")
-private val ErrorIcon = pathIcon("error", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z")
 
 /** Set by the form when the person starts an attempt: only then is the arrival of the session a sign-in. */
 private var attempted by mutableStateOf(false)
@@ -287,7 +280,7 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                     is SignInStep.Browser -> Waiting(step.provider, account, onCancel = core::cancelSignIn)
                     is SignInStep.Code -> {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Badge { Icon(MailIcon, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer) }
+                            Badge { Icon(SimpIcons.Mail, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer) }
                             Spacer(Modifier.height(14.dp))
                             Text(
                                 "Abbiamo mandato un codice di 6 cifre a ${step.sentTo}.",
@@ -297,7 +290,7 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                             )
                         }
                         Spacer(Modifier.height(16.dp))
-                        AuthField(code, { text -> code = codeChars(text); typed() }, "Codice di 6 cifre", ShieldIcon, masked = true, keyboard = KeyboardType.NumberPassword, onSubmit = ::submit)
+                        AuthField(code, { text -> code = codeChars(text); typed() }, "Codice di 6 cifre", SimpIcons.ShieldCheck, masked = true, keyboard = KeyboardType.NumberPassword, onSubmit = ::submit)
                         Submit("Conferma", ready, account, hint, ::submit)
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,16 +309,16 @@ fun SignInScreen(core: PsytifyCore, account: AccountSnapshot, modifier: Modifier
                         }
                         Spacer(Modifier.height(16.dp))
                         if (mode == SignInMode.SIGN_IN) {
-                            AuthField(identifier, { text -> identifier = text.filter { !it.isISOControl() }; typed() }, "Email o nome utente", PersonIcon, ime = ImeAction.Next, keyboard = KeyboardType.Email)
+                            AuthField(identifier, { text -> identifier = text.filter { !it.isISOControl() }; typed() }, "Email o nome utente", SimpIcons.Person, ime = ImeAction.Next, keyboard = KeyboardType.Email)
                             Spacer(Modifier.height(12.dp))
-                            AuthField(password, { text -> password = text; typed() }, "Password", LockIcon, masked = true, keyboard = KeyboardType.Password, onSubmit = ::submit)
+                            AuthField(password, { text -> password = text; typed() }, "Password", SimpIcons.Lock, masked = true, keyboard = KeyboardType.Password, onSubmit = ::submit)
                             Submit("Accedi", ready, account, hint, ::submit)
                         } else {
-                            AuthField(email, { text -> email = text.filter { !it.isWhitespace() }; typed() }, "Email", MailIcon, ime = ImeAction.Next, keyboard = KeyboardType.Email)
+                            AuthField(email, { text -> email = text.filter { !it.isWhitespace() }; typed() }, "Email", SimpIcons.Mail, ime = ImeAction.Next, keyboard = KeyboardType.Email)
                             Spacer(Modifier.height(12.dp))
-                            AuthField(username, { text -> username = handleChars(text); typed() }, "Nome utente (facoltativo)", PersonIcon, ime = ImeAction.Next)
+                            AuthField(username, { text -> username = handleChars(text); typed() }, "Nome utente (facoltativo)", SimpIcons.Person, ime = ImeAction.Next)
                             Spacer(Modifier.height(12.dp))
-                            AuthField(password, { text -> password = text; typed() }, "Password, almeno 8 caratteri", LockIcon, masked = true, keyboard = KeyboardType.Password, onSubmit = ::submit)
+                            AuthField(password, { text -> password = text; typed() }, "Password, almeno 8 caratteri", SimpIcons.Lock, masked = true, keyboard = KeyboardType.Password, onSubmit = ::submit)
                             Submit("Crea l'account", ready, account, hint, ::submit)
                             Spacer(Modifier.height(8.dp))
                             Text("Ti mandiamo un codice per confermare l'email.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
@@ -569,7 +562,7 @@ private fun Submit(label: String, ready: Boolean, account: AccountSnapshot, hint
             Modifier.fillMaxWidth().clip(RoundedCornerShape(PsytifyShape.TILE)).background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(ErrorIcon, contentDescription = null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onErrorContainer)
+            Icon(SimpIcons.Error, contentDescription = null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onErrorContainer)
             Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
         }
     }

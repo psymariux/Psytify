@@ -36,12 +36,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.psytify.app.R
 import dev.psytify.app.core.CoreHub
 import dev.psytify.app.core.Covers
 import dev.psytify.app.design.LocalReduceMotion
@@ -49,7 +51,6 @@ import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.rust.DjPhase
 import dev.psytify.app.ui.icon.ArrowForwardIos
-import dev.psytify.app.ui.icon.Lyrics
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.icon.Trophy
@@ -140,9 +141,12 @@ fun HomeListeningEntries(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S4),
         ) {
-            Box(Modifier.size(48.dp).clip(CircleShape).background(colors.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-                Icon(SimpIcons.Lyrics, contentDescription = null, tint = if (live) colors.primary else colors.onSurface, modifier = Modifier.size(PsytifyLayout.ICON + 2.dp))
-            }
+            Image(
+                painterResource(R.drawable.psytify_dj_icon),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(56.dp).clip(MoonShapes.Tile),
+            )
             Column(Modifier.weight(1f)) {
                 MonoMeta(if (on) dj?.kicker ?: "DJ" else "RADIO PERSONALE", color = if (live) colors.primary else colors.onSurfaceVariant)
                 Text("DJ Psytify", style = PsytifyText.SECTION_TITLE, color = colors.onSurface, maxLines = 1)
@@ -154,7 +158,7 @@ fun HomeListeningEntries(modifier: Modifier = Modifier) {
                     },
                     style = PsytifyText.SECONDARY_BODY,
                     color = colors.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

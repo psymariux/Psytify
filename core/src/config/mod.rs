@@ -247,6 +247,9 @@ pub struct CoreConfig {
     /// none, and shows the cover. The key keeps its first name (the owner's first request was «in place of the
     /// lyrics», D-027): renaming it would orphan every saved config for no gain.
     pub video_instead_of_lyrics: bool,
+    /// User-chosen width of the desktop right Now panel in dp; `None` uses the automatic layout width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_panel_width: Option<f32>,
 }
 
 impl Default for CoreConfig {
@@ -278,6 +281,7 @@ impl Default for CoreConfig {
             autoplay: true,
             search_history: Shared::default(),
             video_instead_of_lyrics: true,
+            now_panel_width: None,
         }
     }
 }
@@ -439,6 +443,10 @@ impl CoreConfig {
         self.followed.make_mut().truncate(taste::MAX_FOLLOWED);
         self.saved_albums.make_mut().truncate(taste::MAX_SAVED_ALBUMS);
         self.stats.make_mut().truncate(taste::MAX_STATS);
+        if let Some(width) = self.now_panel_width {
+            self.now_panel_width =
+                if width.is_finite() { Some(width.round().clamp(260.0, 540.0)) } else { None };
+        }
         self
     }
 }
@@ -978,5 +986,23 @@ mod tests {
     #[test]
     fn empty_playlist_name_gets_a_default() {
         assert_eq!(clean_name("   "), "Nuova playlist");
+    }
+
+    #[test]
+    fn now_panel_width_defaults_to_none_and_sanitizes() {
+        let saved = serde_json::to_value(CoreConfig::default()).unwrap();
+        assert!(saved.get("now_panel_width").is_none());
+
+        let custom = CoreConfig { now_panel_width: Some(380.4), ..CoreConfig::default() }.sanitize();
+        assert_eq!(custom.now_panel_width, Some(380.0));
+
+        let too_small = CoreConfig { now_panel_width: Some(120.0), ..CoreConfig::default() }.sanitize();
+        assert_eq!(too_small.now_panel_width, Some(260.0));
+
+        let too_large = CoreConfig { now_panel_width: Some(900.0), ..CoreConfig::default() }.sanitize();
+        assert_eq!(too_large.now_panel_width, Some(540.0));
+
+        let bad = CoreConfig { now_panel_width: Some(f32::NAN), ..CoreConfig::default() }.sanitize();
+        assert_eq!(bad.now_panel_width, None);
     }
 }

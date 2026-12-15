@@ -71,6 +71,22 @@ pub fn length(count: usize, ms: u64) -> String {
     if ms > 0 { format!("{} · {}", tracks(count), total(ms)) } else { tracks(count) }
 }
 
+/// Spotify-style playlist duration: «48 min», «2 h», «1 h 5 min», or «oltre X h» once at 24 h+.
+pub fn playlist_total(ms: u64) -> String {
+    let minutes = ms.saturating_add(30_000) / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, _) if h >= 24 => format!("oltre {h} h"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// «12 brani, 48 min» / «12 brani, oltre 24 h», or only the count when duration is unknown.
+pub fn playlist_length(count: usize, ms: u64) -> String {
+    if ms > 0 { format!("{}, {}", tracks(count), playlist_total(ms)) } else { tracks(count) }
+}
+
 /// A file size in decimal units, one decimal with a comma: «12,3 MB», «980 B».
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "kB", "MB", "GB"];
@@ -140,6 +156,13 @@ mod tests {
         assert_eq!(total(65 * 60_000 + 10_000), "1 h 5 min");
         assert_eq!(total(u64::MAX), total(u64::MAX - 1));
         assert_eq!((length(3, 0), length(3, 600_000)), ("3 brani".into(), "3 brani · 10 min".into()));
+        assert_eq!(playlist_total(2_880_000), "48 min");
+        assert_eq!(playlist_total(7_200_000), "2 h");
+        assert_eq!(playlist_total(3_900_000), "1 h 5 min");
+        assert_eq!(playlist_total(24 * 3_600_000), "oltre 24 h");
+        assert_eq!(playlist_length(0, 0), "0 brani");
+        assert_eq!(playlist_length(12, 2_880_000), "12 brani, 48 min");
+        assert_eq!(playlist_length(420, 26 * 3_600_000), "420 brani, oltre 26 h");
     }
 
     #[test]

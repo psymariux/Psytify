@@ -130,6 +130,10 @@ fn header(album: &Album, tracks: &[Track], saved: bool) -> Header {
         art: Art::Cover { url: album.cover_url.clone() },
         buttons,
         note: None,
+        public_toggle: None,
+        show_owner_strip: false,
+        owner_avatar: None,
+        can_invite: false,
     }
 }
 

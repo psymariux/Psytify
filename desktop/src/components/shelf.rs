@@ -280,6 +280,8 @@ impl RenderOnce for Shelf {
             }
         }
         let mut row = div()
+            .w_full()
+            .overflow_hidden()
             .flex()
             .gap(dp(self.gap - 2.0 * self.bleed))
             .px(dp(self.margin - self.bleed))

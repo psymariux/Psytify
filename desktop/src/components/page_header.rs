@@ -11,8 +11,8 @@
 //! same size.
 
 use gpui::{
-    AnyElement, App, ClickEvent, CursorStyle, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
+    AnyElement, App, ClickEvent, CursorStyle, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
 };
 use psytify_design::identity;
 use psytify_design::sprite;
@@ -99,13 +99,26 @@ fn art(art: HeaderArt) -> AnyElement {
     }
 }
 
+/// Owner metadata strip under a playlist hero title: `+` collaborator button, circular
+/// avatar (or initial fallback), bold owner name, and `• N brani, ...` summary.
+pub struct OwnerStrip {
+    pub name: SharedString,
+    pub avatar: Option<SharedString>,
+    pub owner_click: Option<(ElementId, OnClick)>,
+    pub invite_click: Option<(ElementId, OnClick)>,
+    pub details: SharedString,
+}
+
 /// The head of an object page.
 #[derive(IntoElement)]
 pub struct PageHeader {
     art: HeaderArt,
     kicker: SharedString,
+    kicker_icon: Option<crate::md::icons::Glyph>,
+    kicker_action: Option<(ElementId, OnClick)>,
     title: SharedString,
     link: Option<(ElementId, SharedString, OnClick)>,
+    owner_strip: Option<OwnerStrip>,
     meta: SharedString,
     badge: Option<SharedString>,
     play: Option<(ElementId, OnClick)>,
@@ -125,8 +138,11 @@ impl PageHeader {
         Self {
             art,
             kicker: kicker.into(),
+            kicker_icon: None,
+            kicker_action: None,
             title: title.into(),
             link: None,
+            owner_strip: None,
             meta: SharedString::default(),
             badge: None,
             play: None,
@@ -136,6 +152,31 @@ impl PageHeader {
             art_action: None,
             room: None,
         }
+    }
+
+    /// Adds a leading Lucide icon beside the kicker text (for example globe/lock on playlists).
+    pub fn kicker_icon(mut self, glyph: crate::md::icons::Glyph) -> Self {
+        self.kicker_icon = Some(glyph);
+        self
+    }
+
+    /// Makes the hero kicker an interactive pill toggle (for example `PLAYLIST PUBBLICA` /
+    /// `PLAYLIST PRIVATA`) with a leading Lucide icon.
+    pub fn kicker_action(
+        mut self,
+        id: impl Into<ElementId>,
+        glyph: crate::md::icons::Glyph,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.kicker_icon = Some(glyph);
+        self.kicker_action = Some((id.into(), std::rc::Rc::new(handler)));
+        self
+    }
+
+    /// Shows the Spotify-style playlist owner metadata strip below the hero title.
+    pub fn owner_strip(mut self, strip: OwnerStrip) -> Self {
+        self.owner_strip = Some(strip);
+        self
     }
 
     /// Makes the hero's art a button: on hover a veil with a glyph and `label` says what a click does
@@ -442,8 +483,43 @@ impl PageHeader {
         let (title_size, title_line) =
             crate::md::moonlit::title_step(&self.title, room, crate::md::moonlit::OBJECT_STEPS);
         let mut text = div().w_full().flex().flex_col().min_w_0();
-        if !self.kicker.is_empty() {
-            text = text.child(mono(&self.kicker, md::c(scheme.primary)));
+        if let Some((id, handler)) = self.kicker_action {
+            let mut pill = div()
+                .id(id)
+                .self_start()
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S1 + 2.0))
+                .px(dp(identity::space::S2))
+                .py(dp(3.0))
+                .rounded_full()
+                .bg(md::c(scheme.surface_container_high))
+                .border_1()
+                .border_color(md::c(scheme.outline_variant))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
+                .on_click(move |event, window, cx| handler(event, window, cx));
+            if let Some(glyph) = self.kicker_icon {
+                pill = pill.child(crate::md::icons::Icon::new(glyph, md::c(scheme.primary)).size(13.0));
+            }
+            if !self.kicker.is_empty() {
+                pill = pill.child(mono(&self.kicker, md::c(scheme.primary)));
+            }
+            text = text.child(pill);
+        } else if !self.kicker.is_empty() {
+            if let Some(glyph) = self.kicker_icon {
+                text = text.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(identity::space::S1 + 2.0))
+                        .min_w_0()
+                        .child(crate::md::icons::Icon::new(glyph, md::c(scheme.primary)).size(13.0))
+                        .child(mono(&self.kicker, md::c(scheme.primary))),
+                );
+            } else {
+                text = text.child(mono(&self.kicker, md::c(scheme.primary)));
+            }
         }
         text = text.child(
             div()
@@ -457,37 +533,126 @@ impl PageHeader {
                 .text_ellipsis()
                 .child(self.title),
         );
-        if let Some((id, label, handler)) = self.link {
-            text = text.child(
-                div().flex().min_w_0().pt(dp(identity::space::S3)).child(
-                    div()
-                        .id(id)
-                        .min_w_0()
-                        .id_type(identity::typography::TRACK_TITLE)
-                        .text_size(dp(identity::typography::SECTION_TITLE.min_size))
-                        .text_color(md::c(scheme.on_surface))
-                        .truncate()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.underline())
-                        .on_click(move |event, window, cx| handler(event, window, cx))
-                        .child(label),
-                ),
-            );
-        }
-        if !self.meta.is_empty() || self.badge.is_some() {
-            let mut meta = div()
+        if let Some(strip) = self.owner_strip {
+            let mut row = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(dp(identity::space::S2))
                 .min_w_0()
-                .pt(dp(identity::space::S2));
-            if !self.meta.is_empty() {
-                meta = meta.child(mono(&self.meta, md::c(scheme.on_surface_variant)));
+                .pt(dp(identity::space::S3));
+            if let Some((invite_id, invite_handler)) = strip.invite_click {
+                row = row.child(
+                    div()
+                        .id(invite_id)
+                        .flex_none()
+                        .size(dp(26.0))
+                        .rounded_full()
+                        .bg(md::c(scheme.surface_container_high))
+                        .border_1()
+                        .border_color(md::c(scheme.outline_variant))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
+                        .on_click(move |event, window, cx| invite_handler(event, window, cx))
+                        .child(
+                            crate::md::icons::Icon::new(crate::md::icons::ADD, md::c(scheme.on_surface))
+                                .size(14.0),
+                        ),
+                );
             }
-            if let Some(badge) = self.badge {
-                meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
+            let avatar = match strip.avatar {
+                Some(url) => Cover::new(24.0).url(Some(url)).circle().into_any_element(),
+                None => {
+                    let initial = strip
+                        .name
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .unwrap_or('P')
+                        .to_uppercase()
+                        .to_string();
+                    div()
+                        .flex_none()
+                        .size(dp(24.0))
+                        .rounded_full()
+                        .bg(md::c(scheme.surface_container_highest))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .id_type(identity::typography::METADATA)
+                        .text_size(dp(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(md::c(scheme.on_surface))
+                        .child(initial)
+                        .into_any_element()
+                }
+            };
+            row = row.child(avatar);
+            let owner_text = div()
+                .min_w_0()
+                .id_type(identity::typography::BODY)
+                .text_size(dp(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(md::c(scheme.on_surface))
+                .truncate()
+                .child(strip.name);
+            let owner_el = match strip.owner_click {
+                Some((owner_id, owner_handler)) => owner_text
+                    .id(owner_id)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.underline())
+                    .on_click(move |event, window, cx| owner_handler(event, window, cx))
+                    .into_any_element(),
+                None => owner_text.into_any_element(),
+            };
+            row = row.child(owner_el);
+            if !strip.details.is_empty() {
+                row = row.child(
+                    div()
+                        .min_w_0()
+                        .id_type(identity::typography::BODY)
+                        .text_size(dp(14.0))
+                        .text_color(md::c(scheme.on_surface_variant))
+                        .truncate()
+                        .child(format!("• {}", strip.details)),
+                );
             }
-            text = text.child(meta);
+            text = text.child(row);
+        } else {
+            if let Some((id, label, handler)) = self.link {
+                text = text.child(
+                    div().flex().min_w_0().pt(dp(identity::space::S3)).child(
+                        div()
+                            .id(id)
+                            .min_w_0()
+                            .id_type(identity::typography::TRACK_TITLE)
+                            .text_size(dp(identity::typography::SECTION_TITLE.min_size))
+                            .text_color(md::c(scheme.on_surface))
+                            .truncate()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.underline())
+                            .on_click(move |event, window, cx| handler(event, window, cx))
+                            .child(label),
+                    ),
+                );
+            }
+            if !self.meta.is_empty() || self.badge.is_some() {
+                let mut meta = div()
+                    .flex()
+                    .items_center()
+                    .gap(dp(identity::space::S2))
+                    .min_w_0()
+                    .pt(dp(identity::space::S2));
+                if !self.meta.is_empty() {
+                    meta = meta.child(mono(&self.meta, md::c(scheme.on_surface_variant)));
+                }
+                if let Some(badge) = self.badge {
+                    meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
+                }
+                text = text.child(meta);
+            }
         }
         let play = self.play.map(|(id, handler)| {
             Button::new(id, "Riproduci")

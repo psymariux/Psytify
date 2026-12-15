@@ -607,6 +607,14 @@ pub struct Shell {
     /// The auto deck stepped away for a narrow window: it comes back when the window docks it again.
     deck_away: bool,
     panel_last: SidePanel,
+    /// User-chosen width of the right panel in dp (`None` = automatic default).
+    now_panel_width: Option<f32>,
+    /// Active drag of the right panel's left edge: `(start_pointer_x_dp, start_width_dp)`.
+    panel_drag: Option<(f32, f32)>,
+    /// Eased width of the right panel (snaps immediately while dragging).
+    panel_tween: Option<crate::motion::Tween>,
+    /// Last width sent to `now_panel` in dp so artwork/text reflow only when needed.
+    last_now_panel_w: f32,
     /// The mark in the title bar is lime only while it plays.
     playing: bool,
     /// The notice on the display and the ones waiting; the timer runs only while a notice is shown.
@@ -828,6 +836,10 @@ impl Shell {
             deck_auto: false,
             deck_away: false,
             panel_last: SidePanel::Now,
+            now_panel_width: snapshot.settings.config.now_panel_width,
+            panel_drag: None,
+            panel_tween: None,
+            last_now_panel_w: 0.0,
             playing: snapshot.playback.is_playing(),
             toasts: Toasts::default(),
             seen: Seen::at_start(&snapshot),
@@ -1155,6 +1167,10 @@ impl Shell {
                 self.zoom_pref = pref;
                 self.apply_zoom(window, cx);
             }
+            if self.panel_drag.is_none() && self.now_panel_width != snapshot.settings.config.now_panel_width {
+                self.now_panel_width = snapshot.settings.config.now_panel_width;
+                cx.notify();
+            }
         }
         if changed.playback {
             let playing = snapshot.playback.is_playing();
@@ -1437,6 +1453,51 @@ impl Shell {
             self.core
                 .read(cx)
                 .settings(psytify_core::command::SettingsCmd::SaveUiPrefs(self.sidebar.prefs.prefs()));
+            cx.notify();
+        }
+    }
+
+    /// Computes the right panel's target width in dp and whether it docks beside the page.
+    fn right_panel_width(&self, window_w: f32, sidebar_flow: f32) -> (f32, bool) {
+        let default_w = psytify_design::m3::space::now_panel_width(window_w).max(280.0);
+        let desired = self.now_panel_width.unwrap_or(default_w);
+        let max_dock = (window_w - sidebar_flow - MIN_PAGE_W).min(now_panel::PANEL_MAX_W);
+        if max_dock >= now_panel::PANEL_MIN_W {
+            let full = now_panel::clamp_width(desired, max_dock) + PANEL_GAP;
+            (full, panel_docks(window_w, sidebar_flow, full))
+        } else {
+            let max_float = (window_w - 48.0).clamp(now_panel::PANEL_MIN_W, now_panel::PANEL_MAX_W);
+            let full =
+                now_panel::clamp_width(desired, max_float).max(FLOATING_PANEL_W.min(max_float)) + PANEL_GAP;
+            (full, false)
+        }
+    }
+
+    /// The right panel's left edge is being dragged to `x` (window dp).
+    fn drag_panel(&mut self, x: f32, window_w: f32, sidebar_flow: f32, cx: &mut Context<Self>) {
+        if let Some((start_x, start_w)) = self.panel_drag {
+            let max_dock = (window_w - sidebar_flow - MIN_PAGE_W).min(now_panel::PANEL_MAX_W);
+            let max_w = if max_dock >= now_panel::PANEL_MIN_W {
+                max_dock
+            } else {
+                (window_w - 48.0).clamp(now_panel::PANEL_MIN_W, now_panel::PANEL_MAX_W)
+            };
+            let width = now_panel::clamp_width(start_w + (start_x - x), max_w);
+            if self.now_panel_width != Some(width) {
+                self.now_panel_width = Some(width);
+                self.now_panel.update(cx, |panel, cx| panel.set_panel_width(width, cx));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The right panel drag ends: the width is persisted in `config.json`.
+    fn end_panel_drag(&mut self, cx: &mut Context<Self>) {
+        if self.panel_drag.take().is_some() {
+            let core = self.core.read(cx);
+            let mut config = (*core.snapshot().settings.config).clone();
+            config.now_panel_width = self.now_panel_width;
+            core.settings(psytify_core::command::SettingsCmd::Store(Box::new(config)));
             cx.notify();
         }
     }
@@ -2845,7 +2906,38 @@ impl Shell {
             // The queue and the lyrics keep a plane of their own (flat: no shadow, D-019).
             inner = inner.bg(crate::theme::md::window());
         }
-        let inner = inner.child(column);
+        let scheme = crate::theme::md::scheme();
+        let dragging = self.panel_drag.is_some();
+        let hover_edge = crate::theme::md::alpha(scheme.on_surface, 0.35);
+        let mut resize_handle = div()
+            .id("panel-resize-handle")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(dp(8.0))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .hover(move |style| {
+                style
+                    .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
+                    .border_l_2()
+                    .border_color(hover_edge)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.panel_drag = Some((to_dp(event.position.x), full - PANEL_GAP));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        if dragging {
+            resize_handle = resize_handle
+                .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
+                .border_l_2()
+                .border_color(crate::theme::md::c(scheme.primary));
+        }
+        let inner = inner.child(column).child(resize_handle);
         div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
     }
 
@@ -3037,11 +3129,12 @@ impl Render for Shell {
             self.sidebar_rail = shown_rail;
             self.sidebar_view.update(cx, |_, cx| cx.notify());
         }
-        // The right panel (the reference design: `(width - 80) * 0.35 - 8` plus its 8 dp gutter) slides its width open.
-        let panel_full = psytify_design::m3::space::now_panel_width(width).max(280.0) + PANEL_GAP;
-        // The panel sits beside the page if there is room, otherwise it floats over it, wide enough for its
-        // three tabs.
-        let docked = panel_docks(width, flow, panel_full);
+        let (panel_full, docked) = self.right_panel_width(width, flow);
+        let content_w = (panel_full - PANEL_GAP).max(now_panel::PANEL_MIN_W);
+        if (content_w - self.last_now_panel_w).abs() > 0.5 {
+            self.last_now_panel_w = content_w;
+            self.now_panel.update(cx, |panel, cx| panel.set_panel_width(content_w, cx));
+        }
         if !docked && self.deck_auto && self.panel == Some(SidePanel::Now) {
             // Too narrow for the deck: the capsule is the player.
             self.deck_auto = false;
@@ -3055,10 +3148,13 @@ impl Render for Shell {
             self.panel = Some(SidePanel::Now);
             self.sync_panels(cx);
         }
-        let panel_full = if docked { panel_full } else { panel_full.max(FLOATING_PANEL_W + PANEL_GAP) };
         let panel_target = if self.panel.is_some() && !story { panel_full } else { 0.0 };
-        let panel_w = crate::motion::follow("side-panel-width", panel_target, MOTION_PANEL, window, cx);
-        let panel_w = panel_w.round().min(panel_full);
+        let panel_ms = if self.panel_drag.is_some() { 0 } else { crate::motion::duration(MOTION_PANEL, cx) };
+        let panel_now = std::time::Instant::now();
+        let panel_tween = self.panel_tween.get_or_insert_with(|| crate::motion::Tween::at(panel_target));
+        panel_tween.set(panel_target, panel_ms, panel_now);
+        crate::motion::keep_running(window, panel_tween.running(panel_now));
+        let panel_w = panel_tween.value(panel_now).round().min(panel_full);
         // The stage reveal: while it moves the stage lies over page and bar, uncached.
         let now = std::time::Instant::now();
         let stage_moving = self.stage_t.running(now);
@@ -3226,6 +3322,33 @@ impl Render for Shell {
                         let released = shell.clone();
                         window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, _, cx| {
                             released.update(cx, |this, cx| this.end_sidebar_drag(cx)).ok();
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            );
+        }
+        if self.panel_drag.is_some() {
+            // Window-wide listeners while the right panel's left edge is dragged.
+            let shell = cx.entity().downgrade();
+            let window_w = width;
+            let sidebar_flow = flow;
+            root = root.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        let moved = shell.clone();
+                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, _, cx| {
+                            moved
+                                .update(cx, |this, cx| {
+                                    this.drag_panel(to_dp(event.position.x), window_w, sidebar_flow, cx)
+                                })
+                                .ok();
+                        });
+                        let released = shell.clone();
+                        window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, _, cx| {
+                            released.update(cx, |this, cx| this.end_panel_drag(cx)).ok();
                         });
                     },
                 )

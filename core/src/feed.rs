@@ -17,6 +17,7 @@
 //! feature ([`Feed::feature`]) is the best other release for the listener, shown without «Nuova uscita».
 
 use std::cmp::{Ordering, Reverse};
+use std::collections::HashSet;
 
 use uuid::Uuid;
 
@@ -85,6 +86,19 @@ impl Feed {
         Self::merged_on(ReleaseDate::today(), tracks, listed, followed, stats, seed)
     }
 
+    /// [`Feed::merged`] excluding any track in `excluded` from taste ranking, mixes, top tracks, and
+    /// play-derived artist cards.
+    pub fn merged_excluding(
+        tracks: &[Track],
+        listed: Option<&NewReleases>,
+        followed: &[FollowedArtist],
+        stats: &[PlayStat],
+        excluded: &HashSet<Uuid>,
+        seed: u64,
+    ) -> Self {
+        Self::merged_on_excluding(ReleaseDate::today(), tracks, listed, followed, stats, excluded, seed)
+    }
+
     /// [`Feed::merged`] as of `today`.
     pub fn merged_on(
         today: ReleaseDate,
@@ -94,9 +108,23 @@ impl Feed {
         stats: &[PlayStat],
         seed: u64,
     ) -> Self {
+        Self::merged_on_excluding(today, tracks, listed, followed, stats, &HashSet::new(), seed)
+    }
+
+    /// [`Feed::merged_on`] with explicit taste exclusions.
+    pub fn merged_on_excluding(
+        today: ReleaseDate,
+        tracks: &[Track],
+        listed: Option<&NewReleases>,
+        followed: &[FollowedArtist],
+        stats: &[PlayStat],
+        excluded: &HashSet<Uuid>,
+        seed: u64,
+    ) -> Self {
+        let active_stats = taste::filter_stats(stats, excluded);
         let listed = listed.map_or(&[][..], |list| list.items.as_slice());
         let mut releases = merge(tracks, listed, today);
-        let taste = Taste::on(today, followed, stats);
+        let taste = Taste::on(today, followed, &active_stats);
         rank(&mut releases, &taste);
         let feature = feature(&releases, &taste).cloned();
         // The carousel opens on today's lead when it has a cover, then the others in order.
@@ -117,7 +145,7 @@ impl Feed {
                 tracks: 0,
             })
             .collect();
-        for ArtistTaste { artist, cover_url, .. } in taste::top_artists(stats) {
+        for ArtistTaste { artist, cover_url, .. } in taste::top_artists(&active_stats) {
             if !cards.iter().any(|a| a.artist.id == artist.id) {
                 cards.push(ArtistCard { artist, cover_url, tracks: 0 });
             }
@@ -131,8 +159,8 @@ impl Feed {
         cards.truncate(ARTIST_COUNT);
 
         Self {
-            mixes: taste::mixes(stats, tracks, MIX_COUNT, seed),
-            top: taste::top_tracks(stats, 10).into_iter().cloned().collect(),
+            mixes: taste::mixes_excluding(&active_stats, tracks, MIX_COUNT, seed, excluded),
+            top: taste::top_tracks(&active_stats, 10).into_iter().cloned().collect(),
             releases,
             feature,
             hero,
@@ -668,7 +696,17 @@ pub fn release_artists(
     stats: &[PlayStat],
     official: impl Fn(Uuid) -> Option<u64>,
 ) -> Vec<String> {
-    let plays = taste::top_artists(stats);
+    release_artists_excluding(followed, stats, &HashSet::new(), official)
+}
+
+/// Like [`release_artists`], ignoring play stats of excluded tracks.
+pub fn release_artists_excluding(
+    followed: &[FollowedArtist],
+    stats: &[PlayStat],
+    excluded: &HashSet<Uuid>,
+    official: impl Fn(Uuid) -> Option<u64>,
+) -> Vec<String> {
+    let plays = taste::top_artists_excluding(stats, excluded);
     let played = |id: Uuid| plays.iter().find(|a| a.artist.id == id).map_or(0, |a| a.plays);
     let mut ranked: Vec<(u32, Uuid)> = followed.iter().map(|artist| (played(artist.id), artist.id)).collect();
     // A stable sort: equal plays keep the followed list's order.
@@ -763,9 +801,31 @@ pub fn artists(tracks: &[Track]) -> Vec<ArtistCard> {
 
 /// An artist's tracks to put first: the most played by the listener, then the most recent.
 pub fn popular(tracks: &[Track], stats: &[PlayStat], count: usize) -> Vec<Track> {
-    let plays = |t: &Track| stats.iter().find(|s| s.track.id == t.id).map_or(0, |s| s.plays);
+    popular_excluding(tracks, stats, &HashSet::new(), count)
+}
+
+/// Like [`popular`], ignoring play stats of excluded tracks and preferring non-excluded tracks first.
+pub fn popular_excluding(
+    tracks: &[Track],
+    stats: &[PlayStat],
+    excluded: &HashSet<Uuid>,
+    count: usize,
+) -> Vec<Track> {
+    let plays = |t: &Track| {
+        if excluded.contains(&t.id) {
+            0
+        } else {
+            stats.iter().find(|s| s.track.id == t.id).map_or(0, |s| s.plays)
+        }
+    };
     let mut ranked: Vec<&Track> = tracks.iter().collect();
-    ranked.sort_by(|a, b| plays(b).cmp(&plays(a)).then_with(|| b.created_at.cmp(&a.created_at)));
+    ranked.sort_by(|a, b| {
+        excluded
+            .contains(&a.id)
+            .cmp(&excluded.contains(&b.id))
+            .then_with(|| plays(b).cmp(&plays(a)))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
     ranked.into_iter().take(count).cloned().collect()
 }
 
@@ -1499,5 +1559,34 @@ mod tests {
         assert!(featured("Dance with me").is_empty());
         assert!(featured("Left behind").is_empty());
         assert!(featured("Casa").is_empty());
+    }
+
+    #[test]
+    fn excluded_tracks_do_not_influence_feed_taste_mixes_or_top_tracks() {
+        let t1 = named(1, 10, 100, "Escluso", None, "2026-12-01");
+        let t2 = named(2, 20, 200, "Incluso", None, "2026-12-01");
+        let t3 = named(3, 30, 100, "AltroEscluso", None, "2026-12-02");
+        let stats = [
+            PlayStat { track: t1.clone(), plays: 50, last_played: 1_700_000_000 },
+            PlayStat { track: t2.clone(), plays: 2, last_played: 1_700_000_000 },
+        ];
+        let excluded = HashSet::from([t1.id]);
+        let feed = Feed::merged_on_excluding(
+            today(),
+            &[t1.clone(), t2.clone(), t3],
+            None,
+            &[],
+            &stats,
+            &excluded,
+            7,
+        );
+        assert_eq!(feed.top.len(), 1);
+        assert_eq!(feed.top[0].track.id, t2.id);
+        for mix in &feed.mixes {
+            assert!(mix.tracks.iter().all(|t| !excluded.contains(&t.id)));
+        }
+        assert_eq!(feed.feature.as_ref().map(|r| r.id), Some(Uuid::from_u128(20)));
+        assert_eq!(release_artists_excluding(&[], &stats, &excluded, |_| None), [t2.artist.id.to_string()]);
+        assert_eq!(popular_excluding(&[t1.clone(), t2.clone()], &stats, &excluded, 1)[0].id, t2.id);
     }
 }

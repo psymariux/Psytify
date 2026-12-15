@@ -44,6 +44,7 @@ use super::page_list::{new_list, set_rows, to_top};
 use super::update_banner::{Place, UpdateControl, update_line};
 use super::{Page, PageEvent};
 use crate::accent::Choice;
+use crate::components::badge::{Badge, BadgeKind};
 use crate::components::button::Button;
 use crate::components::frame::Frame;
 use crate::components::indicators::{DownloadSteps, LoadingIndicator};
@@ -268,6 +269,7 @@ enum Row {
     Colour,
     ReduceMotion,
     EqEnabled,
+    EqAuto,
     EqPreset,
     EqBands,
     DownloadQuality,
@@ -313,7 +315,9 @@ fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
             Row::VideoInsteadOfLyrics,
             Row::Sleep,
         ],
-        Section::Sound => vec![Row::Heading("Equalizzatore"), Row::EqEnabled, Row::EqPreset, Row::EqBands],
+        Section::Sound => {
+            vec![Row::Heading("Equalizzatore"), Row::EqEnabled, Row::EqAuto, Row::EqPreset, Row::EqBands]
+        }
         Section::Downloads => {
             vec![Row::Heading("Download"), Row::DownloadQuality, Row::Folder, Row::Space]
         }
@@ -411,6 +415,7 @@ struct Mirror {
     video_instead_of_lyrics: bool,
     sleep: Option<SleepChoice>,
     eq: eq::Settings,
+    auto_eq_gains: Option<[f32; eq::BANDS]>,
     download_quality: DownloadQuality,
     folder: std::path::PathBuf,
     saved: usize,
@@ -451,6 +456,7 @@ impl Mirror {
             video_instead_of_lyrics: config.video_instead_of_lyrics,
             sleep: snapshot.playback.sleep.map(|timer| timer.choice),
             eq: snapshot.playback.equalizer,
+            auto_eq_gains: snapshot.playback.auto_eq_gains,
             download_quality: snapshot.downloads.quality,
             folder: snapshot.downloads.folder.clone(),
             saved: snapshot.downloads.saved.len(),
@@ -621,10 +627,23 @@ impl Texts {
             server_detail: server_detail(&host_in_use(mirror.server.as_deref()), mirror.server.is_some()).into(),
             discord_detail: discord_line(mirror.discord, &mirror.discord_id, &mirror.discord_status).into(),
             motion_detail: motion_detail(mirror.motion, mirror.system_motion).into(),
-            band_values: mirror.eq.gains.iter().copied().map(band_fraction).collect(),
-            band_texts: mirror.eq.gains.iter().map(|gain| SharedString::from(gain_label(*gain))).collect(),
+            band_values: displayed_gains(mirror).iter().copied().map(band_fraction).collect(),
+            band_texts: displayed_gains(mirror)
+                .iter()
+                .map(|gain| SharedString::from(gain_label(*gain)))
+                .collect(),
             summaries: Section::ALL.iter().map(|section| summary(*section, mirror, &update).into()).collect(),
         }
+    }
+}
+
+/// Gains currently shown in the 10-band visualizer: live Automatico curve when active,
+/// otherwise the user's manual gains.
+fn displayed_gains(mirror: &Mirror) -> [f32; eq::BANDS] {
+    if mirror.eq.enabled && mirror.eq.auto_eq {
+        mirror.auto_eq_gains.unwrap_or([0.0; eq::BANDS])
+    } else {
+        mirror.eq.gains
     }
 }
 
@@ -650,6 +669,8 @@ fn summary(section: Section, m: &Mirror, update: &str) -> String {
         Section::Sound => {
             if !m.eq.enabled {
                 "Equalizzatore spento".to_owned()
+            } else if m.eq.auto_eq {
+                "Equalizzatore acceso · Automatico".to_owned()
             } else {
                 let preset = preset_index(&m.eq.gains).and_then(|ix| PRESETS.get(ix)).map(|(name, _)| *name);
                 format!("Equalizzatore acceso · {}", preset.unwrap_or("personalizzato"))
@@ -1225,20 +1246,46 @@ impl SettingsPage {
                     },
                 )))
                 .into_any_element(),
-            Row::EqPreset => SettingRow::new("Preset")
-                .description("Regolazioni pronte. Muovere una banda le personalizza.")
+            Row::EqAuto => SettingRow::new("Automatico")
+                .description(
+                    "Analizza i primi secondi di ogni brano e regola le bande in modo dolce (±6 dB). \
+                     Le regolazioni manuali restano salve.",
+                )
                 .control(
-                    Select::new("set-preset", self.preset_options.clone(), preset_index(&m.eq.gains))
+                    Toggle::new("set-eq-auto", m.eq.auto_eq)
+                        .disabled(!m.eq.enabled)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let on = !this.mirror.eq.auto_eq;
+                            this.playback(PlaybackCmd::EqualizerAuto(on), cx);
+                        })),
+                )
+                .into_any_element(),
+            Row::EqPreset => {
+                let auto_active = m.eq.enabled && m.eq.auto_eq;
+                SettingRow::new("Preset")
+                    .description(if auto_active {
+                        "In pausa mentre Automatico è attivo: il tuo preset manuale resta salvo."
+                    } else {
+                        "Regolazioni pronte. Muovere una banda le personalizza."
+                    })
+                    .control(
+                        Select::new(
+                            "set-preset",
+                            self.preset_options.clone(),
+                            if auto_active { None } else { preset_index(&m.eq.gains) },
+                        )
                         .pill()
-                        .placeholder("Personalizzato")
+                        .placeholder(if auto_active { "Automatico" } else { "Personalizzato" })
+                        .disabled(auto_active)
                         .min_width(MENU_W / 2.0)
                         .on_select(self.select(|this, ix, cx| {
                             if let Some((_, gains)) = PRESETS.get(ix) {
                                 this.playback(PlaybackCmd::EqualizerGains(*gains), cx);
                             }
                         }, cx)),
-                )
-                .into_any_element(),
+                    )
+                    .into_any_element()
+            }
             Row::EqBands => self.bands(window, cx),
             Row::DownloadQuality => {
                 let current = DownloadQuality::ALL.iter().position(|quality| *quality == m.download_quality);
@@ -1345,32 +1392,40 @@ impl SettingsPage {
     }
 
     /// The ten bands: every movement is heard at once (`EqualizerBand`), the release saves (`Save`).
+    /// When Automatico is active, shows the live applied curve labelled «Automatico» read-only.
     fn bands(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let auto_active = self.mirror.eq.enabled && self.mirror.eq.auto_eq;
         let change = cx.listener(|this, (band, fraction): &(usize, f32), _, cx| {
             this.playback(PlaybackCmd::EqualizerBand { band: *band, gain: band_gain(*fraction) }, cx);
         });
         let commit = cx.listener(|this, _: &(), _, cx| this.playback(PlaybackCmd::Save, cx));
-        let bank = SliderBank::new("set-bands", self.texts.band_values.clone())
+        let mut bank = SliderBank::new("set-bands", self.texts.band_values.clone())
             .values_text(self.texts.band_texts.clone())
             .names(BAND_LABELS.iter().map(|label| SharedString::from(*label)).collect())
             .tick(0.5)
             .step(0.5 / (2.0 * eq::MAX_GAIN_DB))
-            .on_change(move |band, fraction, window, cx| change(&(band, fraction), window, cx))
-            .on_commit(move |_, _, window, cx| commit(&(), window, cx));
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(dp(SPACE_4))
-            .px(dp(SPACE_6))
-            .py(dp(SPACE_5))
+            .disabled(auto_active);
+        if !auto_active {
+            bank = bank
+                .on_change(move |band, fraction, window, cx| change(&(band, fraction), window, cx))
+                .on_commit(move |_, _, window, cx| commit(&(), window, cx));
+        }
+        let mut column =
+            div().w_full().flex().flex_col().items_start().gap(dp(SPACE_4)).px(dp(SPACE_6)).py(dp(SPACE_5));
+        if auto_active {
+            column = column.child(Badge::new("Automatico", BadgeKind::New));
+        }
+        column
             .child(bank)
             .child(
                 div()
                     .type_role(TYPE_META)
                     .text_color(col(TEXT_TERTIARY))
-                    .child("Guadagno in dB per banda, da −12 a +12. Vale anche mentre un brano suona."),
+                    .child(if auto_active {
+                        "Curva automatica applicata al brano (±6 dB). Disattiva Automatico per tornare alle bande manuali."
+                    } else {
+                        "Guadagno in dB per banda, da −12 a +12. Vale anche mentre un brano suona."
+                    }),
             )
             .into_any_element()
     }
@@ -1630,6 +1685,7 @@ mod tests {
             Row::Colour,
             Row::ReduceMotion,
             Row::EqEnabled,
+            Row::EqAuto,
             Row::EqPreset,
             Row::EqBands,
             Row::DownloadQuality,

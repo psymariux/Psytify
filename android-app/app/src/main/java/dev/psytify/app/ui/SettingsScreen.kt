@@ -356,14 +356,26 @@ private fun LazyListScope.sound(shown: SettingsSnapshot, send: (SettingsAction) 
             "Dieci bande da 31 Hz a 16 kHz, applicate prima dell'uscita audio.",
             switch = shown.eqEnabled to { on: Boolean -> send(SettingsAction.EqEnabled(on)) },
         )
-        SettingItem("Preset", shown.eqPreset.label(), enabled = shown.eqEnabled, onClick = {
-            choose("Preset", shown.eqPreset) { index ->
-                // «Personalizzato» is not a preset: it only says the bands were moved by hand.
-                if (index < shown.eqPreset.options.size && shown.eqPreset.options[index] != "Personalizzato") {
-                    send(SettingsAction.EqPreset(index.toUInt()))
+        SettingItem(
+            "Automatico",
+            "Analizza i primi secondi di ogni brano e bilancia le bande (±6 dB). Le regolazioni manuali restano salve.",
+            enabled = shown.eqEnabled,
+            switch = shown.eqAuto to { on: Boolean -> send(SettingsAction.EqAuto(on)) },
+        )
+        val autoActive = shown.eqEnabled && shown.eqAuto
+        SettingItem(
+            "Preset",
+            if (autoActive) "Automatico" else shown.eqPreset.label(),
+            enabled = shown.eqEnabled && !shown.eqAuto,
+            onClick = {
+                choose("Preset", shown.eqPreset) { index ->
+                    // «Personalizzato» is not a preset: it only says the bands were moved by hand.
+                    if (index < shown.eqPreset.options.size && shown.eqPreset.options[index] != "Personalizzato") {
+                        send(SettingsAction.EqPreset(index.toUInt()))
+                    }
                 }
-            }
-        })
+            },
+        )
         Bands(shown, send)
     }
 }
@@ -563,13 +575,23 @@ private fun UpdateRow(shown: SettingsSnapshot, core: PsytifyCore, send: (Setting
  */
 @Composable
 private fun Bands(shown: SettingsSnapshot, send: (SettingsAction) -> Unit) {
+    val autoActive = shown.eqEnabled && shown.eqAuto
+    val interactive = shown.eqEnabled && !shown.eqAuto
     Column {
+        if (autoActive) {
+            Text(
+                "Automatico",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = PhoneGutter).padding(top = PsytifyLayout.S2),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = PhoneGutter, vertical = PsytifyLayout.S4),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             shown.bands.forEachIndexed { index, band ->
-                BandSlider(index, band.label, band.gainDb, band.text, shown.maxGainDb, shown.eqEnabled, send)
+                BandSlider(index, band.label, band.gainDb, band.text, shown.maxGainDb, shown.eqEnabled, interactive, send)
             }
         }
     }
@@ -583,11 +605,12 @@ private fun BandSlider(
     text: String,
     max: Float,
     lit: Boolean,
+    interactive: Boolean,
     send: (SettingsAction) -> Unit,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var dragging by remember { mutableStateOf<Float?>(null) }
-    val shownGain = dragging ?: gain
+    val shownGain = if (interactive) (dragging ?: gain) else gain
     val fraction = ((shownGain + max) / (2 * max)).coerceIn(0f, 1f)
     fun gainAt(y: Float): Float {
         val height = size.height.toFloat().coerceAtLeast(1f)
@@ -607,16 +630,18 @@ private fun BandSlider(
                 .semantics {
                     contentDescription = "Banda $label Hz"
                     stateDescription = "$text dB"
-                    // TalkBack's adjust gestures move the band too, and save at once.
-                    progressBarRangeInfo = ProgressBarRangeInfo(gain, -max..max, steps = (4 * max).toInt() - 1)
-                    setProgress { value ->
-                        send(SettingsAction.EqBand(index.toUInt(), value.coerceIn(-max, max)))
-                        send(SettingsAction.EqCommit)
-                        true
+                    if (interactive) {
+                        // TalkBack's adjust gestures move the band too, and save at once.
+                        progressBarRangeInfo = ProgressBarRangeInfo(gain, -max..max, steps = (4 * max).toInt() - 1)
+                        setProgress { value ->
+                            send(SettingsAction.EqBand(index.toUInt(), value.coerceIn(-max, max)))
+                            send(SettingsAction.EqCommit)
+                            true
+                        }
                     }
                 }
                 .then(
-                    if (!lit) {
+                    if (!interactive) {
                         Modifier
                     } else {
                         Modifier

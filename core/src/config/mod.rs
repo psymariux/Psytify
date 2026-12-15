@@ -150,6 +150,12 @@ pub fn dedup_tracks(tracks: &mut Vec<Track>) {
     tracks.retain(|t| seen.insert(t.id));
 }
 
+/// Deduplicates `ids`, keeping the first occurrence.
+pub fn dedup_ids(ids: &mut Vec<Uuid>) {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.retain(|id| seen.insert(*id));
+}
+
 /// Records a listen: the track goes to the top and does not appear twice.
 pub fn remember_listen(recent: &mut Vec<Track>, track: &Track) {
     recent.retain(|t| t.id != track.id);
@@ -247,6 +253,12 @@ pub struct CoreConfig {
     /// none, and shows the cover. The key keeps its first name (the owner's first request was «in place of the
     /// lyrics», D-027): renaming it would orphan every saved config for no gain.
     pub video_instead_of_lyrics: bool,
+    /// Track IDs excluded from the taste profile (they still play normally).
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub excluded_taste_tracks: Shared<Uuid>,
+    /// Playlist IDs whose tracks are excluded from the taste profile (they still play normally).
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub excluded_taste_playlists: Shared<Uuid>,
 }
 
 impl Default for CoreConfig {
@@ -278,6 +290,8 @@ impl Default for CoreConfig {
             autoplay: true,
             search_history: Shared::default(),
             video_instead_of_lyrics: true,
+            excluded_taste_tracks: Shared::default(),
+            excluded_taste_playlists: Shared::default(),
         }
     }
 }
@@ -295,6 +309,8 @@ pub(crate) struct LibraryFields {
     pub(crate) listened_ms: u64,
     pub(crate) news_seen: String,
     pub(crate) search_history: Shared<String>,
+    pub(crate) excluded_taste_tracks: Shared<Uuid>,
+    pub(crate) excluded_taste_playlists: Shared<Uuid>,
 }
 
 /// The fields of [`CoreConfig`] that the playback domain (`state/playback.rs`) owns. The
@@ -362,6 +378,8 @@ impl CoreConfig {
             listened_ms: self.listened_ms,
             news_seen: self.news_seen.clone(),
             search_history: self.search_history.clone(),
+            excluded_taste_tracks: self.excluded_taste_tracks.clone(),
+            excluded_taste_playlists: self.excluded_taste_playlists.clone(),
         }
     }
 
@@ -376,6 +394,8 @@ impl CoreConfig {
         self.listened_ms = fields.listened_ms;
         self.news_seen = fields.news_seen;
         self.search_history = fields.search_history;
+        self.excluded_taste_tracks = fields.excluded_taste_tracks;
+        self.excluded_taste_playlists = fields.excluded_taste_playlists;
     }
 }
 
@@ -439,6 +459,10 @@ impl CoreConfig {
         self.followed.make_mut().truncate(taste::MAX_FOLLOWED);
         self.saved_albums.make_mut().truncate(taste::MAX_SAVED_ALBUMS);
         self.stats.make_mut().truncate(taste::MAX_STATS);
+        dedup_ids(self.excluded_taste_tracks.make_mut());
+        dedup_ids(self.excluded_taste_playlists.make_mut());
+        self.excluded_taste_tracks.make_mut().truncate(taste::MAX_EXCLUDED);
+        self.excluded_taste_playlists.make_mut().truncate(taste::MAX_EXCLUDED);
         self
     }
 }
@@ -678,6 +702,7 @@ mod tests {
             discord_app_id: "123456789".into(),
             equalizer: eq::Settings {
                 enabled: true,
+                auto_eq: false,
                 gains: [1.0, 2.0, 3.0, 4.0, 5.0, -1.0, -2.0, -3.0, -4.0, -5.0],
             },
             followed: vec![FollowedArtist {
@@ -978,5 +1003,63 @@ mod tests {
     #[test]
     fn empty_playlist_name_gets_a_default() {
         assert_eq!(clean_name("   "), "Nuova playlist");
+    }
+
+    #[tokio::test]
+    async fn taste_exclusions_round_trip_and_omit_when_empty() {
+        let default_json = serde_json::to_value(CoreConfig::default()).unwrap();
+        assert!(default_json.get("excluded_taste_tracks").is_none());
+        assert!(default_json.get("excluded_taste_playlists").is_none());
+
+        let t1 = Uuid::from_u128(101);
+        let p1 = Uuid::from_u128(202);
+        let core = CoreConfig {
+            excluded_taste_tracks: vec![t1, t1].into(),
+            excluded_taste_playlists: vec![p1, p1].into(),
+            ..CoreConfig::default()
+        }
+        .sanitize();
+        assert_eq!(*core.excluded_taste_tracks, [t1]);
+        assert_eq!(*core.excluded_taste_playlists, [p1]);
+
+        let path = temp_dir().join("taste-exclusions.json");
+        write(&path, &core, &Map::new()).await.unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.core.excluded_taste_tracks, core.excluded_taste_tracks);
+        assert_eq!(loaded.core.excluded_taste_playlists, core.excluded_taste_playlists);
+    }
+
+    #[test]
+    fn taste_exclusion_lists_are_capped() {
+        let ids = |base: u128| -> Vec<Uuid> {
+            (0..taste::MAX_EXCLUDED as u128 + 10).map(|n| Uuid::from_u128(base + n)).collect()
+        };
+        let core = CoreConfig {
+            excluded_taste_tracks: ids(1_000_000).into(),
+            excluded_taste_playlists: ids(2_000_000).into(),
+            ..CoreConfig::default()
+        }
+        .sanitize();
+        assert_eq!(core.excluded_taste_tracks.len(), taste::MAX_EXCLUDED);
+        assert_eq!(core.excluded_taste_playlists.len(), taste::MAX_EXCLUDED);
+        assert_eq!(core.excluded_taste_tracks[0], Uuid::from_u128(1_000_000), "the newest, first, are kept");
+    }
+
+    #[tokio::test]
+    async fn auto_eq_persists_when_true_and_preserves_manual_gains() {
+        let default_eq = serde_json::to_value(eq::Settings::default()).unwrap();
+        assert!(default_eq.get("auto_eq").is_none());
+
+        let manual = [4.0, 3.0, 0.0, 0.0, -1.0, 0.0, 2.0, 2.0, 1.0, 0.0];
+        let core = CoreConfig {
+            equalizer: eq::Settings { enabled: true, auto_eq: true, gains: manual },
+            ..CoreConfig::default()
+        };
+        let path = temp_dir().join("auto-eq.json");
+        write(&path, &core, &Map::new()).await.unwrap();
+        let loaded = load_from(&path);
+        assert!(loaded.core.equalizer.enabled);
+        assert!(loaded.core.equalizer.auto_eq);
+        assert_eq!(loaded.core.equalizer.gains, manual);
     }
 }

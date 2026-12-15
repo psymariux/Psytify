@@ -475,7 +475,20 @@ impl Inner {
         track: Track,
         from_playlist: Option<(Uuid, usize)>,
     ) -> MenuView {
-        let open = menu::OpenMenu { id: self.next_overlay(), track, from_playlist };
+        let open = menu::OpenMenu {
+            id: self.next_overlay(),
+            target: menu::OpenMenuTarget::Track { track: Box::new(track), from_playlist },
+        };
+        let snapshot = self.snapshot().unwrap_or_default();
+        let view = menu::view(&open, &snapshot);
+        *self.menu.lock().unwrap_or_else(PoisonError::into_inner) = Some(open);
+        view
+    }
+
+    /// Opens the «Altro» sheet of a library `playlist`, in place of any other.
+    pub(crate) fn open_playlist_menu(self: &Arc<Self>, playlist: psytify_core::config::Playlist) -> MenuView {
+        let open =
+            menu::OpenMenu { id: self.next_overlay(), target: menu::OpenMenuTarget::Playlist(playlist) };
         let snapshot = self.snapshot().unwrap_or_default();
         let view = menu::view(&open, &snapshot);
         *self.menu.lock().unwrap_or_else(PoisonError::into_inner) = Some(open);

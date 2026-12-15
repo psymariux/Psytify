@@ -425,9 +425,9 @@ pub(crate) struct Catalog {
     startup: bool,
     /// The Home's artists must be loaded in advance, as soon as the library has their feed.
     prefetch_home: bool,
-    /// The library's followed artists and plays as of the last passing (shared lists, not copies): who is
-    /// sent to `GET /v1/releases/new`.
-    taste: (Shared<FollowedArtist>, Shared<PlayStat>),
+    /// The library's followed artists, plays, and taste exclusions as of the last passing
+    /// (shared lists, not copies): who is sent to `GET /v1/releases/new`.
+    taste: (Shared<FollowedArtist>, Shared<PlayStat>, HashSet<Uuid>),
     /// The artist sheets of the official catalogue opened in this session (the external domain's map, shared):
     /// the official id of a followed artist, sent with its UUID.
     official: Arc<HashMap<Uuid, Load<ArtistExtras>>>,
@@ -566,8 +566,12 @@ impl Catalog {
     /// The library has published what the domain had asked of it: now the things that
     /// depend on its state can be done (the Home's artists, the tracks without a cover).
     pub(crate) fn after_library(&mut self, library: &LibraryView, effects: &mut Vec<Effect>) {
-        if !(library.followed.same(&self.taste.0) && library.stats.same(&self.taste.1)) {
-            self.taste = (library.followed.clone(), library.stats.clone());
+        let excluded = library.excluded_taste_ids();
+        if !(library.followed.same(&self.taste.0)
+            && library.stats.same(&self.taste.1)
+            && excluded == self.taste.2)
+        {
+            self.taste = (library.followed.clone(), library.stats.clone(), excluded);
         }
         if std::mem::take(&mut self.startup) {
             let saved = library
@@ -729,7 +733,7 @@ impl Catalog {
             Some(Load::Ready(extras)) => Some(extras.artist.id).filter(|id| *id > 0),
             _ => None,
         };
-        feed::release_artists(&self.taste.0, &self.taste.1, official)
+        feed::release_artists_excluding(&self.taste.0, &self.taste.1, &self.taste.2, official)
     }
 
     /// The official artist sheets the external domain has (a shared map, not a copy).

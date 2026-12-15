@@ -198,6 +198,7 @@ pub enum PlaybackCmd {
     ToggleMute,
     Quality(Quality),
     EqualizerEnabled(bool),
+    EqualizerAuto(bool),
     EqualizerBand {
         band: usize,
         gain: f32,
@@ -313,6 +314,8 @@ pub struct PlaybackView {
     pub muted: bool,
     pub quality: Quality,
     pub equalizer: eq::Settings,
+    /// Live curve currently applied by Automatic EQ ("Automatico"), `None` when disabled or manual.
+    pub auto_eq_gains: Option<[f32; eq::BANDS]>,
     pub autoplay: bool,
     pub sleep: Option<SleepTimer>,
     pub queue: Arc<Queue>,
@@ -416,6 +419,8 @@ pub(crate) enum AudioOp {
         volume: f32,
         /// Open the track silent and still at 0:00 until `Resume` (the DJ is speaking).
         hold: bool,
+        track_id: Uuid,
+        cached_auto_eq: Option<[f32; eq::BANDS]>,
     },
     Pause,
     Resume,
@@ -423,6 +428,10 @@ pub(crate) enum AudioOp {
     Seek(Duration),
     Volume(f32),
     Equalizer(eq::Settings),
+    AutoEqCurve {
+        track_id: Uuid,
+        gains: [f32; eq::BANDS],
+    },
     /// Reads the position, whether the track has ended and whether a seek has failed.
     Poll,
     /// Plays DJ voice bytes on the secondary mixer channel (the DJ keeps the music held meanwhile).
@@ -444,6 +453,7 @@ pub(crate) enum AudioFact {
         position: Duration,
         finished: bool,
         seek_failed: bool,
+        measured_auto_eq: Option<(Uuid, [f32; eq::BANDS])>,
     },
     VoiceStarted(Result<(), AppError>),
     VoicePlaying(bool),
@@ -453,8 +463,8 @@ pub(crate) enum AudioFact {
 /// host and the synchronous test core both use it.
 pub(crate) fn run_audio(audio: &mut Option<AudioOutput>, op: AudioOp) -> Option<AudioFact> {
     match (op, audio.as_mut()) {
-        (AudioOp::Play { stream, volume, hold }, Some(audio)) => {
-            let result = if hold { audio.play_held(&stream, volume) } else { audio.play(&stream, volume) };
+        (AudioOp::Play { stream, volume, hold, track_id, cached_auto_eq }, Some(audio)) => {
+            let result = audio.play_track(track_id, &stream, volume, hold, cached_auto_eq);
             Some(AudioFact::Started(result))
         }
         (AudioOp::Play { .. }, None) => Some(AudioFact::Started(Err(AppError::AudioDevice))),
@@ -482,10 +492,15 @@ pub(crate) fn run_audio(audio: &mut Option<AudioOutput>, op: AudioOp) -> Option<
             audio.set_equalizer(settings);
             None
         }
+        (AudioOp::AutoEqCurve { track_id, gains }, Some(audio)) => {
+            audio.set_auto_eq_curve(track_id, gains);
+            None
+        }
         (AudioOp::Poll, Some(audio)) => Some(AudioFact::Polled {
             position: audio.position(),
             finished: audio.finished(),
             seek_failed: audio.take_seek_failure(),
+            measured_auto_eq: audio.take_measured_auto_eq(),
         }),
         (AudioOp::PlayVoice(bytes), Some(audio)) => Some(AudioFact::VoiceStarted(audio.play_voice(bytes))),
         (AudioOp::PlayVoice(_), None) => Some(AudioFact::VoiceStarted(Err(AppError::AudioDevice))),
@@ -587,6 +602,10 @@ pub(crate) struct Playback {
     ticket: u64,
     /// The Home's feed, from which the mixes come.
     feed: Option<Arc<Feed>>,
+    /// Tracks excluded from the taste profile (radio/autoplay skip them, plays aren't sent to taste).
+    excluded_taste: HashSet<Uuid>,
+    /// Bounded per-track Automatic EQ curve cache.
+    auto_eq_cache: eq::AutoEqCache,
     /// What the system and Discord show.
     system: System,
     load_rate_limit_retries: u32,
@@ -623,10 +642,13 @@ impl Playback {
             .current()
             .filter(|_| fields.position_ms > 0)
             .map(|track| (track.id, Duration::from_millis(fields.position_ms)));
+        let auto_eq_gains =
+            (fields.equalizer.enabled && fields.equalizer.auto_eq).then_some([0.0; eq::BANDS]);
         let view = PlaybackView {
             volume: fields.volume.clamp(0.0, 1.0),
             quality: fields.quality,
             equalizer: fields.equalizer,
+            auto_eq_gains,
             autoplay: fields.autoplay,
             queue: fields.queue,
             // The stopped entry shows where it will resume.
@@ -669,6 +691,8 @@ impl Playback {
             lyrics_wanted: false,
             ticket: 0,
             feed: None,
+            excluded_taste: HashSet::new(),
+            auto_eq_cache: eq::AutoEqCache::default(),
             system: System::default(),
             load_rate_limit_retries: 0,
             retry_load_armed: false,
@@ -723,6 +747,12 @@ impl Playback {
         };
         if !same {
             self.pool = pool.cloned();
+        }
+    }
+
+    pub(crate) fn set_excluded_taste(&mut self, excluded: HashSet<Uuid>) {
+        if self.excluded_taste != excluded {
+            self.excluded_taste = excluded;
         }
     }
 
@@ -965,8 +995,19 @@ impl Playback {
                 let mut settings = self.view.equalizer;
                 settings.enabled = enabled;
                 self.set_equalizer(settings, effects);
+                self.sync_auto_eq_view(effects);
                 self.persist = true;
             }
+            PlaybackCmd::EqualizerAuto(auto_eq) => {
+                let mut settings = self.view.equalizer;
+                settings.auto_eq = auto_eq;
+                self.set_equalizer(settings, effects);
+                self.sync_auto_eq_view(effects);
+                self.persist = true;
+            }
+            // While Automatico is in charge the manual gains are not edited.
+            PlaybackCmd::EqualizerBand { .. } | PlaybackCmd::EqualizerGains(_)
+                if self.view.equalizer.enabled && self.view.equalizer.auto_eq => {}
             PlaybackCmd::EqualizerBand { band, gain } => {
                 let mut settings = self.view.equalizer;
                 if let Some(slot) = settings.gains.get_mut(band) {
@@ -1170,7 +1211,9 @@ impl Playback {
                 // If the artist does not answer, the radio starts anyway, from the recent catalog.
                 let own = result.map(|page| page.tracks).unwrap_or_default();
                 let seed = self.next_seed();
-                let queue = taste::radio(&start, &own, self.pool.as_deref().unwrap_or(&[]), RADIO_SIZE, seed);
+                let own = taste::filter_tracks(&own, &self.excluded_taste);
+                let pool = taste::filter_tracks(self.pool.as_deref().unwrap_or(&[]), &self.excluded_taste);
+                let queue = taste::radio(&start, &own, &pool, RADIO_SIZE, seed);
                 self.raise(PlaybackEvent::RadioStarted(Arc::new(*start)));
                 self.play_all(queue, now, effects);
             }
@@ -1188,7 +1231,18 @@ impl Playback {
                     self.persist = true;
                 }
             }
-            AudioFact::Polled { position, finished, seek_failed } => {
+            AudioFact::Polled { position, finished, seek_failed, measured_auto_eq } => {
+                if let Some((track_id, gains)) = measured_auto_eq {
+                    let clamped = eq::clamp_auto_gains(gains);
+                    self.auto_eq_cache.insert(track_id, clamped);
+                    if self.view.equalizer.enabled
+                        && self.view.equalizer.auto_eq
+                        && self.view.queue.current().is_some_and(|t| t.id == track_id)
+                        && self.view.auto_eq_gains != Some(clamped)
+                    {
+                        self.view_mut().auto_eq_gains = Some(clamped);
+                    }
+                }
                 self.polled(position, finished, seek_failed, now, effects);
             }
             AudioFact::VoiceStarted(_) | AudioFact::VoicePlaying(_) => {}
@@ -1389,11 +1443,20 @@ impl Playback {
                     self.set_state(PlaybackState::Error(AppError::AudioDecode.to_string()));
                     return;
                 };
+                let cached_auto_eq = self.auto_eq_cache.get(track_id);
+                if self.view.equalizer.enabled && self.view.equalizer.auto_eq {
+                    let next = Some(cached_auto_eq.unwrap_or([0.0; eq::BANDS]));
+                    if self.view.auto_eq_gains != next {
+                        self.view_mut().auto_eq_gains = next;
+                    }
+                }
                 self.starting = Some((track_id, self.view.quality, stream.clone()));
                 effects.push(Effect::Audio(AudioOp::Play {
                     stream,
                     volume: self.view.volume,
                     hold: self.held,
+                    track_id,
+                    cached_auto_eq,
                 }));
             }
             Err(err) if err.is_not_found() => {
@@ -1587,6 +1650,26 @@ impl Playback {
         }
     }
 
+    fn sync_auto_eq_view(&mut self, effects: &mut Vec<Effect>) {
+        let next = if self.view.equalizer.enabled && self.view.equalizer.auto_eq {
+            if let Some(track_id) = self.view.queue.current().map(|t| t.id) {
+                if let Some(cached) = self.auto_eq_cache.get(track_id) {
+                    effects.push(Effect::Audio(AudioOp::AutoEqCurve { track_id, gains: cached }));
+                    Some(cached)
+                } else {
+                    Some([0.0; eq::BANDS])
+                }
+            } else {
+                Some([0.0; eq::BANDS])
+            }
+        } else {
+            None
+        };
+        if self.view.auto_eq_gains != next {
+            self.view_mut().auto_eq_gains = next;
+        }
+    }
+
     // ---------- Group (jam) ----------
 
     /// Aligns playback to the group: same track and same position, or the track changes.
@@ -1675,6 +1758,9 @@ impl Playback {
         }
         let track = track.clone();
         self.view_mut().play_counted = true;
+        if self.excluded_taste.contains(&track.id) {
+            return;
+        }
         let at = self.wall(now);
         self.listens.push(track.id);
         self.library.push(LibraryCmd::CountPlay { track, at });
@@ -1784,7 +1870,11 @@ impl Playback {
         let mut found: Vec<Track> = self
             .saved
             .iter()
-            .filter(|saved| self.local.contains_key(&saved.track.id) && !skip.contains(&saved.track.id))
+            .filter(|saved| {
+                self.local.contains_key(&saved.track.id)
+                    && !skip.contains(&saved.track.id)
+                    && !self.excluded_taste.contains(&saved.track.id)
+            })
             .map(|saved| saved.track.clone())
             .collect();
         let seed = self.next_seed();
@@ -1812,10 +1902,10 @@ impl Playback {
         self.autoplay_finish(fresh, ask.waiting, now, effects);
     }
 
-    /// The queue's tracks and the recent ones, which automatic playback does not offer.
+    /// The queue's tracks, recent ones, and taste-excluded tracks, which automatic playback does not offer.
     fn autoplay_skip(&self) -> HashSet<Uuid> {
         let queued = self.view.queue.entries().map(|(_, t)| t.id);
-        queued.chain(self.recent.iter().copied()).collect()
+        queued.chain(self.recent.iter().copied()).chain(self.excluded_taste.iter().copied()).collect()
     }
 
     /// A radio from the last track of the queue: the artist's `own` tracks and the recent catalogue, minus
@@ -2164,7 +2254,7 @@ mod tests {
             self.record(effects);
             let polls = std::mem::take(&mut self.ops).iter().filter(|op| matches!(op, AudioOp::Poll)).count();
             assert_eq!(polls, 1, "un battito chiede una lettura");
-            self.audio(AudioFact::Polled { position, finished, seek_failed: false });
+            self.audio(AudioFact::Polled { position, finished, seek_failed: false, measured_auto_eq: None });
         }
 
         /// A tick every 250 ms up to `until`, with the audio advancing as the time does.
@@ -2484,8 +2574,16 @@ mod tests {
     fn no_device_reports_the_device_error() {
         // Without a sound card the host answers each Play this way (`run_audio` without an output).
         let mut none = None;
-        let fact =
-            run_audio(&mut none, AudioOp::Play { stream: StreamBuffer::new(), volume: 1.0, hold: false });
+        let fact = run_audio(
+            &mut none,
+            AudioOp::Play {
+                stream: StreamBuffer::new(),
+                volume: 1.0,
+                hold: false,
+                track_id: Uuid::nil(),
+                cached_auto_eq: None,
+            },
+        );
         let Some(AudioFact::Started(Err(AppError::AudioDevice))) = fact else { panic!("{fact:?}") };
 
         let mut rig = Rig::new();
@@ -3225,13 +3323,76 @@ mod tests {
     }
 
     #[test]
+    fn auto_eq_caches_per_track_and_preserves_manual_gains() {
+        let mut rig = Rig::new();
+        let manual = [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -2.0, -3.0];
+        rig.cmd(PlaybackCmd::EqualizerEnabled(true));
+        rig.cmd(PlaybackCmd::EqualizerGains(manual));
+        rig.cmd(PlaybackCmd::EqualizerAuto(true));
+        assert!(rig.view().equalizer.auto_eq);
+        assert_eq!(rig.view().equalizer.gains, manual, "manual gains must stay intact");
+        assert_eq!(rig.view().auto_eq_gains, Some([0.0; eq::BANDS]));
+        assert!(rig.playback.take_persist());
+
+        // Edits aimed at the manual curve are ignored while Automatico is active.
+        let before = Arc::clone(&rig.playback.view);
+        rig.cmd(PlaybackCmd::EqualizerBand { band: 0, gain: -6.0 });
+        rig.cmd(PlaybackCmd::EqualizerGains([5.0; eq::BANDS]));
+        assert_eq!(rig.view().equalizer.gains, manual);
+        assert!(Arc::ptr_eq(&before, &rig.playback.view), "nothing changed, nothing published");
+        assert!(!rig.playback.take_persist());
+
+        let t1 = track(1, 180);
+        let t2 = track(2, 180);
+        rig.play(vec![t1.clone(), t2.clone()], 0);
+
+        let curve1 = [-2.5, -2.0, -1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.0, 1.5];
+        rig.audio(AudioFact::Polled {
+            position: secs(5),
+            finished: false,
+            seek_failed: false,
+            measured_auto_eq: Some((t1.id, curve1)),
+        });
+        assert_eq!(rig.view().auto_eq_gains, Some(curve1));
+        assert_eq!(rig.view().equalizer.gains, manual);
+
+        // Switching to t2 resets live curve to neutral while measuring.
+        rig.cmd(PlaybackCmd::Next);
+        let (_, g2) = rig.loads().pop().unwrap();
+        rig.load_arrives(g2);
+        rig.started();
+        assert_eq!(rig.view().auto_eq_gains, Some([0.0; eq::BANDS]));
+
+        // Switching back to t1 applies cached curve1 immediately on AudioOp::Play!
+        rig.ops.clear();
+        rig.cmd(PlaybackCmd::Previous);
+        let (_, g1) = rig.loads().pop().unwrap();
+        rig.load_arrives(g1);
+        assert_eq!(rig.view().auto_eq_gains, Some(curve1));
+        assert!(rig.ops.iter().any(|op| matches!(
+            op,
+            AudioOp::Play { track_id, cached_auto_eq: Some(c), .. } if *track_id == t1.id && *c == curve1
+        )));
+
+        // Disabling Auto EQ restores manual gains view and clears live auto curve.
+        rig.cmd(PlaybackCmd::EqualizerAuto(false));
+        assert_eq!(rig.view().auto_eq_gains, None);
+        assert_eq!(rig.view().equalizer.gains, manual);
+    }
+
+    #[test]
     fn a_failed_seek_is_reported_once() {
         let mut rig = Rig::new();
         rig.play(vec![track(1, 60)], 0);
         let mut effects = Vec::new();
         rig.playback.fire(Timer::Tick, rig.now, &mut effects);
         rig.record(effects);
-        rig.audio(AudioFact::Polled { position: Duration::ZERO, finished: false, seek_failed: true });
+        rig.audio(AudioFact::Polled {
+            position: Duration::ZERO,
+            finished: false,
+            seek_failed: true,
+            measured_auto_eq: None,
+        });
         assert!(matches!(&rig.view().event, Some(Raised { seq: 1, event: PlaybackEvent::SeekFailed })));
     }
 

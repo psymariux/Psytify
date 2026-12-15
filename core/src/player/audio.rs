@@ -16,9 +16,10 @@ use rodio::mixer::Mixer;
 use rodio::mixer::MixerSource;
 use rodio::source::SeekError;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
+use uuid::Uuid;
 
 use super::decoder::SymphoniaSource;
-use super::eq::{EqControl, Equalized, Settings};
+use super::eq::{BANDS, EqControl, Equalized, Settings};
 use super::fade::{FadeControl, Faded};
 use super::resample::Resampled;
 use super::stream::StreamBuffer;
@@ -173,28 +174,61 @@ impl AudioOutput {
         self.eq.set(settings);
     }
 
+    pub fn set_auto_eq_curve(&self, track_id: Uuid, gains: [f32; BANDS]) {
+        self.eq.set_auto_curve(track_id, gains);
+    }
+
+    pub fn take_measured_auto_eq(&self) -> Option<(Uuid, [f32; BANDS])> {
+        self.eq.take_measured_auto_eq()
+    }
+
     /// Starts a track as it arrives, stopping the previous one. The decoder reads from the buffer and
     /// waits for the bytes not yet downloaded.
     pub fn play(&mut self, stream: &StreamBuffer, volume: f32) -> Result<(), AppError> {
-        self.start(stream, volume, FadeControl::default())
+        self.start(stream, volume, FadeControl::default(), None, None)
     }
 
     /// Opens a track like [`Self::play`] but holds it at 0:00 in silence: the source starts at zero gain, so
     /// not one sample is heard or read until [`Self::resume`]. It is how the DJ keeps the song out from under
     /// its voice.
     pub fn play_held(&mut self, stream: &StreamBuffer, volume: f32) -> Result<(), AppError> {
-        self.start(stream, volume, FadeControl::held())
+        self.start(stream, volume, FadeControl::held(), None, None)
     }
 
-    fn start(&mut self, stream: &StreamBuffer, volume: f32, control: FadeControl) -> Result<(), AppError> {
+    /// Starts `track_id` with Automatic EQ track awareness (applying `cached_auto_eq` immediately if present,
+    /// or tapping the first ~5 s of decoded PCM inside the existing pipeline if `auto_eq` is active).
+    pub fn play_track(
+        &mut self,
+        track_id: Uuid,
+        stream: &StreamBuffer,
+        volume: f32,
+        hold: bool,
+        cached_auto_eq: Option<[f32; BANDS]>,
+    ) -> Result<(), AppError> {
+        let control = if hold { FadeControl::held() } else { FadeControl::default() };
+        self.start(stream, volume, control, Some(track_id), cached_auto_eq)
+    }
+
+    fn start(
+        &mut self,
+        stream: &StreamBuffer,
+        volume: f32,
+        control: FadeControl,
+        track_id: Option<Uuid>,
+        cached_auto_eq: Option<[f32; BANDS]>,
+    ) -> Result<(), AppError> {
         self.stop();
         self.user_volume_bits.store(volume.to_bits(), Ordering::Relaxed);
         let sink = Player::connect_new(&self.mixer);
         sink.set_volume(amplitude(volume));
         let eq = Arc::clone(&self.eq);
+        if let Some(id) = track_id {
+            eq.start_track(id, cached_auto_eq);
+        }
         let source = SymphoniaSource::open(Box::new(stream.reader())).map_err(|_| AppError::AudioDecode)?;
         let fade = Arc::new(control);
-        sink.append(Faded::new(Resampled::new(Equalized::new(source, eq), self.rate), Arc::clone(&fade)));
+        let equalized = Equalized::with_track(source, eq, track_id, cached_auto_eq.is_some());
+        sink.append(Faded::new(Resampled::new(equalized, self.rate), Arc::clone(&fade)));
         self.sink = Some(Arc::new(sink));
         self.fade = Some(fade);
         Ok(())

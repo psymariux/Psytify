@@ -9,7 +9,7 @@ use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::{PlaybackCmd, SocialCmd};
+use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
 use psytify_core::snapshot::CoverPhase;
 use uuid::Uuid;
 
@@ -53,11 +53,24 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
             });
         }
         header.buttons.push(button(PageAction::Rename, "Rinomina", false, false));
+        let excluded = snapshot.library.is_playlist_taste_excluded(playlist.id);
+        let taste_label =
+            if excluded { "Includi nel profilo dei gusti" } else { "Escludi dal profilo dei gusti" };
+        header.buttons.push(button(PageAction::ToggleExcludeTaste, taste_label, false, excluded));
         header.buttons.push(button(PageAction::Delete, "Elimina", false, false));
         header.note = working;
     }
     let (id, name) = (playlist.id, playlist.name.clone());
     page.action(PageAction::Rename, Target::Dialog(Request::Rename { id, name: name.clone() }));
+    let taste_notice = if snapshot.library.is_playlist_taste_excluded(id) {
+        format!("«{name}» inclusa nel profilo dei gusti")
+    } else {
+        format!("«{name}» esclusa dal profilo dei gusti")
+    };
+    page.action(
+        PageAction::ToggleExcludeTaste,
+        Target::Notify(Command::library(LibraryCmd::ToggleExcludePlaylist(id)), taste_notice),
+    );
     page.action(PageAction::RemoveImage, Target::Dialog(Request::RemoveCover { id, name: name.clone() }));
     page.action(PageAction::Delete, Target::Dialog(Request::Delete { id, name }));
     if !playlist.pending.is_empty() {

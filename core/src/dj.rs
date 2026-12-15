@@ -25,7 +25,7 @@ use crate::config;
 use crate::config::taste;
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
-use crate::mixes::{MixKind, build_personal_mixes_from};
+use crate::mixes::{MixKind, build_personal_mixes_from_excluding};
 use crate::player::PlaybackState;
 use crate::state::downloads::DownloadsView;
 use crate::state::library::LibraryView;
@@ -222,13 +222,15 @@ pub fn build_dj_set(
     hour: u8,
 ) -> Vec<Track> {
     let effective = vibe.resolve(hour);
+    let excluded = library.excluded_taste_ids();
     let pool = library.feed_source.as_deref().unwrap_or(&[]);
-    let mixes = build_personal_mixes_from(
+    let mixes = build_personal_mixes_from_excluding(
         &library.stats,
         &library.recent,
         &library.liked,
         &library.followed,
         pool,
+        &excluded,
         seed,
     );
 
@@ -246,7 +248,7 @@ pub fn build_dj_set(
     {
         candidates.extend(mix.tracks.iter().cloned());
     }
-    // Fallback / top-up across all available sources.
+    // Fallback / top-up across all available sources (never picking taste-excluded tracks).
     for track in library
         .stats
         .iter()
@@ -256,7 +258,7 @@ pub fn build_dj_set(
         .chain(pool.iter())
         .chain(downloads.saved.iter().map(|s| &s.track))
     {
-        if !candidates.iter().any(|t| t.id == track.id) {
+        if !excluded.contains(&track.id) && !candidates.iter().any(|t| t.id == track.id) {
             candidates.push(track.clone());
         }
     }
@@ -471,7 +473,8 @@ impl Dj {
             self.played_ids.insert(track.id);
         }
 
-        let top_stats = taste::top_artists(&ctx.library.stats);
+        let excluded = ctx.library.excluded_taste_ids();
+        let top_stats = taste::top_artists_excluding(&ctx.library.stats, &excluded);
         let top_artist = top_stats.first().map(|a| (a.artist.name.as_str(), a.plays));
         let number = self.view.set_number.saturating_add(1);
         let script = generate_dj_script(&DjScriptContext {
@@ -1325,5 +1328,25 @@ mod tests {
         assert!(rig.dj.view.error.is_some());
         assert_eq!(rig.dj.view.phase, DjPhase::Idle);
         assert!(rig.playback().is_empty());
+    }
+
+    #[test]
+    fn dj_sets_and_commentary_exclude_marked_tracks_and_playlists() {
+        let mut rig = Rig::new();
+        let excluded_track = track(1);
+        let playlist_track = track(2);
+        let playlist = crate::config::Playlist::new("Focus Noise", vec![playlist_track.clone()]);
+        rig.library.playlists = vec![playlist.clone()].into();
+        rig.library.excluded_taste_tracks = vec![excluded_track.id].into();
+        rig.library.excluded_taste_playlists = vec![playlist.id].into();
+        rig.library.stats = vec![
+            taste::PlayStat { track: excluded_track.clone(), plays: 100, last_played: 1_700_000_000 },
+            taste::PlayStat { track: playlist_track.clone(), plays: 80, last_played: 1_700_000_000 },
+            taste::PlayStat { track: track(3), plays: 5, last_played: 1_700_000_000 },
+        ]
+        .into();
+        let set = build_dj_set(DjVibe::Auto, &rig.library, &rig.downloads, &HashSet::new(), 7, 10);
+        assert!(!set.is_empty());
+        assert!(set.iter().all(|t| t.id != excluded_track.id && t.id != playlist_track.id));
     }
 }

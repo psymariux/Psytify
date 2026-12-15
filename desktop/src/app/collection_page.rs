@@ -271,7 +271,8 @@ impl CollectionPage {
         let snapshot = core.read(cx).snapshot();
         let mut dirty = false;
         if changed.library && !Arc::ptr_eq(&snapshot.library, &self.library) {
-            let rebuild = moved(&self.library, &snapshot.library, self.collection);
+            let rebuild = moved(&self.library, &snapshot.library, self.collection)
+                || !snapshot.library.excluded_taste_playlists.same(&self.library.excluded_taste_playlists);
             let liked = core.read(cx).liked();
             // The hearts change only when the liked set does.
             dirty |= !Arc::ptr_eq(&liked, &self.liked);
@@ -526,7 +527,25 @@ impl CollectionPage {
                         })),
                 );
             }
+            let excluded = self.library.is_playlist_taste_excluded(id);
+            let taste_name = found.name.clone();
+            let (taste_label, taste_icon) = if excluded {
+                ("Includi nel profilo dei gusti", sprite::ICON_CHECK)
+            } else {
+                ("Escludi dal profilo dei gusti", sprite::ICON_SPARKLE)
+            };
             title = title
+                .action(hero_button("col-taste", taste_icon).tooltip(taste_label, None).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).library(LibraryCmd::ToggleExcludePlaylist(id));
+                        let notice = if excluded {
+                            format!("«{taste_name}» inclusa nel profilo dei gusti")
+                        } else {
+                            format!("«{taste_name}» esclusa dal profilo dei gusti")
+                        };
+                        cx.emit(PageEvent::Notice(Notice::info(notice)));
+                    }),
+                ))
                 .action(hero_button("col-rename", sprite::ICON_EDIT).tooltip("Rinomina", None).on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::Dialog(DialogRequest::Rename { id, name: rename.clone() }))

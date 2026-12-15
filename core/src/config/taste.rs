@@ -2,6 +2,7 @@
 //! how many plays each track has and the "mixes" that come from them. The backend has no users for
 //! this, so everything lives in the configuration file; each list has a cap.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,7 @@ use uuid::Uuid;
 
 use crate::api::Track;
 use crate::api::models::ArtistRef;
+use crate::config::Playlist;
 
 /// Followed artists at most.
 pub const MAX_FOLLOWED: usize = 200;
@@ -19,6 +21,8 @@ pub const MAX_SAVED_ALBUMS: usize = 200;
 pub const MAX_STATS: usize = 150;
 /// Tracks of a mix.
 pub const MIX_SIZE: usize = 24;
+/// Tracks, and playlists, excluded from the taste profile, each list at most.
+pub const MAX_EXCLUDED: usize = 5000;
 
 /// A followed artist, with what is needed to show them without asking the backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,15 +132,81 @@ pub fn count_play(stats: &mut Vec<PlayStat>, track: &Track, now: u64) {
     stats.truncate(MAX_STATS);
 }
 
+/// All track IDs excluded from the taste profile: explicitly excluded tracks plus every track
+/// belonging to an excluded playlist.
+pub fn excluded_track_ids(
+    excluded_tracks: &[Uuid],
+    excluded_playlists: &[Uuid],
+    playlists: &[Playlist],
+) -> HashSet<Uuid> {
+    let mut ids: HashSet<Uuid> = excluded_tracks.iter().copied().collect();
+    if !excluded_playlists.is_empty() {
+        let playlist_set: HashSet<Uuid> = excluded_playlists.iter().copied().collect();
+        for playlist in playlists {
+            if playlist_set.contains(&playlist.id) {
+                ids.extend(playlist.tracks.iter().map(|t| t.id));
+            }
+        }
+    }
+    ids
+}
+
+/// Toggles `id` in an exclusion list. Returns `true` if `id` is now excluded.
+pub fn toggle_excluded(ids: &mut Vec<Uuid>, id: Uuid) -> bool {
+    if let Some(pos) = ids.iter().position(|known| *known == id) {
+        ids.remove(pos);
+        false
+    } else {
+        ids.insert(0, id);
+        ids.truncate(MAX_EXCLUDED);
+        true
+    }
+}
+
+/// Stats with excluded tracks removed. Zero-allocation when `excluded` is empty.
+pub fn filter_stats<'a>(stats: &'a [PlayStat], excluded: &HashSet<Uuid>) -> Cow<'a, [PlayStat]> {
+    if excluded.is_empty() {
+        Cow::Borrowed(stats)
+    } else {
+        Cow::Owned(stats.iter().filter(|s| !excluded.contains(&s.track.id)).cloned().collect())
+    }
+}
+
+/// Tracks with excluded tracks removed. Zero-allocation when `excluded` is empty.
+pub fn filter_tracks<'a>(tracks: &'a [Track], excluded: &HashSet<Uuid>) -> Cow<'a, [Track]> {
+    if excluded.is_empty() {
+        Cow::Borrowed(tracks)
+    } else {
+        Cow::Owned(tracks.iter().filter(|t| !excluded.contains(&t.id)).cloned().collect())
+    }
+}
+
 /// The most played tracks, from the first.
 pub fn top_tracks(stats: &[PlayStat], count: usize) -> Vec<&PlayStat> {
     stats.iter().take(count).collect()
 }
 
+/// The most played tracks, excluding any track in `excluded`.
+pub fn top_tracks_excluding<'a>(
+    stats: &'a [PlayStat],
+    count: usize,
+    excluded: &HashSet<Uuid>,
+) -> Vec<&'a PlayStat> {
+    stats.iter().filter(|s| !excluded.contains(&s.track.id)).take(count).collect()
+}
+
 /// The most played artists: the plays of their tracks added up.
 pub fn top_artists(stats: &[PlayStat]) -> Vec<ArtistTaste> {
+    top_artists_excluding(stats, &HashSet::new())
+}
+
+/// The most played artists, excluding any track in `excluded`.
+pub fn top_artists_excluding(stats: &[PlayStat], excluded: &HashSet<Uuid>) -> Vec<ArtistTaste> {
     let mut artists: Vec<ArtistTaste> = Vec::new();
     for stat in stats {
+        if excluded.contains(&stat.track.id) {
+            continue;
+        }
         match artists.iter_mut().find(|a| a.artist.id == stat.track.artist.id) {
             Some(known) => {
                 known.plays = known.plays.saturating_add(stat.plays);
@@ -158,6 +228,11 @@ pub fn top_artists(stats: &[PlayStat]) -> Vec<ArtistTaste> {
 /// Total plays, for the line "hai ascoltato N brani".
 pub fn total_plays(stats: &[PlayStat]) -> u64 {
     stats.iter().map(|s| u64::from(s.plays)).sum()
+}
+
+/// Total plays, excluding any track in `excluded`.
+pub fn total_plays_excluding(stats: &[PlayStat], excluded: &HashSet<Uuid>) -> u64 {
+    stats.iter().filter(|s| !excluded.contains(&s.track.id)).map(|s| u64::from(s.plays)).sum()
 }
 
 /// A minimal random number generator (xorshift): enough to shuffle, and the seed makes it
@@ -240,9 +315,22 @@ pub fn autoplay(
 /// (the ones you listened to first, then the rest of the catalog), shuffled, with a few
 /// tracks of other artists to discover at the end. `pool` is the recent catalog.
 pub fn mixes(stats: &[PlayStat], pool: &[Track], count: usize, seed: u64) -> Vec<Mix> {
+    mixes_excluding(stats, pool, count, seed, &HashSet::new())
+}
+
+/// Like [`mixes`], excluding any track in `excluded` from both play stats and candidate pools.
+pub fn mixes_excluding(
+    stats: &[PlayStat],
+    pool: &[Track],
+    count: usize,
+    seed: u64,
+    excluded: &HashSet<Uuid>,
+) -> Vec<Mix> {
+    let stats = filter_stats(stats, excluded);
+    let pool = filter_tracks(pool, excluded);
     let mut rng = Shuffler(seed | 1);
     let mut result = Vec::new();
-    for taste in top_artists(stats).into_iter().take(count) {
+    for taste in top_artists(&stats).into_iter().take(count) {
         let mut own: Vec<Track> = Vec::new();
         let heard = stats.iter().map(|s| &s.track);
         for track in heard.chain(pool.iter()) {
@@ -479,5 +567,52 @@ mod tests {
         let mut stats = Vec::new();
         count_play(&mut stats, &pool[0], 1);
         assert_eq!(mixes(&stats, &pool, 1, 5), mixes(&stats, &pool, 1, 5));
+    }
+
+    #[test]
+    fn excluded_tracks_and_playlists_are_filtered_from_taste_helpers() {
+        let marea = ArtistRef::new(Uuid::from_u128(50), "Marea");
+        let sale = ArtistRef::new(Uuid::from_u128(60), "Sale");
+        let mut t1 = track(1);
+        t1.artist = marea.clone();
+        let mut t2 = track(2);
+        t2.artist = sale.clone();
+        let mut t3 = track(3);
+        t3.artist = sale.clone();
+
+        let mut stats = Vec::new();
+        for _ in 0..5 {
+            count_play(&mut stats, &t1, 10);
+        }
+        for _ in 0..2 {
+            count_play(&mut stats, &t2, 20);
+        }
+        count_play(&mut stats, &t3, 30);
+
+        let pl = Playlist::new("Sleep", vec![t2.clone()]);
+        let excluded = excluded_track_ids(&[t1.id], &[pl.id], &[pl]);
+        assert!(excluded.contains(&t1.id));
+        assert!(excluded.contains(&t2.id));
+        assert!(!excluded.contains(&t3.id));
+
+        assert_eq!(total_plays_excluding(&stats, &excluded), 1);
+        let top_t = top_tracks_excluding(&stats, 5, &excluded);
+        assert_eq!(top_t.len(), 1);
+        assert_eq!(top_t[0].track.id, t3.id);
+
+        let top_a = top_artists_excluding(&stats, &excluded);
+        assert_eq!(top_a.len(), 1);
+        assert_eq!((top_a[0].artist.id, top_a[0].plays), (sale.id, 1));
+
+        let mut pool: Vec<Track> = (1..=20).map(track).collect();
+        pool[0].artist = marea;
+        pool[1].artist = sale.clone();
+        pool[2].artist = sale;
+        let built = mixes_excluding(&stats, &pool, 5, 42, &excluded);
+        assert!(!built.is_empty());
+        for mix in &built {
+            assert!(!mix.title.contains("Marea"), "excluded artist should not anchor a mix");
+            assert!(mix.tracks.iter().all(|t| !excluded.contains(&t.id)));
+        }
     }
 }

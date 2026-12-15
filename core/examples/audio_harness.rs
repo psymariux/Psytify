@@ -51,7 +51,7 @@ fn render(args: &[String]) -> Result<(), String> {
     let (mut out, mut mixer) = AudioOutput::detached_at(channels, rate);
     if let Some(name) = flag(args, "--eq") {
         let (_, gains) = PRESETS.iter().find(|(n, _)| *n == name).ok_or("unknown preset")?;
-        out.set_equalizer(Settings { enabled: true, gains: *gains });
+        out.set_equalizer(Settings { enabled: true, auto_eq: false, gains: *gains });
     }
     // `--chunked N`: the file arrives in blocks of N bytes from another thread, as from the network.
     let chunk: Option<usize> =

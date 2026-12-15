@@ -72,7 +72,9 @@ import dev.psytify.app.ui.icon.ContentCopy
 import dev.psytify.app.ui.icon.Delete
 import dev.psytify.app.ui.icon.Download
 import dev.psytify.app.ui.icon.DownloadForOffline
+import dev.psytify.app.ui.icon.Edit
 import dev.psytify.app.ui.icon.FormatListBulleted
+import dev.psytify.app.ui.icon.Insights
 import dev.psytify.app.ui.icon.Person
 import dev.psytify.app.ui.icon.PersonAdd
 import dev.psytify.app.ui.icon.PlaylistAdd
@@ -185,12 +187,16 @@ private fun MenuItem.icon(): ImageVector = when (choice) {
     is MenuChoice.GoToArtist -> SimpIcons.Person
     is MenuChoice.GoToAlbum -> SimpIcons.Album
     is MenuChoice.ToggleFollow -> if (on) SimpIcons.Check else SimpIcons.PersonAdd
+    is MenuChoice.ToggleExcludeTaste -> if (on) SimpIcons.Check else SimpIcons.Insights
     is MenuChoice.Copy -> SimpIcons.ContentCopy
     is MenuChoice.Share -> SimpIcons.Share
     is MenuChoice.Download -> SimpIcons.Download
     is MenuChoice.ShowQualities -> SimpIcons.DownloadForOffline
     is MenuChoice.DownloadAs -> SimpIcons.Download
     is MenuChoice.RemoveDownload -> SimpIcons.Delete
+    is MenuChoice.OpenPlaylist -> SimpIcons.FormatListBulleted
+    is MenuChoice.RenamePlaylist -> SimpIcons.Edit
+    is MenuChoice.DeletePlaylist -> SimpIcons.Delete
 }
 
 /**
@@ -221,11 +227,12 @@ fun TrackSheet(menu: MenuView, onChoose: (MenuChoice) -> Unit, onDismiss: () -> 
                         }
                     }
                     else -> menu.items.forEach { item ->
-                        val destructive = item.choice is MenuChoice.RemoveFromPlaylist || item.choice is MenuChoice.RemoveDownload
+                        val destructive = item.choice is MenuChoice.RemoveFromPlaylist || item.choice is MenuChoice.RemoveDownload || item.choice is MenuChoice.DeletePlaylist
                         ActionButton(
                             item.icon(),
                             item.label,
                             enabled = item.enabled,
+                            checked = item.on && (item.choice is MenuChoice.ToggleFollow || item.choice is MenuChoice.ToggleExcludeTaste),
                             textColor = if (destructive) MaterialTheme.colorScheme.error else null,
                         ) {
                             when (item.choice) {

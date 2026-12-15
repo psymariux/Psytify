@@ -19,6 +19,7 @@ use tokio::sync::watch;
 
 use crate::Inner;
 use crate::account::AccountSnapshot;
+use crate::dj::{self, DjSnapshot};
 use crate::downloads::{self, DownloadsSnapshot, Shape};
 use crate::home::HomeModel;
 use crate::pages::{Changes, Route};
@@ -26,6 +27,7 @@ use crate::playback::{self, PlaybackSnapshot};
 use crate::settings::SettingsSnapshot;
 use crate::social::SocialMarks;
 use crate::video::VideoSnapshot;
+use crate::wrapped::WrappedSnapshot;
 
 pub(crate) async fn run(
     inner: Weak<Inner>,
@@ -47,6 +49,8 @@ pub(crate) async fn run(
         free: None,
         video: None,
         liked: None,
+        dj: None,
+        wrapped: None,
     };
     let mut deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -128,6 +132,10 @@ struct Pump {
     video: Option<VideoSnapshot>,
     /// The heart of the current track last told with the playback.
     liked: Option<bool>,
+    /// The DJ last told: it follows the playback too (the track on air), so it is compared whole.
+    dj: Option<DjSnapshot>,
+    /// The year in listening last told.
+    wrapped: Option<WrappedSnapshot>,
 }
 
 /// The `seq` of the last event of each ring told to the app.
@@ -177,6 +185,21 @@ impl Pump {
             if self.video.as_ref() != Some(&video) {
                 self.video = Some(video.clone());
                 inner.listener().video_changed(video);
+            }
+        }
+        if first || old.dj != new.dj || old.playback != new.playback {
+            let playing = dj::playing(&snapshot.playback);
+            let dj = DjSnapshot::of(new.dj, &snapshot.dj, playing);
+            if self.dj.as_ref() != Some(&dj) {
+                self.dj = Some(dj.clone());
+                inner.listener().dj_changed(dj);
+            }
+        }
+        if first || old.wrapped != new.wrapped {
+            let wrapped = WrappedSnapshot::of(new.wrapped, &snapshot.wrapped);
+            if self.wrapped.as_ref() != Some(&wrapped) {
+                self.wrapped = Some(wrapped.clone());
+                inner.listener().wrapped_changed(wrapped);
             }
         }
         if first || old.catalog != new.catalog || old.library != new.library || old.mixes != new.mixes {

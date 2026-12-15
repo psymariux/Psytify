@@ -178,7 +178,7 @@ extension Notification.Name {
 }
 
 /// Receives the core's changes, on a thread of the bridge, and hands them to the main actor. The domains the
-/// first version of the iOS app has no screen for (downloads, settings, lyrics, clip, updates) are ignored.
+/// first version of the iOS app has no screen for (downloads, settings, lyrics, clip, DJ, Wrapped, updates) are ignored.
 final class CoreBridge: CoreListener, @unchecked Sendable {
     private weak var store: CoreStore?
 
@@ -232,6 +232,10 @@ final class CoreBridge: CoreListener, @unchecked Sendable {
     func lyricsChanged(lyrics: LyricsSnapshot) {}
 
     func videoChanged(video: VideoSnapshot) {}
+
+    func djChanged(dj: DjSnapshot) {}
+
+    func wrappedChanged(wrapped: WrappedSnapshot) {}
 
     func installUpdate(path: String) {
         Task { @MainActor [weak self] in self?.store?.receive(installUpdate: path) }

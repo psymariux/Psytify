@@ -21,6 +21,8 @@ enum Heard {
     Settings(Box<SettingsSnapshot>),
     Lyrics(LyricsSnapshot),
     Video(VideoSnapshot),
+    Dj(Box<DjSnapshot>),
+    Wrapped(Box<WrappedSnapshot>),
 }
 
 struct Recorder(Mutex<Sender<Heard>>);
@@ -79,6 +81,18 @@ impl CoreListener for Recorder {
     fn video_changed(&self, video: VideoSnapshot) {
         if let Ok(tx) = self.0.lock() {
             let _ = tx.send(Heard::Video(video));
+        }
+    }
+
+    fn dj_changed(&self, dj: DjSnapshot) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Heard::Dj(Box::new(dj)));
+        }
+    }
+
+    fn wrapped_changed(&self, wrapped: WrappedSnapshot) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Heard::Wrapped(Box::new(wrapped)));
         }
     }
 
@@ -154,6 +168,7 @@ fn the_first_state_of_each_domain_arrives_at_start() {
     let mut home = None;
     let mut settings_seen = None;
     let (mut lyrics, mut video) = (None, None);
+    let (mut dj, mut wrapped) = (None, None);
     while playback.is_none() || home.is_none() {
         match rx.recv_timeout(WAIT).unwrap() {
             Heard::Playback(p) => playback = Some(p),
@@ -163,11 +178,18 @@ fn the_first_state_of_each_domain_arrives_at_start() {
             Heard::Settings(settings) => settings_seen = Some(settings),
             Heard::Lyrics(l) => lyrics = Some(l),
             Heard::Video(v) => video = Some(v),
+            Heard::Dj(d) => dj = Some(d),
+            Heard::Wrapped(w) => wrapped = Some(w),
         }
     }
     // Lyrics and the clip come with the playback, before the Home.
     assert_eq!(lyrics.map(|l| l.status), Some(LyricsStatus::NoTrack));
     assert_eq!(video, Some(VideoSnapshot { has_clip: false, status: ClipStatus::Idle, failures: 0 }));
+    // The DJ and the year in listening come with the first state too: an idle DJ and an empty story.
+    let dj = dj.expect("the DJ is told at start");
+    assert_eq!((dj.phase, dj.active, dj.tracks.len()), (DjPhase::Idle, false, 0));
+    let wrapped = wrapped.expect("the year in listening is told at start");
+    assert!(wrapped.empty && wrapped.slides == [WrappedSlide::Empty]);
     // The settings come right after, in the same publication.
     while settings_seen.is_none() {
         if let Heard::Settings(settings) = rx.recv_timeout(WAIT).unwrap() {
@@ -201,8 +223,8 @@ fn an_unreachable_backend_turns_the_home_into_an_error_and_retry_loads_again() {
 fn commands_reach_the_core_and_only_changed_domains_are_told() {
     let dir = data_dir();
     let (core, rx) = start(&dir);
-    // The first state of the playback, lyrics, clip, Home, account and settings.
-    for _ in 0..6 {
+    // The first state of the playback, lyrics, clip, DJ, year in listening, Home, account and settings.
+    for _ in 0..8 {
         rx.recv_timeout(WAIT).unwrap();
     }
     // Shuffle changes the playback domain only: no Home rebuild comes with it.
@@ -474,4 +496,32 @@ fn importing_a_link_the_import_does_not_read_says_why() {
     let (core, _rx) = start(&dir);
     let reason = core.import_playlist("khruangbin".into());
     assert!(reason.is_some_and(|text| text.contains("Spotify")));
+}
+
+#[test]
+fn the_dj_and_wrapped_pickers_and_empty_saves_answer_without_a_set() {
+    let dir = data_dir();
+    let (core, rx) = start(&dir);
+    assert_eq!(core.dj_vibes().len(), 6);
+    assert_eq!(
+        core.dj_voices().iter().map(|voice| voice.label.as_str()).collect::<Vec<_>>(),
+        ["Diego", "Isabella", "Giuseppe"]
+    );
+    // A tap on a set that is not there, soundtrack of an empty year and saves of nothing: no command, no crash.
+    core.dj_play(3);
+    core.wrapped_play(0);
+    core.dj_save_set();
+    core.wrapped_save_playlist();
+    core.wrapped_open();
+    // Mute is the core's command and comes back as a DJ snapshot that says so.
+    core.dj(DjAction::ToggleMute);
+    loop {
+        match rx.recv_timeout(WAIT) {
+            Ok(Heard::Dj(dj)) if dj.muted => break,
+            Ok(_) => {}
+            Err(err) => panic!("the muted DJ never came: {err}"),
+        }
+    }
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
 }

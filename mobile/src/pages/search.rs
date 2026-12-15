@@ -5,7 +5,7 @@
 //! and Internet Archive. The field sends `CatalogCmd::SearchInput`: the 300 ms wait and «the last
 //! search wins» are the core's. With nothing searched, clearable past searches and «Esplora» genres.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use psytify_core::Command;
@@ -26,6 +26,7 @@ use super::{
     Art, Built, Chip, Mark, PageAction, PageStatus, Route, Row, RowAction, RowState, SourceRef, Target, Tone,
     Ui,
 };
+use crate::ExploreGenreTile;
 use crate::downloads::DownloadMark;
 use crate::format;
 
@@ -37,6 +38,20 @@ const CARDS: usize = 6;
 /// Quick genre and mood titles for the idle Search screen («Esplora»).
 pub(crate) fn explore_genres() -> Vec<String> {
     EXPLORE_GENRES.iter().map(|genre| genre.title.to_owned()).collect()
+}
+
+/// The «Esplora» tiles, with the cover each has in `covers` (by genre title) once the core has them. Pure.
+pub(crate) fn explore_tiles(covers: Option<&HashMap<String, String>>) -> Vec<ExploreGenreTile> {
+    EXPLORE_GENRES
+        .iter()
+        .map(|genre| ExploreGenreTile {
+            num: genre.num.to_owned(),
+            title: genre.title.to_owned(),
+            subtitle: genre.subtitle.to_owned(),
+            search_query: genre.search_query.to_owned(),
+            cover_url: covers.and_then(|covers| covers.get(genre.title).cloned()),
+        })
+        .collect()
 }
 
 /// Filter chips for search results.
@@ -85,6 +100,7 @@ fn is_lossless(track: &Track) -> bool {
 pub(super) fn build(snapshot: &Snapshot, ui: &Ui) -> Built {
     let search = &snapshot.catalog.search;
     let mut page = Built::titled("Cerca");
+    page.genre_covers = Arc::clone(&snapshot.catalog.genre_covers);
     match &search.results {
         Load::Idle => {
             history(&mut page, &snapshot.library.search_history);
@@ -186,28 +202,6 @@ pub(super) fn build(snapshot: &Snapshot, ui: &Ui) -> Built {
             official_artists,
             official_artist,
         );
-    }
-
-    if matches!(kind, Kind::All | Kind::Playlists) && !local.playlists.is_empty() {
-        let refs: Vec<&LocalPlaylist> = local.playlists.iter().collect();
-        cards(
-            &mut page,
-            "local-playlists",
-            "Le tue playlist",
-            format!("{} playlist", refs.len()),
-            refs,
-            local_playlist_row,
-        );
-    }
-
-    if matches!(kind, Kind::All | Kind::Songs) && !local.tracks.is_empty() {
-        push_local_tracks(&mut page, &local.tracks);
-    } else if kind == Kind::Lossless {
-        let lossless_local: Vec<LocalTrack> =
-            local.tracks.iter().filter(|item| is_lossless(&item.track)).cloned().collect();
-        if !lossless_local.is_empty() {
-            push_local_tracks(&mut page, &lossless_local);
-        }
     }
 
     if matches!(kind, Kind::All | Kind::Songs) {

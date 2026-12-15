@@ -66,7 +66,11 @@ fn release(n: u32, kind: &str) -> SourcePlaylist {
 
 /// A core that searched «low»: the three answers with `results`, `meta`, and nothing on Archive.
 fn searched(results: Result<SearchResults, AppError>, meta: MetaSearch) -> LocalCore {
-    let mut core = LocalCore::new(Config::default(), 1);
+    searched_on(LocalCore::new(Config::default(), 1), results, meta)
+}
+
+/// Like [`searched`], on a core that already has a library.
+fn searched_on(mut core: LocalCore, results: Result<SearchResults, AppError>, meta: MetaSearch) -> LocalCore {
     core.send(Command::Catalog(CatalogCmd::SearchInput("low".into())));
     core.fire_search();
     let jobs = core.take_jobs();
@@ -263,6 +267,61 @@ fn search_includes_local_fuzzy_matches_when_server_is_empty_or_failed() {
     assert_eq!(page.status, PageStatus::Ready);
     assert!(kinds(&page).iter().any(|k| k == "# Nella tua libreria"));
     assert!(kinds(&page).iter().any(|k| k.contains("Ocha e caffè")));
+}
+
+/// The app keys its lazy list with `Row::key`: two rows with one key crash it.
+fn row_key(row: &Row) -> &str {
+    match row {
+        Row::Heading { key, .. }
+        | Row::Note { key, .. }
+        | Row::Track { key, .. }
+        | Row::Download { key, .. }
+        | Row::Saved { key, .. }
+        | Row::Item { key, .. }
+        | Row::Chips { key, .. }
+        | Row::Action { key, .. }
+        | Row::Person { key, .. }
+        | Row::JamStart { key, .. }
+        | Row::JamRoom { key, .. } => key,
+    }
+}
+
+#[test]
+fn every_row_key_of_a_search_page_is_unique_and_local_matches_appear_once() {
+    let results = SearchResults { tracks: vec![track(1), track(2)], ..SearchResults::default() };
+    let meta = MetaSearch {
+        tracks: (1..=3).map(source).collect(),
+        artists: vec![MetaArtist { id: 9, name: "Low".into(), image_url: None, fans: 12_400 }],
+        lists: vec![release(1, "album"), release(2, "playlist")],
+    };
+    let mut library = LocalCore::new(Config::default(), 1);
+    let mut liked = track(30);
+    liked.title = "Low tide".into();
+    library.send(Command::library(LibraryCmd::ToggleLike(liked)));
+    library.send(Command::library(LibraryCmd::CreatePlaylist {
+        id: Uuid::from_u128(77),
+        name: "Lowlands".into(),
+        tracks: vec![track(31)],
+        pending: vec![],
+    }));
+    let core = searched_on(library, Ok(results), meta);
+    for chip in 0..6 {
+        let page = search::build(&core.snapshot(), &Ui { chip, ..Ui::default() });
+        let mut seen = std::collections::HashSet::new();
+        for row in &page.rows {
+            assert!(
+                seen.insert(row_key(row)),
+                "chip {chip}: key {:?} twice in {:#?}",
+                row_key(row),
+                kinds(&page)
+            );
+        }
+        assert_eq!(page.rows.len(), page.targets.len());
+    }
+    let all = kinds(&search::build(&core.snapshot(), &Ui::default()));
+    for heading in ["# Le tue playlist", "# Nella tua libreria"] {
+        assert_eq!(all.iter().filter(|row| *row == heading).count(), 1, "{heading} once: {all:#?}");
+    }
 }
 
 fn album_track(n: u128, album: u128) -> Track {
@@ -483,6 +542,42 @@ fn an_invalid_route_is_a_failed_page() {
         &mut downloads::Memo::default(),
     );
     assert!(matches!(page.status, PageStatus::Failed { .. }));
+}
+
+#[test]
+fn the_explore_tiles_search_their_cover_query_and_follow_the_covers_that_arrive() {
+    let mut core = LocalCore::new(Config::default(), 1);
+    let mut model = Model::new(Page::Search);
+    assert!(model.take(&core.snapshot()));
+    // Opening the page asks for the covers (the page's `ensure`), reading the tiles asks for nothing.
+    assert!(matches!(
+        Page::Search.ensure(&core.snapshot()).as_slice(),
+        [Command::Catalog(CatalogCmd::EnsureGenres)]
+    ));
+    let before = search::explore_tiles(Some(&core.snapshot().catalog.genre_covers));
+    assert_eq!(before.len(), psytify_core::catalog::EXPLORE_GENRES.len());
+    assert!(before.iter().all(|tile| tile.cover_url.is_none()));
+    assert!(core.take_jobs().is_empty(), "reading the tiles sends nothing");
+    // What a tap searches is what the cover was found with, not the Italian title.
+    let hip_hop = &before[0];
+    assert_eq!((hip_hop.title.as_str(), hip_hop.search_query.as_str()), ("Hip-Hop", "hip hop"));
+    let classical = before.iter().find(|tile| tile.title == "Classica").unwrap();
+    assert_eq!(classical.search_query, "classical");
+
+    core.send(Command::Catalog(CatalogCmd::EnsureGenres));
+    let epoch = core
+        .take_jobs()
+        .into_iter()
+        .find_map(|job| if let PendingJob::GenreCovers { epoch } = job { Some(epoch) } else { None })
+        .unwrap();
+    assert!(!model.take(&core.snapshot()), "the job in flight changes nothing on the page");
+    let covers = std::collections::HashMap::from([("Hip-Hop".to_owned(), "https://img/hh.jpg".to_owned())]);
+    core.genre_covers_loaded(epoch, covers);
+    assert!(model.take(&core.snapshot()), "the covers arrive: the page moves, the app reads the tiles again");
+    let after = search::explore_tiles(Some(&core.snapshot().catalog.genre_covers));
+    assert_eq!(after[0].cover_url.as_deref(), Some("https://img/hh.jpg"));
+    assert!(after[1..].iter().all(|tile| tile.cover_url.is_none()));
+    assert!(!model.take(&core.snapshot()), "nothing new after that");
 }
 
 fn model(page: Page) -> Model {

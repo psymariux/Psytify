@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.core.CoreHub
+import dev.psytify.app.design.ArtworkShape
 import dev.psytify.app.design.LocalReduceMotion
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyPalette
@@ -134,6 +135,7 @@ fun SearchScreen(
     val view by page.view.collectAsStateWithLifecycle()
     val home by CoreHub.home.collectAsStateWithLifecycle()
     val chips = view?.rows?.firstOrNull() as? PageRow.Chips
+    // The tiles are read from the core's snapshot; the page's version moves when their covers arrive.
     val genres = remember(home?.version, view?.version) {
         CoreHub.core?.searchExploreGenreTiles() ?: fallbackExploreTiles()
     }
@@ -229,7 +231,8 @@ fun SearchScreen(
                                                 modifier = Modifier.weight(1f),
                                                 onClick = {
                                                     focus.clearFocus()
-                                                    onQuery(genre.title)
+                                                    // The cover was found with this query: search the same words.
+                                                    onQuery(genre.searchQuery)
                                                 },
                                             )
                                         }
@@ -376,6 +379,7 @@ private fun fallbackExploreTiles(): List<ExploreGenreTile> =
             num = "%02d".format(ix + 1),
             title = title,
             subtitle = "",
+            searchQuery = title,
             coverUrl = null,
         )
     }
@@ -395,7 +399,7 @@ private fun LinkHintCard(title: String, detail: String, icons: List<ImageVector>
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             icons.forEach { icon ->
-                Icon(icon, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(18.dp))
+                Icon(icon, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(22.dp))
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

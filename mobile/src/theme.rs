@@ -91,7 +91,7 @@ pub struct ArtworkTheme {
     pub backdrop: Cover,
 }
 
-/// Legible artwork-derived colour field and accent for genre cards, keeping WCAG AA contrast.
+/// Legible artwork-derived colour field and accent for the genre tiles of Search, keeping WCAG AA contrast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct ArtSwatch {
     pub field: u32,
@@ -112,6 +112,9 @@ fn lerp_rgb(a: Rgba, b: Rgba, t: f32) -> Rgba {
 }
 
 /// Derives an AA-legible field, bright kicker, and subtitle colour from `theme`. Pure.
+///
+/// Artwork colour belongs to the expanded player and, by an explicit owner decision, to the genre tiles
+/// of Search («Esplora generi e mood»), the second sanctioned use: nowhere else.
 #[uniffi::export]
 pub fn artwork_swatch(theme: &ArtworkTheme) -> ArtSwatch {
     let raw_field = rgba_from_argb(theme.immersive);

@@ -1104,22 +1104,13 @@ impl PsytifyCore {
         self.inner.stop(None).await
     }
 
-    /// The 10 «Esplora generi e mood» tiles with their representative album/track cover URLs once
-    /// loaded by the core (`CatalogCmd::EnsureGenres`).
+    /// The 10 «Esplora generi e mood» tiles with their representative album/track cover URLs, as the
+    /// core has them now. Only reads: the Search page asks the core for the covers when it opens
+    /// (`CatalogCmd::EnsureGenres`), and its version moves when they arrive, so the app reads the tiles
+    /// again then.
     pub fn search_explore_genre_tiles(&self) -> Vec<ExploreGenreTile> {
-        let covers = self.inner.snapshot().map(|s| Arc::clone(&s.catalog.genre_covers));
-        if covers.as_ref().is_some_and(|c| c.is_empty()) {
-            self.inner.send(Command::Catalog(CatalogCmd::EnsureGenres));
-        }
-        psytify_core::catalog::EXPLORE_GENRES
-            .iter()
-            .map(|genre| ExploreGenreTile {
-                num: genre.num.to_owned(),
-                title: genre.title.to_owned(),
-                subtitle: genre.subtitle.to_owned(),
-                cover_url: covers.as_ref().and_then(|c| c.get(genre.title).cloned()),
-            })
-            .collect()
+        let snapshot = self.inner.snapshot();
+        pages::search::explore_tiles(snapshot.as_deref().map(|snapshot| &*snapshot.catalog.genre_covers))
     }
 }
 
@@ -1127,8 +1118,11 @@ impl PsytifyCore {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExploreGenreTile {
     pub num: String,
+    /// The Italian name shown on the tile.
     pub title: String,
     pub subtitle: String,
+    /// What a tap searches: the words the cover was found with.
+    pub search_query: String,
     pub cover_url: Option<String>,
 }
 

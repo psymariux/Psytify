@@ -47,6 +47,8 @@ const HOME_RELEASES: u32 = 100;
 const HOME_ALBUMS: u32 = 24;
 /// After how long the backend's new releases are asked again, at the next visit to the Home.
 pub const RELEASES_STALE: Duration = Duration::from_secs(30 * 60);
+/// After a failed fetch of the genre covers, how long a visit to Search waits before asking again.
+pub const GENRE_RETRY: Duration = Duration::from_secs(60);
 /// Tracks per page of the library list.
 const LIBRARY_PAGE: u32 = 50;
 /// Albums shown in the library (a single page, from A to Z).
@@ -449,9 +451,13 @@ pub(crate) struct Catalog {
     /// What the domain asks of the library and of playback, waiting for the passing.
     library: Vec<LibraryCmd>,
     playback: Vec<PlaybackCmd>,
-    /// Whether `Job::GenreCovers` is currently in flight or has populated at least one cover.
-    genres_loading: bool,
+    /// The epoch of the `Job::GenreCovers` in flight, if any: only its answer ends the wait.
+    genres_loading: Option<u64>,
+    /// The covers of the genre tiles have been fetched (at least one).
     genres_loaded: bool,
+    /// When the last fetch of the genre covers came back with none: a visit to Search does not ask
+    /// again for [`GENRE_RETRY`].
+    genres_failed: Option<Instant>,
 }
 
 impl Default for Catalog {
@@ -486,8 +492,9 @@ impl Catalog {
             query: None,
             library: Vec::new(),
             playback: Vec::new(),
-            genres_loading: false,
+            genres_loading: None,
             genres_loaded: false,
+            genres_failed: None,
         }
     }
 
@@ -555,8 +562,9 @@ impl Catalog {
         view.album = None;
         view.artist = None;
         view.genre_covers = Arc::default();
-        self.genres_loading = false;
+        self.genres_loading = None;
         self.genres_loaded = false;
+        self.genres_failed = None;
         // The other backend's new releases are not this one's.
         self.library.push(LibraryCmd::HomeReleases(None));
         self.load_home(now, effects);
@@ -714,8 +722,11 @@ impl Catalog {
             }
             CatalogCmd::OpenMetaArtist(id) => Self::run(effects, Job::MetaArtist { api: self.api(), id }),
             CatalogCmd::EnsureGenres => {
-                if !self.genres_loading && !self.genres_loaded {
-                    self.genres_loading = true;
+                let waiting = self
+                    .genres_failed
+                    .is_some_and(|failed| now.saturating_duration_since(failed) < GENRE_RETRY);
+                if self.genres_loading.is_none() && !self.genres_loaded && !waiting {
+                    self.genres_loading = Some(self.home_epoch);
                     Self::run(effects, Job::GenreCovers { api: self.api(), epoch: self.home_epoch });
                 }
             }
@@ -1086,8 +1097,20 @@ impl Catalog {
                 Err(err) => CatalogEvent::MetaArtistFailed(err),
             }),
             Done::GenreCovers { epoch, covers } => {
-                self.genres_loading = false;
-                if epoch == self.home_epoch && !covers.is_empty() {
+                // The answer of an earlier job (the backend changed under it) is not the one waited
+                // for: it must not end the wait of the job in flight.
+                if self.genres_loading != Some(epoch) {
+                    return;
+                }
+                self.genres_loading = None;
+                if epoch != self.home_epoch {
+                    // The catalogue changed while it ran: the next visit asks again.
+                    return;
+                }
+                if covers.is_empty() {
+                    self.genres_failed = Some(now);
+                } else {
+                    self.genres_failed = None;
                     self.genres_loaded = true;
                     self.view_mut().genre_covers = Arc::new(covers);
                 }
@@ -2255,10 +2278,11 @@ mod tests {
         assert!(matches!(started.as_slice(), [Job::GenreCovers { epoch: 0, .. }]));
         // While in flight, a second EnsureGenres does nothing.
         assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty());
-        // An empty/failed outcome leaves genres_loaded = false so a later visit can retry.
+        // An empty/failed outcome leaves genres_loaded = false so a later visit can retry, but not at once.
         rig.done(Done::GenreCovers { epoch: 0, covers: HashMap::new() });
         assert!(rig.view().genre_covers.is_empty());
-
+        assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty(), "no retry while the failure is fresh");
+        rig.wait(GENRE_RETRY + Duration::from_secs(1));
         let retried = jobs(rig.cmd(CatalogCmd::EnsureGenres));
         assert_eq!(retried.len(), 1);
 
@@ -2273,6 +2297,26 @@ mod tests {
         assert_eq!(rig.view().genre_covers.len(), 2);
         // Once populated, EnsureGenres is a no-op.
         assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty());
+    }
+
+    #[test]
+    fn a_stale_genre_answer_does_not_end_the_wait_of_the_job_in_flight() {
+        let mut rig = Rig::new();
+        assert_eq!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).len(), 1);
+        // The catalogue changes under the job: its epoch is now the older one.
+        rig.cmd(CatalogCmd::Changed);
+        // A later job could only start after the first answered; a stale answer for another epoch
+        // is ignored and the wait goes on.
+        rig.done(Done::GenreCovers { epoch: 99, covers: HashMap::from([("Rock".into(), "u".into())]) });
+        assert!(rig.view().genre_covers.is_empty());
+        assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty(), "the first job is still in flight");
+        // The answer of the job in flight ends the wait; its covers are dropped (the epoch moved on) and
+        // the next visit asks again, without a failure delay.
+        rig.done(Done::GenreCovers { epoch: 0, covers: HashMap::from([("Rock".into(), "u".into())]) });
+        assert!(rig.view().genre_covers.is_empty());
+        assert_eq!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).len(), 1);
+        rig.done(Done::GenreCovers { epoch: 1, covers: HashMap::from([("Rock".into(), "u".into())]) });
+        assert_eq!(rig.view().genre_covers.len(), 1);
     }
 
     #[test]

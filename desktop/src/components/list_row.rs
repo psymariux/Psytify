@@ -229,7 +229,8 @@ pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(glyph, tint).size((side * 0.5).clamp(16.0, 28.0)))
+                // 22 dp on the 40 dp tile: Spotify's mark is not drawn under 21 px.
+                .child(Icon::new(glyph, tint).size((side * 0.55).clamp(16.0, 28.0)))
                 .into_any_element()
         }
         RowArt::None => div().into_any_element(),

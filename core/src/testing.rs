@@ -766,6 +766,15 @@ impl LocalCore {
         self.catalog_done(catalog::Done::Discover { ticket, result: result.map(Box::new) })
     }
 
+    /// The genre-covers job of `epoch` has answered with `covers` (by genre title).
+    pub fn genre_covers_loaded(
+        &mut self,
+        epoch: u64,
+        covers: std::collections::HashMap<String, String>,
+    ) -> Option<Arc<Snapshot>> {
+        self.catalog_done(catalog::Done::GenreCovers { epoch, covers })
+    }
+
     /// The search number `ticket` has answered from the official catalog.
     pub fn meta_searched(
         &mut self,

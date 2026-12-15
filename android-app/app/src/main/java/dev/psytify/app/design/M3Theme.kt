@@ -149,7 +149,9 @@ fun ForceDarkContent(content: @Composable () -> Unit) {
 
 /**
  * The theme of the cover at [url], from the core (computed once there, cached), for the expanded player
- * only: the shell, the lists, the headers and Settings never take the artwork's colour (D-015). The last
+ * and, by an explicit owner decision, the «Esplora generi e mood» tiles of Search (`artworkSwatch`: the tile's
+ * field takes the colour of the genre's cover): the shell, the lists, the headers and Settings never take the
+ * artwork's colour (D-015). The last
  * theme that resolved is held while the next one loads, so the scheme fades from it instead of jumping
  * back to the seed; null until the first one arrives or without a cover.
  */

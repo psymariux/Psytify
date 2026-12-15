@@ -13,9 +13,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Corners, Entity, InteractiveElement, IntoElement, ListAlignment,
-    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas, div, list,
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::{
     AlbumSummary, ArtistSummary, DiscoverItem, MetaArtist, SearchResults, SourceItem, SourceKind,
@@ -1931,12 +1930,21 @@ fn filter_chip(
 
 /// Height (dp) of each Apple Music / Spotify-style «Esplora generi e mood» visual card.
 const GENRE_CARD_H: f32 = 114.0;
-/// Unrotated square side (dp) of the tilted cover art in the bottom-right corner of a genre card.
-const GENRE_COVER_SIDE: f32 = 74.0;
-/// Clockwise tilt angle (degrees) for the genre card cover art.
-const GENRE_TILT_DEG: f32 = 20.0;
+/// Square side (dp) of the cover in the bottom-right corner of a genre card. The deposit's covers are
+/// already the centred square of their source, so a source that is not square fills it all the same.
+const GENRE_COVER_SIDE: f32 = 64.0;
 /// Minimum WCAG AA contrast for genre card subtitles over artwork-derived fields.
 const GENRE_SUBTITLE_CONTRAST: f64 = 4.5;
+
+/// Side (dp) of the Spotify and YouTube marks: Spotify's guidelines ask for 21 px at least. The marks stay
+/// monochrome `on-surface`, which both brands allow.
+const BRAND_MARK_DP: f32 = 22.0;
+const _: () = assert!(BRAND_MARK_DP >= 21.0, "Spotify's mark is not drawn under 21 px");
+
+/// «10 GENERI E MOOD»: the metadata beside the Esplora title, counted from the tiles shown. Pure.
+fn genre_count_label(count: usize) -> String {
+    format!("{count} GENERI E MOOD")
+}
 
 fn playlist_brand_glyph(service: &str) -> Glyph {
     match service {
@@ -2037,38 +2045,14 @@ impl SearchPage {
             focus_ring(identity::shape::TILE, wired.focus.clone())
         };
 
-        let art_box_side = GENRE_COVER_SIDE * 1.48;
-        let has_ready_art = cover_url.as_deref().is_some_and(|url| {
-            let cover_px = f32::from(dp(GENRE_COVER_SIDE)) * window.scale_factor();
-            let corner_px = f32::from(dp(identity::shape::XS * 2.0)) * window.scale_factor();
-            Covers::rotated(url, cover_px, GENRE_TILT_DEG, corner_px, cx).is_some()
-        });
+        let has_ready_art = cover_url.as_deref().is_some_and(|url| Covers::art(url, cx).is_some());
 
         let art_layer: AnyElement = if let Some(url) = cover_url.filter(|_| has_ready_art) {
-            let corner_dp = identity::shape::XS * 2.0;
             div()
                 .absolute()
-                .bottom(dp(-14.0))
-                .right(dp(-10.0))
-                .size(dp(art_box_side))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, cx| {
-                            let scale = window.scale_factor();
-                            let cover_px = f32::from(dp(GENRE_COVER_SIDE)) * scale;
-                            let corner_px = f32::from(dp(corner_dp)) * scale;
-                            if let Some((image, _)) =
-                                Covers::rotated(&url, cover_px, GENRE_TILT_DEG, corner_px, cx)
-                            {
-                                Covers::drain_retired(window, cx);
-                                let _ =
-                                    window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
+                .bottom(dp(SPACE_3))
+                .right(dp(SPACE_3))
+                .child(Cover::new(GENRE_COVER_SIDE).radius(identity::shape::XS * 2.0).url(Some(url.into())))
                 .into_any_element()
         } else {
             // Refined typographic + icon fallback while artwork is loading or offline.
@@ -2094,7 +2078,7 @@ impl SearchPage {
                 .into_any_element()
         };
 
-        let text_pad_r = if has_ready_art { 64.0 } else { 36.0 };
+        let text_pad_r = if has_ready_art { GENRE_COVER_SIDE + SPACE_2 } else { 36.0 };
         let card = wired
             .element
             .relative()
@@ -2141,7 +2125,8 @@ impl SearchPage {
             )
             .child(ring);
         let card = hairline_border(card, hairline(window)).border_color(border);
-        let query = SharedString::from(genre.title);
+        // The cover was found with the genre's search query: the tap searches the same words.
+        let query = SharedString::from(genre.search_query);
         with_click(
             card,
             Some(std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -2328,7 +2313,7 @@ impl SearchPage {
                             div()
                                 .id_type(METADATA)
                                 .text_color(md::c(scheme.on_surface_variant))
-                                .child("10 GENERI E MOOD"),
+                                .child(genre_count_label(EXPLORE_GENRES.len())),
                         ),
                 )
                 .child(div().w_full().flex().flex_col().gap(dp(SPACE_3)).children(genre_rows)),
@@ -2378,14 +2363,14 @@ impl SearchPage {
                         .flex()
                         .items_center()
                         .gap(dp(6.0))
-                        .child(Icon::new(SPOTIFY_GLYPH, brand_tint).size(16.0))
-                        .child(Icon::new(YOUTUBE_GLYPH, brand_tint).size(16.0))
+                        .child(Icon::new(SPOTIFY_GLYPH, brand_tint).size(BRAND_MARK_DP))
+                        .child(Icon::new(YOUTUBE_GLYPH, brand_tint).size(BRAND_MARK_DP))
                         .into_any_element(),
                     "Link playlist Spotify o YouTube",
                     "Incolla l'URL per importare i brani in una playlist",
                 ))
                 .child(hint(
-                    Icon::new(YOUTUBE_GLYPH, brand_tint).size(16.0).into_any_element(),
+                    Icon::new(YOUTUBE_GLYPH, brand_tint).size(BRAND_MARK_DP).into_any_element(),
                     "Link video YouTube",
                     "Incolla l'URL di un video per riprodurlo subito",
                 )),
@@ -2896,6 +2881,12 @@ mod tests {
         assert_eq!(playlist_brand_glyph("YouTube"), YOUTUBE_GLYPH);
         assert_eq!(playlist_brand_glyph("YouTube Music"), YOUTUBE_GLYPH);
         assert_eq!(playlist_brand_glyph("Deezer"), icons::FORMAT_LIST_BULLETED);
+    }
+
+    #[test]
+    fn the_genre_label_counts_the_tiles() {
+        assert_eq!(genre_count_label(EXPLORE_GENRES.len()), "10 GENERI E MOOD");
+        assert_eq!(genre_count_label(3), "3 GENERI E MOOD");
     }
 
     #[test]

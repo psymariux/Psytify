@@ -249,9 +249,11 @@ fn score_token(query_tok: &str, cand_tok: &str) -> Option<u32> {
     if q_len >= 3 && cand_tok.contains(query_tok) {
         return Some(70);
     }
+    // A short word is a different word after one slip ("rock" and "lock", "pop" and "top"): the
+    // typo tolerance starts at five characters.
     let max_edits = match q_len {
-        0..=2 => 0,
-        3..=5 => 1,
+        0..=4 => 0,
+        5 => 1,
         _ => 2,
     };
     if max_edits == 0 || q_len.abs_diff(c_len) > max_edits {
@@ -272,9 +274,33 @@ fn score_token(query_tok: &str, cand_tok: &str) -> Option<u32> {
 /// Supports diacritic folding, `feat.` stripping, punctuation normalization, multi-token matching,
 /// and typo-tolerant fuzzy token distance. Pure.
 pub fn text_match_score(query: &str, candidate: &str) -> u32 {
-    let q_norm = normalize_text(query);
-    let c_norm = normalize_text(candidate);
-    text_match_score_norm(&q_norm, &c_norm)
+    match_normalized(&normalize_text(query), candidate)
+}
+
+/// [`text_match_score`] for a query that is already [`normalize_text`]ed: a search scores many
+/// candidates against one query, which is normalised once.
+fn match_normalized(q_norm: &str, candidate: &str) -> u32 {
+    text_match_score_norm(q_norm, &normalize_text(candidate))
+}
+
+/// A search query prepared once for scoring many candidates.
+struct Prepared {
+    /// [`normalize_text`] of the query.
+    norm: String,
+    /// The `"Artist - Title"` halves, each normalised.
+    split: Option<(String, String)>,
+}
+
+impl Prepared {
+    fn new(query: &str) -> Self {
+        let split = split_artist_title(query)
+            .map(|(artist, title)| (normalize_text(&artist), normalize_text(&title)));
+        Self { norm: normalize_text(query), split }
+    }
+
+    fn score(&self, candidate: &str) -> u32 {
+        match_normalized(&self.norm, candidate)
+    }
 }
 
 fn text_match_score_norm(q_norm: &str, c_norm: &str) -> u32 {
@@ -386,54 +412,53 @@ impl LocalSearchResults {
     }
 }
 
-fn score_track_fields(query: &str, split: Option<&(String, String)>, track: &Track) -> u32 {
-    if let Some((q_artist, q_title)) = split {
-        let a_score = text_match_score(q_artist, &track.artist.name);
-        let t_score = text_match_score(q_title, &track.title);
+fn score_track_fields(query: &Prepared, track: &Track) -> u32 {
+    if let Some((q_artist, q_title)) = &query.split {
+        let a_score = match_normalized(q_artist, &track.artist.name);
+        let t_score = match_normalized(q_title, &track.title);
         if a_score > 0 && t_score > 0 {
             return (t_score * 3 + a_score * 2) / 5 + 120;
         }
     }
-    let title = text_match_score(query, &track.title);
-    let artist = text_match_score(query, &track.artist.name);
-    let album = track.album.as_ref().map_or(0, |a| text_match_score(query, &a.title));
-    let combined = text_match_score(query, &format!("{} {}", track.artist.name, track.title));
+    let title = query.score(&track.title);
+    let artist = query.score(&track.artist.name);
+    let album = track.album.as_ref().map_or(0, |a| query.score(&a.title));
+    let combined = query.score(&format!("{} {}", track.artist.name, track.title));
     title.max(artist.saturating_sub(40)).max(album.saturating_sub(60)).max(combined)
 }
 
 /// Runs typo-tolerant local fuzzy matching across liked songs, recent listens, local playlists,
 /// saved albums, followed artists, and optional loaded library tracks. Pure.
 pub fn local_search(query: &str, library: &LibraryView, extra_tracks: &[Track]) -> LocalSearchResults {
-    let q_norm = normalize_text(query);
-    if q_norm.is_empty() {
+    let query = Prepared::new(query);
+    if query.norm.is_empty() {
         return LocalSearchResults::default();
     }
-    let split = split_artist_title(query);
 
     // Collect tracks in priority order so personal collections keep precedence on equal scores.
     let mut candidates: Vec<(Track, LocalSource, u32)> = Vec::new();
     for track in library.liked.iter() {
-        let score = score_track_fields(query, split.as_ref(), track);
+        let score = score_track_fields(&query, track);
         if score > 0 {
             candidates.push((track.clone(), LocalSource::Liked, score));
         }
     }
     for track in library.recent.iter() {
-        let score = score_track_fields(query, split.as_ref(), track);
+        let score = score_track_fields(&query, track);
         if score > 0 {
             candidates.push((track.clone(), LocalSource::Recent, score));
         }
     }
     for playlist in library.playlists.iter() {
         for track in &playlist.tracks {
-            let score = score_track_fields(query, split.as_ref(), track);
+            let score = score_track_fields(&query, track);
             if score > 0 {
                 candidates.push((track.clone(), LocalSource::Playlist, score));
             }
         }
     }
     for track in extra_tracks {
-        let score = score_track_fields(query, split.as_ref(), track);
+        let score = score_track_fields(&query, track);
         if score > 0 {
             candidates.push((track.clone(), LocalSource::Library, score));
         }
@@ -456,13 +481,9 @@ pub fn local_search(query: &str, library: &LibraryView, extra_tracks: &[Track]) 
         .playlists
         .iter()
         .filter_map(|playlist| {
-            let name_score = text_match_score(query, &playlist.name);
-            let track_score = playlist
-                .tracks
-                .iter()
-                .map(|t| score_track_fields(query, split.as_ref(), t))
-                .max()
-                .unwrap_or(0);
+            let name_score = query.score(&playlist.name);
+            let track_score =
+                playlist.tracks.iter().map(|t| score_track_fields(&query, t)).max().unwrap_or(0);
             let best = name_score.max(track_score.saturating_sub(150));
             (best > 0).then(|| LocalPlaylist { playlist: playlist.clone(), score: best })
         })
@@ -474,13 +495,12 @@ pub fn local_search(query: &str, library: &LibraryView, extra_tracks: &[Track]) 
         .saved_albums
         .iter()
         .filter_map(|album| {
-            let score = if let Some((q_artist, q_title)) = split.as_ref() {
-                let a = text_match_score(q_artist, &album.artist.name);
-                let t = text_match_score(q_title, &album.title);
+            let score = if let Some((q_artist, q_title)) = &query.split {
+                let a = match_normalized(q_artist, &album.artist.name);
+                let t = match_normalized(q_title, &album.title);
                 if a > 0 && t > 0 { (t * 3 + a * 2) / 5 } else { 0 }
             } else {
-                text_match_score(query, &album.title)
-                    .max(text_match_score(query, &album.artist.name).saturating_sub(50))
+                query.score(&album.title).max(query.score(&album.artist.name).saturating_sub(50))
             };
             (score > 0).then(|| (score, album.clone()))
         })
@@ -492,7 +512,7 @@ pub fn local_search(query: &str, library: &LibraryView, extra_tracks: &[Track]) 
         .followed
         .iter()
         .filter_map(|artist| {
-            let score = text_match_score(query, &artist.name);
+            let score = query.score(&artist.name);
             (score > 0).then(|| (score, artist.clone()))
         })
         .collect();
@@ -529,8 +549,8 @@ pub struct BestCandidates<'a> {
 /// element of each slice), using query normalization, `"Artist - Title"` splitting, and fuzzy matching.
 /// Pure.
 pub fn pick_best_match(query: &str, candidates: &BestCandidates<'_>) -> Option<BestMatch> {
-    let q_norm = normalize_text(query);
-    let split = split_artist_title(query);
+    let query = Prepared::new(query);
+    let q_norm = query.norm.as_str();
     // (tier, kind_priority, sub_score, reverse_index)
     let mut best: Option<((u8, u8, u32, usize), BestMatch)> = None;
     let mut consider = |score: u32, priority: u8, ix: usize, candidate: BestMatch| {
@@ -541,71 +561,58 @@ pub fn pick_best_match(query: &str, candidates: &BestCandidates<'_>) -> Option<B
         }
     };
 
-    let split_mode = split.is_some();
+    let split_mode = query.split.is_some();
 
     for (ix, artist) in candidates.official_artists.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let rich = u8::from(artist.fans > 0 || artist.image_url.is_some());
         let prio = if split_mode { 55 + rich } else { 70 + rich };
-        let score = if q_norm.is_empty() { 0 } else { text_match_score(query, &artist.name) };
+        let score = if q_norm.is_empty() { 0 } else { query.score(&artist.name) };
         consider(score, prio, ix, BestMatch::OfficialArtist(ix));
     }
 
     for (ix, artist) in candidates.server_artists.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let prio = if split_mode { 54 } else { 69 };
-        let score = if q_norm.is_empty() { 0 } else { text_match_score(query, &artist.name) };
+        let score = if q_norm.is_empty() { 0 } else { query.score(&artist.name) };
         consider(score, prio, ix, BestMatch::ServerArtist(ix));
     }
 
     for (ix, track) in candidates.tracks.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let prio = if split_mode { 85 } else { 62 };
-        let score = if q_norm.is_empty() {
-            0
-        } else {
-            score_pair(query, split.as_ref(), &track.artist.name, &track.title)
-        };
+        let score = if q_norm.is_empty() { 0 } else { score_pair(&query, &track.artist.name, &track.title) };
         consider(score, prio, ix, BestMatch::Track(ix));
     }
 
     for (ix, source) in candidates.sources.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let prio = if split_mode { 83 } else { 60 };
-        let score = if q_norm.is_empty() {
-            0
-        } else {
-            score_pair(query, split.as_ref(), &source.artist, &source.title)
-        };
+        let score = if q_norm.is_empty() { 0 } else { score_pair(&query, &source.artist, &source.title) };
         consider(score, prio, ix, BestMatch::Source(ix));
     }
 
     for (ix, album) in candidates.server_albums.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let prio = if split_mode { 72 } else { 52 };
-        let score = if q_norm.is_empty() {
-            0
-        } else {
-            score_pair(query, split.as_ref(), &album.artist.name, &album.title)
-        };
+        let score = if q_norm.is_empty() { 0 } else { score_pair(&query, &album.artist.name, &album.title) };
         consider(score, prio, ix, BestMatch::ServerAlbum(ix));
     }
 
     for (ix, album) in candidates.official_albums.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let prio = if split_mode { 70 } else { 50 };
-        let score =
-            if q_norm.is_empty() { 0 } else { score_pair(query, split.as_ref(), &album.owner, &album.title) };
+        let score = if q_norm.is_empty() { 0 } else { score_pair(&query, &album.owner, &album.title) };
         consider(score, prio, ix, BestMatch::OfficialAlbum(ix));
     }
 
     for (ix, playlist) in candidates.official_playlists.iter().take(MAX_RANK_CANDIDATES).enumerate() {
         let prio = 40;
-        let score = if q_norm.is_empty() { 0 } else { text_match_score(query, &playlist.title) };
+        let score = if q_norm.is_empty() { 0 } else { query.score(&playlist.title) };
         consider(score, prio, ix, BestMatch::OfficialPlaylist(ix));
     }
 
     best.map(|(_, item)| item)
 }
 
-fn score_pair(query: &str, split: Option<&(String, String)>, artist: &str, title: &str) -> u32 {
-    if let Some((q_artist, q_title)) = split {
-        let a_score = text_match_score(q_artist, artist);
-        let t_score = text_match_score(q_title, title);
+fn score_pair(query: &Prepared, artist: &str, title: &str) -> u32 {
+    if let Some((q_artist, q_title)) = &query.split {
+        let a_score = match_normalized(q_artist, artist);
+        let t_score = match_normalized(q_title, title);
         if a_score > 0 && t_score > 0 {
             // Exact artist + exact title gives full 1000 tier.
             if a_score >= 900 && t_score >= 900 {
@@ -615,8 +622,8 @@ fn score_pair(query: &str, split: Option<&(String, String)>, artist: &str, title
         }
         return t_score.min(600);
     }
-    let title_score = text_match_score(query, title);
-    let combined = text_match_score(query, &format!("{artist} {title}"));
+    let title_score = query.score(title);
+    let combined = query.score(&format!("{artist} {title}"));
     // Keep pure title exact match above combined-only matches, while allowing "Artist Title" queries
     // to surface the right track cleanly.
     title_score.max(combined.min(860))
@@ -688,6 +695,57 @@ mod tests {
         assert!(text_match_score("lantenre", "Piccole Lanterne") > 0);
         assert!(text_match_score("cafffe", "Ocha e caffè") > 0);
         assert_eq!(text_match_score("xy", "Piccole Lanterne"), 0);
+    }
+
+    #[test]
+    fn a_short_word_is_not_a_typo_of_another_short_word() {
+        assert_eq!(text_match_score("rock", "Lock"), 0);
+        assert_eq!(text_match_score("pop", "Top"), 0);
+        assert_eq!(text_match_score("jazz", "Jaws"), 0);
+        // From five characters one slip is forgiven.
+        assert!(text_match_score("lanterne", "Lanterna") > 0);
+        assert!(text_match_score("mares", "Marea") > 0);
+        // The prefix and substring matches of short words stay.
+        assert!(text_match_score("roc", "Rock") > 0);
+        assert!(text_match_score("ock", "Rock") > 0);
+    }
+
+    /// `score_pair` as it was when every call normalised the query again.
+    fn reference_pair(query: &str, split: Option<&(String, String)>, artist: &str, title: &str) -> u32 {
+        if let Some((q_artist, q_title)) = split {
+            let a_score = text_match_score(q_artist, artist);
+            let t_score = text_match_score(q_title, title);
+            if a_score > 0 && t_score > 0 {
+                if a_score >= 900 && t_score >= 900 {
+                    return 1000;
+                }
+                return (t_score * 3 + a_score * 2) / 5;
+            }
+            return t_score.min(600);
+        }
+        let title_score = text_match_score(query, title);
+        let combined = text_match_score(query, &format!("{artist} {title}"));
+        title_score.max(combined.min(860))
+    }
+
+    #[test]
+    fn a_prepared_query_scores_like_the_text_it_came_from() {
+        let mut track = fixtures::track(5);
+        track.title = "Ocha e caffè (feat. Ospite)".into();
+        track.artist.name = "Marea Kuroi".into();
+        for text in ["caffe", "Marea Kuroi - Ocha e caffe", "mareq kuroi", "  OCHA!  ", "zzz"] {
+            let prepared = Prepared::new(text);
+            assert_eq!(prepared.norm, normalize_text(text));
+            assert_eq!(prepared.score(&track.title), text_match_score(text, &track.title), "{text}");
+            assert_eq!(
+                score_pair(&prepared, &track.artist.name, &track.title),
+                {
+                    let split = split_artist_title(text);
+                    reference_pair(text, split.as_ref(), &track.artist.name, &track.title)
+                },
+                "{text}"
+            );
+        }
     }
 
     #[test]

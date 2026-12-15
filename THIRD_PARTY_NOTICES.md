@@ -10,6 +10,13 @@ The icons in `design/assets/icons/lucide/` and the Android `ui/icon/` ImageVecto
 Some Lucide icons derive from Feather (MIT, Copyright (c) 2013-present Cole Bemis); that notice is kept in the same
 `LICENSE` file.
 
+## Simple Icons (brand marks)
+
+The monochrome brand marks in `design/assets/brands/` (`github.svg`, `google.svg`, `discord.svg`,
+`spotify.svg`, `youtube.svg`), the generated Android vector drawables `brand_*.xml`, and the matching
+Android `ImageVector`s (`BrandMarks.kt`) are from [Simple Icons](https://simpleicons.org/), released
+under CC0 1.0 Universal (public domain). All trademarks remain the property of their respective owners.
+
 ## SimpMusic (Android interface code)
 
 Parts of the Android Compose interface under `android-app/` are derived from

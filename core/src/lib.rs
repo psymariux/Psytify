@@ -31,6 +31,7 @@ pub mod offline;
 pub mod platform;
 pub mod player;
 pub mod playlist_cover;
+pub mod search;
 pub mod shared;
 pub mod snapshot;
 mod state;

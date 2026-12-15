@@ -6,7 +6,9 @@
 //! The colours come from the cover's theme (`ArtworkTheme`, computed off the UI thread and cached by the
 //! core) and are made legible here: the field is darkened until `text-primary` has at least
 //! [`FIELD_CONTRAST`] on it, the bright is lifted until it has [`BRIGHT_CONTRAST`] on the field. Artwork colour
-//! stays inside artwork regions and listening surfaces (D-015, D-017); nothing here is for Settings or forms.
+//! stays inside artwork regions and listening surfaces (D-015, D-017) and, by an explicit owner decision, the
+//! «Esplora generi e mood» tiles of Search, whose field is the colour of the genre's cover; nothing here is for
+//! Settings or forms.
 
 use std::collections::{HashMap, HashSet};
 

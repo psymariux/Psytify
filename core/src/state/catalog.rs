@@ -27,7 +27,7 @@ use crate::api::{
     LibraryPage, MetaArtist, MetaSearch, NewReleases, Page, SearchResults, Sort, SourceItem, SourcePlaylist,
     Track, TrackQuery,
 };
-use crate::catalog::{Load, clean_query, portrait_url};
+use crate::catalog::{EXPLORE_GENRES, Load, clean_query, portrait_url};
 use crate::config::{self, FollowedArtist, PlayStat};
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
@@ -47,6 +47,8 @@ const HOME_RELEASES: u32 = 100;
 const HOME_ALBUMS: u32 = 24;
 /// After how long the backend's new releases are asked again, at the next visit to the Home.
 pub const RELEASES_STALE: Duration = Duration::from_secs(30 * 60);
+/// After a failed fetch of the genre covers, how long a visit to Search waits before asking again.
+pub const GENRE_RETRY: Duration = Duration::from_secs(60);
 /// Tracks per page of the library list.
 const LIBRARY_PAGE: u32 = 50;
 /// Albums shown in the library (a single page, from A to Z).
@@ -98,6 +100,8 @@ pub enum CatalogCmd {
     ArchiveLibraryClose,
     /// Brings the official catalog's artist with this identifier into the server.
     OpenMetaArtist(u64),
+    /// Ensures representative album/track covers for the 10 «Esplora generi e mood» tiles are loaded.
+    EnsureGenres,
     /// The catalog has changed (an import): Home and library reload at the next visit.
     Changed,
 }
@@ -213,6 +217,8 @@ pub struct CatalogView {
     pub album: Option<(Uuid, Load<Arc<Album>>)>,
     /// The open artist and its loading.
     pub artist: Option<(Uuid, Load<Arc<ArtistPage>>)>,
+    /// Representative album/track cover URLs for the 10 «Esplora generi e mood» tiles (keyed by genre title).
+    pub genre_covers: Arc<HashMap<String, String>>,
     /// The latest events, from the oldest: a frontend shows those with a new `seq`, in order. If it
     /// forgets at most [`EVENTS`] between one read and the next, that is, never.
     pub events: Arc<VecDeque<CatalogRaised>>,
@@ -307,6 +313,10 @@ pub(crate) enum Job {
         api: Result<ApiClient, AppError>,
         id: u64,
     },
+    GenreCovers {
+        api: Result<ApiClient, AppError>,
+        epoch: u64,
+    },
     /// The track no longer exists on the server: it searches the official catalog and imports it again.
     Heal {
         api: Result<ApiClient, AppError>,
@@ -334,6 +344,7 @@ pub(crate) enum Done {
     Artist { id: Uuid, fetch: Fetch, result: Result<Box<ArtistPage>, AppError> },
     ArchiveLibrary { identifier: String, page: u32, result: Result<LibraryPage, AppError> },
     MetaArtist(Result<Uuid, AppError>),
+    GenreCovers { epoch: u64, covers: HashMap<String, String> },
     Healed { old: Uuid, result: Result<Box<Track>, AppError> },
     Refreshed(Result<Box<Track>, AppError>),
 }
@@ -440,6 +451,13 @@ pub(crate) struct Catalog {
     /// What the domain asks of the library and of playback, waiting for the passing.
     library: Vec<LibraryCmd>,
     playback: Vec<PlaybackCmd>,
+    /// The epoch of the `Job::GenreCovers` in flight, if any: only its answer ends the wait.
+    genres_loading: Option<u64>,
+    /// The covers of the genre tiles have been fetched (at least one).
+    genres_loaded: bool,
+    /// When the last fetch of the genre covers came back with none: a visit to Search does not ask
+    /// again for [`GENRE_RETRY`].
+    genres_failed: Option<Instant>,
 }
 
 impl Default for Catalog {
@@ -474,6 +492,9 @@ impl Catalog {
             query: None,
             library: Vec::new(),
             playback: Vec::new(),
+            genres_loading: None,
+            genres_loaded: false,
+            genres_failed: None,
         }
     }
 
@@ -540,6 +561,10 @@ impl Catalog {
         view.library = LibraryListing { sort: view.library.sort, ..LibraryListing::default() };
         view.album = None;
         view.artist = None;
+        view.genre_covers = Arc::default();
+        self.genres_loading = None;
+        self.genres_loaded = false;
+        self.genres_failed = None;
         // The other backend's new releases are not this one's.
         self.library.push(LibraryCmd::HomeReleases(None));
         self.load_home(now, effects);
@@ -700,6 +725,15 @@ impl Catalog {
                 }
             }
             CatalogCmd::OpenMetaArtist(id) => Self::run(effects, Job::MetaArtist { api: self.api(), id }),
+            CatalogCmd::EnsureGenres => {
+                let waiting = self
+                    .genres_failed
+                    .is_some_and(|failed| now.saturating_duration_since(failed) < GENRE_RETRY);
+                if self.genres_loading.is_none() && !self.genres_loaded && !waiting {
+                    self.genres_loading = Some(self.home_epoch);
+                    Self::run(effects, Job::GenreCovers { api: self.api(), epoch: self.home_epoch });
+                }
+            }
             CatalogCmd::Changed => self.changed(),
         }
     }
@@ -907,12 +941,13 @@ impl Catalog {
         search.sources = Load::Loading;
         search.playlists = Load::Loading;
         search.artists = Arc::default();
+        let api_query = crate::search::normalize_for_backend(&query);
         self.library.push(LibraryCmd::RememberSearch(query.clone()));
-        self.query = Some(query.clone());
+        self.query = Some(query);
         let (a, b, c) = (self.api(), self.api(), self.api());
-        Self::run(effects, Job::Search { api: a, ticket, query: query.clone() });
-        Self::run(effects, Job::Discover { api: b, ticket, query: query.clone() });
-        Self::run(effects, Job::Meta { api: c, ticket, query });
+        Self::run(effects, Job::Search { api: a, ticket, query: api_query.clone() });
+        Self::run(effects, Job::Discover { api: b, ticket, query: api_query.clone() });
+        Self::run(effects, Job::Meta { api: c, ticket, query: api_query });
     }
 
     // ---------- Rereading of tracks ----------
@@ -1065,6 +1100,25 @@ impl Catalog {
                 Ok(id) => CatalogEvent::MetaArtistOpened(id),
                 Err(err) => CatalogEvent::MetaArtistFailed(err),
             }),
+            Done::GenreCovers { epoch, covers } => {
+                // The answer of an earlier job (the backend changed under it) is not the one waited
+                // for: it must not end the wait of the job in flight.
+                if self.genres_loading != Some(epoch) {
+                    return;
+                }
+                self.genres_loading = None;
+                if epoch != self.home_epoch {
+                    // The catalogue changed while it ran: the next visit asks again.
+                    return;
+                }
+                if covers.is_empty() {
+                    self.genres_failed = Some(now);
+                } else {
+                    self.genres_failed = None;
+                    self.genres_loaded = true;
+                    self.view_mut().genre_covers = Arc::new(covers);
+                }
+            }
             Done::Healed { old, result } => match result {
                 Ok(new) => {
                     // It takes the old one's place in the queue and among the saved, and the track starts again.
@@ -1240,6 +1294,13 @@ impl Job {
                 };
                 Done::MetaArtist(result)
             }
+            Self::GenreCovers { api, epoch } => {
+                let covers = match api {
+                    Ok(api) => fetch_genre_covers(&api).await,
+                    Err(_) => HashMap::new(),
+                };
+                Done::GenreCovers { epoch, covers }
+            }
             Self::Heal { api, track } => {
                 let old = track.id;
                 let result = match api {
@@ -1280,10 +1341,93 @@ impl Job {
                 Done::ArchiveLibrary { identifier: identifier.clone(), page: *page, result: lost() }
             }
             Self::MetaArtist { .. } => Done::MetaArtist(lost()),
+            Self::GenreCovers { epoch, .. } => Done::GenreCovers { epoch: *epoch, covers: HashMap::new() },
             Self::Heal { track, .. } => Done::Healed { old: track.id, result: lost() },
             Self::Refresh { .. } => Done::Refreshed(lost()),
         }
     }
+}
+
+/// Fetches representative album/track covers for each of the 10 [`EXPLORE_GENRES`] in parallel
+/// using the official catalog (`meta_search`) with fallback to server catalog (`search`),
+/// preferring distinct cover URLs across tiles.
+async fn fetch_genre_covers(api: &ApiClient) -> HashMap<String, String> {
+    let mut set = tokio::task::JoinSet::new();
+    for (ix, genre) in EXPLORE_GENRES.iter().enumerate() {
+        let client = api.clone();
+        let query = genre.search_query;
+        let fallback_query = genre.title;
+        set.spawn(async move {
+            let mut candidates: Vec<String> = Vec::new();
+            if let Ok(meta) = client.meta_search(query).await {
+                for list in &meta.lists {
+                    if let Some(url) = &list.cover_url
+                        && !url.trim().is_empty()
+                    {
+                        candidates.push(url.clone());
+                    }
+                }
+                for track in &meta.tracks {
+                    if let Some(url) = &track.cover_url
+                        && !url.trim().is_empty()
+                    {
+                        candidates.push(url.clone());
+                    }
+                }
+                for artist in &meta.artists {
+                    if let Some(url) = &artist.image_url
+                        && !url.trim().is_empty()
+                    {
+                        candidates.push(url.clone());
+                    }
+                }
+            }
+            if candidates.is_empty()
+                && let Ok(res) = client.search(fallback_query).await
+            {
+                for album in &res.albums {
+                    if let Some(url) = &album.cover_url
+                        && !url.trim().is_empty()
+                    {
+                        candidates.push(url.clone());
+                    }
+                }
+                for track in &res.tracks {
+                    if let Some(url) = &track.cover_url
+                        && !url.trim().is_empty()
+                    {
+                        candidates.push(url.clone());
+                    }
+                }
+            }
+            (ix, candidates)
+        });
+    }
+    let mut per_genre: Vec<(usize, Vec<String>)> = Vec::with_capacity(EXPLORE_GENRES.len());
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            per_genre.push(item);
+        }
+    }
+    assign_distinct_genre_covers(per_genre)
+}
+
+/// Assigns one cover URL per genre index from its candidate list, avoiding duplicates across tiles
+/// whenever an unused candidate exists. Pure.
+fn assign_distinct_genre_covers(mut per_genre: Vec<(usize, Vec<String>)>) -> HashMap<String, String> {
+    per_genre.sort_by_key(|(ix, _)| *ix);
+    let mut used = HashSet::new();
+    let mut out = HashMap::new();
+    for (ix, candidates) in per_genre {
+        let Some(genre) = EXPLORE_GENRES.get(ix) else { continue };
+        let picked =
+            candidates.iter().find(|url| !used.contains(*url)).or_else(|| candidates.first()).cloned();
+        if let Some(url) = picked {
+            used.insert(url.clone());
+            out.insert(genre.title.to_owned(), url);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2129,5 +2273,64 @@ mod tests {
             matches!(view.search.results, Load::Failed(_)) && matches!(view.search.discover, Load::Failed(_))
         );
         assert!(matches!(view.search.sources, Load::Failed(_)));
+    }
+
+    #[test]
+    fn ensure_genres_loads_distinct_covers_once_and_allows_retry_when_empty() {
+        let mut rig = Rig::new();
+        let started = jobs(rig.cmd(CatalogCmd::EnsureGenres));
+        assert!(matches!(started.as_slice(), [Job::GenreCovers { epoch: 0, .. }]));
+        // While in flight, a second EnsureGenres does nothing.
+        assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty());
+        // An empty/failed outcome leaves genres_loaded = false so a later visit can retry, but not at once.
+        rig.done(Done::GenreCovers { epoch: 0, covers: HashMap::new() });
+        assert!(rig.view().genre_covers.is_empty());
+        assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty(), "no retry while the failure is fresh");
+        rig.wait(GENRE_RETRY + Duration::from_secs(1));
+        let retried = jobs(rig.cmd(CatalogCmd::EnsureGenres));
+        assert_eq!(retried.len(), 1);
+
+        let assigned = assign_distinct_genre_covers(vec![
+            (0, vec!["https://a.jpg".into(), "https://b.jpg".into()]),
+            (1, vec!["https://a.jpg".into(), "https://c.jpg".into()]),
+        ]);
+        assert_eq!(assigned.get("Hip-Hop").map(String::as_str), Some("https://a.jpg"));
+        assert_eq!(assigned.get("Rock").map(String::as_str), Some("https://c.jpg"));
+
+        rig.done(Done::GenreCovers { epoch: 0, covers: assigned });
+        assert_eq!(rig.view().genre_covers.len(), 2);
+        // Once populated, EnsureGenres is a no-op.
+        assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty());
+    }
+
+    #[test]
+    fn a_stale_genre_answer_does_not_end_the_wait_of_the_job_in_flight() {
+        let mut rig = Rig::new();
+        assert_eq!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).len(), 1);
+        // The catalogue changes under the job: its epoch is now the older one.
+        rig.cmd(CatalogCmd::Changed);
+        // A later job could only start after the first answered; a stale answer for another epoch
+        // is ignored and the wait goes on.
+        rig.done(Done::GenreCovers { epoch: 99, covers: HashMap::from([("Rock".into(), "u".into())]) });
+        assert!(rig.view().genre_covers.is_empty());
+        assert!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).is_empty(), "the first job is still in flight");
+        // The answer of the job in flight ends the wait; its covers are dropped (the epoch moved on) and
+        // the next visit asks again, without a failure delay.
+        rig.done(Done::GenreCovers { epoch: 0, covers: HashMap::from([("Rock".into(), "u".into())]) });
+        assert!(rig.view().genre_covers.is_empty());
+        assert_eq!(jobs(rig.cmd(CatalogCmd::EnsureGenres)).len(), 1);
+        rig.done(Done::GenreCovers { epoch: 1, covers: HashMap::from([("Rock".into(), "u".into())]) });
+        assert_eq!(rig.view().genre_covers.len(), 1);
+    }
+
+    #[test]
+    fn search_normalizes_artist_title_and_feat_for_backend_while_preserving_submitted() {
+        let mut rig = Rig::new();
+        let started = jobs(rig.cmd(CatalogCmd::Search("Linkin Park - Numb (feat. Jay-Z)".into())));
+        assert_eq!(rig.view().search.submitted, "Linkin Park - Numb (feat. Jay-Z)");
+        assert!(started.iter().any(|job| matches!(
+            job,
+            Job::Search { query, .. } if query == "Linkin Park Numb"
+        )));
     }
 }

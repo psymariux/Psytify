@@ -29,6 +29,8 @@ const BRANDS: &[(&str, &[u8])] = &[
     ("github", psytify_design::brand::GITHUB),
     ("google", psytify_design::brand::GOOGLE),
     ("discord", psytify_design::brand::DISCORD),
+    ("spotify", psytify_design::brand::SPOTIFY),
+    ("youtube", psytify_design::brand::YOUTUBE),
 ];
 
 /// Each provider's mark as an Android vector drawable: `(file name, XML)`. The Simple Icons sources
@@ -403,7 +405,16 @@ mod tests {
     fn every_brand_becomes_one_white_path() {
         let brands = brand_vectors().unwrap();
         let names: Vec<&str> = brands.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["brand_github.xml", "brand_google.xml", "brand_discord.xml"]);
+        assert_eq!(
+            names,
+            [
+                "brand_github.xml",
+                "brand_google.xml",
+                "brand_discord.xml",
+                "brand_spotify.xml",
+                "brand_youtube.xml",
+            ]
+        );
         for (_, xml) in &brands {
             // XML forbids a double hyphen inside a comment.
             let comment = xml.split("<!--").nth(1).and_then(|rest| rest.split("-->").next()).unwrap();

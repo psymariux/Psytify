@@ -557,6 +557,14 @@ impl Stage {
             new_releases: Some(Arc::new(new_releases)),
             ..LibraryView::default()
         };
+        let genre_covers: std::collections::HashMap<String, String> = psytify_core::catalog::EXPLORE_GENRES
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, genre)| {
+                let cover = data.albums.get(ix)?.cover_url.clone()?;
+                Some((genre.title.to_owned(), cover))
+            })
+            .collect();
         let catalog = CatalogView {
             home: psytify_core::snapshot::HomeView {
                 recent: Load::Ready(home_recent.into()),
@@ -570,6 +578,7 @@ impl Stage {
                 ..psytify_core::snapshot::LibraryListing::default()
             },
             search: search_view(&data, FIRST_SEARCH),
+            genre_covers: Arc::new(genre_covers),
             ..CatalogView::default()
         };
         // Nine in the queue: the one playing and the eight that follow.

@@ -73,7 +73,7 @@ pub use settings::{
     AccountLine, Band, Credit, MotionChoice, Select, SettingsAction, SettingsSnapshot, StyleChoice,
 };
 pub use social::SocialMarks;
-pub use theme::{AccentSwatch, ArtPalette, ArtworkTheme, M3Scheme};
+pub use theme::{AccentSwatch, ArtPalette, ArtSwatch, ArtworkTheme, M3Scheme, artwork_swatch};
 pub use update::{UpdateControl, UpdateLine};
 pub use video::{ClipStatus, VideoAdjust, VideoMeasure, VideoSnapshot, VideoSync};
 pub use wrapped::{
@@ -671,14 +671,18 @@ impl PsytifyCore {
     /// tracks saved one at a time (the core's notices say how far it is). `None` when sent; otherwise
     /// why not, for the person (a link the import does not read, or too many playlists).
     pub fn import_playlist(&self, url: String) -> Option<String> {
+        let cleaned = psytify_core::import_link::extract_playlist_link(&url)
+            .map(|(u, _)| u)
+            .or_else(|| psytify_core::import_link::extract_video_link(&url).map(|(u, _)| u))
+            .unwrap_or_else(|| url.trim().to_owned());
         // A video link (without a playlist) is played: the same dialog accepts it.
-        if psytify_core::import_link::video_link(&url).is_some()
-            && psytify_core::import_link::playlist_link(&url)
+        if psytify_core::import_link::video_link(&cleaned).is_some()
+            && psytify_core::import_link::playlist_link(&cleaned)
                 == psytify_core::import_link::PlaylistLink::Other
         {
-            return self.play_video_link(url);
+            return self.play_video_link(cleaned);
         }
-        match psytify_core::import_link::playlist_link(&url) {
+        match psytify_core::import_link::playlist_link(&cleaned) {
             psytify_core::import_link::PlaylistLink::Supported(_) => {}
             psytify_core::import_link::PlaylistLink::Unsupported(service) => {
                 return Some(format!(
@@ -698,17 +702,17 @@ impl PsytifyCore {
             return Some(format!("Al massimo {} playlist", psytify_core::config::MAX_PLAYLISTS));
         }
         let save_as = Some(uuid::Uuid::new_v4());
-        self.inner.send(Command::External(ExternalCmd::ImportLink { url: url.trim().to_owned(), save_as }));
+        self.inner.send(Command::External(ExternalCmd::ImportLink { url: cleaned, save_as }));
         None
     }
 
     /// Plays the YouTube video of a pasted or shared link: the server imports it and the core plays it.
     /// `None` when sent; otherwise why not («Link non valido»). Failures after that are the core's notices.
     pub fn play_video_link(&self, url: String) -> Option<String> {
-        if psytify_core::import_link::video_link(&url).is_none() {
+        let Some((cleaned, _)) = psytify_core::import_link::extract_video_link(&url) else {
             return Some("Link non valido".to_owned());
-        }
-        self.inner.send(Command::External(ExternalCmd::PlayVideoLink { url: url.trim().to_owned() }));
+        };
+        self.inner.send(Command::External(ExternalCmd::PlayVideoLink { url: cleaned }));
         None
     }
 
@@ -1147,6 +1151,34 @@ impl PsytifyCore {
     pub async fn stop(&self) -> Result<(), CoreFailure> {
         self.inner.stop(None).await
     }
+
+    /// The 10 «Esplora generi e mood» tiles with their representative album/track cover URLs, as the
+    /// core has them now. Only reads: the Search page asks the core for the covers when it opens
+    /// (`CatalogCmd::EnsureGenres`), and its version moves when they arrive, so the app reads the tiles
+    /// again then.
+    pub fn search_explore_genre_tiles(&self) -> Vec<ExploreGenreTile> {
+        let snapshot = self.inner.snapshot();
+        pages::search::explore_tiles(snapshot.as_deref().map(|snapshot| &*snapshot.catalog.genre_covers))
+    }
+}
+
+/// A tile of «Esplora generi e mood» on the idle Search screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExploreGenreTile {
+    pub num: String,
+    /// The Italian name shown on the tile.
+    pub title: String,
+    pub subtitle: String,
+    /// What a tap searches: the words the cover was found with.
+    pub search_query: String,
+    pub cover_url: Option<String>,
+}
+
+/// An extracted playlist link and its service name, detected anywhere inside search text.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportableLink {
+    pub url: String,
+    pub service: String,
 }
 
 fn jam_code_chars_owned(code: &str) -> String {
@@ -1154,34 +1186,35 @@ fn jam_code_chars_owned(code: &str) -> String {
 }
 
 /// The service of a pasted playlist link the import reads («Importa questa playlist» in Cerca), or
-/// `None` for any other text. Pure.
+/// `None` for any other text. Detects links anywhere inside `text`. Pure.
 #[uniffi::export]
 pub fn importable_playlist(text: String) -> Option<String> {
-    match psytify_core::import_link::playlist_link(&text) {
-        psytify_core::import_link::PlaylistLink::Supported(service) => Some(service.to_owned()),
-        _ => None,
-    }
+    psytify_core::import_link::extract_playlist_link(&text).map(|(_, service)| service.to_owned())
 }
 
-/// Whether a pasted text is the link of a YouTube video («Riproduci da YouTube» in Cerca). Pure.
+/// Extracts `(url, service)` for a supported playlist link anywhere inside `text`. Pure.
+#[uniffi::export]
+pub fn extract_importable_playlist(text: String) -> Option<ImportableLink> {
+    psytify_core::import_link::extract_playlist_link(&text)
+        .map(|(url, service)| ImportableLink { url, service: service.to_owned() })
+}
+
+/// Whether `text` contains a YouTube video link («Riproduci da YouTube» in Cerca). Pure.
 #[uniffi::export]
 pub fn playable_video(text: String) -> bool {
-    psytify_core::import_link::video_link(&text).is_some()
+    psytify_core::import_link::extract_video_link(&text).is_some()
 }
 
-/// The first YouTube video link in a text shared to the app («Condividi» of YouTube sends a title and
-/// the link), or `None`. Pure.
+/// The first YouTube video link in a text shared or pasted into search, or `None`. Pure.
 #[uniffi::export]
 pub fn shared_video_link(text: String) -> Option<String> {
-    text.split_whitespace()
-        .find(|word| psytify_core::import_link::video_link(word).is_some())
-        .map(str::to_owned)
+    psytify_core::import_link::extract_video_link(&text).map(|(url, _)| url)
 }
 
-/// Quick genre and mood chips shown on the idle search screen («Esplora»).
+/// Quick genre and mood titles shown on the idle search screen («Esplora»).
 #[uniffi::export]
 pub fn search_explore_genres() -> Vec<String> {
-    pages::search::EXPLORE_GENRES.iter().map(|genre| (*genre).to_owned()).collect()
+    pages::search::explore_genres()
 }
 
 /// Physical pixels per art pixel at this display density (`psytify_design::scale::art_px`): sprites

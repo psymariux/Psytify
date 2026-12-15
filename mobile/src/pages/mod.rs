@@ -9,6 +9,7 @@
 //! ([`PageHandle::rows`]); the view carries the first [`FIRST_ROWS`]. Taps and buttons come back with
 //! the view's version, so a tap on rows that have changed since does nothing.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use psytify_core::Command;
@@ -448,6 +449,7 @@ impl Page {
     /// again under it).
     fn ensure(&self, snapshot: &Snapshot) -> Vec<Command> {
         match self {
+            Self::Search => vec![Command::Catalog(CatalogCmd::EnsureGenres)],
             Self::Album(id) => vec![Command::Catalog(CatalogCmd::Ensure(Resource::Album(*id)))],
             Self::Artist(id) => vec![Command::Catalog(CatalogCmd::Ensure(Resource::Artist(*id)))],
             Self::Source(playlist) => {
@@ -537,6 +539,9 @@ pub(crate) struct Built {
     pub(crate) actions: Vec<(PageAction, Target)>,
     /// Buttons of rows: the row, the button, what it does.
     pub(crate) row_actions: Vec<(usize, RowAction, Target)>,
+    /// The covers of the «Esplora» genre tiles (Search only): the app reads the tiles from the core when the
+    /// version moves, so a cover that arrives has to move it.
+    pub(crate) genre_covers: Arc<HashMap<String, String>>,
 }
 
 impl Built {
@@ -574,6 +579,8 @@ impl Built {
             && self.status == other.status
             && self.rows == other.rows
             && self.marks == other.marks
+            && (Arc::ptr_eq(&self.genre_covers, &other.genre_covers)
+                || self.genre_covers == other.genre_covers)
     }
 }
 

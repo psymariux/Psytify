@@ -57,6 +57,44 @@ pub fn clean_query(raw: &str) -> Option<String> {
 /// Maximum characters of a search.
 pub const MAX_QUERY_CHARS: usize = 100;
 
+/// Metadata for each «Esplora generi e mood» tile shown on the idle Search screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExploreGenre {
+    pub num: &'static str,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub search_query: &'static str,
+}
+
+/// The 10 canonical genre/mood explore tiles shared by desktop and mobile Search screens.
+pub const EXPLORE_GENRES: [ExploreGenre; 10] = [
+    ExploreGenre { num: "01", title: "Hip-Hop", subtitle: "Beat, flow e classici", search_query: "hip hop" },
+    ExploreGenre { num: "02", title: "Rock", subtitle: "Chitarre, riff e live", search_query: "rock" },
+    ExploreGenre { num: "03", title: "Pop", subtitle: "Melodie e produzioni", search_query: "pop" },
+    ExploreGenre {
+        num: "04",
+        title: "Elettronica",
+        subtitle: "Synth, club e ambient",
+        search_query: "electronic",
+    },
+    ExploreGenre { num: "05", title: "Indie", subtitle: "Scene indipendenti", search_query: "indie" },
+    ExploreGenre { num: "06", title: "Jazz", subtitle: "Improvvisazione e note blu", search_query: "jazz" },
+    ExploreGenre {
+        num: "07",
+        title: "Classica",
+        subtitle: "Orchestra e pianoforte",
+        search_query: "classical",
+    },
+    ExploreGenre {
+        num: "08",
+        title: "Italiano",
+        subtitle: "Cantautori e nuova onda",
+        search_query: "musica italiana",
+    },
+    ExploreGenre { num: "09", title: "Lo-Fi", subtitle: "Calma, studio e vinile", search_query: "lo-fi" },
+    ExploreGenre { num: "10", title: "J-Pop", subtitle: "Tokyo e suoni moderni", search_query: "j-pop" },
+];
+
 /// The artist image is their official photo; without it, the cover of their first album with
 /// an image, or of one of their tracks.
 pub fn portrait_url(page: &ArtistPage) -> Option<&str> {

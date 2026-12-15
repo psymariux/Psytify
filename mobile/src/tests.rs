@@ -469,6 +469,15 @@ fn a_pasted_playlist_link_is_recognised_and_other_text_is_not() {
             .as_deref(),
         Some("Spotify")
     );
+    assert_eq!(
+        crate::extract_importable_playlist(
+            "ecco https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1!".into()
+        ),
+        Some(crate::ImportableLink {
+            url: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1".into(),
+            service: "Spotify".into(),
+        })
+    );
     assert_eq!(crate::importable_playlist("khruangbin".into()), None);
     assert_eq!(crate::importable_playlist("https://music.apple.com/it/playlist/x/pl.u-1".into()), None);
 }
@@ -476,6 +485,7 @@ fn a_pasted_playlist_link_is_recognised_and_other_text_is_not() {
 #[test]
 fn video_links_are_recognised_and_found_in_shared_text() {
     assert!(crate::playable_video("https://youtu.be/oWfGOVWrueo?si=x".into()));
+    assert!(crate::playable_video("guarda https://music.youtube.com/watch?v=oWfGOVWrueo".into()));
     assert!(!crate::playable_video("khruangbin".into()));
     assert_eq!(
         crate::shared_video_link("Guarda questo https://youtu.be/oWfGOVWrueo?si=x".into()).as_deref(),

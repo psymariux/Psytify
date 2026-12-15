@@ -727,6 +727,7 @@ mod tests {
                 position: heard,
                 finished: false,
                 seek_failed: false,
+                measured_auto_eq: None,
             }));
         }
 

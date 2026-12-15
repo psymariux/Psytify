@@ -707,17 +707,17 @@ impl HomePage {
         self.alphabetical_tracks =
             self.alphabetical.ready().map_or_else(|| Arc::from(Vec::new()), Arc::clone);
         self.album_list = self.albums.ready().map_or_else(|| Arc::from(Vec::new()), Arc::clone);
-        self.listening = (!library.stats.is_empty() || library.listened_ms > 0).then(|| {
-            let plays = taste::total_plays(&library.stats);
-            Listening {
-                time: listened_label(library.listened_ms).into(),
-                plays: plays.to_string().into(),
-                plays_label: if plays == 1 { "brano riprodotto" } else { "brani riprodotti" },
-                artist: taste::top_artists(&library.stats)
-                    .first()
-                    .map_or_else(|| "—".to_owned(), |a| a.artist.name.clone())
-                    .into(),
-            }
+        let excluded = library.excluded_taste_ids();
+        let plays = taste::total_plays_excluding(&library.stats, &excluded);
+        let has_active_stats = plays > 0;
+        self.listening = (has_active_stats || library.listened_ms > 0).then(|| Listening {
+            time: listened_label(library.listened_ms).into(),
+            plays: plays.to_string().into(),
+            plays_label: if plays == 1 { "brano riprodotto" } else { "brani riprodotti" },
+            artist: taste::top_artists_excluding(&library.stats, &excluded)
+                .first()
+                .map_or_else(|| "—".to_owned(), |a| a.artist.name.clone())
+                .into(),
         });
         let mut open = [false; Kind::COUNT];
         for (ix, state) in self.shelves.iter().enumerate() {

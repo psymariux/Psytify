@@ -241,6 +241,7 @@ pub struct SettingsSnapshot {
     /// «Colore»: `system` or a fixed colour's key (see `accent_swatches`).
     pub accent: String,
     pub eq_enabled: bool,
+    pub eq_auto: bool,
     /// The presets, «Personalizzato» when none matches.
     pub eq_preset: Select,
     pub bands: Vec<Band>,
@@ -294,7 +295,12 @@ impl SettingsSnapshot {
             .map_or(0, |at| at + 1);
         let sleep =
             std::iter::once("Spento".to_owned()).chain(SleepChoice::ALL.iter().map(|c| c.label())).collect();
-        let gains = playback.equalizer.gains;
+        let auto_active = playback.equalizer.enabled && playback.equalizer.auto_eq;
+        let gains = if auto_active {
+            playback.auto_eq_gains.unwrap_or([0.0; eq::BANDS])
+        } else {
+            playback.equalizer.gains
+        };
         let preset = PRESETS.iter().position(|(_, preset)| *preset == gains);
         let mut presets: Vec<String> = PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect();
         if preset.is_none() {
@@ -339,6 +345,7 @@ impl SettingsSnapshot {
             style_options: StyleChoice::ALL.iter().map(|c| c.label().to_owned()).collect(),
             accent: read_accent(&snapshot.settings.ui),
             eq_enabled: playback.equalizer.enabled,
+            eq_auto: playback.equalizer.auto_eq,
             eq_preset: Select { options: presets, chosen: index(Some(preset.unwrap_or(custom))) },
             bands: BAND_LABELS
                 .iter()
@@ -406,6 +413,9 @@ pub enum SettingsAction {
         key: String,
     },
     EqEnabled {
+        on: bool,
+    },
+    EqAuto {
         on: bool,
     },
     EqPreset {
@@ -479,6 +489,7 @@ pub(crate) fn apply(action: &SettingsAction, snapshot: &Snapshot) -> (Vec<Comman
             }
         }
         SettingsAction::EqEnabled { on } => (playback(PlaybackCmd::EqualizerEnabled(on)), None),
+        SettingsAction::EqAuto { on } => (playback(PlaybackCmd::EqualizerAuto(on)), None),
         SettingsAction::EqPreset { index } => match PRESETS.get(at(index)) {
             Some((_, gains)) => (
                 vec![
@@ -611,6 +622,15 @@ mod tests {
         assert_eq!(shown.eq_preset.chosen, Some(u32::try_from(PRESETS.len()).unwrap_or(0)));
         assert!(apply(&SettingsAction::EqBand { band: 10, gain_db: 0.0 }, &core.snapshot()).0.is_empty());
         assert!(apply(&SettingsAction::Sleep { index: 99 }, &core.snapshot()).0.is_empty());
+
+        send(&mut core, SettingsAction::EqAuto { on: true });
+        let auto_shown = SettingsSnapshot::of(&core.snapshot(), None);
+        assert!(auto_shown.eq_auto);
+        assert!(auto_shown.bands.iter().all(|b| b.gain_db == 0.0));
+        send(&mut core, SettingsAction::EqAuto { on: false });
+        let restored = SettingsSnapshot::of(&core.snapshot(), None);
+        assert!(!restored.eq_auto);
+        assert_eq!(restored.bands[0].gain_db, -3.5, "manual gains are preserved across Automatico");
     }
 
     #[test]

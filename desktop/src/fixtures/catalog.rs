@@ -555,6 +555,7 @@ impl Stage {
             // The pool the personal mixes draw from (the Home's *Creati per te*).
             feed_source: Some(Arc::from(data.tracks.clone())),
             new_releases: Some(Arc::new(new_releases)),
+            ..LibraryView::default()
         };
         let catalog = CatalogView {
             home: psytify_core::snapshot::HomeView {

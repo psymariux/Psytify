@@ -12,7 +12,7 @@
 //! count of plays stays a command: whoever hears the track (the playback domain, from
 //! step 4.3) decides when to send it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -128,6 +128,10 @@ pub enum LibraryCmd {
     RegenerateMixes,
     /// Requests a fresh Wrapped summary from the backend (if signed in).
     RefreshWrapped,
+    /// Excludes or re-includes a track in the taste profile (playback itself is unaffected).
+    ToggleExcludeTrack(Uuid),
+    /// Excludes or re-includes a playlist (all of its tracks) in the taste profile.
+    ToggleExcludePlaylist(Uuid),
 }
 
 /// What the frontends see of the domain.
@@ -156,6 +160,37 @@ pub struct LibraryView {
     pub feed_source: Option<Arc<[Track]>>,
     /// The backend's new releases merged into `feed`, when the backend has the list.
     pub new_releases: Option<Arc<NewReleases>>,
+    /// Track IDs excluded from the taste profile.
+    pub excluded_taste_tracks: Shared<Uuid>,
+    /// Playlist IDs whose tracks are excluded from the taste profile.
+    pub excluded_taste_playlists: Shared<Uuid>,
+}
+
+impl LibraryView {
+    /// All track IDs excluded from the taste profile (marked tracks + tracks inside marked playlists).
+    pub fn excluded_taste_ids(&self) -> HashSet<Uuid> {
+        taste::excluded_track_ids(
+            &self.excluded_taste_tracks,
+            &self.excluded_taste_playlists,
+            &self.playlists,
+        )
+    }
+
+    /// Whether `track_id` is excluded from the taste profile (directly or via an excluded playlist).
+    pub fn is_taste_excluded(&self, track_id: Uuid) -> bool {
+        if self.excluded_taste_tracks.contains(&track_id) {
+            return true;
+        }
+        if self.excluded_taste_playlists.is_empty() {
+            return false;
+        }
+        self.playlists.iter().any(|p| self.excluded_taste_playlists.contains(&p.id) && p.contains(track_id))
+    }
+
+    /// Whether playlist `playlist_id` is marked as excluded from the taste profile.
+    pub fn is_playlist_taste_excluded(&self, playlist_id: Uuid) -> bool {
+        self.excluded_taste_playlists.contains(&playlist_id)
+    }
 }
 
 /// The domain's timers.
@@ -211,6 +246,8 @@ impl Library {
             listened_ms: fields.listened_ms,
             news_seen: fields.news_seen,
             search_history,
+            excluded_taste_tracks: fields.excluded_taste_tracks,
+            excluded_taste_playlists: fields.excluded_taste_playlists,
             ..LibraryView::default()
         };
         Self { view: Arc::new(view), seed, persist, feed_stale: false, wrapped_refresh: false }
@@ -228,6 +265,8 @@ impl Library {
             listened_ms: self.view.listened_ms,
             news_seen: self.view.news_seen.clone(),
             search_history: self.view.search_history.clone(),
+            excluded_taste_tracks: self.view.excluded_taste_tracks.clone(),
+            excluded_taste_playlists: self.view.excluded_taste_playlists.clone(),
         }
     }
 
@@ -268,7 +307,13 @@ impl Library {
             }
             LibraryCmd::DeletePlaylist(id) => {
                 if self.view.playlists.iter().any(|p| p.id == id) {
-                    self.edit().playlists.make_mut().retain(|p| p.id != id);
+                    let was_excluded = self.view.is_playlist_taste_excluded(id);
+                    let edit = self.edit();
+                    edit.playlists.make_mut().retain(|p| p.id != id);
+                    if was_excluded {
+                        edit.excluded_taste_playlists.make_mut().retain(|pid| *pid != id);
+                        self.rebuild_feed(None);
+                    }
                 }
             }
             LibraryCmd::AddToPlaylist { id, track } => {
@@ -276,6 +321,9 @@ impl Library {
                     && let Some(playlist) = self.playlist_mut(id)
                 {
                     playlist.add(track);
+                    if self.view.is_playlist_taste_excluded(id) {
+                        self.rebuild_feed(None);
+                    }
                 }
             }
             LibraryCmd::RemoveFromPlaylist { id, index } => {
@@ -283,6 +331,9 @@ impl Library {
                     && let Some(playlist) = self.playlist_mut(id)
                 {
                     playlist.remove_at(index);
+                    if self.view.is_playlist_taste_excluded(id) {
+                        self.rebuild_feed(None);
+                    }
                 }
             }
             LibraryCmd::SetPlaylistPublic { id, public } => {
@@ -319,6 +370,9 @@ impl Library {
                     playlist.pending.retain(|i| !(i.source == source && i.id == item));
                     if let Some(track) = track {
                         playlist.add(track);
+                        if self.view.is_playlist_taste_excluded(id) {
+                            self.rebuild_feed(None);
+                        }
                     }
                 }
             }
@@ -347,8 +401,10 @@ impl Library {
                 }
             }
             LibraryCmd::CountPlay { track, at } => {
-                taste::count_play(self.edit().stats.make_mut(), &track, at);
-                self.feed_stale = true;
+                if !self.view.is_taste_excluded(track.id) {
+                    taste::count_play(self.edit().stats.make_mut(), &track, at);
+                    self.feed_stale = true;
+                }
             }
             LibraryCmd::RememberListen(track) => {
                 // The same track already at the top with no duplicates: the list would stay the same.
@@ -430,6 +486,16 @@ impl Library {
             LibraryCmd::RefreshWrapped => {
                 self.wrapped_refresh = true;
             }
+            LibraryCmd::ToggleExcludeTrack(id) => {
+                taste::toggle_excluded(self.edit().excluded_taste_tracks.make_mut(), id);
+                self.rebuild_feed(None);
+            }
+            LibraryCmd::ToggleExcludePlaylist(id) => {
+                if self.view.playlists.iter().any(|p| p.id == id) {
+                    taste::toggle_excluded(self.edit().excluded_taste_playlists.make_mut(), id);
+                    self.rebuild_feed(None);
+                }
+            }
         }
     }
 
@@ -475,8 +541,15 @@ impl Library {
         self.feed_stale = false;
         let Some(source) = tracks.or_else(|| self.view.feed_source.clone()) else { return };
         let view = &self.view;
-        let feed =
-            Feed::merged(&source, view.new_releases.as_deref(), &view.followed, &view.stats, self.seed);
+        let excluded = view.excluded_taste_ids();
+        let feed = Feed::merged_excluding(
+            &source,
+            view.new_releases.as_deref(),
+            &view.followed,
+            &view.stats,
+            &excluded,
+            self.seed,
+        );
         let same_source = self.view.feed_source.as_ref().is_some_and(|known| Arc::ptr_eq(known, &source));
         if same_source && *self.view.feed == feed {
             return;
@@ -1052,5 +1125,43 @@ mod tests {
         send(&mut library, LibraryCmd::HomeTracks(Some(page(3))));
         send(&mut library, LibraryCmd::RefreshFeed);
         assert!(!library.take_persist(), "only the user's data goes to config.json");
+    }
+
+    #[test]
+    fn excluded_tracks_and_playlists_skip_count_play_and_update_feed() {
+        let mut library = library();
+        let t1 = track(1);
+        let t2 = track(2);
+        let pid = Uuid::from_u128(99);
+        send(
+            &mut library,
+            LibraryCmd::CreatePlaylist {
+                id: pid,
+                name: "Sleep".into(),
+                tracks: vec![t2.clone()],
+                pending: vec![],
+            },
+        );
+        send(&mut library, LibraryCmd::HomeTracks(Some(Arc::from([t1.clone(), t2.clone()]))));
+
+        // Pre-existing play on t1, then exclude t1 and playlist pid.
+        send(&mut library, LibraryCmd::CountPlay { track: t1.clone(), at: 100 });
+        send(&mut library, LibraryCmd::RefreshFeed);
+        assert_eq!(library.view.feed.top.len(), 1);
+        send(&mut library, LibraryCmd::ToggleExcludeTrack(t1.id));
+        assert!(library.take_persist());
+        assert!(library.view.is_taste_excluded(t1.id));
+        assert!(library.view.feed.top.is_empty());
+
+        send(&mut library, LibraryCmd::ToggleExcludePlaylist(pid));
+        assert!(library.view.is_taste_excluded(t2.id));
+        // Counting a play for an excluded track does not add to stats.
+        send(&mut library, LibraryCmd::CountPlay { track: t2.clone(), at: 200 });
+        assert!(!library.view.stats.iter().any(|s| s.track.id == t2.id));
+
+        // Deleting the excluded playlist cleans up excluded_taste_playlists.
+        send(&mut library, LibraryCmd::DeletePlaylist(pid));
+        assert!(!library.view.is_playlist_taste_excluded(pid));
+        assert!(!library.view.is_taste_excluded(t2.id));
     }
 }

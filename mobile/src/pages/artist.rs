@@ -51,7 +51,8 @@ pub(super) fn build(id: Uuid, snapshot: &Snapshot, ui: &Ui) -> Built {
         .or_else(|| extras.and_then(|e| e.artist.image_url.as_deref()))
         .map(str::to_owned);
     let following = library.followed.iter().any(|known| known.id == id);
-    let radio = feed::popular(&tracks, library.stats.as_slice(), 1).into_iter().next();
+    let excluded = library.excluded_taste_ids();
+    let radio = feed::popular_excluding(&tracks, library.stats.as_slice(), &excluded, 1).into_iter().next();
     let has_top = extras.is_some_and(|extras| !extras.top.is_empty());
 
     // Riproduci: the official top tracks (the server imports them one at a time); without them,
@@ -235,11 +236,12 @@ fn about(page: &mut Built, artist: &ArtistPage, tracks: &[Track], snapshot: &Sna
     page.heading("about", "Informazioni", String::new());
     let total = tracks.iter().map(|t| t.duration_ms).sum();
     page.note("about:length", format::length(tracks.len(), total), Tone::Plain);
+    let excluded = snapshot.library.excluded_taste_ids();
     let plays: u32 = snapshot
         .library
         .stats
         .iter()
-        .filter(|stat| stat.track.artist.id == artist.id)
+        .filter(|stat| stat.track.artist.id == artist.id && !excluded.contains(&stat.track.id))
         .map(|stat| stat.plays)
         .sum();
     if plays > 0 {

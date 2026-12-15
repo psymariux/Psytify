@@ -394,7 +394,9 @@ impl ArtistPage {
         }
         if changed.library && !Arc::ptr_eq(&snapshot.library, &self.library) {
             let feed_changed = !Arc::ptr_eq(&snapshot.library.feed, &self.library.feed)
-                || snapshot.library.stats.len() != self.library.stats.len();
+                || snapshot.library.stats.len() != self.library.stats.len()
+                || !snapshot.library.excluded_taste_tracks.same(&self.library.excluded_taste_tracks)
+                || !snapshot.library.excluded_taste_playlists.same(&self.library.excluded_taste_playlists);
             self.library = Arc::clone(&snapshot.library);
             self.liked = core.read(cx).liked();
             rebuild |= feed_changed;
@@ -496,7 +498,10 @@ impl ArtistPage {
         self.meta = meta(self.extras.as_ref(), self.tracks.len()).into();
         self.following = self.is_following();
         // The radio starts from this artist's most played track already in the server catalogue.
-        self.radio = feed::popular(&self.tracks, self.library.stats.as_slice(), 1).into_iter().next();
+        let excluded = self.library.excluded_taste_ids();
+        self.radio = feed::popular_excluding(&self.tracks, self.library.stats.as_slice(), &excluded, 1)
+            .into_iter()
+            .next();
         let has_top = self.extras.as_ref().is_some_and(|extras| !extras.top.is_empty());
         self.download_label = if has_top { None } else { download_all_label(&self.tracks) };
         let extras_shape = self.extras.as_ref().map(|extras| {
@@ -556,11 +561,12 @@ impl ArtistPage {
             format::tracks(self.tracks.len()),
             format::total(total)
         ))];
+        let excluded = self.library.excluded_taste_ids();
         let plays: u32 = self
             .library
             .stats
             .iter()
-            .filter(|stat| stat.track.artist.id == artist.id)
+            .filter(|stat| stat.track.artist.id == artist.id && !excluded.contains(&stat.track.id))
             .map(|stat| stat.plays)
             .sum();
         if plays > 0 {

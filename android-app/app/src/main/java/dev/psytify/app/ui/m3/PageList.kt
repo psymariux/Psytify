@@ -72,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import dev.psytify.app.design.PsytifyLayout
 import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.ui.icon.History
+import dev.psytify.app.ui.icon.MoreVert
 import dev.psytify.app.ui.icon.SimpIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -334,13 +335,29 @@ private fun M3Row(
             row.art is Art.Search -> SearchHistoryItem(row.title, onTap, onDismiss = { onAction(RowAction.DISMISS) })
             row.key.startsWith("best:") -> BestMatchItemRow(row, onTap)
             row.art is Art.Round -> ArtistFullWidthItems(row.title, row.detail, row.art, onTap)
-            else -> PlaylistFullWidthItems(
-                row.title,
-                row.detail,
-                row.art,
-                onTap,
-                pinned = row.art is Art.Liked || row.art is Art.Downloads,
-            )
+            else -> {
+                val isPlaylist = row.key.startsWith("playlist:")
+                PlaylistFullWidthItems(
+                    row.title,
+                    row.detail,
+                    row.art,
+                    onTap,
+                    pinned = row.art is Art.Liked || row.art is Art.Downloads,
+                    onLongClick = if (isPlaylist) onMenu else null,
+                    rightView = if (isPlaylist) {
+                        {
+                            RippleIconButton(
+                                SimpIcons.MoreVert,
+                                contentDescription = "Altro",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                onClick = onMenu,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
         }
         is PageRow.Chips -> LazyRow(
             Modifier.fillMaxWidth(),

@@ -77,6 +77,7 @@ import dev.psytify.app.ui.icon.Add
 import dev.psytify.app.ui.icon.AddPhotoAlternate
 import dev.psytify.app.ui.icon.HideImage
 import dev.psytify.app.ui.icon.ArrowBackIosNew
+import dev.psytify.app.ui.icon.Check
 import dev.psytify.app.ui.icon.CheckCircle
 import dev.psytify.app.ui.icon.Close
 import dev.psytify.app.ui.icon.Delete
@@ -84,6 +85,7 @@ import dev.psytify.app.ui.icon.DownloadForOffline
 import dev.psytify.app.ui.icon.Edit
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
+import dev.psytify.app.ui.icon.Insights
 import dev.psytify.app.ui.icon.Logout
 import dev.psytify.app.ui.icon.PlayCircle
 import dev.psytify.app.ui.icon.PlaylistAdd
@@ -298,6 +300,7 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.SAVE_PLAYLIST -> SimpIcons.PlaylistAdd
     PageAction.NEW_PLAYLIST -> SimpIcons.Add
     PageAction.RENAME -> SimpIcons.Edit
+    PageAction.TOGGLE_EXCLUDE_TASTE -> if (on) SimpIcons.Check else SimpIcons.Insights
     PageAction.CHANGE_IMAGE -> SimpIcons.AddPhotoAlternate
     PageAction.REMOVE_IMAGE -> SimpIcons.HideImage
     PageAction.DELETE -> SimpIcons.Delete

@@ -292,6 +292,7 @@ impl CoreState {
         }
         self.downloads.set_server(&self.settings.view.config.server);
         self.playback.set_pool(self.library.view.feed_source.as_ref());
+        self.playback.set_excluded_taste(self.library.view.excluded_taste_ids());
         self.playback.set_server(&self.settings.view.config.server);
         self.playback.set_feed(&self.library.view.feed);
         let config = &self.settings.view.config;
@@ -338,7 +339,9 @@ impl CoreState {
         self.social.set_server(&self.settings.view.config.server);
         self.social.set_jam(self.jam.code());
         for track in self.playback.take_listens() {
-            self.social.listen(track, effects);
+            if !self.library.view.is_taste_excluded(track) {
+                self.social.listen(track, effects);
+            }
         }
         for command in self.social.take_library() {
             self.library.apply(command, now, effects);
@@ -704,7 +707,12 @@ mod tests {
         assert_eq!(ticks(&effects), 1, "il battito si riarma finché suona");
         run(
             &mut state,
-            Input::Audio(AudioFact::Polled { position: Duration::ZERO, finished: false, seek_failed: false }),
+            Input::Audio(AudioFact::Polled {
+                position: Duration::ZERO,
+                finished: false,
+                seek_failed: false,
+                measured_auto_eq: None,
+            }),
         );
         assert!(state.publish(&snapshot).is_none(), "la posizione non è nell'istantanea");
 

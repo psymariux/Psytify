@@ -120,8 +120,8 @@ use sign_in_page::SignInPage;
 use source_page::SourcePage;
 use stage_view::{StageView, StageViewEvent};
 use track_menu::{
-    DownloadItems, MenuChoice, MenuLevel, TrackMenu, choice_notice, copy_text, download_label, follow_item,
-    like_item, playlist_items, quality_items,
+    DownloadItems, MenuChoice, MenuLevel, TrackMenu, choice_notice, copy_text, download_label,
+    exclude_taste_item, follow_item, like_item, playlist_items, quality_items,
 };
 use update_banner::{BANNER_H, Place, UpdateBanner, update_line};
 use wrapped_page::WrappedPage;
@@ -299,6 +299,8 @@ enum OpenMenuKind {
         liked: bool,
         /// Already follows the track's artist (when the menu opens).
         following: bool,
+        /// Already excluded from taste profile (when the menu opens).
+        excluded_taste: bool,
         /// The download entries (when the menu opens).
         downloads: DownloadItems,
     },
@@ -308,6 +310,8 @@ enum OpenMenuKind {
         saved: bool,
         /// Already followed (for server artists).
         following: bool,
+        /// Already excluded from taste profile (for library playlists).
+        excluded_taste: bool,
     },
 }
 
@@ -317,6 +321,7 @@ struct TrackMenuState<'a> {
     playlists: &'a [(uuid::Uuid, gpui::SharedString)],
     liked: bool,
     following: bool,
+    excluded_taste: bool,
     downloads: DownloadItems,
 }
 
@@ -1558,6 +1563,7 @@ impl Shell {
         let playlists = playlist_items(&library.playlists);
         let liked = library.liked.iter().any(|track| track.id == menu.track.id);
         let following = library.followed.iter().any(|artist| artist.id == menu.track.artist.id);
+        let excluded_taste = library.excluded_taste_tracks.contains(&menu.track.id);
         let downloads = DownloadItems::of(&menu.track, &self.core.read(cx).snapshot().downloads);
         self.menu_exit.cancel();
         self.menu = Some(OpenMenu {
@@ -1568,6 +1574,7 @@ impl Shell {
                 playlists,
                 liked,
                 following,
+                excluded_taste,
                 downloads,
             },
         });
@@ -1587,10 +1594,14 @@ impl Shell {
             ContextMenuKind::ServerArtist { id, .. } => library.followed.iter().any(|known| known.id == *id),
             _ => false,
         };
+        let excluded_taste = match &menu.kind {
+            ContextMenuKind::LibraryPlaylist { id, .. } => library.is_playlist_taste_excluded(*id),
+            _ => false,
+        };
         self.menu_exit.cancel();
         self.menu = Some(OpenMenu {
             at: menu.at,
-            kind: OpenMenuKind::Context { menu: Box::new(menu.clone()), saved, following },
+            kind: OpenMenuKind::Context { menu: Box::new(menu.clone()), saved, following, excluded_taste },
         });
         cx.notify();
     }
@@ -1732,6 +1743,16 @@ impl Shell {
                 };
                 self.toggle_follow(artist, cx);
             }
+            MenuChoice::ToggleExcludeTaste => {
+                let excluded = snapshot.library.excluded_taste_tracks.contains(&menu.track.id);
+                core.library(LibraryCmd::ToggleExcludeTrack(menu.track.id));
+                let notice = if excluded {
+                    format!("«{}» incluso nel profilo dei gusti", menu.track.title)
+                } else {
+                    format!("«{}» escluso dal profilo dei gusti", menu.track.title)
+                };
+                self.notify(Notice::info(notice), cx);
+            }
             MenuChoice::Copy => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text(&menu.track)))
             }
@@ -1764,20 +1785,22 @@ impl Shell {
     /// The panel of the open menu.
     fn menu_panel(&self, open: &OpenMenu, cx: &mut Context<Self>) -> MenuPanel {
         match &open.kind {
-            OpenMenuKind::Track { menu, level, playlists, liked, following, downloads } => self
-                .track_menu_panel(
+            OpenMenuKind::Track { menu, level, playlists, liked, following, excluded_taste, downloads } => {
+                self.track_menu_panel(
                     menu,
                     TrackMenuState {
                         level: *level,
                         playlists,
                         liked: *liked,
                         following: *following,
+                        excluded_taste: *excluded_taste,
                         downloads: *downloads,
                     },
                     cx,
-                ),
-            OpenMenuKind::Context { menu, saved, following } => {
-                self.context_menu_panel(menu, *saved, *following, cx)
+                )
+            }
+            OpenMenuKind::Context { menu, saved, following, excluded_taste } => {
+                self.context_menu_panel(menu, *saved, *following, *excluded_taste, cx)
             }
         }
     }
@@ -1787,6 +1810,7 @@ impl Shell {
         open: &ContextMenu,
         saved: bool,
         following: bool,
+        excluded_taste: bool,
         cx: &mut Context<Self>,
     ) -> MenuPanel {
         type ContextAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
@@ -1910,7 +1934,9 @@ impl Shell {
                 let id = *id;
                 let rename_name = name.clone();
                 let delete_name = name.clone();
+                let taste_name = name.clone();
                 let copy_title = name.clone();
+                let (taste_label, taste_icon) = exclude_taste_item(excluded_taste);
                 MenuPanel::new()
                     .item(item(
                         "ctx-open-playlist",
@@ -1928,6 +1954,20 @@ impl Shell {
                                 window,
                                 cx,
                             );
+                        }),
+                    ))
+                    .item(item(
+                        "ctx-exclude-taste-playlist",
+                        taste_label,
+                        taste_icon,
+                        Box::new(move |this, _, cx| {
+                            this.core.read(cx).library(LibraryCmd::ToggleExcludePlaylist(id));
+                            let notice = if excluded_taste {
+                                format!("«{taste_name}» inclusa nel profilo dei gusti")
+                            } else {
+                                format!("«{taste_name}» esclusa dal profilo dei gusti")
+                            };
+                            this.notify(Notice::info(notice), cx);
                         }),
                     ))
                     .item(
@@ -2034,7 +2074,7 @@ impl Shell {
         state: TrackMenuState<'_>,
         cx: &mut Context<Self>,
     ) -> MenuPanel {
-        let TrackMenuState { level, playlists, liked, following, downloads } = state;
+        let TrackMenuState { level, playlists, liked, following, excluded_taste, downloads } = state;
         let choose = |id: &'static str, label: &'static str, icon: &'static str, choice: MenuChoice| {
             MenuItem::new(id, label).icon(icon).on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| this.menu_choice(choice, window, cx)),
@@ -2090,8 +2130,15 @@ impl Shell {
                     ));
                 }
                 let (follow, follow_icon) = follow_item(following);
+                let (taste_label, taste_icon) = exclude_taste_item(excluded_taste);
                 panel = panel
                     .item(choose("menu-follow", follow, follow_icon, MenuChoice::ToggleFollow))
+                    .item(choose(
+                        "menu-exclude-taste",
+                        taste_label,
+                        taste_icon,
+                        MenuChoice::ToggleExcludeTaste,
+                    ))
                     .item(choose("menu-copy", "Copia titolo e artista", sprite::ICON_COPY, MenuChoice::Copy));
                 // Downloads after «Copia».
                 if downloads.offer || downloads.remove {

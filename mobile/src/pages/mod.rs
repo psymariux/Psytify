@@ -226,6 +226,8 @@ pub enum PageAction {
     /// A playlist page: rename or delete it (the dialogs).
     Rename,
     Delete,
+    /// A playlist page: exclude or re-include this playlist in the taste profile.
+    ToggleExcludeTaste,
     /// A playlist page: choose another image for it. The app opens the system's photo picker and, once the
     /// person has chosen, `PsytifyCore::playlist_cover_preview` and `set_playlist_cover` take it from there:
     /// nothing is sent to `PageHandle::act`.
@@ -713,6 +715,15 @@ impl Model {
         }
     }
 
+    /// The library playlist of row `index` for its long-press / ⋮ menu, when on the Library page.
+    fn playlist_at(&self, index: usize) -> Option<psytify_core::config::Playlist> {
+        let Target::Open(Route::Playlist { id }) = self.built.targets.get(index)? else {
+            return None;
+        };
+        let id = Uuid::parse_str(id).ok()?;
+        self.snapshot.library.playlists.iter().find(|p| p.id == id).cloned()
+    }
+
     fn view(&self) -> PageView {
         let total = self.built.rows.len();
         PageView {
@@ -959,17 +970,24 @@ impl PageHandle {
         self.run(target)
     }
 
-    /// The «Altro» sheet of row `row` (long-press), if the row has a track. It stays open in the
-    /// bridge until a choice or `PsytifyCore::close_menu`.
+    /// The «Altro» sheet of row `row` (long-press / ⋮), if the row has a track or a library playlist.
+    /// It stays open in the bridge until a choice or `PsytifyCore::close_menu`.
     pub fn menu(&self, version: u64, row: u32) -> Option<MenuView> {
-        let (track, from_playlist) = {
+        let target = {
             let model = self.state.model();
             if model.version != version {
                 return None;
             }
-            model.track_at(row as usize)?
-        };
-        Some(self.inner.open_menu(track, from_playlist))
+            if let Some((track, from_playlist)) = model.track_at(row as usize) {
+                Some(Ok((track, from_playlist)))
+            } else {
+                model.playlist_at(row as usize).map(Err)
+            }
+        }?;
+        Some(match target {
+            Ok((track, from_playlist)) => self.inner.open_menu(track, from_playlist),
+            Err(playlist) => self.inner.open_playlist_menu(playlist),
+        })
     }
 
     /// Row `row` swiped to the right: its track goes to the end of the queue. `false` if the row

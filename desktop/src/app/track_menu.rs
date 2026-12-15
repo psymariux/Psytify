@@ -55,6 +55,7 @@ pub enum MenuChoice {
     GoToArtist,
     GoToAlbum,
     ToggleFollow,
+    ToggleExcludeTaste,
     Copy,
     /// «Scarica · qualità»: at the quality of the settings.
     Download,
@@ -125,6 +126,15 @@ pub fn follow_item(following: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// The entry to exclude or re-include a track or playlist in the taste profile: label and icon.
+pub fn exclude_taste_item(excluded: bool) -> (&'static str, &'static str) {
+    if excluded {
+        ("Includi nel profilo dei gusti", psytify_design::sprite::ICON_CHECK)
+    } else {
+        ("Escludi dal profilo dei gusti", psytify_design::sprite::ICON_SPARKLE)
+    }
+}
+
 /// The notice of an entry; `None` where none is given or the core gives it.
 pub fn choice_notice(choice: MenuChoice, track: &Track, playlists: &[Playlist]) -> Option<Notice> {
     match choice {
@@ -153,7 +163,8 @@ pub fn choice_notice(choice: MenuChoice, track: &Track, playlists: &[Playlist]) 
         | MenuChoice::Radio
         | MenuChoice::GoToArtist
         | MenuChoice::GoToAlbum
-        | MenuChoice::ToggleFollow => None,
+        | MenuChoice::ToggleFollow
+        | MenuChoice::ToggleExcludeTaste => None,
     }
 }
 
@@ -231,6 +242,7 @@ mod tests {
         let track = fixtures::track(5);
         assert_eq!(choice_notice(MenuChoice::Play, &track, &[]), None);
         assert_eq!(choice_notice(MenuChoice::ToggleLike, &track, &[]), None);
+        assert_eq!(choice_notice(MenuChoice::ToggleExcludeTaste, &track, &[]), None);
         assert_eq!(
             like_item(false),
             ("Salva nei brani che ti piacciono", psytify_design::sprite::ICON_HEART)
@@ -238,6 +250,14 @@ mod tests {
         assert_eq!(
             like_item(true),
             ("Rimuovi dai brani che ti piacciono", psytify_design::sprite::ICON_HEART_FILL)
+        );
+        assert_eq!(
+            exclude_taste_item(false),
+            ("Escludi dal profilo dei gusti", psytify_design::sprite::ICON_SPARKLE)
+        );
+        assert_eq!(
+            exclude_taste_item(true),
+            ("Includi nel profilo dei gusti", psytify_design::sprite::ICON_CHECK)
         );
     }
 }

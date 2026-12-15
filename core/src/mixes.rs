@@ -50,7 +50,16 @@ pub struct PersonalMix {
 /// Builds all personalized mixes from the current [`LibraryView`] and session seed.
 pub fn build_personal_mixes(library: &LibraryView, seed: u64) -> Vec<PersonalMix> {
     let pool = library.feed_source.as_deref().unwrap_or(&[]);
-    build_personal_mixes_from(&library.stats, &library.recent, &library.liked, &library.followed, pool, seed)
+    let excluded = library.excluded_taste_ids();
+    build_personal_mixes_from_excluding(
+        &library.stats,
+        &library.recent,
+        &library.liked,
+        &library.followed,
+        pool,
+        &excluded,
+        seed,
+    )
 }
 
 /// Pure generator from explicit inputs (testable without constructing a full `LibraryView`).
@@ -62,15 +71,33 @@ pub fn build_personal_mixes_from(
     pool: &[Track],
     seed: u64,
 ) -> Vec<PersonalMix> {
+    build_personal_mixes_from_excluding(stats, recent, liked, followed, pool, &HashSet::new(), seed)
+}
+
+/// Like [`build_personal_mixes_from`], excluding every track ID in `excluded` from stats, recent,
+/// liked, and catalog candidate pools.
+pub fn build_personal_mixes_from_excluding(
+    stats: &[PlayStat],
+    recent: &[Track],
+    liked: &[Track],
+    followed: &[FollowedArtist],
+    pool: &[Track],
+    excluded: &HashSet<Uuid>,
+    seed: u64,
+) -> Vec<PersonalMix> {
+    let stats = taste::filter_stats(stats, excluded);
+    let recent = taste::filter_tracks(recent, excluded);
+    let liked = taste::filter_tracks(liked, excluded);
+    let pool = taste::filter_tracks(pool, excluded);
     let mut mixes = Vec::new();
-    let all_pool = collect_unique_pool(stats, recent, liked, pool);
+    let all_pool = collect_unique_pool(&stats, &recent, &liked, &pool);
     if all_pool.len() < 2 {
         return mixes;
     }
 
     // Collect anchor artists from top played + followed + catalog pool.
     let mut anchor_artists: Vec<(Uuid, String)> =
-        taste::top_artists(stats).into_iter().map(|a| (a.artist.id, a.artist.name)).collect();
+        taste::top_artists(&stats).into_iter().map(|a| (a.artist.id, a.artist.name)).collect();
     for f in followed {
         if !anchor_artists.iter().any(|(id, _)| *id == f.id) {
             anchor_artists.push((f.id, f.name.clone()));
@@ -175,18 +202,18 @@ pub fn build_personal_mixes_from(
     // 5. Mix I Tuoi Classici (most played + liked)
     let mut classics = Vec::new();
     let mut seen_classics = HashSet::new();
-    for stat in stats {
+    for stat in stats.iter() {
         if seen_classics.insert(stat.track.id) {
             classics.push(stat.track.clone());
         }
     }
-    for track in liked {
+    for track in liked.iter() {
         if seen_classics.insert(track.id) {
             classics.push(track.clone());
         }
     }
     if classics.len() < 2 {
-        for track in recent {
+        for track in recent.iter() {
             if seen_classics.insert(track.id) {
                 classics.push(track.clone());
             }
@@ -374,5 +401,42 @@ mod tests {
         assert!(artist_mix.covers[0].contains("portrait-"), "{:?}", artist_mix.covers);
         let night = mixes.iter().find(|m| m.kind == MixKind::Night).expect("a night mix");
         assert!(!night.covers.iter().any(|c| c.contains("portrait-")));
+    }
+
+    #[test]
+    fn excluded_tracks_and_playlists_never_appear_in_personal_mixes() {
+        let mut pool: Vec<Track> = (1..=16).map(track).collect();
+        for (ix, item) in pool.iter_mut().enumerate() {
+            let group = (ix % 4) as u128 + 1;
+            item.artist = ArtistRef::new(Uuid::from_u128(100 + group), format!("Artista {group}"));
+            item.duration_ms = 180_000;
+        }
+        let excluded_track = pool[0].clone();
+        let playlist_track = pool[1].clone();
+        let playlist = crate::config::Playlist::new("Sleep", vec![playlist_track.clone()]);
+        let library = LibraryView {
+            playlists: vec![playlist.clone()].into(),
+            stats: vec![
+                PlayStat { track: excluded_track.clone(), plays: 20, last_played: 1_700_000_000 },
+                PlayStat { track: playlist_track.clone(), plays: 15, last_played: 1_700_000_000 },
+                PlayStat { track: pool[2].clone(), plays: 5, last_played: 1_700_000_000 },
+            ]
+            .into(),
+            liked: vec![excluded_track.clone(), pool[3].clone()].into(),
+            recent: vec![playlist_track.clone(), pool[4].clone()].into(),
+            excluded_taste_tracks: vec![excluded_track.id].into(),
+            excluded_taste_playlists: vec![playlist.id].into(),
+            feed_source: Some(Arc::from(pool)),
+            ..LibraryView::default()
+        };
+        let built = build_personal_mixes(&library, 42);
+        assert!(!built.is_empty());
+        for mix in &built {
+            assert!(
+                mix.tracks.iter().all(|t| t.id != excluded_track.id && t.id != playlist_track.id),
+                "excluded track found in mix {}",
+                mix.id
+            );
+        }
     }
 }

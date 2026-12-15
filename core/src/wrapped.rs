@@ -152,10 +152,17 @@ pub fn compute_wrapped(
     downloads: &DownloadsView,
     server: Option<&ServerWrapped>,
 ) -> WrappedReport {
-    let local_plays: u64 = library.stats.iter().map(|s| u64::from(s.plays)).sum();
+    let excluded = library.excluded_taste_ids();
+    let local_stats: Vec<_> =
+        library.stats.iter().filter(|s| !excluded.contains(&s.track.id)).cloned().collect();
+    let local_plays: u64 = local_stats.iter().map(|s| u64::from(s.plays)).sum();
     let stat_ms: u64 =
-        library.stats.iter().map(|s| s.track.duration_ms.saturating_mul(u64::from(s.plays))).sum();
-    let local_minutes = library.listened_ms.max(stat_ms) / 60_000;
+        local_stats.iter().map(|s| s.track.duration_ms.saturating_mul(u64::from(s.plays))).sum();
+    let local_minutes = if !library.stats.is_empty() && local_stats.is_empty() {
+        0
+    } else {
+        library.listened_ms.max(stat_ms) / 60_000
+    };
 
     let mut total_plays = local_plays;
     let mut total_minutes = local_minutes;
@@ -166,7 +173,7 @@ pub fn compute_wrapped(
 
     // Aggregate tracks.
     let mut track_map: HashMap<Uuid, WrappedTrack> = HashMap::new();
-    for stat in library.stats.iter() {
+    for stat in &local_stats {
         let minutes = u32::try_from(stat.track.duration_ms.saturating_mul(u64::from(stat.plays)) / 60_000)
             .unwrap_or(u32::MAX);
         track_map
@@ -174,6 +181,10 @@ pub fn compute_wrapped(
     }
     if let Some(srv) = server {
         for srv_track in &srv.top_tracks {
+            let srv_id = srv_track.track.as_ref().map(|t| t.id).or(srv_track.id);
+            if srv_id.is_some_and(|id| excluded.contains(&id)) {
+                continue;
+            }
             if let Some(full) = &srv_track.track {
                 track_map
                     .entry(full.id)
@@ -237,7 +248,7 @@ pub fn compute_wrapped(
         top_track: Option<(String, u32)>,
     }
     let mut artist_acc: HashMap<String, ArtistAcc> = HashMap::new();
-    for stat in library.stats.iter() {
+    for stat in &local_stats {
         let key = stat.track.artist.name.to_lowercase();
         let entry = artist_acc.entry(key).or_insert_with(|| ArtistAcc {
             id: stat.track.artist.id,
@@ -332,8 +343,7 @@ pub fn compute_wrapped(
     top_tracks.truncate(10);
 
     // Lossless % across weighted plays.
-    let lossless_plays: u64 = library
-        .stats
+    let lossless_plays: u64 = local_stats
         .iter()
         .filter(|s| is_lossless_format(&s.track.audio_format))
         .map(|s| u64::from(s.plays))
@@ -347,7 +357,7 @@ pub fn compute_wrapped(
     };
 
     // Time of day profile.
-    let mut time_profile = build_time_profile(library, server);
+    let mut time_profile = build_time_profile(&local_stats, server);
     if time_profile.peak_hour.is_none()
         && let Some(hour) = server.and_then(|s| s.peak_hour).filter(|&h| h < 24)
     {
@@ -383,10 +393,10 @@ fn is_lossless_format(format: &str) -> bool {
     matches!(format.trim().to_ascii_lowercase().as_str(), "flac" | "wav" | "alac" | "aiff")
 }
 
-fn build_time_profile(library: &LibraryView, server: Option<&ServerWrapped>) -> TimeOfDayProfile {
+fn build_time_profile(stats: &[crate::config::PlayStat], server: Option<&ServerWrapped>) -> TimeOfDayProfile {
     let mut profile = TimeOfDayProfile::default();
     let mut hour_counts = [0u32; 24];
-    for stat in library.stats.iter() {
+    for stat in stats {
         if stat.last_played == 0 {
             continue;
         }
@@ -857,5 +867,33 @@ mod tests {
         let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!((decoded.width(), decoded.height()), (POSTER_W, POSTER_H));
         assert_eq!(decoded.get_pixel(64 + 160, 148 + 160).0, [200, 200, 200, 255]);
+    }
+
+    #[test]
+    fn wrapped_excludes_marked_tracks_and_excluded_playlists() {
+        let t1 = track(1);
+        let t2 = track(2);
+        let t3 = track(3);
+        let playlist = crate::config::Playlist::new("Noise", vec![t2.clone()]);
+        let library = LibraryView {
+            playlists: vec![playlist.clone()].into(),
+            excluded_taste_tracks: vec![t1.id].into(),
+            excluded_taste_playlists: vec![playlist.id].into(),
+            stats: vec![
+                PlayStat { track: t1.clone(), plays: 50, last_played: 1_700_000_000 + 3600 },
+                PlayStat { track: t2.clone(), plays: 20, last_played: 1_700_000_000 + 3600 },
+                PlayStat { track: t3.clone(), plays: 3, last_played: 1_700_000_000 + 10 * 3600 },
+            ]
+            .into(),
+            ..LibraryView::default()
+        };
+        let report = compute_wrapped(&library, &DownloadsView::default(), None);
+        assert_eq!(report.total_plays, 3);
+        assert_eq!(report.unique_tracks, 1);
+        assert_eq!(report.unique_artists, 1);
+        assert_eq!(report.top_tracks.len(), 1);
+        assert_eq!(report.top_tracks[0].track.id, t3.id);
+        assert_eq!(report.top_artists.len(), 1);
+        assert_eq!(report.top_artists[0].id, t3.artist.id);
     }
 }

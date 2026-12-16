@@ -14,12 +14,20 @@ import kotlinx.coroutines.async
 /**
  * The textures of the covers. The core downloads (from the backend, at most six at a time) and
  * decodes them into squares of RGBA pixels; this cache only keeps the bitmaps, as the desktop's
- * `covers.rs` does. Bounded: [CAPACITY] covers of at most 256 x 256 (16 MB), least recently used out.
+ * `covers.rs` does. Bounded by bytes, least recently used out: an eighth of the app's heap, at least
+ * [MIN_BYTES]. With 64 covers only, a Home or a long list held more covers than the cache, and the ones
+ * scrolled back into view were asked again and faded in over their placeholder: the covers flickered.
  */
 object Covers {
-    private const val CAPACITY = 64
+    /** Room for 128 covers of 256 x 256 at least. */
+    private const val MIN_BYTES = 128 * 256 * 256 * 4
+    private const val CAPACITY = 256
 
-    private val ready = LruCache<String, ImageBitmap>(CAPACITY)
+    private val ready = object : LruCache<String, ImageBitmap>(
+        maxOf(MIN_BYTES.toLong(), Runtime.getRuntime().maxMemory() / 8).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+    ) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    }
     /** Addresses that gave no image: not asked again in this session (bounded too). */
     private val missing = LruCache<String, Unit>(4 * CAPACITY)
     private val pending = HashMap<String, Deferred<ImageBitmap?>>()

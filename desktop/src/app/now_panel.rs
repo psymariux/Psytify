@@ -55,6 +55,22 @@ use crate::video::stage::{StageEvent, Surface, VideoStage};
 
 /// The next tracks the panel keeps («Dopo» shows the first).
 pub const UP_NEXT_PANEL: usize = 1;
+/// Minimum and maximum widths of the desktop right panel in dp.
+pub const PANEL_MIN_W: f32 = 260.0;
+pub const PANEL_MAX_W: f32 = 540.0;
+
+/// Clamps a dragged or persisted right-panel width to whole dp within `[PANEL_MIN_W, max_w]`. Pure.
+pub fn clamp_width(width: f32, max_w: f32) -> f32 {
+    clamp_between(width, PANEL_MIN_W, max_w)
+}
+
+/// Clamps a right-panel width to whole dp within `[min_w, max_w]`, both held inside the panel's absolute
+/// limits (and `max_w` never under `min_w`). Pure.
+pub fn clamp_between(width: f32, min_w: f32, max_w: f32) -> f32 {
+    let floor = min_w.clamp(PANEL_MIN_W, PANEL_MAX_W);
+    let ceiling = max_w.clamp(floor, PANEL_MAX_W);
+    if width.is_finite() { width.round().clamp(floor, ceiling) } else { floor }
+}
 
 /// What the panel asks of the window.
 pub enum NowEvent {
@@ -153,6 +169,8 @@ pub struct NowPanel {
     visible: bool,
     /// The position the seek line draws at each frame.
     position: PositionTrack,
+    /// Cached formatted elapsed time so steady frames skip string allocations.
+    elapsed: (u64, SharedString),
     #[cfg(feature = "video")]
     stage: Entity<VideoStage>,
     #[cfg(feature = "video")]
@@ -161,6 +179,8 @@ pub struct NowPanel {
     jam: JamChip,
     /// The deck's height in dp at the last draw (0 before the first): the cover gives way to the lyrics.
     deck_h: Rc<Cell<f32>>,
+    /// The panel's current width in dp, set by `Shell` so live drag reflows inner artwork immediately.
+    panel_w: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,8 +197,11 @@ impl NowPanel {
                 this.refresh(&core, cx);
             }
             if changed.library {
-                this.liked = core.read(cx).liked();
-                cx.notify();
+                let liked = core.read(cx).liked();
+                if !Arc::ptr_eq(&this.liked, &liked) {
+                    this.liked = liked;
+                    cx.notify();
+                }
             }
             if changed.jam {
                 let jam = jam_chip(&core.read(cx).jam_view());
@@ -208,11 +231,13 @@ impl NowPanel {
             offered: false,
             visible: false,
             position: PositionTrack::default(),
+            elapsed: (u64::MAX, SharedString::new_static("")),
             #[cfg(feature = "video")]
             spot: stage.read(cx).spot(Surface::Panel),
             #[cfg(feature = "video")]
             stage,
             deck_h: Rc::new(Cell::new(0.0)),
+            panel_w: None,
             _subscriptions: subscriptions,
         };
         panel.refresh(&core, cx);
@@ -228,6 +253,15 @@ impl NowPanel {
             self.queue = queue;
         }
         cx.notify();
+    }
+
+    /// Updates the panel's live width in dp so artwork and text reflow smoothly during drag resize.
+    pub fn set_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_width(width, PANEL_MAX_W);
+        if self.panel_w != Some(clamped) {
+            self.panel_w = Some(clamped);
+            cx.notify();
+        }
     }
 
     /// On screen or not: the lyrics' timer and the seek line's frames run only while it shows.
@@ -375,7 +409,9 @@ impl Render for NowPanel {
                 .into_any_element();
         };
 
-        let panel_w = m3::space::now_panel_width(to_dp(window.viewport_size().width)).max(280.0);
+        let panel_w = self
+            .panel_w
+            .unwrap_or_else(|| m3::space::now_panel_width(to_dp(window.viewport_size().width)).max(280.0));
         // The column's width follows the deck's; the cover's side gives way to the lyrics on a short deck.
         let art_w = stage_art(panel_w);
         let deck_h = match self.deck_h.get() {
@@ -525,8 +561,21 @@ impl Render for NowPanel {
         let duration = now.duration;
         let position = self.position.at(&view.clock, active, duration, Instant::now());
         let fraction = fraction_of(position, duration);
-        // Frames only while the track plays in a deck that shows: the line and the times move with the audio.
-        crate::motion::keep_running(window, view.is_playing() && self.visible);
+        let secs = position.as_secs();
+        if secs != self.elapsed.0 {
+            self.elapsed = (secs, format::clock(position).into());
+        }
+        let elapsed = self.elapsed.1.clone();
+        // Vsync frames only while smoothing after a seek; steady playback refreshes at 5 Hz / 1 s ticks.
+        let animate = view.is_playing() && self.visible && self.position.is_smoothing();
+        crate::motion::keep_running(window, animate);
+        if !animate && view.is_playing() && self.visible {
+            crate::md::anim::request_refresh(
+                window,
+                cx,
+                crate::components::progress::playback_step_ms(position),
+            );
+        }
         let time = |text: SharedString| {
             div().id_type(identity::typography::METADATA).text_color(secondary).child(text)
         };
@@ -542,13 +591,7 @@ impl Render for NowPanel {
                     .label(move |fraction| format::clock(duration.mul_f32(fraction)))
                     .on_change(seeker(self.core.clone(), self.position.asked(), duration)),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(time(format::clock(position).into()))
-                    .child(time(now.total.clone())),
-            );
+            .child(div().flex().justify_between().child(time(elapsed)).child(time(now.total.clone())));
 
         // The lyrics first (D-022): a soft card right under the transport that takes the rest of the deck's
         // height, «TESTO» and «Ingrandisci» over the synced lines. A click anywhere on it enlarges the lyrics
@@ -669,9 +712,9 @@ pub fn stage_cover(art_w: f32, deck_h: f32) -> f32 {
 }
 
 /// The largest stage cover.
-const STAGE_ART_MAX: f32 = 400.0;
-/// The smallest the cover gives way to.
-const STAGE_COVER_MIN: f32 = 240.0;
+const STAGE_ART_MAX: f32 = 440.0;
+/// The smallest the cover gives way to (`PANEL_MIN_W - 2 * STAGE_SIDE`).
+const STAGE_COVER_MIN: f32 = 228.0;
 /// The lyrics card's least height: «TESTO» and about four verses.
 const LYRICS_MIN: f32 = 192.0;
 /// Above-the-fold elements other than the cover and scrollable lyrics (top bar, title/info, seek, padding)
@@ -799,9 +842,24 @@ mod tests {
 
     #[test]
     fn the_stage_cover_keeps_its_side_room_and_its_cap() {
-        assert!((stage_art(432.0) - STAGE_ART_MAX).abs() < f32::EPSILON);
+        assert!((stage_art(540.0) - STAGE_ART_MAX).abs() < f32::EPSILON);
+        assert!((stage_art(432.0) - (432.0 - 2.0 * STAGE_SIDE)).abs() < f32::EPSILON);
         assert!((stage_art(320.0) - (320.0 - 2.0 * STAGE_SIDE)).abs() < f32::EPSILON);
         assert!((stage_art(100.0) - STAGE_COVER_MIN).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn clamp_width_respects_bounds_and_window_limit() {
+        assert_eq!(clamp_width(200.0, 540.0), PANEL_MIN_W);
+        assert_eq!(clamp_width(600.0, 540.0), PANEL_MAX_W);
+        assert_eq!(clamp_width(500.0, 420.0), 420.0);
+        assert_eq!(clamp_width(351.6, 540.0), 352.0);
+        assert_eq!(clamp_width(f32::NAN, 540.0), PANEL_MIN_W);
+        // A raised floor holds (the tab planes), and a ceiling under it gives way.
+        assert_eq!(clamp_between(300.0, 352.0, 540.0), 352.0);
+        assert_eq!(clamp_between(500.0, 352.0, 400.0), 400.0);
+        assert_eq!(clamp_between(500.0, 352.0, 300.0), 352.0);
+        assert_eq!(clamp_between(f32::NAN, 352.0, 540.0), 352.0);
     }
 
     #[test]

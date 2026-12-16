@@ -52,6 +52,7 @@ import dev.psytify.app.rust.handleChars
 import dev.psytify.app.ui.icon.Settings
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.m3.Chip
+import dev.psytify.app.ui.m3.LocalListening
 
 /**
  * The «Profilo» tab, as the account is: signed out, the sign-in form; signed in, one's own profile
@@ -117,7 +118,7 @@ private fun ProfileBar(onSettings: () -> Unit) {
     )
 }
 
-/** «Amici» and «Jam» as chips, with what waits there. */
+/** «Amici» and «Jam» as chips, with what waits there, then the DJ and the year's Wrapped. */
 @Composable
 private fun Ways(marks: SocialMarks, onOpen: (Route) -> Unit) {
     val requests = marks.requests.toInt()
@@ -128,6 +129,7 @@ private fun Ways(marks: SocialMarks, onOpen: (Route) -> Unit) {
         invites > 1 -> "Jam • $invites inviti"
         else -> "Jam"
     }
+    val listening = LocalListening.current
     LazyRow(
         Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp),
@@ -135,6 +137,10 @@ private fun Ways(marks: SocialMarks, onOpen: (Route) -> Unit) {
     ) {
         item { Chip(isSelected = requests > 0, text = if (requests > 0) "Amici • $requests" else "Amici") { onOpen(Route.Friends) } }
         item { Chip(isSelected = marks.live || invites > 0, text = jam) { onOpen(Route.Jam) } }
+        if (listening != null) {
+            item { Chip(isSelected = false, text = "DJ") { listening.openDj() } }
+            item { Chip(isSelected = false, text = "Wrapped") { listening.openWrapped() } }
+        }
     }
 }
 

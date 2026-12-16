@@ -7,6 +7,8 @@
 //! which domains to publish.
 
 pub mod catalog;
+pub mod collab;
+pub mod connect;
 pub mod downloads;
 pub mod external;
 pub mod jam;
@@ -22,13 +24,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::api::ApiClient;
+use uuid::Uuid;
+
 use crate::api::wrapped::ServerWrapped;
+use crate::api::{ApiClient, Track};
 use crate::command::{Command, SettingsCmd};
-use crate::config::{self, Config};
+use crate::config::taste::{FollowedArtist, PlayStat};
+use crate::config::{self, Config, Playlist};
 use crate::dj;
 use crate::effect::{self, Done, Effect, TimerKey};
 use crate::mixes::{self, PersonalMix};
+use crate::shared::Shared;
 use crate::snapshot::{DomainVersions, Snapshot};
 use crate::wrapped::{self, WrappedReport};
 
@@ -49,6 +55,8 @@ pub(crate) enum Input {
     /// Something from the jam room (entry, members, the others' state, closing): the host
     /// waits for the link together with everything else, and an idle jam needs no tick.
     Jam(crate::jam::Event),
+    /// Something from LAN Connect (discovered peers, pairing, remote state, incoming control).
+    Connect(crate::connect::Event),
     /// What the system asks about motion, at each real change (after `Effect::WatchMotion`).
     SystemMotion(crate::system_motion::SystemMotion),
     /// What the Discord thread knows about its link, at each real change.
@@ -58,6 +66,114 @@ pub(crate) enum Input {
     Start,
     /// The frontend closes: the domains finish writing, then [`Effect::Flushed`].
     Shutdown,
+}
+
+/// Keys what decides [`library::LibraryView::excluded_taste_ids`]: the excluded tracks and playlists, and
+/// (only while some playlist is excluded) the playlists themselves, whose tracks are excluded with them.
+#[derive(Debug, Clone)]
+struct ExclusionKey {
+    tracks: Shared<Uuid>,
+    playlists: Shared<Uuid>,
+    playlist_tracks: Option<Shared<Playlist>>,
+}
+
+impl ExclusionKey {
+    fn from_view(library: &library::LibraryView) -> Self {
+        Self {
+            tracks: library.excluded_taste_tracks.clone(),
+            playlists: library.excluded_taste_playlists.clone(),
+            playlist_tracks: (!library.excluded_taste_playlists.is_empty())
+                .then(|| library.playlists.clone()),
+        }
+    }
+
+    fn matches(&self, library: &library::LibraryView) -> bool {
+        self.tracks.same(&library.excluded_taste_tracks)
+            && self.playlists.same(&library.excluded_taste_playlists)
+            && match &self.playlist_tracks {
+                Some(playlists) => playlists.same(&library.playlists),
+                None => library.excluded_taste_playlists.is_empty(),
+            }
+    }
+}
+
+/// Keys the inputs that [`wrapped::compute_wrapped`] actually reads so sub-minute listening flushes
+/// and unrelated library edits (`playlists`, `search_history`, `news_seen`) skip recomputing Wrapped.
+#[derive(Debug, Clone)]
+struct WrappedKey {
+    stats: Shared<PlayStat>,
+    followed: Shared<FollowedArtist>,
+    recent: Shared<Track>,
+    listened_minutes: u64,
+    saved_len: usize,
+    used_bytes: u64,
+    exclusions: ExclusionKey,
+}
+
+impl WrappedKey {
+    fn from_views(library: &library::LibraryView, downloads: &downloads::DownloadsView) -> Self {
+        Self {
+            stats: library.stats.clone(),
+            followed: library.followed.clone(),
+            recent: library.recent.clone(),
+            listened_minutes: library.listened_ms / 60_000,
+            saved_len: downloads.saved.len(),
+            used_bytes: downloads.used_bytes,
+            exclusions: ExclusionKey::from_view(library),
+        }
+    }
+
+    fn matches(&self, library: &library::LibraryView, downloads: &downloads::DownloadsView) -> bool {
+        self.stats.same(&library.stats)
+            && self.followed.same(&library.followed)
+            && self.recent.same(&library.recent)
+            && self.listened_minutes == library.listened_ms / 60_000
+            && self.saved_len == downloads.saved.len()
+            && self.used_bytes == downloads.used_bytes
+            && self.exclusions.matches(library)
+    }
+}
+
+/// Keys the inputs that [`mixes::build_personal_mixes`] actually reads so listening flushes and
+/// playlist/search/album edits never rebuild personal mixes unnecessarily.
+#[derive(Debug, Clone)]
+struct MixesKey {
+    stats: Shared<PlayStat>,
+    recent: Shared<Track>,
+    liked: Shared<Track>,
+    followed: Shared<FollowedArtist>,
+    feed_source: Option<Arc<[Track]>>,
+    exclusions: ExclusionKey,
+    seed: u64,
+}
+
+impl MixesKey {
+    fn from_view(library: &library::LibraryView, seed: u64) -> Self {
+        Self {
+            stats: library.stats.clone(),
+            recent: library.recent.clone(),
+            liked: library.liked.clone(),
+            followed: library.followed.clone(),
+            feed_source: library.feed_source.clone(),
+            exclusions: ExclusionKey::from_view(library),
+            seed,
+        }
+    }
+
+    fn matches(&self, library: &library::LibraryView, seed: u64) -> bool {
+        let feed_same = match (&self.feed_source, &library.feed_source) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.seed == seed
+            && self.stats.same(&library.stats)
+            && self.recent.same(&library.recent)
+            && self.liked.same(&library.liked)
+            && self.followed.same(&library.followed)
+            && feed_same
+            && self.exclusions.matches(library)
+    }
 }
 
 /// The state of all the domains.
@@ -72,13 +188,14 @@ pub(crate) struct CoreState {
     pub(crate) social: social::Social,
     pub(crate) jam: jam::Jam,
     pub(crate) dj: dj::Dj,
+    pub(crate) connect: connect::Connect,
+    pub(crate) collab: collab::Collab,
     pub(crate) wrapped: Arc<WrappedReport>,
     pub(crate) mixes: Arc<[PersonalMix]>,
     server_wrapped: Option<ServerWrapped>,
     wrapped_dirty: bool,
-    last_library_for_derived: Option<Arc<library::LibraryView>>,
-    last_downloads_for_derived: Option<Arc<downloads::DownloadsView>>,
-    last_mix_seed: u64,
+    wrapped_key: Option<WrappedKey>,
+    mixes_key: Option<MixesKey>,
     #[cfg(feature = "video")]
     pub(crate) video: video::Video,
 }
@@ -105,10 +222,12 @@ impl CoreState {
         let social = social::Social::new(config.core.clerk_app(), config.core.server.clone());
         let jam = jam::Jam::new(config.core.server.clone());
         let dj = dj::Dj::new(config.core.server.clone(), seed, crate::config::taste::now_secs());
+        let connect = connect::Connect::new(false);
+        let collab = collab::Collab::new(config.core.share_base_url.clone(), None);
         let wrapped = Arc::new(wrapped::compute_wrapped(&library.view, &downloads.view, None));
         let mixes: Arc<[PersonalMix]> = Arc::from(mixes::build_personal_mixes(&library.view, seed));
-        let last_library_for_derived = Some(Arc::clone(&library.view));
-        let last_downloads_for_derived = Some(Arc::clone(&downloads.view));
+        let wrapped_key = Some(WrappedKey::from_views(&library.view, &downloads.view));
+        let mixes_key = Some(MixesKey::from_view(&library.view, seed));
         #[cfg(feature = "video")]
         let video = video::Video::new(config.core.server.clone());
         Self {
@@ -121,13 +240,14 @@ impl CoreState {
             social,
             jam,
             dj,
+            connect,
+            collab,
             wrapped,
             mixes,
             server_wrapped: None,
             wrapped_dirty: false,
-            last_library_for_derived,
-            last_downloads_for_derived,
-            last_mix_seed: seed,
+            wrapped_key,
+            mixes_key,
             #[cfg(feature = "video")]
             video,
         }
@@ -150,9 +270,24 @@ impl CoreState {
         self
     }
 
+    /// Where `collab.json` sits (in this core's data folder) for collaborative playlist bindings.
+    #[must_use]
+    pub(crate) fn with_collab(mut self, file: Option<PathBuf>) -> Self {
+        let share_base = self.settings.view.config.share_base_url.clone();
+        self.collab = collab::Collab::new(share_base, file);
+        self
+    }
+
     /// The audio output did not open: playback knows it from the start.
     pub(crate) fn with_device_error(mut self, error: Option<crate::error::AppError>) -> Self {
         self.playback.set_device_error(error);
+        self
+    }
+
+    /// Enables automatic LAN Connect startup (mDNS + ephemeral TCP/WebSocket server).
+    #[must_use]
+    pub(crate) fn with_connect(mut self, auto_start: bool) -> Self {
+        self.connect = connect::Connect::new(auto_start);
         self
     }
 
@@ -168,8 +303,44 @@ impl CoreState {
                     }
                     self.settings.apply(command, now, &mut effects);
                 }
-                Command::Library(command) => self.library.apply(*command, now, &mut effects),
-                Command::Playback(command) => self.playback.apply(command, now, &mut effects),
+                Command::Library(command) => {
+                    let cmd = *command;
+                    match &cmd {
+                        crate::command::LibraryCmd::AddToPlaylist { id, track }
+                            if self.collab.has_binding(*id)
+                                && self
+                                    .library
+                                    .view
+                                    .playlists
+                                    .iter()
+                                    .any(|p| p.id == *id && !p.contains(track.id)) =>
+                        {
+                            self.collab.sync_track_added(*id, track.clone(), &mut effects);
+                        }
+                        crate::command::LibraryCmd::RemoveFromPlaylist { id, index }
+                            if self.collab.has_binding(*id) =>
+                        {
+                            if let Some(track_id) = self
+                                .library
+                                .view
+                                .playlists
+                                .iter()
+                                .find(|p| p.id == *id)
+                                .and_then(|p| p.tracks.get(*index))
+                                .map(|t| t.id)
+                            {
+                                self.collab.sync_track_removed(*id, track_id, &mut effects);
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.library.apply(cmd, now, &mut effects);
+                }
+                Command::Playback(command) => {
+                    if !self.connect.route_playback(&command, now, &mut effects) {
+                        self.playback.apply(command, now, &mut effects);
+                    }
+                }
                 Command::Catalog(command) => self.catalog.apply(command, now, &mut effects),
                 Command::External(command) => self.external.apply(command, now, &mut effects),
                 Command::Downloads(command) => self.downloads.apply(command, now, &mut effects),
@@ -182,6 +353,19 @@ impl CoreState {
                         downloads: &self.downloads.view,
                         display_name: self.social.display_name(),
                         session: self.social.session_clone(),
+                    },
+                    now,
+                    &mut effects,
+                ),
+                Command::Connect(command) => {
+                    self.connect.apply(command, &self.playback.view, &mut effects);
+                }
+                Command::Collab(command) => self.collab.apply(
+                    command,
+                    collab::CollabContext {
+                        playlists: &self.library.view.playlists,
+                        handle: self.social.view.account.profile().map(|p| p.handle.as_str()),
+                        display_name: self.social.display_name(),
                     },
                     now,
                     &mut effects,
@@ -208,6 +392,7 @@ impl CoreState {
             },
             Input::Media(event) => self.playback.media(event, now, &mut effects),
             Input::Jam(event) => self.jam.event(event),
+            Input::Connect(event) => self.connect.event(event, &self.playback.view, now, &mut effects),
             Input::SystemMotion(motion) => self.settings.system_motion(motion),
             Input::Discord(status) => self.settings.discord_status(status),
             Input::Done(done) => match done {
@@ -220,6 +405,9 @@ impl CoreState {
                 Done::Social(done) => self.social.done(done, now, &mut effects),
                 Done::Jam(done) => self.jam.done(done, now, &mut effects),
                 Done::Dj(done) => self.dj.done(done, now, &mut effects),
+                Done::Collab(done) => {
+                    self.collab.done(done, &self.library.view.playlists, now, &mut effects);
+                }
                 Done::Wrapped(result) => {
                     if let Ok(server) = result {
                         self.server_wrapped = Some(server);
@@ -236,10 +424,13 @@ impl CoreState {
                 self.external.start();
                 self.downloads.start(&mut effects);
                 self.social.start(&mut effects);
+                self.connect.start_if_auto(&mut effects);
+                self.collab.start();
             }
             // Each domain saves through the settings: that is where the closing waits for the disk.
             Input::Shutdown => {
                 // Before playback: stopping at close is not to be told to the room.
+                self.connect.close(&mut effects);
                 self.jam.close();
                 self.playback.close(now, &mut effects);
                 self.handoff(now, &mut effects);
@@ -292,6 +483,7 @@ impl CoreState {
         }
         self.downloads.set_server(&self.settings.view.config.server);
         self.playback.set_pool(self.library.view.feed_source.as_ref());
+        self.playback.set_excluded_taste(self.library.view.excluded_taste_ids());
         self.playback.set_server(&self.settings.view.config.server);
         self.playback.set_feed(&self.library.view.feed);
         let config = &self.settings.view.config;
@@ -311,9 +503,13 @@ impl CoreState {
         for command in self.dj.take_playback() {
             self.playback.apply(command, now, effects);
         }
-        let api_base = config::api_url(self.settings.view.config.server.as_deref());
+        let share_base = config::share_base_url(&self.settings.view.config.share_base_url);
+        self.collab.set_share_base(&share_base);
+        for command in self.collab.take_library() {
+            self.library.apply(command, now, effects);
+        }
         self.playback.set_discord_context(
-            &api_base,
+            &share_base,
             self.jam.view.code.as_deref(),
             self.jam.view.members.len(),
             self.dj.view.is_active(),
@@ -338,12 +534,21 @@ impl CoreState {
         self.social.set_server(&self.settings.view.config.server);
         self.social.set_jam(self.jam.code());
         for track in self.playback.take_listens() {
-            self.social.listen(track, effects);
+            if !self.library.view.is_taste_excluded(track) {
+                self.social.listen(track, effects);
+            }
         }
         for command in self.social.take_library() {
             self.library.apply(command, now, effects);
         }
         self.social.sync(&self.playback.view, &self.library.view, now, effects);
+        // LAN Connect: syncs account identity (derived key vs PIN), applies incoming control/transfers
+        // to local playback, and publishes settled local playback state to connected controllers.
+        self.connect.set_account(&self.social.view.account, effects);
+        for command in self.connect.take_playback() {
+            self.playback.apply(command, now, effects);
+        }
+        self.connect.publish_local(&self.playback.view, now, effects);
         if self.library.take_persist() {
             self.settings.store_library(self.library.fields(), effects);
         }
@@ -371,13 +576,12 @@ impl CoreState {
             self.server_wrapped = None;
             self.wrapped_dirty = true;
         }
-        let lib_same =
-            self.last_library_for_derived.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &self.library.view));
-        let dl_same = self
-            .last_downloads_for_derived
-            .as_ref()
-            .is_some_and(|prev| Arc::ptr_eq(prev, &self.downloads.view));
-        if !lib_same || !dl_same || std::mem::take(&mut self.wrapped_dirty) {
+        let wrapped_same = !std::mem::take(&mut self.wrapped_dirty)
+            && self
+                .wrapped_key
+                .as_ref()
+                .is_some_and(|key| key.matches(&self.library.view, &self.downloads.view));
+        if !wrapped_same {
             let next = wrapped::compute_wrapped(
                 &self.library.view,
                 &self.downloads.view,
@@ -386,18 +590,15 @@ impl CoreState {
             if *self.wrapped != next {
                 self.wrapped = Arc::new(next);
             }
-            self.last_downloads_for_derived = Some(Arc::clone(&self.downloads.view));
+            self.wrapped_key = Some(WrappedKey::from_views(&self.library.view, &self.downloads.view));
         }
         let mix_seed = self.library.mix_seed();
-        if !lib_same || self.last_mix_seed != mix_seed {
+        if !self.mixes_key.as_ref().is_some_and(|key| key.matches(&self.library.view, mix_seed)) {
             let next = mixes::build_personal_mixes(&self.library.view, mix_seed);
             if *self.mixes != *next {
                 self.mixes = Arc::from(next);
             }
-            self.last_mix_seed = mix_seed;
-        }
-        if !lib_same {
-            self.last_library_for_derived = Some(Arc::clone(&self.library.view));
+            self.mixes_key = Some(MixesKey::from_view(&self.library.view, mix_seed));
         }
         // The music video, last: it reads playback already settled (the track playing, the queue,
         // the track that has just started) and asks nothing of any other domain.
@@ -446,8 +647,10 @@ impl CoreState {
             social: Arc::clone(&self.social.view),
             jam: Arc::clone(&self.jam.view),
             dj: Arc::clone(&self.dj.view),
+            collab: Arc::clone(&self.collab.view),
             wrapped: Arc::clone(&self.wrapped),
             mixes: Arc::clone(&self.mixes),
+            connect: Arc::clone(&self.connect.view),
             #[cfg(feature = "video")]
             video: Arc::clone(&self.video.view),
         }
@@ -468,8 +671,10 @@ impl CoreState {
         changed |= bump(&previous.social, &self.social.view, &mut versions.social);
         changed |= bump(&previous.jam, &self.jam.view, &mut versions.jam);
         changed |= bump(&previous.dj, &self.dj.view, &mut versions.dj);
+        changed |= bump(&previous.collab, &self.collab.view, &mut versions.collab);
         changed |= bump(&previous.wrapped, &self.wrapped, &mut versions.wrapped);
         changed |= bump(&previous.mixes, &self.mixes, &mut versions.mixes);
+        changed |= bump(&previous.connect, &self.connect.view, &mut versions.connect);
         #[cfg(feature = "video")]
         {
             changed |= bump(&previous.video, &self.video.view, &mut versions.video);
@@ -704,7 +909,12 @@ mod tests {
         assert_eq!(ticks(&effects), 1, "il battito si riarma finché suona");
         run(
             &mut state,
-            Input::Audio(AudioFact::Polled { position: Duration::ZERO, finished: false, seek_failed: false }),
+            Input::Audio(AudioFact::Polled {
+                position: Duration::ZERO,
+                finished: false,
+                seek_failed: false,
+                measured_auto_eq: None,
+            }),
         );
         assert!(state.publish(&snapshot).is_none(), "la posizione non è nell'istantanea");
 
@@ -1191,5 +1401,243 @@ mod tests {
         config.server = Some("https://altro.example".into());
         command(&mut state, Command::Settings(SettingsCmd::Store(Box::new(config))));
         assert_ne!(state.social.api_base(), before);
+    }
+
+    #[test]
+    fn discord_rich_presence_uses_share_base_url_even_when_api_is_localhost() {
+        use crate::player::stream::StreamBuffer;
+        use crate::state::playback::{AudioFact, Done as PlaybackDone};
+
+        let mut config = Config::default();
+        config.core.server = Some("http://127.0.0.1:8080".into());
+        config.core.discord_presence = true;
+        let mut state = CoreState::new(config, None, 1);
+        state.apply(Input::Start, Instant::now());
+        let t = track(1);
+        let _ = state.apply(
+            Input::Command(Command::Playback(PlaybackCmd::Play { tracks: Arc::from([t.clone()]), start: 0 })),
+            Instant::now(),
+        );
+        let generation = state.playback.view.generation;
+        let _ = state.apply(
+            Input::Done(Done::Playback(PlaybackDone::Loaded {
+                generation,
+                result: Ok(StreamBuffer::new()),
+                lost: None,
+            })),
+            Instant::now(),
+        );
+        let effects = state.apply(Input::Audio(AudioFact::Started(Ok(()))), Instant::now());
+        let discord_now = effects
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Discord(crate::state::system::DiscordOp::Set(Some(now))) => Some(now),
+                _ => None,
+            })
+            .expect("discord activity emitted");
+        let url = discord_now.listen_url.as_deref().expect("listen_url always set");
+        assert!(url.starts_with("https://sharemusic.psymariux.dev/listen?track="), "got {url}");
+        assert!(url.contains(&t.id.to_string()));
+    }
+
+    #[test]
+    fn collab_invite_and_accept_update_library_and_handle_errors_gracefully() {
+        let mut state = CoreState::new(Config::default(), None, 1);
+        let pid = uuid::Uuid::from_u128(101);
+        let t = track(2);
+        command(
+            &mut state,
+            Command::library(LibraryCmd::CreatePlaylist {
+                id: pid,
+                name: "Collab Test".into(),
+                tracks: vec![t.clone()],
+                pending: Vec::new(),
+            }),
+        );
+        // CreateInvite triggers a job and gracefully reports Unavailable on network error.
+        let effects =
+            command(&mut state, Command::Collab(crate::command::CollabCmd::CreateInvite { id: pid }));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Run(effect::Job::Collab(_)))));
+        state.apply(
+            Input::Done(Done::Collab(collab::Done::Published {
+                local_id: pid,
+                share_only: false,
+                result: Err(crate::collab::CollabError::Unavailable),
+            })),
+            Instant::now(),
+        );
+        assert!(matches!(
+            state.collab.view.events.back().map(|r| &r.event),
+            Some(collab::CollabEvent::Failed(_))
+        ));
+        assert_eq!(state.library.view.playlists.len(), 1);
+
+        // Accepting an invite adds the remote playlist locally.
+        let remote_id = uuid::Uuid::from_u128(202);
+        let bundle = crate::collab::CollabBundle {
+            playlist: crate::collab::CollabPlaylistMeta {
+                id: remote_id,
+                title: "Amici Jam".into(),
+                owner_handle: "luca".into(),
+                owner_name: "Luca".into(),
+                cover_url: None,
+                invite_code: Some("ABCD1234".into()),
+                created_at: 1,
+                updated_at: 2,
+            },
+            contributors: vec![crate::collab::CollabContributor {
+                handle: "luca".into(),
+                display_name: "Luca".into(),
+                role: crate::collab::CollabRole::Owner,
+                joined_at: 1,
+            }],
+            tracks: vec![crate::collab::CollabTrack::from(&t)],
+            role: Some(crate::collab::CollabRole::Collaborator),
+            auth_token: Some("tok-123".into()),
+        };
+        state.apply(Input::Done(Done::Collab(collab::Done::Accepted { result: Ok(bundle) })), Instant::now());
+        assert!(state.library.view.playlists.iter().any(|p| p.id == remote_id && p.name == "Amici Jam"));
+        assert!(state.collab.view.playlists.contains_key(&remote_id));
+    }
+
+    #[test]
+    fn share_publishes_once_and_a_refresh_never_erases_the_owner_invite_code() {
+        let mut state = CoreState::new(Config::default(), None, 3);
+        let pid = uuid::Uuid::from_u128(303);
+        command(
+            &mut state,
+            Command::library(LibraryCmd::CreatePlaylist {
+                id: pid,
+                name: "Notte".into(),
+                tracks: vec![track(1)],
+                pending: Vec::new(),
+            }),
+        );
+        let effects = command(&mut state, Command::Collab(crate::command::CollabCmd::Share { id: pid }));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Run(effect::Job::Collab(_)))));
+        // A second tap while the first publish is in flight does nothing.
+        let again = command(&mut state, Command::Collab(crate::command::CollabCmd::Share { id: pid }));
+        assert!(!again.iter().any(|e| matches!(e, Effect::Run(effect::Job::Collab(_)))));
+
+        let bundle = |invite: Option<&str>, token: Option<&str>| crate::collab::CollabBundle {
+            playlist: crate::collab::CollabPlaylistMeta {
+                id: pid,
+                title: "Notte".into(),
+                owner_handle: "mario".into(),
+                owner_name: "Mario".into(),
+                cover_url: None,
+                invite_code: invite.map(str::to_owned),
+                created_at: 1,
+                updated_at: 1,
+            },
+            contributors: Vec::new(),
+            tracks: vec![crate::collab::CollabTrack::from(&track(1))],
+            role: Some(crate::collab::CollabRole::Owner),
+            auth_token: token.map(str::to_owned),
+        };
+        state.apply(
+            Input::Done(Done::Collab(collab::Done::Published {
+                local_id: pid,
+                share_only: true,
+                result: Ok(crate::collab::Published {
+                    bundle: bundle(Some("ABCD1234"), Some("owner-token")),
+                    merged: None,
+                }),
+            })),
+            Instant::now(),
+        );
+        assert!(matches!(
+            state.collab.view.events.back().map(|r| &r.event),
+            Some(collab::CollabEvent::Shared { .. })
+        ));
+        // Already bound: Share is a no-op, and the stored invite link is handed out offline.
+        let bound = command(&mut state, Command::Collab(crate::command::CollabCmd::Share { id: pid }));
+        assert!(!bound.iter().any(|e| matches!(e, Effect::Run(effect::Job::Collab(_)))));
+        let invite =
+            command(&mut state, Command::Collab(crate::command::CollabCmd::CreateInvite { id: pid }));
+        assert!(!invite.iter().any(|e| matches!(e, Effect::Run(effect::Job::Collab(_)))));
+        assert!(matches!(
+            state.collab.view.events.back().map(|r| &r.event),
+            Some(collab::CollabEvent::InviteReady { url, .. })
+                if url == "https://sharemusic.psymariux.dev/collab/ABCD1234"
+        ));
+
+        // A sync reply that carries no invite code (collaborator/anonymous view) keeps the known one.
+        state.apply(
+            Input::Done(Done::Collab(collab::Done::Refreshed {
+                local_id: pid,
+                result: Ok(bundle(None, None)),
+            })),
+            Instant::now(),
+        );
+        assert_eq!(
+            state.collab.view.playlists.get(&pid).and_then(|info| info.invite_code.as_deref()),
+            Some("ABCD1234")
+        );
+    }
+
+    #[test]
+    fn subminute_listen_flushes_keep_derived_mixes_and_wrapped_pointers_intact() {
+        let mut state = CoreState::new(Config::default(), None, 7);
+        command(&mut state, Command::library(LibraryCmd::RememberListen(track(1))));
+        command(&mut state, Command::library(LibraryCmd::RememberListen(track(2))));
+        let mixes_before = Arc::clone(&state.mixes);
+        let wrapped_before = Arc::clone(&state.wrapped);
+
+        // Sub-minute flush (15s) changes neither `mixes` nor `wrapped` (0 minutes crossed).
+        command(&mut state, Command::library(LibraryCmd::Listen(15_000)));
+        assert!(Arc::ptr_eq(&mixes_before, &state.mixes));
+        assert!(Arc::ptr_eq(&wrapped_before, &state.wrapped));
+
+        // Crossing a full minute updates `wrapped` minutes, while `mixes` still stays untouched.
+        command(&mut state, Command::library(LibraryCmd::Listen(50_000)));
+        assert!(Arc::ptr_eq(&mixes_before, &state.mixes));
+        assert!(!Arc::ptr_eq(&wrapped_before, &state.wrapped));
+        assert_eq!(state.wrapped.total_minutes, 1);
+    }
+
+    #[test]
+    fn toggling_a_taste_exclusion_rebuilds_mixes_and_wrapped() {
+        let mut state = CoreState::new(Config::default(), None, 7);
+        let (first, second) = (track(1), track(2));
+        command(&mut state, Command::library(LibraryCmd::CountPlay { track: first.clone(), at: 100 }));
+        command(&mut state, Command::library(LibraryCmd::CountPlay { track: second.clone(), at: 200 }));
+        let wrapped_before = Arc::clone(&state.wrapped);
+        let mixes_key_before = state.mixes_key.clone().expect("the mixes are keyed");
+        assert_eq!(state.wrapped.total_plays, 2);
+
+        // Excluding a track: Wrapped drops its plays, and the mixes are rebuilt from the new key.
+        command(&mut state, Command::library(LibraryCmd::ToggleExcludeTrack(first.id)));
+        assert!(!Arc::ptr_eq(&wrapped_before, &state.wrapped));
+        assert_eq!(state.wrapped.total_plays, 1);
+        let mixes_key = state.mixes_key.clone().expect("the mixes are keyed");
+        assert!(!mixes_key_before.matches(&state.library.view, state.library.mix_seed()));
+        assert!(mixes_key.matches(&state.library.view, state.library.mix_seed()));
+
+        // Re-including brings the plays back.
+        command(&mut state, Command::library(LibraryCmd::ToggleExcludeTrack(first.id)));
+        assert_eq!(state.wrapped.total_plays, 2);
+
+        // Excluding a playlist excludes its tracks, and editing it while excluded rebuilds again.
+        let playlist = Uuid::from_u128(77);
+        command(
+            &mut state,
+            Command::library(LibraryCmd::CreatePlaylist {
+                id: playlist,
+                name: "Skip".to_owned(),
+                tracks: vec![second.clone()],
+                pending: Vec::new(),
+            }),
+        );
+        command(&mut state, Command::library(LibraryCmd::ToggleExcludePlaylist(playlist)));
+        assert_eq!(state.wrapped.total_plays, 1);
+        command(&mut state, Command::library(LibraryCmd::RemoveFromPlaylist { id: playlist, index: 0 }));
+        assert_eq!(state.wrapped.total_plays, 2);
+        assert!(
+            state
+                .mixes_key
+                .as_ref()
+                .is_some_and(|key| key.matches(&state.library.view, state.library.mix_seed()))
+        );
     }
 }

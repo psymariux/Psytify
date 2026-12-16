@@ -122,6 +122,7 @@ import dev.psytify.app.ui.icon.QueueMusic
 import dev.psytify.app.ui.icon.Repeat
 import dev.psytify.app.ui.icon.RepeatOne
 import dev.psytify.app.ui.icon.Shuffle
+import dev.psytify.app.ui.icon.Speaker
 import dev.psytify.app.ui.icon.ZoomIn
 import dev.psytify.app.ui.icon.ZoomOut
 import kotlinx.coroutines.delay
@@ -184,11 +185,12 @@ fun FullscreenLyrics(
     lyrics: LyricsSnapshot?,
     cursor: LyricsCursor,
     onQueue: (() -> Unit)? = null,
+    onConnect: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = FullProperties) {
         Immersive(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR)
-        ForceDarkContent { FullscreenLyricsContent(playback, core, lyrics, cursor, onQueue, onDismiss) }
+        ForceDarkContent { FullscreenLyricsContent(playback, core, lyrics, cursor, onQueue, onConnect, onDismiss) }
     }
 }
 
@@ -221,6 +223,7 @@ internal fun FullscreenLyricsContent(
     lyrics: LyricsSnapshot?,
     cursor: LyricsCursor,
     onQueue: (() -> Unit)?,
+    onConnect: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val track = playback.snapshot.track
@@ -300,7 +303,7 @@ internal fun FullscreenLyricsContent(
                     .padding(PsytifyLayout.S4),
             ) {
                 Column(Modifier.weight(0.42f).fillMaxHeight()) {
-                    FloatPill { CloseAndQueue(onDismiss, onQueue) }
+                    FloatPill { CloseAndQueue(onDismiss, onQueue, onConnect) }
                     Spacer(Modifier.weight(1f))
                     Foot(playback, core)
                 }
@@ -322,7 +325,7 @@ internal fun FullscreenLyricsContent(
                     Modifier.fillMaxWidth().padding(horizontal = PsytifyLayout.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FloatPill { CloseAndQueue(onDismiss, onQueue) }
+                    FloatPill { CloseAndQueue(onDismiss, onQueue, onConnect) }
                     Spacer(Modifier.weight(1f))
                     linesButtons()
                 }
@@ -466,9 +469,10 @@ private fun FloatButton(icon: ImageVector, label: String, onClick: () -> Unit, o
 }
 
 @Composable
-private fun CloseAndQueue(onDismiss: () -> Unit, onQueue: (() -> Unit)?) {
+private fun CloseAndQueue(onDismiss: () -> Unit, onQueue: (() -> Unit)?, onConnect: (() -> Unit)?) {
     FloatButton(SimpIcons.KeyboardArrowDown, "Esci dallo schermo intero", onDismiss)
     if (onQueue != null) FloatButton(SimpIcons.QueueMusic, "Coda", onQueue)
+    if (onConnect != null) FloatButton(SimpIcons.Speaker, "Connetti a un dispositivo", onConnect)
 }
 
 /**

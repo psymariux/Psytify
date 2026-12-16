@@ -53,12 +53,24 @@ pub struct PositionTrack {
     asked: SeekAsked,
     /// A seek waiting for the core: the target, the clock it was asked against and when.
     held: Option<(Duration, Clock, Instant)>,
+    /// True while a seek hold or clock smoothing needs frame-rate updates.
+    smoothing: bool,
 }
 
 impl PositionTrack {
     /// The handle the seek line's `on_change` fills with the position it asks for.
     pub fn asked(&self) -> SeekAsked {
         Rc::clone(&self.asked)
+    }
+
+    /// True while a recent seek or re-anchor is actively easing toward the target position.
+    pub fn is_smoothing(&self) -> bool {
+        self.smoothing
+    }
+
+    /// Last drawn position (or zero before the first frame).
+    pub fn last(&self) -> Duration {
+        self.shown.map_or(Duration::ZERO, |(pos, _)| pos)
     }
 
     /// The position to draw at `now`; `active` is a track playing or paused, `duration` caps it (zero: unknown).
@@ -70,6 +82,7 @@ impl PositionTrack {
         if !active {
             self.shown = Some((Duration::ZERO, now));
             self.held = None;
+            self.smoothing = false;
             return Duration::ZERO;
         }
         if let Some((target, anchored, since)) = self.held {
@@ -77,6 +90,7 @@ impl PositionTrack {
                 let moved = if clock.playing { now.saturating_duration_since(since) } else { Duration::ZERO };
                 let position = cap(target + moved);
                 self.shown = Some((position, now));
+                self.smoothing = true;
                 return position;
             }
             self.held = None;
@@ -89,9 +103,17 @@ impl PositionTrack {
             None => target,
         };
         let position = cap(position);
+        self.smoothing = position.abs_diff(target) > Duration::from_millis(20);
         self.shown = Some((position, now));
         position
     }
+}
+
+/// Steady-state refresh delay during playback: aligned to the next second boundary and capped at
+/// 200 ms (5 Hz) so the seekbar moves cleanly and elapsed clocks flip on time without 60+ Hz wakeups.
+pub fn playback_step_ms(position: Duration) -> u64 {
+    let rem = 1000 - u64::try_from(position.as_millis() % 1000).unwrap_or(0);
+    rem.clamp(16, 200)
 }
 
 /// The seek line's `on_change` for a track `duration` long: the core is asked to seek and the view's
@@ -627,6 +649,21 @@ mod tests {
     fn clock_at(position_ms: u64, at: Instant, playing: bool) -> Clock {
         let position = Duration::from_millis(position_ms);
         if playing { Clock::running(position, at) } else { Clock::paused(position, at) }
+    }
+
+    #[test]
+    fn steady_playback_wakes_the_view_at_most_five_times_a_second() {
+        // Walk ten seconds of playback the way the views do: draw, ask for the next wakeup, jump there.
+        let mut position_ms = 0u64;
+        let mut wakeups = 0u32;
+        while position_ms < 10_000 {
+            position_ms += playback_step_ms(Duration::from_millis(position_ms));
+            wakeups += 1;
+        }
+        assert!(wakeups <= 55, "{wakeups} wakeups in 10 s");
+        // A second boundary is never overshot by more than a frame: the elapsed clock flips on time.
+        assert_eq!(playback_step_ms(Duration::from_millis(1_990)), 16);
+        assert_eq!(playback_step_ms(Duration::from_millis(1_000)), 200);
     }
 
     #[test]

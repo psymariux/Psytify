@@ -56,7 +56,7 @@ pub(super) fn build(handle: &str, snapshot: &Snapshot) -> Built {
         page.heading("playlists", "Playlist pubbliche", user.playlists.len().to_string());
         for playlist in &user.playlists {
             let row = Row::Item {
-                key: format!("playlist:{}", playlist.id),
+                key: format!("friend-playlist:{}", playlist.id),
                 art: Art::Cover { url: None },
                 title: playlist.name.clone(),
                 detail: format::tracks(playlist.track_count as usize),
@@ -168,6 +168,10 @@ fn header(user: &UserPage, pending: bool) -> Header {
         art: Art::Round { url: profile.avatar_url.clone() },
         buttons,
         note: None,
+        public_toggle: None,
+        show_owner_strip: false,
+        owner_avatar: None,
+        public_hint: None,
     }
 }
 

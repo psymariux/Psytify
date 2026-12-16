@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::api::client::is_rate_limited;
 use crate::api::{self, Album, ApiClient, ArtistPage, Quality, Track};
 use crate::config::{self, PlaybackFields, taste};
+use crate::deep_link::{DeepLinkSeek, now_epoch_ms, resolve_deep_seek};
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::feed::Feed;
@@ -167,12 +168,42 @@ pub enum PlaybackCmd {
         tracks: Arc<[Track]>,
         start: usize,
     },
+    /// Replaces the queue with this one track and starts it at the point of a shared link (Listen Along): the
+    /// position is worked out when the audio is open, so the time the track took to load is not lost. It
+    /// is the same for every frontend; a seek sent right after a `Play` would be ignored while loading.
+    PlayFrom {
+        track: Box<Track>,
+        seek: DeepLinkSeek,
+    },
+    /// Like [`PlaybackCmd::Play`], but the track waits at 0:00 in silence (state `Paused`, nothing of it heard
+    /// or read) until [`PlaybackCmd::Release`], any other start, a stop or a toggle. The DJ uses it to keep
+    /// the song out from under its voice.
+    PlayHeld {
+        tracks: Arc<[Track]>,
+        start: usize,
+    },
+    /// Lets the held track go: it fades in at once. Without a held track it does nothing.
+    Release,
+    /// Stops, instead of going on, when this track ends (`None` cancels it). Any new load cancels it too.
+    /// The DJ uses it to put its next set in place of the next track.
+    StopAfter(Option<Uuid>),
     /// Replaces the queue, turns shuffle on and starts from a random track.
     ShufflePlay(Arc<[Track]>),
     /// Jumps to the queue entry at that position of the listening order and starts it.
     PlayAt(usize),
     /// Play and pause; from stopped or after an error, it restarts the current track.
     Toggle,
+    /// Idempotent pause (also pauses a track still loading once ready).
+    Pause,
+    /// Idempotent play/resume (from paused, stopped, or error).
+    Resume,
+    /// Handed-off queue from LAN Connect at exact index, position, and playing state.
+    TransferIn {
+        tracks: Vec<Track>,
+        index: usize,
+        position: Duration,
+        playing: bool,
+    },
     Next,
     Previous,
     SeekTo(Duration),
@@ -186,6 +217,7 @@ pub enum PlaybackCmd {
     ToggleMute,
     Quality(Quality),
     EqualizerEnabled(bool),
+    EqualizerAuto(bool),
     EqualizerBand {
         band: usize,
         gain: f32,
@@ -301,6 +333,8 @@ pub struct PlaybackView {
     pub muted: bool,
     pub quality: Quality,
     pub equalizer: eq::Settings,
+    /// Live curve currently applied by Automatic EQ ("Automatico"), `None` when disabled or manual.
+    pub auto_eq_gains: Option<[f32; eq::BANDS]>,
     pub autoplay: bool,
     pub sleep: Option<SleepTimer>,
     pub queue: Arc<Queue>,
@@ -402,6 +436,10 @@ pub(crate) enum AudioOp {
     Play {
         stream: StreamBuffer,
         volume: f32,
+        /// Open the track silent and still at 0:00 until `Resume` (the DJ is speaking).
+        hold: bool,
+        track_id: Uuid,
+        cached_auto_eq: Option<[f32; eq::BANDS]>,
     },
     Pause,
     Resume,
@@ -409,11 +447,15 @@ pub(crate) enum AudioOp {
     Seek(Duration),
     Volume(f32),
     Equalizer(eq::Settings),
+    AutoEqCurve {
+        track_id: Uuid,
+        gains: [f32; eq::BANDS],
+    },
     /// Reads the position, whether the track has ended and whether a seek has failed.
     Poll,
-    /// Plays DJ voice bytes on the secondary mixer channel with music ducking.
+    /// Plays DJ voice bytes on the secondary mixer channel (the DJ keeps the music held meanwhile).
     PlayVoice(Vec<u8>),
-    /// Stops DJ voice playback and restores music volume.
+    /// Stops DJ voice playback.
     StopVoice,
     /// Polls whether the DJ voice channel is still playing.
     PollVoice,
@@ -430,6 +472,7 @@ pub(crate) enum AudioFact {
         position: Duration,
         finished: bool,
         seek_failed: bool,
+        measured_auto_eq: Option<(Uuid, [f32; eq::BANDS])>,
     },
     VoiceStarted(Result<(), AppError>),
     VoicePlaying(bool),
@@ -439,8 +482,9 @@ pub(crate) enum AudioFact {
 /// host and the synchronous test core both use it.
 pub(crate) fn run_audio(audio: &mut Option<AudioOutput>, op: AudioOp) -> Option<AudioFact> {
     match (op, audio.as_mut()) {
-        (AudioOp::Play { stream, volume }, Some(audio)) => {
-            Some(AudioFact::Started(audio.play(&stream, volume)))
+        (AudioOp::Play { stream, volume, hold, track_id, cached_auto_eq }, Some(audio)) => {
+            let result = audio.play_track(track_id, &stream, volume, hold, cached_auto_eq);
+            Some(AudioFact::Started(result))
         }
         (AudioOp::Play { .. }, None) => Some(AudioFact::Started(Err(AppError::AudioDevice))),
         (AudioOp::Pause, Some(audio)) => {
@@ -467,10 +511,15 @@ pub(crate) fn run_audio(audio: &mut Option<AudioOutput>, op: AudioOp) -> Option<
             audio.set_equalizer(settings);
             None
         }
+        (AudioOp::AutoEqCurve { track_id, gains }, Some(audio)) => {
+            audio.set_auto_eq_curve(track_id, gains);
+            None
+        }
         (AudioOp::Poll, Some(audio)) => Some(AudioFact::Polled {
             position: audio.position(),
             finished: audio.finished(),
             seek_failed: audio.take_seek_failure(),
+            measured_auto_eq: audio.take_measured_auto_eq(),
         }),
         (AudioOp::PlayVoice(bytes), Some(audio)) => Some(AudioFact::VoiceStarted(audio.play_voice(bytes))),
         (AudioOp::PlayVoice(_), None) => Some(AudioFact::VoiceStarted(Err(AppError::AudioDevice))),
@@ -490,6 +539,8 @@ struct Target {
     track: Uuid,
     position: Duration,
     playing: bool,
+    /// A shared link's point: counted again when the audio opens (the load took time).
+    seek: Option<DeepLinkSeek>,
 }
 
 /// A request for automatic playback that is on its way.
@@ -541,6 +592,12 @@ pub(crate) struct Playback {
     /// profile sends them to the server, if there is a sign-in at that moment.
     listens: Vec<Uuid>,
     target: Option<Target>,
+    /// The next load starts held (set by `PlayHeld`, consumed by `begin_loading`).
+    hold_next: bool,
+    /// The track loaded or loading waits silent at 0:00 until released.
+    held: bool,
+    /// The track after which the music stops instead of advancing.
+    stop_after: Option<Uuid>,
     /// Where to resume the current entry after a restart (read from `config.json`, or kept at
     /// shutdown). Only «play» on the stopped entry uses it; starting anything else forgets it.
     resume: Option<(Uuid, Duration)>,
@@ -566,6 +623,10 @@ pub(crate) struct Playback {
     ticket: u64,
     /// The Home's feed, from which the mixes come.
     feed: Option<Arc<Feed>>,
+    /// Tracks excluded from the taste profile (radio/autoplay skip them, plays aren't sent to taste).
+    excluded_taste: HashSet<Uuid>,
+    /// Bounded per-track Automatic EQ curve cache.
+    auto_eq_cache: eq::AutoEqCache,
     /// What the system and Discord show.
     system: System,
     load_rate_limit_retries: u32,
@@ -602,10 +663,13 @@ impl Playback {
             .current()
             .filter(|_| fields.position_ms > 0)
             .map(|track| (track.id, Duration::from_millis(fields.position_ms)));
+        let auto_eq_gains =
+            (fields.equalizer.enabled && fields.equalizer.auto_eq).then_some([0.0; eq::BANDS]);
         let view = PlaybackView {
             volume: fields.volume.clamp(0.0, 1.0),
             quality: fields.quality,
             equalizer: fields.equalizer,
+            auto_eq_gains,
             autoplay: fields.autoplay,
             queue: fields.queue,
             // The stopped entry shows where it will resume.
@@ -632,6 +696,9 @@ impl Playback {
             heal: Vec::new(),
             listens: Vec::new(),
             target: None,
+            hold_next: false,
+            held: false,
+            stop_after: None,
             resume,
             last_polled: Duration::ZERO,
             listened_ms: 0,
@@ -645,6 +712,8 @@ impl Playback {
             lyrics_wanted: false,
             ticket: 0,
             feed: None,
+            excluded_taste: HashSet::new(),
+            auto_eq_cache: eq::AutoEqCache::default(),
             system: System::default(),
             load_rate_limit_retries: 0,
             retry_load_armed: false,
@@ -699,6 +768,12 @@ impl Playback {
         };
         if !same {
             self.pool = pool.cloned();
+        }
+    }
+
+    pub(crate) fn set_excluded_taste(&mut self, excluded: HashSet<Uuid>) {
+        if self.excluded_taste != excluded {
+            self.excluded_taste = excluded;
         }
     }
 
@@ -795,17 +870,17 @@ impl Playback {
         }
     }
 
-    /// Updates the backend URL, active Jam, and DJ state used for Discord Rich Presence metadata.
+    /// Updates the share URL, active Jam, and DJ state used for Discord Rich Presence metadata.
     pub(crate) fn set_discord_context(
         &mut self,
-        api_base_url: &str,
+        share_base_url: &str,
         jam_code: Option<&str>,
         jam_members: usize,
         dj_active: bool,
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
-        if self.system.set_discord_context(api_base_url, jam_code, jam_members, dj_active) {
+        if self.system.set_discord_context(share_base_url, jam_code, jam_members, dj_active) {
             self.system.sync(&self.view, now, effects);
         }
     }
@@ -858,6 +933,33 @@ impl Playback {
                 self.queue_mut().replace(tracks.to_vec(), start, seed);
                 self.start_current(now, effects);
             }
+            PlaybackCmd::PlayFrom { track, seek } => {
+                self.next_ticket();
+                let seed = self.next_seed();
+                // A lone track has nothing to repeat «all»: as in `Play`.
+                if self.view.queue.repeat() == Repeat::All {
+                    self.queue_mut().set_repeat(Repeat::Off);
+                }
+                let id = track.id;
+                let position = resolve_deep_seek(seek, now_epoch_ms(), track.duration_ms);
+                self.queue_mut().replace(vec![*track], 0, seed);
+                self.target = Some(Target { track: id, position, playing: true, seek: Some(seek) });
+                self.start_current(now, effects);
+            }
+            PlaybackCmd::PlayHeld { tracks, start } => {
+                self.next_ticket();
+                let seed = self.next_seed();
+                if tracks.len() == 1 && self.view.queue.repeat() == Repeat::All {
+                    self.queue_mut().set_repeat(Repeat::Off);
+                }
+                self.queue_mut().replace(tracks.to_vec(), start, seed);
+                self.hold_next = true;
+                self.start_current(now, effects);
+                // Nothing to start: no track is left waiting for a release.
+                self.hold_next = false;
+            }
+            PlaybackCmd::Release => self.release(now, effects),
+            PlaybackCmd::StopAfter(track) => self.stop_after = track,
             PlaybackCmd::ShufflePlay(tracks) => {
                 if tracks.is_empty() {
                     return;
@@ -876,6 +978,36 @@ impl Playback {
                 self.start_current(now, effects);
             }
             PlaybackCmd::Toggle => self.toggle(now, effects),
+            PlaybackCmd::Pause => match self.view.state {
+                PlaybackState::Playing => self.pause(now, effects),
+                PlaybackState::Loading { track_id } => match &mut self.target {
+                    Some(target) if target.track == track_id => target.playing = false,
+                    _ => {
+                        self.target = Some(Target {
+                            track: track_id,
+                            position: Duration::ZERO,
+                            playing: false,
+                            seek: None,
+                        })
+                    }
+                },
+                PlaybackState::Paused | PlaybackState::Stopped | PlaybackState::Error(_) => {}
+            },
+            PlaybackCmd::Resume => match self.view.state {
+                PlaybackState::Paused => self.resume(now, effects),
+                PlaybackState::Stopped | PlaybackState::Error(_) => self.toggle(now, effects),
+                PlaybackState::Loading { track_id } => {
+                    if let Some(target) = &mut self.target
+                        && target.track == track_id
+                    {
+                        target.playing = true;
+                    }
+                }
+                PlaybackState::Playing => {}
+            },
+            PlaybackCmd::TransferIn { tracks, index, position, playing } => {
+                self.transfer_in(tracks, index, position, playing, now, effects);
+            }
             PlaybackCmd::Next => self.skip(now, effects),
             PlaybackCmd::Previous => {
                 if self.view.is_active() && self.view.clock.at(now) > RESTART_THRESHOLD {
@@ -927,8 +1059,19 @@ impl Playback {
                 let mut settings = self.view.equalizer;
                 settings.enabled = enabled;
                 self.set_equalizer(settings, effects);
+                self.sync_auto_eq_view(effects);
                 self.persist = true;
             }
+            PlaybackCmd::EqualizerAuto(auto_eq) => {
+                let mut settings = self.view.equalizer;
+                settings.auto_eq = auto_eq;
+                self.set_equalizer(settings, effects);
+                self.sync_auto_eq_view(effects);
+                self.persist = true;
+            }
+            // While Automatico is in charge the manual gains are not edited.
+            PlaybackCmd::EqualizerBand { .. } | PlaybackCmd::EqualizerGains(_)
+                if self.view.equalizer.enabled && self.view.equalizer.auto_eq => {}
             PlaybackCmd::EqualizerBand { band, gain } => {
                 let mut settings = self.view.equalizer;
                 if let Some(slot) = settings.gains.get_mut(band) {
@@ -955,7 +1098,7 @@ impl Playback {
                 }
             }
             PlaybackCmd::Warm(id) => self.warm_track(id, effects),
-            PlaybackCmd::Enqueue(track) => self.queue_mut().enqueue(*track),
+            PlaybackCmd::Enqueue(track) => self.queue_mut().add(*track),
             PlaybackCmd::EnqueueNext(track) => self.queue_mut().enqueue_next(*track),
             PlaybackCmd::Remove(position) => {
                 if position >= self.view.queue.len() {
@@ -1132,7 +1275,9 @@ impl Playback {
                 // If the artist does not answer, the radio starts anyway, from the recent catalog.
                 let own = result.map(|page| page.tracks).unwrap_or_default();
                 let seed = self.next_seed();
-                let queue = taste::radio(&start, &own, self.pool.as_deref().unwrap_or(&[]), RADIO_SIZE, seed);
+                let own = taste::filter_tracks(&own, &self.excluded_taste);
+                let pool = taste::filter_tracks(self.pool.as_deref().unwrap_or(&[]), &self.excluded_taste);
+                let queue = taste::radio(&start, &own, &pool, RADIO_SIZE, seed);
                 self.raise(PlaybackEvent::RadioStarted(Arc::new(*start)));
                 self.play_all(queue, now, effects);
             }
@@ -1150,7 +1295,18 @@ impl Playback {
                     self.persist = true;
                 }
             }
-            AudioFact::Polled { position, finished, seek_failed } => {
+            AudioFact::Polled { position, finished, seek_failed, measured_auto_eq } => {
+                if let Some((track_id, gains)) = measured_auto_eq {
+                    let clamped = eq::clamp_auto_gains(gains);
+                    self.auto_eq_cache.insert(track_id, clamped);
+                    if self.view.equalizer.enabled
+                        && self.view.equalizer.auto_eq
+                        && self.view.queue.current().is_some_and(|t| t.id == track_id)
+                        && self.view.auto_eq_gains != Some(clamped)
+                    {
+                        self.view_mut().auto_eq_gains = Some(clamped);
+                    }
+                }
                 self.polled(position, finished, seek_failed, now, effects);
             }
             AudioFact::VoiceStarted(_) | AudioFact::VoicePlaying(_) => {}
@@ -1316,6 +1472,8 @@ impl Playback {
         self.flush_listened();
         self.starting = None;
         self.resume = None;
+        self.held = std::mem::take(&mut self.hold_next);
+        self.stop_after = None;
         self.last_polled = Duration::ZERO;
         self.load_rate_limit_retries = 0;
         if std::mem::take(&mut self.retry_load_armed) {
@@ -1349,8 +1507,21 @@ impl Playback {
                     self.set_state(PlaybackState::Error(AppError::AudioDecode.to_string()));
                     return;
                 };
+                let cached_auto_eq = self.auto_eq_cache.get(track_id);
+                if self.view.equalizer.enabled && self.view.equalizer.auto_eq {
+                    let next = Some(cached_auto_eq.unwrap_or([0.0; eq::BANDS]));
+                    if self.view.auto_eq_gains != next {
+                        self.view_mut().auto_eq_gains = next;
+                    }
+                }
                 self.starting = Some((track_id, self.view.quality, stream.clone()));
-                effects.push(Effect::Audio(AudioOp::Play { stream, volume: self.view.volume }));
+                effects.push(Effect::Audio(AudioOp::Play {
+                    stream,
+                    volume: self.view.volume,
+                    hold: self.held,
+                    track_id,
+                    cached_auto_eq,
+                }));
             }
             Err(err) if err.is_not_found() => {
                 // The server no longer has this track (database recreated): the frontend finds it again in the
@@ -1405,9 +1576,12 @@ impl Playback {
         {
             previous.cancel();
         }
+        let held = self.held;
         let view = self.view_mut();
-        view.state = PlaybackState::Playing;
-        view.clock = Clock::running(Duration::ZERO, now);
+        // A held track is open and waiting: paused at the start, until the DJ lets it go.
+        view.state = if held { PlaybackState::Paused } else { PlaybackState::Playing };
+        view.clock =
+            if held { Clock::paused(Duration::ZERO, now) } else { Clock::running(Duration::ZERO, now) };
         view.started = view.generation;
         self.persist = true;
         if let Some(track) = self.view.queue.current().cloned() {
@@ -1417,9 +1591,16 @@ impl Playback {
         // A track of the group: one moves to the shared position and, if the group is paused, one
         // stops there. A track different from the one expected discards the reference.
         if let Some(target) = self.target.take()
-            && self.view.queue.current().is_some_and(|t| t.id == target.track)
+            && let Some(current) = self.view.queue.current()
+            && current.id == target.track
         {
-            self.seek_to(target.position, now, effects);
+            // A shared link's point is counted from now: the load took time.
+            let position = target
+                .seek
+                .map_or(target.position, |seek| resolve_deep_seek(seek, now_epoch_ms(), current.duration_ms));
+            if target.seek.is_none() || !position.is_zero() {
+                self.seek_to(position, now, effects);
+            }
             if !target.playing {
                 self.pause(now, effects);
             }
@@ -1429,16 +1610,7 @@ impl Playback {
     fn toggle(&mut self, now: Instant, effects: &mut Vec<Effect>) {
         match self.view.state {
             PlaybackState::Playing => self.pause(now, effects),
-            PlaybackState::Paused => {
-                // A timer expired at a time while the music was stopped must not stop it at the resume.
-                if self.view.sleep.is_some_and(|timer| timer.expired(now)) {
-                    self.view_mut().sleep = None;
-                }
-                effects.push(Effect::Audio(AudioOp::Resume));
-                let position = self.view.clock.position;
-                self.set_state(PlaybackState::Playing);
-                self.set_clock(Clock::running(position, now));
-            }
+            PlaybackState::Paused => self.resume(now, effects),
             PlaybackState::Stopped | PlaybackState::Error(_) => {
                 // After a restart the entry resumes where the last save left it.
                 let resume = self.resume.take();
@@ -1446,10 +1618,39 @@ impl Playback {
                 if let Some((track, position)) = resume
                     && self.view.queue.current().is_some_and(|current| current.id == track)
                 {
-                    self.target = Some(Target { track, position, playing: true });
+                    self.target = Some(Target { track, position, playing: true, seek: None });
                 }
             }
             PlaybackState::Loading { .. } => {}
+        }
+    }
+
+    /// From paused to playing, where it was. It also frees a held track.
+    fn resume(&mut self, now: Instant, effects: &mut Vec<Effect>) {
+        // A timer expired at a time while the music was stopped must not stop it at the resume.
+        if self.view.sleep.is_some_and(|timer| timer.expired(now)) {
+            self.view_mut().sleep = None;
+        }
+        self.held = false;
+        effects.push(Effect::Audio(AudioOp::Resume));
+        let position = self.view.clock.position;
+        self.set_state(PlaybackState::Playing);
+        self.set_clock(Clock::running(position, now));
+    }
+
+    /// The held track goes: if it has opened it fades in, if not it will play as soon as it opens.
+    fn release(&mut self, now: Instant, effects: &mut Vec<Effect>) {
+        if !std::mem::take(&mut self.held) {
+            return;
+        }
+        match self.view.state {
+            PlaybackState::Paused => self.resume(now, effects),
+            // Already opened silent, the answer not yet here: the audio runs this after the opening and
+            // the answer then finds the track playing.
+            PlaybackState::Loading { .. } if self.starting.is_some() => {
+                effects.push(Effect::Audio(AudioOp::Resume));
+            }
+            _ => {}
         }
     }
 
@@ -1466,6 +1667,7 @@ impl Playback {
     fn stop(&mut self, now: Instant, effects: &mut Vec<Effect>) {
         effects.push(Effect::Audio(AudioOp::Stop));
         self.flush_listened();
+        self.held = false;
         self.starting = None;
         self.load_rate_limit_retries = 0;
         if std::mem::take(&mut self.retry_load_armed) {
@@ -1519,6 +1721,26 @@ impl Playback {
         }
     }
 
+    fn sync_auto_eq_view(&mut self, effects: &mut Vec<Effect>) {
+        let next = if self.view.equalizer.enabled && self.view.equalizer.auto_eq {
+            if let Some(track_id) = self.view.queue.current().map(|t| t.id) {
+                if let Some(cached) = self.auto_eq_cache.get(track_id) {
+                    effects.push(Effect::Audio(AudioOp::AutoEqCurve { track_id, gains: cached }));
+                    Some(cached)
+                } else {
+                    Some([0.0; eq::BANDS])
+                }
+            } else {
+                Some([0.0; eq::BANDS])
+            }
+        } else {
+            None
+        };
+        if self.view.auto_eq_gains != next {
+            self.view_mut().auto_eq_gains = next;
+        }
+    }
+
     // ---------- Group (jam) ----------
 
     /// Aligns playback to the group: same track and same position, or the track changes.
@@ -1531,7 +1753,7 @@ impl Playback {
             queue.replace(tracks, index, seed);
         }
         let Some(track) = self.view.queue.entries().nth(index).map(|(_, t)| t.id) else { return };
-        let target = Target { track, position, playing };
+        let target = Target { track, position, playing, seek: None };
         // The track is already loading: it is enough to remember the position, without starting again.
         if let PlaybackState::Loading { track_id } = self.view.state
             && track_id == track
@@ -1554,6 +1776,53 @@ impl Playback {
         if playing != self.view.is_playing() {
             self.toggle(now, effects);
         }
+    }
+
+    /// Applies an incoming LAN Connect transfer at the exact handed-off queue, index, and position.
+    fn transfer_in(
+        &mut self,
+        tracks: Vec<Track>,
+        index: usize,
+        position: Duration,
+        playing: bool,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.next_ticket();
+        let clamped_index = index.min(tracks.len().saturating_sub(1));
+        let target_track_id = tracks[clamped_index].id;
+        let already_same = self.view.is_active()
+            && self.view.queue.position() == Some(clamped_index)
+            && self.view.queue.current().is_some_and(|t| t.id == target_track_id)
+            && self.view.queue.len() == tracks.len()
+            && self
+                .view
+                .queue
+                .entries()
+                .zip(tracks.iter())
+                .all(|((_, existing), incoming)| existing.id == incoming.id);
+        if already_same {
+            if let PlaybackState::Loading { track_id } = self.view.state
+                && track_id == target_track_id
+            {
+                self.target = Some(Target { track: target_track_id, position, playing, seek: None });
+                return;
+            }
+            self.seek_to(position, now, effects);
+            if playing != self.view.is_playing() {
+                self.toggle(now, effects);
+            }
+            return;
+        }
+        let seed = self.next_seed();
+        let queue = self.queue_mut();
+        queue.set_shuffle(false, seed);
+        queue.replace(tracks, clamped_index, seed);
+        self.target = Some(Target { track: target_track_id, position, playing, seek: None });
+        self.start_current(now, effects);
     }
 
     // ---------- Tick ----------
@@ -1607,6 +1876,9 @@ impl Playback {
         }
         let track = track.clone();
         self.view_mut().play_counted = true;
+        if self.excluded_taste.contains(&track.id) {
+            return;
+        }
         let at = self.wall(now);
         self.listens.push(track.id);
         self.library.push(LibraryCmd::CountPlay { track, at });
@@ -1629,9 +1901,19 @@ impl Playback {
         // The timer was "at the end of the track": it stops here, and Play restarts from the next track.
         if self.view.sleep.is_some_and(|timer| timer.choice == SleepChoice::EndOfTrack) {
             self.view_mut().sleep = None;
+            self.stop_after = None;
             self.stop(now, effects);
             let _ = self.queue_mut().advance(Advance::Finished);
             self.raise(PlaybackEvent::SleepStopped);
+            return;
+        }
+        // Asked to stop here (the DJ's next set takes the place of the next track): no sound is left behind.
+        if self
+            .stop_after
+            .take()
+            .is_some_and(|track| self.view.queue.current().is_some_and(|t| t.id == track))
+        {
+            self.stop(now, effects);
             return;
         }
         if self.queue_mut().advance(Advance::Finished).is_some() {
@@ -1706,7 +1988,11 @@ impl Playback {
         let mut found: Vec<Track> = self
             .saved
             .iter()
-            .filter(|saved| self.local.contains_key(&saved.track.id) && !skip.contains(&saved.track.id))
+            .filter(|saved| {
+                self.local.contains_key(&saved.track.id)
+                    && !skip.contains(&saved.track.id)
+                    && !self.excluded_taste.contains(&saved.track.id)
+            })
             .map(|saved| saved.track.clone())
             .collect();
         let seed = self.next_seed();
@@ -1734,10 +2020,10 @@ impl Playback {
         self.autoplay_finish(fresh, ask.waiting, now, effects);
     }
 
-    /// The queue's tracks and the recent ones, which automatic playback does not offer.
+    /// The queue's tracks, recent ones, and taste-excluded tracks, which automatic playback does not offer.
     fn autoplay_skip(&self) -> HashSet<Uuid> {
         let queued = self.view.queue.entries().map(|(_, t)| t.id);
-        queued.chain(self.recent.iter().copied()).collect()
+        queued.chain(self.recent.iter().copied()).chain(self.excluded_taste.iter().copied()).collect()
     }
 
     /// A radio from the last track of the queue: the artist's `own` tracks and the recent catalogue, minus
@@ -2086,7 +2372,7 @@ mod tests {
             self.record(effects);
             let polls = std::mem::take(&mut self.ops).iter().filter(|op| matches!(op, AudioOp::Poll)).count();
             assert_eq!(polls, 1, "un battito chiede una lettura");
-            self.audio(AudioFact::Polled { position, finished, seek_failed: false });
+            self.audio(AudioFact::Polled { position, finished, seek_failed: false, measured_auto_eq: None });
         }
 
         /// A tick every 250 ms up to `until`, with the audio advancing as the time does.
@@ -2102,6 +2388,128 @@ mod tests {
         fn library(&mut self) -> Vec<LibraryCmd> {
             self.playback.take_library()
         }
+    }
+
+    /// `tracks` from `start`, held: loaded and opened, but waiting.
+    fn play_held(rig: &mut Rig, tracks: Vec<Track>, start: usize) {
+        rig.cmd(PlaybackCmd::PlayHeld { tracks: tracks.into(), start });
+        let (_, generation) = rig.loads().pop().expect("un caricamento");
+        rig.load_arrives(generation);
+    }
+
+    fn held_flags(rig: &mut Rig) -> Vec<bool> {
+        std::mem::take(&mut rig.ops)
+            .iter()
+            .filter_map(|op| match op {
+                AudioOp::Play { hold, .. } => Some(*hold),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn resumes(rig: &mut Rig) -> usize {
+        std::mem::take(&mut rig.ops).iter().filter(|op| matches!(op, AudioOp::Resume)).count()
+    }
+
+    #[test]
+    fn a_held_track_opens_silent_waits_paused_at_zero_and_plays_on_release() {
+        let mut rig = Rig::new();
+        play_held(&mut rig, vec![track(1, 200), track(2, 200)], 0);
+        assert_eq!(held_flags(&mut rig), vec![true], "the audio is asked to open it held");
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(rig.state(), PlaybackState::Paused);
+        assert_eq!(rig.view().clock.at(rig.now), Duration::ZERO);
+        assert_eq!(rig.view().started, rig.view().generation, "it counts as started");
+        assert!(!rig.armed, "no tick for a track that does not play");
+
+        rig.elapse(secs(3));
+        assert_eq!(rig.view().clock.at(rig.now), Duration::ZERO, "held at 0:00, the clock does not run");
+
+        rig.cmd(PlaybackCmd::Release);
+        assert_eq!(rig.state(), PlaybackState::Playing);
+        assert_eq!(resumes(&mut rig), 1);
+        assert!(rig.armed);
+        assert_eq!(rig.view().clock.at(rig.now), Duration::ZERO);
+
+        rig.cmd(PlaybackCmd::Release);
+        assert_eq!(resumes(&mut rig), 0, "a second release does nothing");
+    }
+
+    #[test]
+    fn releasing_before_the_track_has_loaded_or_opened_plays_it_without_a_hold() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayHeld { tracks: vec![track(1, 200)].into(), start: 0 });
+        let (_, generation) = rig.loads().pop().unwrap();
+        rig.cmd(PlaybackCmd::Release);
+        rig.load_arrives(generation);
+        assert_eq!(held_flags(&mut rig), vec![false], "released while loading: it opens playing");
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(rig.state(), PlaybackState::Playing);
+
+        // Released while the audio opens it held: a resume follows the open and the answer finds it playing.
+        let mut rig = Rig::new();
+        play_held(&mut rig, vec![track(1, 200)], 0);
+        assert_eq!(held_flags(&mut rig), vec![true]);
+        rig.cmd(PlaybackCmd::Release);
+        assert_eq!(resumes(&mut rig), 1);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(rig.state(), PlaybackState::Playing);
+    }
+
+    #[test]
+    fn toggling_or_starting_anything_else_frees_a_held_track() {
+        let mut rig = Rig::new();
+        play_held(&mut rig, vec![track(1, 200), track(2, 200)], 0);
+        rig.audio(AudioFact::Started(Ok(())));
+        held_flags(&mut rig);
+        rig.cmd(PlaybackCmd::Toggle);
+        assert_eq!(rig.state(), PlaybackState::Playing);
+        assert_eq!(resumes(&mut rig), 1);
+        rig.cmd(PlaybackCmd::Release);
+        assert_eq!(resumes(&mut rig), 0, "the toggle already freed it");
+
+        let mut rig = Rig::new();
+        play_held(&mut rig, vec![track(1, 200), track(2, 200)], 0);
+        rig.audio(AudioFact::Started(Ok(())));
+        held_flags(&mut rig);
+        rig.cmd(PlaybackCmd::Next);
+        let (_, generation) = rig.loads().pop().unwrap();
+        rig.load_arrives(generation);
+        assert_eq!(held_flags(&mut rig), vec![false], "the next track is not held");
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(rig.state(), PlaybackState::Playing);
+
+        let mut rig = Rig::new();
+        play_held(&mut rig, vec![track(1, 200)], 0);
+        rig.audio(AudioFact::Started(Ok(())));
+        rig.cmd(PlaybackCmd::Release);
+        assert_eq!(rig.state(), PlaybackState::Playing);
+        let _ = std::mem::take(&mut rig.ops);
+        rig.cmd(PlaybackCmd::Release);
+        assert!(rig.ops.is_empty());
+    }
+
+    #[test]
+    fn a_track_marked_to_stop_after_ends_in_silence_and_a_new_load_cancels_it() {
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 200), track(2, 200)], 0);
+        rig.cmd(PlaybackCmd::StopAfter(Some(id(1))));
+        rig.elapse(secs(200));
+        rig.poll(secs(200), true);
+        assert_eq!(rig.state(), PlaybackState::Stopped, "no next track starts");
+        assert!(rig.loads().is_empty());
+
+        // A load that starts after the mark cancels it: track 2 ends as usual, into track 3.
+        let mut rig = Rig::new();
+        rig.play(vec![track(1, 200), track(2, 200), track(3, 200)], 0);
+        rig.cmd(PlaybackCmd::StopAfter(Some(id(2))));
+        rig.cmd(PlaybackCmd::Next);
+        let (_, generation) = rig.loads().pop().unwrap();
+        rig.load_arrives(generation);
+        rig.started();
+        rig.elapse(secs(200));
+        rig.poll(secs(200), true);
+        assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(3) });
     }
 
     #[test]
@@ -2284,7 +2692,16 @@ mod tests {
     fn no_device_reports_the_device_error() {
         // Without a sound card the host answers each Play this way (`run_audio` without an output).
         let mut none = None;
-        let fact = run_audio(&mut none, AudioOp::Play { stream: StreamBuffer::new(), volume: 1.0 });
+        let fact = run_audio(
+            &mut none,
+            AudioOp::Play {
+                stream: StreamBuffer::new(),
+                volume: 1.0,
+                hold: false,
+                track_id: Uuid::nil(),
+                cached_auto_eq: None,
+            },
+        );
         let Some(AudioFact::Started(Err(AppError::AudioDevice))) = fact else { panic!("{fact:?}") };
 
         let mut rig = Rig::new();
@@ -3024,13 +3441,76 @@ mod tests {
     }
 
     #[test]
+    fn auto_eq_caches_per_track_and_preserves_manual_gains() {
+        let mut rig = Rig::new();
+        let manual = [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -2.0, -3.0];
+        rig.cmd(PlaybackCmd::EqualizerEnabled(true));
+        rig.cmd(PlaybackCmd::EqualizerGains(manual));
+        rig.cmd(PlaybackCmd::EqualizerAuto(true));
+        assert!(rig.view().equalizer.auto_eq);
+        assert_eq!(rig.view().equalizer.gains, manual, "manual gains must stay intact");
+        assert_eq!(rig.view().auto_eq_gains, Some([0.0; eq::BANDS]));
+        assert!(rig.playback.take_persist());
+
+        // Edits aimed at the manual curve are ignored while Automatico is active.
+        let before = Arc::clone(&rig.playback.view);
+        rig.cmd(PlaybackCmd::EqualizerBand { band: 0, gain: -6.0 });
+        rig.cmd(PlaybackCmd::EqualizerGains([5.0; eq::BANDS]));
+        assert_eq!(rig.view().equalizer.gains, manual);
+        assert!(Arc::ptr_eq(&before, &rig.playback.view), "nothing changed, nothing published");
+        assert!(!rig.playback.take_persist());
+
+        let t1 = track(1, 180);
+        let t2 = track(2, 180);
+        rig.play(vec![t1.clone(), t2.clone()], 0);
+
+        let curve1 = [-2.5, -2.0, -1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.0, 1.5];
+        rig.audio(AudioFact::Polled {
+            position: secs(5),
+            finished: false,
+            seek_failed: false,
+            measured_auto_eq: Some((t1.id, curve1)),
+        });
+        assert_eq!(rig.view().auto_eq_gains, Some(curve1));
+        assert_eq!(rig.view().equalizer.gains, manual);
+
+        // Switching to t2 resets live curve to neutral while measuring.
+        rig.cmd(PlaybackCmd::Next);
+        let (_, g2) = rig.loads().pop().unwrap();
+        rig.load_arrives(g2);
+        rig.started();
+        assert_eq!(rig.view().auto_eq_gains, Some([0.0; eq::BANDS]));
+
+        // Switching back to t1 applies cached curve1 immediately on AudioOp::Play!
+        rig.ops.clear();
+        rig.cmd(PlaybackCmd::Previous);
+        let (_, g1) = rig.loads().pop().unwrap();
+        rig.load_arrives(g1);
+        assert_eq!(rig.view().auto_eq_gains, Some(curve1));
+        assert!(rig.ops.iter().any(|op| matches!(
+            op,
+            AudioOp::Play { track_id, cached_auto_eq: Some(c), .. } if *track_id == t1.id && *c == curve1
+        )));
+
+        // Disabling Auto EQ restores manual gains view and clears live auto curve.
+        rig.cmd(PlaybackCmd::EqualizerAuto(false));
+        assert_eq!(rig.view().auto_eq_gains, None);
+        assert_eq!(rig.view().equalizer.gains, manual);
+    }
+
+    #[test]
     fn a_failed_seek_is_reported_once() {
         let mut rig = Rig::new();
         rig.play(vec![track(1, 60)], 0);
         let mut effects = Vec::new();
         rig.playback.fire(Timer::Tick, rig.now, &mut effects);
         rig.record(effects);
-        rig.audio(AudioFact::Polled { position: Duration::ZERO, finished: false, seek_failed: true });
+        rig.audio(AudioFact::Polled {
+            position: Duration::ZERO,
+            finished: false,
+            seek_failed: true,
+            measured_auto_eq: None,
+        });
         assert!(matches!(&rig.view().event, Some(Raised { seq: 1, event: PlaybackEvent::SeekFailed })));
     }
 
@@ -3453,6 +3933,69 @@ mod tests {
         // Another track of the group loads from the start.
         rig.cmd(align(None, 1, secs(5), true));
         assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(2) });
+    }
+
+    /// The seeks the audio was asked for, in order.
+    fn seeks(rig: &Rig) -> Vec<Duration> {
+        rig.ops
+            .iter()
+            .filter_map(|op| match op {
+                AudioOp::Seek(at) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shared_link_starts_the_track_at_its_point_without_a_seek_that_would_be_ignored() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayFrom {
+            track: Box::new(track(1, 200)),
+            seek: DeepLinkSeek::PositionMs(45_000),
+        });
+        // A seek sent now would be ignored: the track is still loading.
+        rig.cmd(PlaybackCmd::SeekTo(secs(99)));
+        assert!(seeks(&rig).is_empty());
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        assert!(seeks(&rig).is_empty(), "applied when the audio has opened the track");
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(seeks(&rig), [secs(45)], "the point is applied as the track starts");
+        assert!(rig.view().is_playing());
+        assert_eq!(rig.view().clock.at(rig.now), secs(45));
+        assert_eq!(rig.view().queue.len(), 1);
+    }
+
+    #[test]
+    fn a_shared_link_counts_its_wall_clock_point_when_the_audio_opens_and_clamps_it() {
+        let mut rig = Rig::new();
+        let started_30s_ago = crate::deep_link::now_epoch_ms().saturating_sub(30_000);
+        rig.cmd(PlaybackCmd::PlayFrom {
+            track: Box::new(track(1, 200)),
+            seek: DeepLinkSeek::StartedAtEpochMs(started_30s_ago),
+        });
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        let [at] = seeks(&rig)[..] else { panic!("{:?}", seeks(&rig)) };
+        assert!(at >= secs(30) && at < secs(40), "{at:?}");
+
+        // Past the end: the end of the track. Zero: no seek at all.
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayFrom {
+            track: Box::new(track(1, 20)),
+            seek: DeepLinkSeek::PositionMs(90_000),
+        });
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(seeks(&rig), [secs(20)]);
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayFrom { track: Box::new(track(1, 20)), seek: DeepLinkSeek::PositionMs(0) });
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert!(seeks(&rig).is_empty());
     }
 
     #[test]

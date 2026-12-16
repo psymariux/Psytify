@@ -12,13 +12,20 @@ use std::time::{Duration, Instant};
 
 use psytify_core::Command;
 use psytify_core::Snapshot;
+use psytify_core::api::Track;
 use psytify_core::command::{Artwork, PlaybackCmd};
+use psytify_core::feed::Feed;
 use psytify_core::player::PlaybackState;
-use psytify_core::snapshot::{CatalogEvent, CoverPhase, DomainVersions, DownloadsEvent};
+use psytify_core::shared::Shared;
+use psytify_core::snapshot::{
+    CatalogEvent, CollabEvent, CoverPhase, DomainVersions, DownloadsEvent, LibraryView,
+};
 use tokio::sync::watch;
 
 use crate::Inner;
 use crate::account::AccountSnapshot;
+use crate::connect::ConnectSnapshot;
+use crate::dj::{self, DjSnapshot};
 use crate::downloads::{self, DownloadsSnapshot, Shape};
 use crate::home::HomeModel;
 use crate::pages::{Changes, Route};
@@ -26,6 +33,7 @@ use crate::playback::{self, PlaybackSnapshot};
 use crate::settings::SettingsSnapshot;
 use crate::social::SocialMarks;
 use crate::video::VideoSnapshot;
+use crate::wrapped::WrappedSnapshot;
 
 pub(crate) async fn run(
     inner: Weak<Inner>,
@@ -47,6 +55,13 @@ pub(crate) async fn run(
         free: None,
         video: None,
         liked: None,
+        dj: None,
+        wrapped: None,
+        connect: None,
+        connect_liked: None,
+        account: None,
+        home_library: None,
+        pages_library: None,
     };
     let mut deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -128,6 +143,50 @@ struct Pump {
     video: Option<VideoSnapshot>,
     /// The heart of the current track last told with the playback.
     liked: Option<bool>,
+    /// The DJ last told: it follows the playback too (the track on air), so it is compared whole.
+    dj: Option<DjSnapshot>,
+    /// The year in listening last told.
+    wrapped: Option<WrappedSnapshot>,
+    /// LAN Connect state last told.
+    connect: Option<ConnectSnapshot>,
+    /// The liked list the Connect snapshot last read (its remote hearts follow it).
+    connect_liked: Option<Shared<Track>>,
+    /// The account snapshot last told.
+    account: Option<AccountSnapshot>,
+    /// The library fields (`feed`, `recent`) the Home last built from.
+    home_library: Option<HomeLibrary>,
+    /// The library snapshot last seen by open pages (ignoring `listened_ms`).
+    pages_library: Option<Arc<LibraryView>>,
+}
+
+struct HomeLibrary {
+    feed: Arc<Feed>,
+    recent: Shared<Track>,
+}
+
+impl HomeLibrary {
+    fn of(library: &LibraryView) -> Self {
+        Self { feed: Arc::clone(&library.feed), recent: library.recent.clone() }
+    }
+
+    fn matches(&self, library: &LibraryView) -> bool {
+        Arc::ptr_eq(&self.feed, &library.feed) && self.recent.same(&library.recent)
+    }
+}
+
+fn library_pages_changed(prev: &LibraryView, next: &LibraryView) -> bool {
+    !prev.playlists.same(&next.playlists)
+        || !prev.liked.same(&next.liked)
+        || !prev.recent.same(&next.recent)
+        || !prev.followed.same(&next.followed)
+        || !prev.saved_albums.same(&next.saved_albums)
+        || !prev.stats.same(&next.stats)
+        || prev.news_seen != next.news_seen
+        || prev.unread_news != next.unread_news
+        || !prev.search_history.same(&next.search_history)
+        || !prev.excluded_taste_tracks.same(&next.excluded_taste_tracks)
+        || !prev.excluded_taste_playlists.same(&next.excluded_taste_playlists)
+        || !Arc::ptr_eq(&prev.feed, &next.feed)
 }
 
 /// The `seq` of the last event of each ring told to the app.
@@ -138,6 +197,8 @@ struct Events {
     social: u64,
     downloads: u64,
     jam: u64,
+    connect: u64,
+    collab: u64,
 }
 
 impl Pump {
@@ -179,9 +240,39 @@ impl Pump {
                 inner.listener().video_changed(video);
             }
         }
-        if first || old.catalog != new.catalog || old.library != new.library {
+        if first || old.dj != new.dj || old.playback != new.playback {
+            let playing = dj::playing(&snapshot.playback);
+            let dj = DjSnapshot::of(new.dj, &snapshot.dj, playing);
+            if self.dj.as_ref() != Some(&dj) {
+                self.dj = Some(dj.clone());
+                inner.listener().dj_changed(dj);
+            }
+        }
+        if first || old.wrapped != new.wrapped {
+            let wrapped = WrappedSnapshot::of(new.wrapped, &snapshot.wrapped);
+            if self.wrapped.as_ref() != Some(&wrapped) {
+                self.wrapped = Some(wrapped.clone());
+                inner.listener().wrapped_changed(wrapped);
+            }
+        }
+        let connect_liked_changed =
+            !self.connect_liked.as_ref().is_some_and(|liked| liked.same(&snapshot.library.liked));
+        if first || old.connect != new.connect || connect_liked_changed {
+            self.connect_liked = Some(snapshot.library.liked.clone());
+            let connect =
+                ConnectSnapshot::of(new.connect, &snapshot.connect, &snapshot.library, Instant::now());
+            if self.connect.as_ref() != Some(&connect) {
+                self.connect = Some(connect.clone());
+                inner.listener().connect_changed(connect);
+            }
+        }
+        let home_lib_changed =
+            !self.home_library.as_ref().is_some_and(|deps| deps.matches(&snapshot.library));
+        if first || old.catalog != new.catalog || old.mixes != new.mixes || home_lib_changed {
+            self.home_library = Some(HomeLibrary::of(&snapshot.library));
             let version = inner.next_home_version();
-            let (home, model) = HomeModel::build(version, &snapshot.catalog, &snapshot.library);
+            let (home, model) =
+                HomeModel::build(version, &snapshot.catalog, &snapshot.library, &snapshot.mixes);
             *inner.home() = model;
             inner.listener().home_changed(home);
         }
@@ -201,15 +292,27 @@ impl Pump {
                 inner.listener().downloads_changed(notification);
             }
         }
+        let lib_pages_changed = self.pages_library.as_ref().is_none_or(|prev| {
+            !Arc::ptr_eq(prev, &snapshot.library) && library_pages_changed(prev, &snapshot.library)
+        });
+        if lib_pages_changed {
+            self.pages_library = Some(Arc::clone(&snapshot.library));
+        }
         let pages = old.catalog != new.catalog
-            || old.library != new.library
+            || lib_pages_changed
+            || old.mixes != new.mixes
             || old.external != new.external
             || old.playback != new.playback
             || old.social != new.social
             || old.jam != new.jam
+            || old.collab != new.collab
             || shape;
         if first || old.social != new.social {
-            inner.listener().account_changed(AccountSnapshot::of(&snapshot.social));
+            let account = AccountSnapshot::of(&snapshot.social);
+            if self.account.as_ref() != Some(&account) {
+                self.account = Some(account.clone());
+                inner.listener().account_changed(account);
+            }
         }
         if first || old.social != new.social || old.jam != new.jam {
             let marks = SocialMarks::of(snapshot);
@@ -252,6 +355,8 @@ impl Pump {
             social: snapshot.social.events.back().map_or(0, |raised| raised.seq),
             downloads: snapshot.downloads.events.back().map_or(0, |raised| raised.seq),
             jam: snapshot.jam.events.back().map_or(0, |raised| raised.seq),
+            connect: snapshot.connect.events.back().map_or(0, |raised| raised.seq),
+            collab: snapshot.collab.events.back().map_or(0, |raised| raised.seq),
         };
         if first {
             self.events = latest;
@@ -279,6 +384,33 @@ impl Pump {
         }
         for raised in snapshot.jam.events.iter().filter(|raised| raised.seq > seen.jam) {
             listener.notice(raised.event.message(), raised.event.is_error());
+        }
+        for raised in snapshot.connect.events.iter().filter(|raised| raised.seq > seen.connect) {
+            listener.notice(raised.event.message(), raised.event.is_error());
+        }
+        for raised in snapshot.collab.events.iter().filter(|raised| raised.seq > seen.collab) {
+            match &raised.event {
+                CollabEvent::Accepted { playlist_id, .. } => {
+                    listener.notice(raised.event.message(), false);
+                    listener.open(Route::Playlist { id: playlist_id.to_string() });
+                }
+                CollabEvent::InviteReady { url, .. } => {
+                    listener.notice(format!("Link invito pronto: {url}"), false);
+                }
+                // An invite was looked up: the person is asked (a dialog), unless already in.
+                CollabEvent::InvitePreviewed(preview) => match preview.joined_as {
+                    Some(local) => {
+                        listener.notice("Fai già parte di questa playlist.".to_owned(), false);
+                        listener.open(Route::Playlist { id: local.to_string() });
+                    }
+                    None => {
+                        let view = inner
+                            .open_dialog(crate::dialog::Request::JoinCollab { preview: preview.clone() });
+                        listener.show_dialog(view);
+                    }
+                },
+                other => listener.notice(other.message(), other.is_error()),
+            }
         }
         self.tell_cover(inner, snapshot);
         for raised in snapshot.downloads.events.iter().filter(|raised| raised.seq > seen.downloads) {
@@ -343,5 +475,33 @@ impl Pump {
                 inner.current(|core| core.send(Command::Playback(PlaybackCmd::Artwork(Box::new(art)))));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listened_ms_only_changes_skip_home_and_page_publishes() {
+        let base = LibraryView::default();
+        let home_deps = HomeLibrary::of(&base);
+        let with_listen = LibraryView { listened_ms: 15_000, ..base.clone() };
+        assert!(home_deps.matches(&with_listen));
+        assert!(!library_pages_changed(&base, &with_listen));
+
+        let with_news = LibraryView { unread_news: 1, ..base.clone() };
+        assert!(library_pages_changed(&base, &with_news));
+    }
+
+    #[test]
+    fn taste_exclusions_reach_the_open_pages() {
+        let base = LibraryView::default();
+        let id = uuid::Uuid::from_u128(5);
+        let track_excluded = LibraryView { excluded_taste_tracks: vec![id].into(), ..base.clone() };
+        assert!(library_pages_changed(&base, &track_excluded));
+        let playlist_excluded = LibraryView { excluded_taste_playlists: vec![id].into(), ..base.clone() };
+        assert!(library_pages_changed(&base, &playlist_excluded));
+        assert!(!library_pages_changed(&track_excluded, &track_excluded.clone()));
     }
 }

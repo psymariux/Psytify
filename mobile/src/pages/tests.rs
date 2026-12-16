@@ -66,7 +66,11 @@ fn release(n: u32, kind: &str) -> SourcePlaylist {
 
 /// A core that searched «low»: the three answers with `results`, `meta`, and nothing on Archive.
 fn searched(results: Result<SearchResults, AppError>, meta: MetaSearch) -> LocalCore {
-    let mut core = LocalCore::new(Config::default(), 1);
+    searched_on(LocalCore::new(Config::default(), 1), results, meta)
+}
+
+/// Like [`searched`], on a core that already has a library.
+fn searched_on(mut core: LocalCore, results: Result<SearchResults, AppError>, meta: MetaSearch) -> LocalCore {
     core.send(Command::Catalog(CatalogCmd::SearchInput("low".into())));
     core.fire_search();
     let jobs = core.take_jobs();
@@ -170,7 +174,7 @@ fn past_searches_are_rows_that_search_again_and_can_be_cleared() {
     ));
     assert_eq!(
         crate::search_explore_genres(),
-        ["Hip-Hop", "Rock", "Pop", "Elettronica", "Indie", "Jazz", "Italiano", "Lo-Fi"]
+        ["Hip-Hop", "Rock", "Pop", "Elettronica", "Indie", "Jazz", "Classica", "Italiano", "Lo-Fi", "J-Pop"]
     );
 }
 
@@ -241,6 +245,83 @@ fn search_filter_chips_filter_sections_and_lossless() {
         ["c 6", "- Nessuna playlist trovata per questa ricerca.", "a Mostra tutto"]
     );
     assert!(matches!(empty_filter.targets.last(), Some(Target::ResetFilter)));
+}
+
+#[test]
+fn search_includes_local_fuzzy_matches_when_server_is_empty_or_failed() {
+    let mut liked = track(10);
+    liked.title = "Ocha e caffè".into();
+    liked.artist.name = "Marea Kuroi".into();
+    let mut core = LocalCore::new(Config::default(), 1);
+    core.send(Command::library(LibraryCmd::ToggleLike(liked)));
+    core.send(Command::Catalog(CatalogCmd::SearchInput("caffe".into())));
+    core.fire_search();
+    let jobs = core.take_jobs();
+    let search_t = jobs
+        .iter()
+        .find_map(|job| if let PendingJob::Search { ticket, .. } = job { Some(*ticket) } else { None })
+        .unwrap();
+    core.searched(search_t, Err(psytify_core::error::AppError::Network));
+
+    let page = search::build(&core.snapshot(), &Ui::default());
+    assert_eq!(page.status, PageStatus::Ready);
+    assert!(kinds(&page).iter().any(|k| k == "# Nella tua libreria"));
+    assert!(kinds(&page).iter().any(|k| k.contains("Ocha e caffè")));
+}
+
+/// The app keys its lazy list with `Row::key`: two rows with one key crash it.
+fn row_key(row: &Row) -> &str {
+    match row {
+        Row::Heading { key, .. }
+        | Row::Note { key, .. }
+        | Row::Track { key, .. }
+        | Row::Download { key, .. }
+        | Row::Saved { key, .. }
+        | Row::Item { key, .. }
+        | Row::Chips { key, .. }
+        | Row::Action { key, .. }
+        | Row::Person { key, .. }
+        | Row::JamStart { key, .. }
+        | Row::JamRoom { key, .. } => key,
+    }
+}
+
+#[test]
+fn every_row_key_of_a_search_page_is_unique_and_local_matches_appear_once() {
+    let results = SearchResults { tracks: vec![track(1), track(2)], ..SearchResults::default() };
+    let meta = MetaSearch {
+        tracks: (1..=3).map(source).collect(),
+        artists: vec![MetaArtist { id: 9, name: "Low".into(), image_url: None, fans: 12_400 }],
+        lists: vec![release(1, "album"), release(2, "playlist")],
+    };
+    let mut library = LocalCore::new(Config::default(), 1);
+    let mut liked = track(30);
+    liked.title = "Low tide".into();
+    library.send(Command::library(LibraryCmd::ToggleLike(liked)));
+    library.send(Command::library(LibraryCmd::CreatePlaylist {
+        id: Uuid::from_u128(77),
+        name: "Lowlands".into(),
+        tracks: vec![track(31)],
+        pending: vec![],
+    }));
+    let core = searched_on(library, Ok(results), meta);
+    for chip in 0..6 {
+        let page = search::build(&core.snapshot(), &Ui { chip, ..Ui::default() });
+        let mut seen = std::collections::HashSet::new();
+        for row in &page.rows {
+            assert!(
+                seen.insert(row_key(row)),
+                "chip {chip}: key {:?} twice in {:#?}",
+                row_key(row),
+                kinds(&page)
+            );
+        }
+        assert_eq!(page.rows.len(), page.targets.len());
+    }
+    let all = kinds(&search::build(&core.snapshot(), &Ui::default()));
+    for heading in ["# Le tue playlist", "# Nella tua libreria"] {
+        assert_eq!(all.iter().filter(|row| *row == heading).count(), 1, "{heading} once: {all:#?}");
+    }
 }
 
 fn album_track(n: u128, album: u128) -> Track {
@@ -463,6 +544,42 @@ fn an_invalid_route_is_a_failed_page() {
     assert!(matches!(page.status, PageStatus::Failed { .. }));
 }
 
+#[test]
+fn the_explore_tiles_search_their_cover_query_and_follow_the_covers_that_arrive() {
+    let mut core = LocalCore::new(Config::default(), 1);
+    let mut model = Model::new(Page::Search);
+    assert!(model.take(&core.snapshot()));
+    // Opening the page asks for the covers (the page's `ensure`), reading the tiles asks for nothing.
+    assert!(matches!(
+        Page::Search.ensure(&core.snapshot()).as_slice(),
+        [Command::Catalog(CatalogCmd::EnsureGenres)]
+    ));
+    let before = search::explore_tiles(Some(&core.snapshot().catalog.genre_covers));
+    assert_eq!(before.len(), psytify_core::catalog::EXPLORE_GENRES.len());
+    assert!(before.iter().all(|tile| tile.cover_url.is_none()));
+    assert!(core.take_jobs().is_empty(), "reading the tiles sends nothing");
+    // What a tap searches is what the cover was found with, not the Italian title.
+    let hip_hop = &before[0];
+    assert_eq!((hip_hop.title.as_str(), hip_hop.search_query.as_str()), ("Hip-Hop", "hip hop"));
+    let classical = before.iter().find(|tile| tile.title == "Classica").unwrap();
+    assert_eq!(classical.search_query, "classical");
+
+    core.send(Command::Catalog(CatalogCmd::EnsureGenres));
+    let epoch = core
+        .take_jobs()
+        .into_iter()
+        .find_map(|job| if let PendingJob::GenreCovers { epoch } = job { Some(epoch) } else { None })
+        .unwrap();
+    assert!(!model.take(&core.snapshot()), "the job in flight changes nothing on the page");
+    let covers = std::collections::HashMap::from([("Hip-Hop".to_owned(), "https://img/hh.jpg".to_owned())]);
+    core.genre_covers_loaded(epoch, covers);
+    assert!(model.take(&core.snapshot()), "the covers arrive: the page moves, the app reads the tiles again");
+    let after = search::explore_tiles(Some(&core.snapshot().catalog.genre_covers));
+    assert_eq!(after[0].cover_url.as_deref(), Some("https://img/hh.jpg"));
+    assert!(after[1..].iter().all(|tile| tile.cover_url.is_none()));
+    assert!(!model.take(&core.snapshot()), "nothing new after that");
+}
+
 fn model(page: Page) -> Model {
     Model::new(page)
 }
@@ -515,8 +632,22 @@ fn a_playlist_row_knows_its_place_for_the_menu() {
     let labels: Vec<&str> = header.buttons.iter().map(|button| button.label.as_str()).collect();
     assert_eq!(
         labels,
-        ["Riproduci", "Casuale", "Scarica i brani disponibili", "Cambia immagine", "Rinomina", "Elimina"]
+        [
+            "Riproduci",
+            "Casuale",
+            "Scarica i brani disponibili",
+            "Condividi",
+            "Invita collaboratori",
+            "Cambia immagine",
+            "Rinomina",
+            "Escludi dal profilo dei gusti",
+            "Elimina",
+        ]
     );
+    assert!(matches!(
+        page.built.actions.iter().find(|(action, _)| *action == PageAction::Share),
+        Some((_, Target::SharePlaylist(url, shared))) if *shared == id && url.contains("/p/ospite-") && url.ends_with(&format!("/{id}"))
+    ));
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Delete),
         Some((_, Target::Dialog(Request::Delete { name, .. }))) if name == "Sera"
@@ -922,6 +1053,9 @@ mod social {
         assert!(
             matches!(opens, Some(Target::Open(Route::FriendPlaylist { handle, .. })) if handle == "luca")
         );
+        assert!(
+            matches!(page.rows.get(2), Some(Row::Item { key, .. }) if key.starts_with("friend-playlist:"))
+        );
 
         core.send(Command::Social(SocialCmd::ReloadProfile));
         core.user_opened("luca", Ok(user(Relation::None)));
@@ -956,10 +1090,8 @@ mod social {
         })));
         let page = collection::public("luca", id, &core.snapshot());
         let header = page.header.clone().unwrap_or_else(|| panic!("no header"));
-        assert_eq!(
-            (header.kicker.as_str(), header.subtitle.as_deref()),
-            ("Playlist pubblica", Some("di LUCA"))
-        );
+        assert_eq!((header.kicker.as_str(), header.subtitle.as_deref()), ("Playlist pubblica", Some("LUCA")));
+        assert!(header.show_owner_strip);
         assert!(header.subtitle_opens);
         assert_eq!(kinds(&page), ["t Track 1", "t Track 2"]);
         let owner = page.actions.iter().find(|(action, _)| *action == PageAction::OpenArtist);
@@ -1031,4 +1163,81 @@ mod social {
         assert_eq!(jam::jam_code_chars("k7q-2mx9"), "K7Q2MX");
         assert!(jam::jam_code_valid("K7Q2MX") && !jam::jam_code_valid("K7Q"));
     }
+}
+
+/// A core with six liked tracks, so that the personal mixes exist without a server.
+fn with_mixes() -> LocalCore {
+    let mut core = LocalCore::new(Config::default(), 1);
+    for n in 1..=6 {
+        core.send(Command::library(LibraryCmd::ToggleLike(track(n))));
+    }
+    core
+}
+
+#[test]
+fn a_mix_page_has_its_header_description_and_tracks() {
+    let core = with_mixes();
+    let snapshot = core.snapshot();
+    let mix = snapshot.mixes.iter().find(|mix| mix.id == "discovery").expect("a discovery mix");
+    let at = snapshot.mixes.iter().position(|known| known.id == mix.id).unwrap_or(0);
+    let page = mix::build("discovery", &snapshot);
+    assert_eq!(page.status, PageStatus::Ready);
+    assert_eq!(page.title, "Mix");
+    let header = page.header.as_ref().expect("a header");
+    assert_eq!(header.kicker, format!("{:02} · SCOPERTA", at + 1));
+    assert_eq!(header.title, "Mix Scoperta");
+    assert_eq!(header.subtitle.as_deref(), Some(mix.subtitle.as_str()));
+    assert_eq!(header.art, Art::Cover { url: mix.covers.first().cloned() });
+    let labels: Vec<&str> = header.buttons.iter().map(|button| button.label.as_str()).collect();
+    assert_eq!(&labels[..2], ["Riproduci", "Casuale"]);
+    assert_eq!(labels.last(), Some(&"Salva come playlist"));
+    assert!(labels.iter().any(|label| label.starts_with("Scarica")), "{labels:?}");
+    // The description first, then one row per track, in the order of the mix.
+    let rows = kinds(&page);
+    assert_eq!(rows.len(), 1 + mix.tracks.len());
+    assert_eq!(rows[0], format!("- {}", mix.description));
+    assert!(rows[1].starts_with("t "));
+    assert!(matches!(&page.rows[1], Row::Track { art: Some(Art::Cover { .. }), number: None, .. }));
+    let play = page.actions.iter().find(|(action, _)| *action == PageAction::Play).map(|(_, target)| target);
+    assert!(matches!(play, Some(Target::Play(list, 0)) if list.len() == mix.tracks.len()));
+    let shuffle = page.actions.iter().find(|(action, _)| *action == PageAction::Shuffle);
+    assert!(matches!(shuffle, Some((_, Target::Send(Command::Playback(PlaybackCmd::ShufflePlay(_)))))));
+    // A tap on a track plays the mix from it; the description row does nothing.
+    assert!(matches!(&page.targets[0], Target::None));
+    assert!(matches!(&page.targets[2], Target::Play(list, 1) if list.len() == mix.tracks.len()));
+}
+
+#[test]
+fn a_mix_saves_as_a_playlist_once_and_then_opens_it() {
+    let mut core = with_mixes();
+    let snapshot = core.snapshot();
+    let mix = snapshot.mixes[0].clone();
+    let page = mix::build(&mix.id, &snapshot);
+    let save =
+        page.actions.iter().find(|(action, _)| *action == PageAction::SavePlaylist).map(|(_, t)| t.clone());
+    let Some(Target::Notify(Command::Library(command), notice)) = save else { panic!("unexpected {save:?}") };
+    assert_eq!(notice, format!("Mix salvato come playlist «{}»", mix.title));
+    let LibraryCmd::CreatePlaylist { name, tracks, .. } = &*command else { panic!("unexpected {command:?}") };
+    assert_eq!(name, &mix.title);
+    assert_eq!(tracks.len(), mix.tracks.len());
+    core.send(Command::Library(command));
+
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.library.playlists.len(), 1);
+    let page = mix::build(&mix.id, &snapshot);
+    let button = page.header.as_ref().and_then(|h| h.buttons.last().cloned()).expect("the button");
+    assert_eq!((button.label.as_str(), button.on), ("Playlist salvata", true));
+    let open = page.actions.iter().find(|(action, _)| *action == PageAction::SavePlaylist).map(|(_, t)| t);
+    let want = Route::Playlist { id: snapshot.library.playlists[0].id.to_string() };
+    assert!(matches!(open, Some(Target::Open(route)) if *route == want), "{open:?}");
+}
+
+#[test]
+fn a_mix_that_is_gone_says_so_and_a_mix_route_has_no_server_to_ask() {
+    let core = with_mixes();
+    let page = mix::build("daily-9", &core.snapshot());
+    assert!(matches!(page.status, PageStatus::Empty { .. }));
+    assert!(page.header.is_none() && page.rows.is_empty());
+    assert!(Page::of(&Route::mix("daily-1")).ensure(&core.snapshot()).is_empty());
+    assert!(matches!(Page::of(&Route::mix("daily-1")), Page::Mix(id) if id == "daily-1"));
 }

@@ -7,7 +7,8 @@
 use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::api::Track;
-use psytify_core::command::{LibraryCmd, SocialCmd};
+use psytify_core::collab::InvitePreview;
+use psytify_core::command::{CollabCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
 use uuid::Uuid;
 
@@ -38,6 +39,15 @@ pub(crate) enum Request {
     Unfriend {
         handle: String,
         name: String,
+    },
+    /// Collaborative playlist invite & contributors summary.
+    Collab {
+        id: Uuid,
+        name: String,
+    },
+    /// «Unirti a «titolo» di @owner?» after an invite link was looked up: «Accetta» is the only way to join.
+    JoinCollab {
+        preview: InvitePreview,
     },
 }
 
@@ -113,6 +123,46 @@ pub(crate) fn view(id: u64, request: &Request, snapshot: &Snapshot) -> DialogVie
             confirm: "Togli".into(),
             destructive: true,
         },
+        Request::JoinCollab { preview } => DialogView {
+            id,
+            title: preview.question(),
+            hint: Some(preview.detail()),
+            field: None,
+            confirm: "Accetta".into(),
+            destructive: false,
+        },
+        Request::Collab { id: playlist_id, name } => {
+            if let Some(info) = snapshot.collab.playlists.get(playlist_id) {
+                let members: Vec<String> =
+                    info.contributors.iter().map(|c| format!("@{} ({})", c.handle, c.display_name)).collect();
+                let url = info.invite_url.as_deref().unwrap_or("");
+                let hint = if url.is_empty() {
+                    format!("Collaboratori: {}", members.join(", "))
+                } else {
+                    format!("Collaboratori: {}\nLink invito: {url}", members.join(", "))
+                };
+                DialogView {
+                    id,
+                    title: format!("Collaboratori · {name}"),
+                    hint: Some(hint),
+                    field: None,
+                    confirm: "Copia link invito".into(),
+                    destructive: false,
+                }
+            } else {
+                DialogView {
+                    id,
+                    title: format!("Invita collaboratori · {name}"),
+                    hint: Some(
+                        "Genera un link invito per permettere ad altri di aggiungere e rimuovere brani."
+                            .into(),
+                    ),
+                    field: None,
+                    confirm: "Genera link invito".into(),
+                    destructive: false,
+                }
+            }
+        }
     }
 }
 
@@ -153,6 +203,22 @@ pub(crate) fn confirm(request: Request, text: Option<String>, snapshot: &Snapsho
         // The core tells the outcome with its own social event.
         Request::Unfriend { handle, .. } => {
             Outcome::send(Command::Social(SocialCmd::FriendAction { handle, add: false }), None)
+        }
+        // The only place that joins: the person pressed «Accetta».
+        Request::JoinCollab { preview } => Outcome::send(
+            Command::Collab(CollabCmd::AcceptInvite { code: preview.code }),
+            Some("Mi unisco alla playlist…".to_owned()),
+        ),
+        Request::Collab { id, .. } => {
+            if let Some(url) = snapshot.collab.playlists.get(&id).and_then(|c| c.invite_url.clone()) {
+                Outcome {
+                    commands: vec![Command::Collab(CollabCmd::Refresh(id))],
+                    notice: Some(("Link invito collaborativo copiato".to_owned(), false)),
+                    next: Next::Copy(url),
+                }
+            } else {
+                Outcome::send(Command::Collab(CollabCmd::CreateInvite { id }), None)
+            }
         }
     }
 }
@@ -208,5 +274,36 @@ mod tests {
         let out = confirm(delete, None, &snapshot);
         assert_eq!(out.next, Next::Leave(Route::Playlist { id: id.to_string() }));
         assert_eq!(out.notice.map(|n| n.0).as_deref(), Some("Playlist «Sera» eliminata"));
+    }
+
+    fn preview() -> InvitePreview {
+        InvitePreview {
+            code: "INVITE42".into(),
+            playlist_id: Uuid::from_u128(9),
+            title: "Notte".into(),
+            owner_handle: "mario".into(),
+            owner_name: "Mario".into(),
+            track_count: 12,
+            cover_url: None,
+            joined_as: None,
+        }
+    }
+
+    #[test]
+    fn an_invite_question_joins_only_when_accepted() {
+        let core = LocalCore::new(Config::default(), 1);
+        let snapshot = core.snapshot();
+        let request = Request::JoinCollab { preview: preview() };
+        let shown = view(5, &request, &snapshot);
+        assert_eq!(shown.title, "Unirti a «Notte» di @mario?");
+        assert_eq!(shown.confirm, "Accetta");
+        assert!(shown.field.is_none() && !shown.destructive);
+        assert!(shown.hint.is_some_and(|hint| hint.contains("12 brani")));
+
+        let out = confirm(request, None, &snapshot);
+        assert!(matches!(
+            &out.commands[..],
+            [Command::Collab(CollabCmd::AcceptInvite { code })] if code == "INVITE42"
+        ));
     }
 }

@@ -43,9 +43,15 @@ class PlaybackService : MediaSessionService() {
         )
         scope.launch {
             val hasNext = CoreHub.playback.map { it?.snapshot?.hasNext ?: false }.distinctUntilChanged()
-            CoreHub.nowPlaying
-                .combine(hasNext) { now, next -> now to next }
-                .collect { (now, next) -> player.show(now, next) }
+            val remoteOnly = CoreHub.connect.map { it?.target != null }.distinctUntilChanged()
+            combine(CoreHub.nowPlaying, hasNext, remoteOnly) { now, next, remote ->
+                Triple(now, next, remote)
+            }.collect { (now, next, remote) ->
+                // When acting purely as a remote controller, local audio is paused/stopped: keep
+                // MirrorPlayer paused so Media3 drops foreground service / audio focus cleanly.
+                val shown = if (remote && now?.playing == true) now.copy(playing = false) else now
+                player.show(shown, next)
+            }
         }
     }
 

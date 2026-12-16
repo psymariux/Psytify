@@ -350,6 +350,7 @@ private struct PageHeaderView: View {
         case .play: return "play.fill"
         case .shuffle: return "shuffle"
         case .downloadAll: return "arrow.down.circle"
+        case .savePlaylist: return "text.badge.plus"
         case .cancelBatch, .cancelAll: return "xmark"
         case .removeTracks, .removeAll: return "trash"
         default: return nil

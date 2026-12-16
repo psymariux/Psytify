@@ -20,6 +20,7 @@ use psytify_core::catalog::Load;
 use psytify_core::command::{CatalogCmd, ExternalCmd, PlaybackCmd, Resource};
 use psytify_core::feed::{ArtistCard, Opens, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
+use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5};
@@ -35,13 +36,13 @@ use crate::components::frame::{Flow, Frame};
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
-use crate::components::overlay::EmptyState;
 use crate::components::section::{Note, PageTitle, note_at, title_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::theme::dp;
+use crate::md::icons::{self, Icon};
+use crate::theme::{IdText, dp, md, r};
 
 /// Skeleton rows while the Home arrives.
 const SKELETON: usize = 6;
@@ -294,6 +295,8 @@ impl NewsPage {
         if rebuild {
             self.wheel.reset();
             self.rebuild();
+        } else {
+            self.list.remeasure();
         }
         cx.notify();
     }
@@ -387,30 +390,27 @@ impl NewsPage {
                 margin,
             )
             .into_any_element(),
-            Row::NoFollow => div()
-                .flex()
-                .justify_center()
-                .py(dp(48.0))
-                .child(EmptyState::new(
-                    sprite::NASTRO_IDLE,
-                    "Non segui ancora nessuno",
-                    "Quando segui un artista, le sue nuove uscite arrivano qui e la Home le mette in primo piano.",
-                ))
-                .into_any_element(),
-            Row::NoNews => div()
-                .flex()
-                .justify_center()
-                .py(dp(48.0))
-                .child(
-                    EmptyState::crate_(
-                        "Ancora nessuna uscita",
-                        "Gli artisti che segui non hanno brani recenti nel catalogo. Appena ne esce uno, lo trovi qui.",
-                    )
-                    .action(Button::new("news-home", "Vai alla Home").secondary().on_click(cx.listener(
-                        |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Home)),
-                    ))),
-                )
-                .into_any_element(),
+            Row::NoFollow => empty_band(
+                margin,
+                icons::USER_PLUS,
+                "Non segui ancora nessuno",
+                "Quando segui un artista, le sue nuove uscite arrivano qui e la Home le mette in primo piano.",
+                None,
+            ),
+            Row::NoNews => empty_band(
+                margin,
+                icons::ALBUM,
+                "Ancora nessuna uscita",
+                "Gli artisti che segui non hanno brani recenti nel catalogo. Appena ne esce uno, lo trovi qui.",
+                Some(
+                    Button::new("news-home", "Vai alla Home")
+                        .secondary()
+                        .on_click(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Home))),
+                        )
+                        .into_any_element(),
+                ),
+            ),
             Row::Artists => self.artists_shelf(cx),
             Row::Heading(group) => title_at(
                 match group {
@@ -427,7 +427,8 @@ impl NewsPage {
                     Group::Fresh => self.fresh.len(),
                     Group::Earlier => self.earlier.len(),
                 };
-                let cells = flow.cells(line, count).filter_map(|position| self.release_row(group, position, cx));
+                let cells =
+                    flow.cells(line, count).filter_map(|position| self.release_row(group, position, cx));
                 flow.row(margin - SPACE_3, cells).into_any_element()
             }
         })
@@ -507,6 +508,64 @@ impl NewsPage {
         }
         Some(row.into_any_element())
     }
+}
+
+/// Grounded, left-aligned empty state band sitting on the page margin so the page keeps one column edge.
+fn empty_band(
+    margin: f32,
+    glyph: icons::Glyph,
+    title: &'static str,
+    body: &'static str,
+    action: Option<AnyElement>,
+) -> AnyElement {
+    let scheme = md::scheme();
+    let badge = div()
+        .flex_none()
+        .size(dp(identity::space::CONTROL_LARGE))
+        .rounded(r(identity::shape::ROUND))
+        .bg(md::c(scheme.surface_container_high))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(glyph, md::c(scheme.on_surface_variant)).size(identity::space::ICON));
+    let text = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(dp(identity::space::S1))
+        .child(
+            div()
+                .id_type(identity::typography::SECTION_TITLE)
+                .text_color(md::c(scheme.on_surface))
+                .child(title),
+        )
+        .child(
+            div()
+                .id_type(identity::typography::BODY)
+                .text_color(md::c(scheme.on_surface_variant))
+                .child(body),
+        );
+    div()
+        .w_full()
+        .px(dp(margin))
+        .pt(dp(identity::space::S3))
+        .pb(dp(identity::space::S4))
+        .child(
+            div()
+                .w_full()
+                .p(dp(identity::space::S5))
+                .rounded(r(identity::shape::TILE))
+                .bg(md::c(scheme.surface_container))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(dp(identity::space::S4))
+                .child(badge)
+                .child(text)
+                .children(action),
+        )
+        .into_any_element()
 }
 
 impl Render for NewsPage {

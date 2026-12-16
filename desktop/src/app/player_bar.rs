@@ -34,8 +34,8 @@ use gpui::{
 };
 use psytify_core::api::Track;
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
-use psytify_core::player::{PlaybackState, Repeat as QueueRepeat};
-use psytify_core::snapshot::{JamPhase, JamView, PlaybackView};
+use psytify_core::player::{Clock, PlaybackState, Repeat as QueueRepeat};
+use psytify_core::snapshot::{ConnectView, JamPhase, JamView, PlaybackView};
 use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::motion::ease_out;
@@ -61,6 +61,8 @@ pub enum BarEvent {
     ToggleQueue,
     /// The lyrics button: the side panel on *Testo*.
     ToggleLyrics,
+    /// The Connect button: the side panel on *Connect*.
+    ToggleConnect,
     /// The cover: the side panel on *In riproduzione*.
     ToggleNow,
     /// The stage (F).
@@ -126,6 +128,7 @@ pub struct Plan {
     pub centre_w: f32,
     pub slider: bool,
     pub extras: bool,
+    pub connect: bool,
     pub lyrics: bool,
     pub queue: bool,
     pub shuffle_repeat: bool,
@@ -168,12 +171,14 @@ pub fn plan(width: f32, extras: usize) -> Plan {
     };
     let queue = take(BUTTON_W);
     let lyrics = take(BUTTON_W);
+    let connect = take(BUTTON_W);
     let slider = take(VOLUME_ROOM);
     let extras_fit = extras == 0 || take(extras as f32 * BUTTON_W);
     Plan {
         centre_w,
         slider,
         extras: extras_fit,
+        connect,
         lyrics,
         queue,
         shuffle_repeat: centre_w >= CENTRE_SHUFFLE,
@@ -238,6 +243,7 @@ impl Now {
 pub struct PlayerBar {
     core: Entity<CoreModel>,
     view: Arc<PlaybackView>,
+    connect: Arc<ConnectView>,
     liked: Arc<HashSet<Uuid>>,
     now: Option<Now>,
     /// The open side panel (its button is lit).
@@ -273,6 +279,7 @@ impl PlayerBar {
         let mut bar = Self {
             now: None,
             view: Arc::clone(&snapshot.playback),
+            connect: Arc::clone(&snapshot.connect),
             liked: core.read(cx).liked(),
             core,
             panel: None,
@@ -357,9 +364,18 @@ impl PlayerBar {
             }
             dirty = true;
         }
-        if changed.library {
-            self.liked = core.read(cx).liked();
+        if changed.connect {
+            self.connect = core.read(cx).connect_view();
+            let animate = !crate::motion::reduced(cx);
+            self.rebuild_now(animate);
             dirty = true;
+        }
+        if changed.library {
+            let liked = core.read(cx).liked();
+            if !Arc::ptr_eq(&self.liked, &liked) {
+                self.liked = liked;
+                dirty = true;
+            }
         }
         if changed.jam {
             let chip = jam_chip(&core.read(cx).jam_view());
@@ -375,7 +391,13 @@ impl PlayerBar {
 
     /// The playing track's texts; a different track starts the cross-fade from the old cover.
     fn rebuild_now(&mut self, animate: bool) {
-        let next = self.view.queue.current().map(Now::of);
+        let next = self
+            .connect
+            .target
+            .as_ref()
+            .and_then(|target| target.track.as_ref())
+            .or_else(|| self.view.queue.current())
+            .map(Now::of);
         let old = self.now.as_ref().map(|now| (now.track.id, now.cover_url.clone()));
         let changed = old.as_ref().map(|(id, _)| *id) != next.as_ref().map(|now| now.track.id);
         if animate
@@ -418,25 +440,43 @@ impl Render for PlayerBar {
         let swap = self.swap_progress(now);
         let scheme = md::scheme();
         let view = Arc::clone(&self.view);
-        let active = view.is_active();
+        let connect = Arc::clone(&self.connect);
+        let remote = connect.target.as_ref();
+        let active = remote.map_or_else(|| view.is_active(), |t| t.track.is_some());
+        let clock: &Clock = remote.map_or(&view.clock, |t| &t.clock);
+        let is_running = remote.map_or_else(|| view.is_playing(), |t| t.playing);
         let duration = self.now.as_ref().map_or(Duration::ZERO, |now| now.duration);
-        let position = self.position.at(&view.clock, active, duration, now);
+        let position = self.position.at(clock, active, duration, now);
         let fraction = fraction_of(position, duration);
-        // Frames only while something moves: the cross-fade, or the track playing in a bar that shows.
-        keep_running(window, swap.is_some() || (view.is_playing() && !self.hidden));
+        // Frames at vsync only while a transition or seek smoothing runs; steady playback refreshes
+        // on the shared 5 Hz / 1 s clock schedule (`request_refresh`).
+        let animate = swap.is_some() || (is_running && !self.hidden && self.position.is_smoothing());
+        keep_running(window, animate);
+        if !animate && is_running && !self.hidden {
+            crate::md::anim::request_refresh(
+                window,
+                cx,
+                crate::components::progress::playback_step_ms(position),
+            );
+        }
         let elapsed = self.elapsed_label(position);
         let total = self.now.as_ref().map_or_else(|| SharedString::from("0:00"), |now| now.total.clone());
 
         let queue = &view.queue;
-        let playing = matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. });
-        let (repeat_icon, repeat_on) = match queue.repeat() {
+        let playing = remote.map_or_else(
+            || matches!(view.state, PlaybackState::Playing | PlaybackState::Loading { .. }),
+            |t| t.playing || t.loading,
+        );
+        let shuffle_on = remote.map_or_else(|| queue.shuffle(), |t| t.shuffle);
+        let repeat_mode = remote.map_or_else(|| queue.repeat(), |t| t.repeat);
+        let (repeat_icon, repeat_on) = match repeat_mode {
             QueueRepeat::Off => (sprite::ICON_REPEAT, false),
             QueueRepeat::All => (sprite::ICON_REPEAT, true),
             QueueRepeat::One => (sprite::ICON_REPEAT_ONE, true),
         };
-        let muted = view.muted;
-        let volume = if muted { 0.0 } else { view.volume };
-        let empty = queue.is_empty();
+        let muted = remote.map_or(view.muted, |t| t.muted);
+        let volume = if muted { 0.0 } else { remote.map_or(view.volume, |t| t.volume) };
+        let empty = remote.map_or_else(|| queue.is_empty(), |t| t.track.is_none() && t.queue_len == 0);
         let core = self.core.clone();
         let command = move |command: PlaybackCmd| {
             let core = core.clone();
@@ -479,7 +519,7 @@ impl Render for PlayerBar {
                     IconButton::new("bar-shuffle", sprite::ICON_SHUFFLE)
                         .size(small)
                         .glyph_size(GLYPH)
-                        .selected(queue.shuffle())
+                        .selected(shuffle_on)
                         .tooltip("Casuale", Some("Ctrl+S"))
                         .disabled(empty)
                         .on_click(command(PlaybackCmd::ToggleShuffle)),
@@ -519,7 +559,7 @@ impl Render for PlayerBar {
                         .glyph_size(GLYPH)
                         .selected(repeat_on)
                         .tooltip(
-                            match queue.repeat() {
+                            match repeat_mode {
                                 QueueRepeat::Off => "Ripeti",
                                 QueueRepeat::All => "Ripeti: tutta la coda",
                                 QueueRepeat::One => "Ripeti: questo brano",
@@ -618,7 +658,7 @@ impl Render for PlayerBar {
                     );
                 let second: gpui::AnyElement = match &view.state {
                     // A failure is a shape and a sentence, never a red paragraph.
-                    PlaybackState::Error(message) => div()
+                    PlaybackState::Error(message) if remote.is_none() => div()
                         .flex()
                         .min_w_0()
                         .items_center()
@@ -762,6 +802,35 @@ impl Render for PlayerBar {
                         .on_commit(move |_, _, cx| commit_core.read(cx).playback(PlaybackCmd::Save)),
                 )
             });
+        let connect_tip: SharedString = match remote {
+            Some(target) => format!("In riproduzione su {}", target.name).into(),
+            None => "Connetti a un dispositivo".into(),
+        };
+        let connect_pill = remote.filter(|_| plan.extras).map(|target| {
+            div()
+                .id("bar-connect-pill")
+                .flex_none()
+                .h(dp(24.0))
+                .px(dp(identity::space::S2))
+                .rounded(crate::theme::r(identity::shape::PILL))
+                .bg(md::c(scheme.surface_container_high))
+                .border_1()
+                .border_color(md::c(scheme.primary))
+                .flex()
+                .items_center()
+                .gap(dp(4.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleConnect)))
+                .child(icons::Icon::new(icons::SPEAKER, md::c(scheme.primary)).size(13.0))
+                .child(
+                    div()
+                        .id_type(identity::typography::METADATA)
+                        .text_color(md::c(scheme.primary))
+                        .max_w(dp(140.0))
+                        .truncate()
+                        .child(format!("In riproduzione su {}", target.name)),
+                )
+        });
         let actions = div()
             .flex_1()
             .min_w_0()
@@ -771,7 +840,18 @@ impl Render for PlayerBar {
             .justify_end()
             .gap(dp(2.0))
             .children(heart_right)
+            .children(connect_pill)
             .when(plan.extras, |row| row.children(jam).children(video))
+            .when(plan.connect, |row| {
+                row.child(
+                    IconButton::new("connect-toggle", icons::ICON_SPEAKER)
+                        .size(small)
+                        .glyph_size(GLYPH)
+                        .selected(self.panel == Some(SidePanel::Connect) || remote.is_some())
+                        .tooltip(connect_tip, None)
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BarEvent::ToggleConnect))),
+                )
+            })
             .when(plan.lyrics, |row| {
                 row.child(
                     IconButton::new("lyrics-toggle", sprite::ICON_LYRICS)
@@ -867,7 +947,13 @@ mod tests {
     fn controls_give_way_as_the_bar_narrows() {
         let wide = plan(1440.0, 2);
         assert!(
-            wide.slider && wide.extras && wide.lyrics && wide.queue && wide.times && wide.shuffle_repeat,
+            wide.slider
+                && wide.extras
+                && wide.connect
+                && wide.lyrics
+                && wide.queue
+                && wide.times
+                && wide.shuffle_repeat,
             "{wide:?}"
         );
         assert!(wide.heart_left);
@@ -887,7 +973,14 @@ mod tests {
         }
         // The window's least width keeps the transport, the lyrics and the queue.
         let least = plan(psytify_design::tokens::size::WINDOW_MIN_W, 2);
-        assert!(least.lyrics && least.queue && least.shuffle_repeat && least.times && least.heart_left);
+        assert!(
+            least.connect
+                && least.lyrics
+                && least.queue
+                && least.shuffle_repeat
+                && least.times
+                && least.heart_left
+        );
         assert!(!plan(640.0, 0).slider, "the line goes first");
         assert!(
             !plan(400.0, 0).shuffle_repeat && !plan(400.0, 0).times,

@@ -59,6 +59,13 @@ pub const API_URL_ENV: &str = "PSYTIFY_API_URL";
 /// Environment variables that replace `clerk_issuer` and `clerk_client_id`.
 pub const CLERK_ISSUER_ENV: &str = "PSYTIFY_CLERK_ISSUER";
 pub const CLERK_CLIENT_ID_ENV: &str = "PSYTIFY_CLERK_CLIENT_ID";
+/// Public share & collaborative playlists site (`https://sharemusic.psymariux.dev` by default).
+pub const DEFAULT_SHARE_BASE_URL: &str = match option_env!("PSYTIFY_DEFAULT_SHARE_BASE_URL") {
+    Some(url) if !url.is_empty() => url,
+    _ => "https://sharemusic.psymariux.dev",
+};
+/// Environment variable that replaces `share_base_url` without touching `config.json`.
+pub const SHARE_BASE_URL_ENV: &str = "PSYTIFY_SHARE_BASE_URL";
 /// Loopback port for the return from the browser (GitHub, Google, Discord).
 pub const DEFAULT_OAUTH_PORT: u16 = 53682;
 pub const MAX_PLAYLIST_NAME: usize = 80;
@@ -148,6 +155,12 @@ pub fn toggle_like(liked: &mut Vec<Track>, track: Track) -> bool {
 pub fn dedup_tracks(tracks: &mut Vec<Track>) {
     let mut seen = std::collections::HashSet::with_capacity(tracks.len());
     tracks.retain(|t| seen.insert(t.id));
+}
+
+/// Deduplicates `ids`, keeping the first occurrence.
+pub fn dedup_ids(ids: &mut Vec<Uuid>) {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.retain(|id| seen.insert(*id));
 }
 
 /// Records a listen: the track goes to the top and does not appear twice.
@@ -247,6 +260,26 @@ pub struct CoreConfig {
     /// none, and shows the cover. The key keeps its first name (the owner's first request was «in place of the
     /// lyrics», D-027): renaming it would orphan every saved config for no gain.
     pub video_instead_of_lyrics: bool,
+    /// Track IDs excluded from the taste profile (they still play normally).
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub excluded_taste_tracks: Shared<Uuid>,
+    /// Playlist IDs whose tracks are excluded from the taste profile (they still play normally).
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub excluded_taste_playlists: Shared<Uuid>,
+    /// User-chosen width of the desktop right Now panel in dp; `None` uses the automatic layout width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_panel_width: Option<f32>,
+    /// Public base URL for share links, collaborative playlists, and Discord Rich Presence buttons.
+    #[serde(default = "default_share_base_url", skip_serializing_if = "is_default_share_base_url")]
+    pub share_base_url: String,
+}
+
+fn default_share_base_url() -> String {
+    DEFAULT_SHARE_BASE_URL.to_owned()
+}
+
+fn is_default_share_base_url(value: &str) -> bool {
+    normalize_share_url(value) == DEFAULT_SHARE_BASE_URL
 }
 
 impl Default for CoreConfig {
@@ -278,6 +311,10 @@ impl Default for CoreConfig {
             autoplay: true,
             search_history: Shared::default(),
             video_instead_of_lyrics: true,
+            excluded_taste_tracks: Shared::default(),
+            excluded_taste_playlists: Shared::default(),
+            now_panel_width: None,
+            share_base_url: default_share_base_url(),
         }
     }
 }
@@ -295,6 +332,8 @@ pub(crate) struct LibraryFields {
     pub(crate) listened_ms: u64,
     pub(crate) news_seen: String,
     pub(crate) search_history: Shared<String>,
+    pub(crate) excluded_taste_tracks: Shared<Uuid>,
+    pub(crate) excluded_taste_playlists: Shared<Uuid>,
 }
 
 /// The fields of [`CoreConfig`] that the playback domain (`state/playback.rs`) owns. The
@@ -362,6 +401,8 @@ impl CoreConfig {
             listened_ms: self.listened_ms,
             news_seen: self.news_seen.clone(),
             search_history: self.search_history.clone(),
+            excluded_taste_tracks: self.excluded_taste_tracks.clone(),
+            excluded_taste_playlists: self.excluded_taste_playlists.clone(),
         }
     }
 
@@ -376,6 +417,8 @@ impl CoreConfig {
         self.listened_ms = fields.listened_ms;
         self.news_seen = fields.news_seen;
         self.search_history = fields.search_history;
+        self.excluded_taste_tracks = fields.excluded_taste_tracks;
+        self.excluded_taste_playlists = fields.excluded_taste_playlists;
     }
 }
 
@@ -439,6 +482,15 @@ impl CoreConfig {
         self.followed.make_mut().truncate(taste::MAX_FOLLOWED);
         self.saved_albums.make_mut().truncate(taste::MAX_SAVED_ALBUMS);
         self.stats.make_mut().truncate(taste::MAX_STATS);
+        dedup_ids(self.excluded_taste_tracks.make_mut());
+        dedup_ids(self.excluded_taste_playlists.make_mut());
+        self.excluded_taste_tracks.make_mut().truncate(taste::MAX_EXCLUDED);
+        self.excluded_taste_playlists.make_mut().truncate(taste::MAX_EXCLUDED);
+        if let Some(width) = self.now_panel_width {
+            self.now_panel_width =
+                if width.is_finite() { Some(width.round().clamp(260.0, 540.0)) } else { None };
+        }
+        self.share_base_url = normalize_share_url(&self.share_base_url);
         self
     }
 }
@@ -520,6 +572,50 @@ pub fn api_url(server: Option<&str>) -> String {
 pub fn normalize_server(input: &str) -> Option<String> {
     let url = input.trim().trim_end_matches('/');
     (!url.is_empty() && url != default_api_url()).then(|| url.to_owned())
+}
+
+/// Whether a URL points at this machine (`localhost`, `127.0.0.0/8`, `::1`): the only place where a share
+/// site may speak plain `http` (a local development Worker).
+pub fn is_loopback_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Normalizes a share site URL, falling back to [`DEFAULT_SHARE_BASE_URL`] if empty or invalid. `https`
+/// is always accepted; `http` only for a loopback host (a development Worker on this machine). A base
+/// with credentials, a query or a fragment is not a base.
+pub fn normalize_share_url(input: &str) -> String {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_SHARE_BASE_URL.to_owned();
+    }
+    if let Ok(parsed) = reqwest::Url::parse(trimmed)
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && match parsed.scheme() {
+            "https" => true,
+            "http" => is_loopback_url(&parsed),
+            _ => false,
+        }
+    {
+        return trimmed.to_owned();
+    }
+    DEFAULT_SHARE_BASE_URL.to_owned()
+}
+
+/// Share base URL in effect: `PSYTIFY_SHARE_BASE_URL` env override, then configured `share_base_url`,
+/// defaulting to [`DEFAULT_SHARE_BASE_URL`].
+pub fn share_base_url(configured: &str) -> String {
+    std::env::var(SHARE_BASE_URL_ENV)
+        .ok()
+        .map(|v| normalize_share_url(&v))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| normalize_share_url(configured))
 }
 
 // Desktop folders. Android passes its own in `CoreOptions` and never calls these.
@@ -678,6 +774,7 @@ mod tests {
             discord_app_id: "123456789".into(),
             equalizer: eq::Settings {
                 enabled: true,
+                auto_eq: false,
                 gains: [1.0, 2.0, 3.0, 4.0, 5.0, -1.0, -2.0, -3.0, -4.0, -5.0],
             },
             followed: vec![FollowedArtist {
@@ -750,6 +847,27 @@ mod tests {
         let mut expected: Value = serde_json::from_str(text).unwrap();
         expected.as_object_mut().unwrap().remove("api_base_url");
         assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn share_base_url_defaults_and_preserves_custom_override() {
+        assert_eq!(CoreConfig::default().share_base_url, DEFAULT_SHARE_BASE_URL);
+        assert_eq!(share_base_url(""), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(share_base_url("https://share.custom.dev/"), "https://share.custom.dev");
+        // Plain http only for a loopback development Worker; anything else falls back to the default.
+        assert_eq!(normalize_share_url("http://127.0.0.1:8787/"), "http://127.0.0.1:8787");
+        assert_eq!(normalize_share_url("http://localhost:8787"), "http://localhost:8787");
+        assert_eq!(normalize_share_url("http://[::1]:8787"), "http://[::1]:8787");
+        assert_eq!(normalize_share_url("http://share.custom.dev"), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(normalize_share_url("http://10.0.0.5:8787"), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(normalize_share_url("https://user:pw@share.custom.dev"), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(normalize_share_url("ftp://share.custom.dev"), DEFAULT_SHARE_BASE_URL);
+        let parsed: Config =
+            serde_json::from_str(r#"{"share_base_url": "https://share.custom.dev/"}"#).unwrap();
+        assert_eq!(parsed.core.share_base_url, "https://share.custom.dev/");
+        let sanitized = parsed.core.sanitize();
+        assert_eq!(sanitized.share_base_url, "https://share.custom.dev");
+        assert!(is_core_key("share_base_url"));
     }
 
     #[tokio::test]
@@ -978,5 +1096,81 @@ mod tests {
     #[test]
     fn empty_playlist_name_gets_a_default() {
         assert_eq!(clean_name("   "), "Nuova playlist");
+    }
+
+    #[tokio::test]
+    async fn taste_exclusions_round_trip_and_omit_when_empty() {
+        let default_json = serde_json::to_value(CoreConfig::default()).unwrap();
+        assert!(default_json.get("excluded_taste_tracks").is_none());
+        assert!(default_json.get("excluded_taste_playlists").is_none());
+
+        let t1 = Uuid::from_u128(101);
+        let p1 = Uuid::from_u128(202);
+        let core = CoreConfig {
+            excluded_taste_tracks: vec![t1, t1].into(),
+            excluded_taste_playlists: vec![p1, p1].into(),
+            ..CoreConfig::default()
+        }
+        .sanitize();
+        assert_eq!(*core.excluded_taste_tracks, [t1]);
+        assert_eq!(*core.excluded_taste_playlists, [p1]);
+
+        let path = temp_dir().join("taste-exclusions.json");
+        write(&path, &core, &Map::new()).await.unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.core.excluded_taste_tracks, core.excluded_taste_tracks);
+        assert_eq!(loaded.core.excluded_taste_playlists, core.excluded_taste_playlists);
+    }
+
+    #[test]
+    fn taste_exclusion_lists_are_capped() {
+        let ids = |base: u128| -> Vec<Uuid> {
+            (0..taste::MAX_EXCLUDED as u128 + 10).map(|n| Uuid::from_u128(base + n)).collect()
+        };
+        let core = CoreConfig {
+            excluded_taste_tracks: ids(1_000_000).into(),
+            excluded_taste_playlists: ids(2_000_000).into(),
+            ..CoreConfig::default()
+        }
+        .sanitize();
+        assert_eq!(core.excluded_taste_tracks.len(), taste::MAX_EXCLUDED);
+        assert_eq!(core.excluded_taste_playlists.len(), taste::MAX_EXCLUDED);
+        assert_eq!(core.excluded_taste_tracks[0], Uuid::from_u128(1_000_000), "the newest, first, are kept");
+    }
+
+    #[tokio::test]
+    async fn auto_eq_persists_when_true_and_preserves_manual_gains() {
+        let default_eq = serde_json::to_value(eq::Settings::default()).unwrap();
+        assert!(default_eq.get("auto_eq").is_none());
+
+        let manual = [4.0, 3.0, 0.0, 0.0, -1.0, 0.0, 2.0, 2.0, 1.0, 0.0];
+        let core = CoreConfig {
+            equalizer: eq::Settings { enabled: true, auto_eq: true, gains: manual },
+            ..CoreConfig::default()
+        };
+        let path = temp_dir().join("auto-eq.json");
+        write(&path, &core, &Map::new()).await.unwrap();
+        let loaded = load_from(&path);
+        assert!(loaded.core.equalizer.enabled);
+        assert!(loaded.core.equalizer.auto_eq);
+        assert_eq!(loaded.core.equalizer.gains, manual);
+    }
+
+    #[test]
+    fn now_panel_width_defaults_to_none_and_sanitizes() {
+        let saved = serde_json::to_value(CoreConfig::default()).unwrap();
+        assert!(saved.get("now_panel_width").is_none());
+
+        let custom = CoreConfig { now_panel_width: Some(380.4), ..CoreConfig::default() }.sanitize();
+        assert_eq!(custom.now_panel_width, Some(380.0));
+
+        let too_small = CoreConfig { now_panel_width: Some(120.0), ..CoreConfig::default() }.sanitize();
+        assert_eq!(too_small.now_panel_width, Some(260.0));
+
+        let too_large = CoreConfig { now_panel_width: Some(900.0), ..CoreConfig::default() }.sanitize();
+        assert_eq!(too_large.now_panel_width, Some(540.0));
+
+        let bad = CoreConfig { now_panel_width: Some(f32::NAN), ..CoreConfig::default() }.sanitize();
+        assert_eq!(bad.now_panel_width, None);
     }
 }

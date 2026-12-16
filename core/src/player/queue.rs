@@ -42,12 +42,22 @@ pub struct Queue {
     position: Option<usize>,
     shuffle: bool,
     repeat: Repeat,
+    /// How many entries right after the current one the listener queued by hand («Aggiungi alla
+    /// coda», «Riproduci dopo»): they play before the rest of the list, in the order they were added.
+    /// Left out of the saved file when zero, so a config without it reads the same.
+    #[serde(skip_serializing_if = "is_zero")]
+    added: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Queue {
     /// Replaces the queue and starts from the track `start` (index in `tracks`).
     pub fn replace(&mut self, tracks: Vec<Track>, start: usize, seed: u64) {
         self.tracks = tracks;
+        self.added = 0;
         if self.tracks.is_empty() {
             self.order.clear();
             self.position = None;
@@ -95,8 +105,10 @@ impl Queue {
         }
         if position + 1 < self.order.len() {
             self.position = Some(position + 1);
+            self.added = self.added.saturating_sub(1);
         } else if self.repeat != Repeat::Off {
             self.position = Some(0);
+            self.added = 0;
         } else {
             return None;
         }
@@ -122,8 +134,16 @@ impl Queue {
     /// Goes back to the previous track; on the first track it restarts it (or goes to the last with repeat).
     pub fn previous(&mut self) -> Option<&Track> {
         let position = self.position?;
+        if position > 0 {
+            // The track left behind plays again next, still ahead of the rest of the list, followed by
+            // what was queued by hand.
+            self.added = (self.added + 1).min(self.order.len() - position);
+        }
         self.position = Some(match position {
-            0 if self.repeat == Repeat::All => self.order.len() - 1,
+            0 if self.repeat == Repeat::All => {
+                self.added = 0;
+                self.order.len() - 1
+            }
             0 => 0,
             p => p - 1,
         });
@@ -133,6 +153,12 @@ impl Queue {
     /// Jumps to a position in the listening order.
     pub fn jump(&mut self, order_position: usize) -> Option<&Track> {
         if order_position < self.order.len() {
+            // Jumping inside what was queued by hand keeps the rest of it next.
+            let end = self.position.map_or(0, |p| p + self.added);
+            self.added = end.saturating_sub(order_position).min(self.order.len() - 1 - order_position);
+            if self.position.is_none_or(|p| order_position < p) {
+                self.added = 0;
+            }
             self.position = Some(order_position);
         }
         self.current()
@@ -146,7 +172,8 @@ impl Queue {
         }
     }
 
-    /// Puts the track right after the current one ("Riproduci dopo"). With an empty queue it becomes the current.
+    /// Puts the track right after the current one ("Riproduci dopo"), before what was already queued by
+    /// hand. With an empty queue it becomes the current.
     pub fn enqueue_next(&mut self, track: Track) {
         let Some(position) = self.position else {
             self.enqueue(track);
@@ -154,6 +181,26 @@ impl Queue {
         };
         self.order.insert(position + 1, self.tracks.len());
         self.tracks.push(track);
+        self.added += 1;
+    }
+
+    /// «Aggiungi alla coda», as on Spotify: the track plays after the current one and after what was
+    /// already queued by hand, before the rest of the album or playlist. Two tracks added one after the
+    /// other play in that order. With an empty queue it becomes the current.
+    pub fn add(&mut self, track: Track) {
+        let Some(position) = self.position else {
+            self.enqueue(track);
+            return;
+        };
+        let at = (position + 1 + self.added).min(self.order.len());
+        self.order.insert(at, self.tracks.len());
+        self.tracks.push(track);
+        self.added = at - position;
+    }
+
+    /// How many tracks after the current one were queued by hand.
+    pub fn added(&self) -> usize {
+        self.added
     }
 
     /// Removes the track at that position of the order. Returns `true` if it was the current one.
@@ -171,8 +218,15 @@ impl Queue {
         let Some(position) = self.position else {
             return false;
         };
+        // An entry queued by hand goes away, or the current one does and the first queued takes its place.
+        if (order_position > position && order_position <= position + self.added)
+            || (order_position == position && self.added > 0)
+        {
+            self.added -= 1;
+        }
         if self.order.is_empty() {
             self.position = None;
+            self.added = 0;
             return position == order_position;
         }
         match order_position.cmp(&position) {
@@ -198,6 +252,14 @@ impl Queue {
         }
         let item = self.order.remove(from);
         self.order.insert(to, item);
+        // A drag that touches the current track or the tracks queued by hand is the listener's new order:
+        // nothing keeps priority over it. A drag further down leaves the queued block as it was.
+        if let Some(position) = self.position {
+            let block = position..=position + self.added;
+            if block.contains(&from) || block.contains(&to) {
+                self.added = 0;
+            }
+        }
         if let Some(position) = self.position {
             self.position = Some(if position == from {
                 to
@@ -216,6 +278,7 @@ impl Queue {
         self.tracks.clear();
         self.order.clear();
         self.position = None;
+        self.added = 0;
     }
 
     pub fn set_shuffle(&mut self, on: bool, seed: u64) {
@@ -224,6 +287,11 @@ impl Queue {
         }
         self.shuffle = on;
         let current = self.position.and_then(|p| self.order.get(p).copied());
+        // What was queued by hand stays next, in its order, whatever happens to the rest.
+        let queued: Vec<usize> = self
+            .position
+            .map(|p| self.order.iter().skip(p + 1).take(self.added).copied().collect())
+            .unwrap_or_default();
         self.order = (0..self.tracks.len()).collect();
         match current {
             Some(index) if on => self.shuffle_around(index, seed),
@@ -231,6 +299,15 @@ impl Queue {
             None if on => shuffle_slice(&mut self.order, seed),
             None => {}
         }
+        if let Some(position) = self.position.filter(|_| !queued.is_empty()) {
+            self.order.retain(|i| !queued.contains(i));
+            let position = self.order.iter().position(|&i| Some(i) == current).unwrap_or(position);
+            self.position = Some(position);
+            for (offset, &index) in queued.iter().enumerate() {
+                self.order.insert(position + 1 + offset, index);
+            }
+        }
+        self.added = queued.len();
     }
 
     pub fn cycle_repeat(&mut self) {
@@ -283,6 +360,7 @@ impl Queue {
         if self.position.is_none() && !self.order.is_empty() {
             self.position = Some(0);
         }
+        self.added = self.position.map_or(0, |p| self.added.min(self.order.len() - 1 - p));
     }
 
     /// Puts `first` at the top and shuffles the rest.
@@ -323,6 +401,119 @@ mod tests {
 
     fn current_id(queue: &Queue) -> Option<u128> {
         queue.current().map(|t| t.id.as_u128())
+    }
+
+    fn upcoming_ids(queue: &Queue) -> Vec<u128> {
+        queue.upcoming().map(|(_, t)| t.id.as_u128()).collect()
+    }
+
+    #[test]
+    fn added_tracks_play_after_the_current_one_in_the_order_they_were_added() {
+        let mut queue = queue_of(4, 0);
+        queue.add(track(10));
+        queue.add(track(11));
+        assert_eq!(upcoming_ids(&queue), [10, 11, 2, 3, 4]);
+        assert_eq!(queue.added(), 2);
+        assert_eq!(queue.advance(Advance::Finished).map(|t| t.id.as_u128()), Some(10));
+        queue.add(track(12));
+        assert_eq!(upcoming_ids(&queue), [11, 12, 2, 3, 4], "a later add goes after what is still queued");
+        queue.advance(Advance::Skip);
+        queue.advance(Advance::Skip);
+        assert_eq!(queue.added(), 0);
+        queue.add(track(13));
+        assert_eq!(upcoming_ids(&queue), [13, 2, 3, 4], "once the queued ones played, the next add is next");
+    }
+
+    #[test]
+    fn play_next_goes_before_the_added_tracks_and_add_still_goes_last() {
+        let mut queue = queue_of(3, 0);
+        queue.add(track(10));
+        queue.enqueue_next(track(11));
+        queue.add(track(12));
+        assert_eq!(upcoming_ids(&queue), [11, 10, 12, 2, 3]);
+    }
+
+    #[test]
+    fn adding_to_an_empty_queue_makes_the_track_current() {
+        let mut queue = Queue::default();
+        queue.add(track(7));
+        assert_eq!(current_id(&queue), Some(7));
+        assert_eq!(queue.added(), 0);
+    }
+
+    #[test]
+    fn removing_an_added_track_keeps_the_others_in_front() {
+        let mut queue = queue_of(3, 0);
+        queue.add(track(10));
+        queue.add(track(11));
+        assert!(!queue.remove(1));
+        queue.add(track(12));
+        assert_eq!(upcoming_ids(&queue), [11, 12, 2, 3]);
+        assert!(queue.remove(0), "removing the current one");
+        assert_eq!(current_id(&queue), Some(11));
+        assert_eq!(queue.added(), 1);
+    }
+
+    #[test]
+    fn jumping_into_the_added_tracks_keeps_the_rest_of_them_next() {
+        let mut queue = queue_of(3, 0);
+        queue.add(track(10));
+        queue.add(track(11));
+        queue.add(track(12));
+        queue.jump(2);
+        assert_eq!(current_id(&queue), Some(11));
+        assert_eq!(queue.added(), 1);
+        queue.add(track(13));
+        assert_eq!(upcoming_ids(&queue), [12, 13, 2, 3]);
+        queue.jump(2);
+        assert_eq!(queue.added(), 2, "tapping the playing track keeps the queue");
+        queue.jump(5);
+        assert_eq!(queue.added(), 0);
+    }
+
+    #[test]
+    fn dragging_further_down_keeps_the_added_tracks_in_front() {
+        let mut queue = queue_of(6, 0);
+        queue.add(track(10));
+        queue.add(track(11));
+        queue.move_entry(6, 4);
+        queue.add(track(12));
+        assert_eq!(upcoming_ids(&queue)[..3], [10, 11, 12]);
+    }
+
+    #[test]
+    fn shuffle_keeps_the_added_tracks_next_in_their_order() {
+        let mut queue = queue_of(8, 2);
+        queue.add(track(20));
+        queue.add(track(21));
+        queue.set_shuffle(true, 9);
+        assert_eq!(current_id(&queue), Some(3));
+        assert_eq!(upcoming_ids(&queue)[..2], [20, 21]);
+        queue.set_shuffle(false, 9);
+        assert_eq!(current_id(&queue), Some(3));
+        assert_eq!(upcoming_ids(&queue)[..3], [20, 21, 4]);
+        assert_eq!(queue.added(), 2);
+    }
+
+    #[test]
+    fn going_back_keeps_the_added_tracks_after_the_one_left() {
+        let mut queue = queue_of(4, 1);
+        queue.add(track(10));
+        queue.previous();
+        assert_eq!(upcoming_ids(&queue), [2, 10, 3, 4]);
+        queue.add(track(11));
+        assert_eq!(upcoming_ids(&queue), [2, 10, 11, 3, 4]);
+    }
+
+    #[test]
+    fn a_new_list_or_a_reorder_forgets_what_was_added() {
+        let mut queue = queue_of(4, 0);
+        queue.add(track(10));
+        queue.move_entry(3, 1);
+        assert_eq!(queue.added(), 0);
+        queue.add(track(11));
+        queue.replace((1..=3).map(track).collect(), 0, 1);
+        assert_eq!(queue.added(), 0);
     }
 
     #[test]

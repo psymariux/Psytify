@@ -666,12 +666,15 @@ impl LyricsView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(EmptyState::new(
-                        // Nastro listens (the lime LED) only while the track plays.
-                        if self.view.is_playing() { sprite::NASTRO_LISTEN } else { sprite::NASTRO_IDLE },
-                        "Nessun testo per questo brano",
-                        "LRCLIB non ha il testo di questo brano.",
-                    ))
+                    .child(
+                        EmptyState::new(
+                            // Nastro listens (the lime LED) only while the track plays.
+                            if self.view.is_playing() { sprite::NASTRO_LISTEN } else { sprite::NASTRO_IDLE },
+                            "Nessun testo per questo brano",
+                            "LRCLIB non ha il testo di questo brano.",
+                        )
+                        .glyph(crate::md::icons::LYRICS),
+                    )
                     .into_any_element(),
             },
             Shown::Plain(plain) => div()

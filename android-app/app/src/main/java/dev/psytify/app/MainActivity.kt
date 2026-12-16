@@ -53,7 +53,10 @@ class MainActivity : ComponentActivity() {
         )
         // Debug builds only (src/debug): `--es fixture NAME` shows fake social and jam views.
         DebugHooks.fixture(intent)
-        takeShared(intent)
+        // A link or share is taken once: not again when the system recreates the activity (rotation, process
+        // restart: `savedInstanceState`) or brings it back from the recents (`LAUNCHED_FROM_HISTORY`), which
+        // would repeat the intent that started it.
+        if (savedInstanceState == null) consumeIntent(intent) else setIntent(Intent())
         setContent {
             val settings by CoreHub.settings.collectAsStateWithLifecycle()
             val style = settings?.style ?: StyleChoice.MATERIAL
@@ -71,18 +74,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        takeShared(intent)
+        consumeIntent(intent)
     }
 
-    /** A YouTube link shared to the app plays (the core says if it cannot). */
+    /** Takes what [intent] carries once, then clears it so a later recreation finds nothing to repeat. */
+    private fun consumeIntent(intent: Intent?) {
+        val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!fromHistory) takeShared(intent)
+        setIntent(Intent())
+    }
+
+    /** Handles shared YouTube links (ACTION_SEND) and Psytify deep links (ACTION_VIEW). */
     private fun takeShared(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        intent.getStringExtra(Intent.EXTRA_TEXT)?.let(CoreHub::share)
+        when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let(CoreHub::share)
+            Intent.ACTION_VIEW -> intent.dataString?.let(CoreHub::openDeepLink)
+        }
     }
 
     override fun onStart() {
         super.onStart()
         CoreHub.core?.setVisible(true)
+        CoreHub.setMulticastActive(true)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controller = MediaController.Builder(this, token).buildAsync()
     }
@@ -90,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         controller?.let(MediaController::releaseFuture)
         controller = null
+        CoreHub.setMulticastActive(false)
         // Hidden: the core saves now and stops if nothing plays for a while (psytify-mobile).
         CoreHub.core?.setVisible(false)
         super.onStop()

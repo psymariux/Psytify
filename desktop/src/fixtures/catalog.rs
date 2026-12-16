@@ -555,7 +555,16 @@ impl Stage {
             // The pool the personal mixes draw from (the Home's *Creati per te*).
             feed_source: Some(Arc::from(data.tracks.clone())),
             new_releases: Some(Arc::new(new_releases)),
+            ..LibraryView::default()
         };
+        let genre_covers: std::collections::HashMap<String, String> = psytify_core::catalog::EXPLORE_GENRES
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, genre)| {
+                let cover = data.albums.get(ix)?.cover_url.clone()?;
+                Some((genre.title.to_owned(), cover))
+            })
+            .collect();
         let catalog = CatalogView {
             home: psytify_core::snapshot::HomeView {
                 recent: Load::Ready(home_recent.into()),
@@ -569,6 +578,7 @@ impl Stage {
                 ..psytify_core::snapshot::LibraryListing::default()
             },
             search: search_view(&data, FIRST_SEARCH),
+            genre_covers: Arc::new(genre_covers),
             ..CatalogView::default()
         };
         // Nine in the queue: the one playing and the eight that follow.
@@ -916,7 +926,7 @@ impl Stage {
             }
             PlaybackCmd::Volume(volume) => view.volume = volume.clamp(0.0, 1.0),
             PlaybackCmd::ToggleMute => view.muted = !view.muted,
-            PlaybackCmd::Enqueue(track) => queue.enqueue(*track),
+            PlaybackCmd::Enqueue(track) => queue.add(*track),
             PlaybackCmd::EnqueueNext(track) => queue.enqueue_next(*track),
             PlaybackCmd::Remove(order) => {
                 queue.remove(order);
@@ -1070,7 +1080,14 @@ mod tests {
         let single =
             feed.releases.iter().find(|r| r.title == "Lucciole sul Po").expect("the followed single");
         assert!(single.is_new() && !single.is_album && single.kind_label() == "Singolo", "{titles:?}");
-        assert_eq!(feed.feature.as_ref().map(|r| r.title.as_str()), Some("Lucciole sul Po"));
+        // The feature rotates by day among the equally ranked followed new releases (`feed::lead`), so the
+        // test asks what holds on every day: it is one of them.
+        let feature = feed.feature.as_ref().expect("a feature");
+        assert!(
+            feature.is_new() && feed.news.iter().any(|r| r.id == feature.id),
+            "the feature is a followed new release: {}",
+            feature.title
+        );
         let album = feed.releases.iter().find(|r| r.title == "Stelle di Kyoto").expect("the popular album");
         assert!(album.is_new() && album.fans() == Some(2_400_000));
         assert!(!titles.contains(&"Concerto per la Neve"), "the old classic is left out: {titles:?}");

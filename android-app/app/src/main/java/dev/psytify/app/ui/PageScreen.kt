@@ -18,6 +18,7 @@ import dev.psytify.app.design.PsytifyM3Colors
 import dev.psytify.app.design.PsytifyText
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.m3.Artwork
+import dev.psytify.app.ui.m3.MixArt
 import dev.psytify.app.ui.m3.MonoMeta
 import dev.psytify.app.ui.m3.MoonShapes
 import dev.psytify.app.ui.m3.PhoneGutter
@@ -26,6 +27,7 @@ import dev.psytify.app.ui.m3.RoundIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +46,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -58,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.psytify.app.rust.Art
@@ -76,6 +81,7 @@ import dev.psytify.app.ui.icon.Add
 import dev.psytify.app.ui.icon.AddPhotoAlternate
 import dev.psytify.app.ui.icon.HideImage
 import dev.psytify.app.ui.icon.ArrowBackIosNew
+import dev.psytify.app.ui.icon.Check
 import dev.psytify.app.ui.icon.CheckCircle
 import dev.psytify.app.ui.icon.Close
 import dev.psytify.app.ui.icon.Delete
@@ -83,10 +89,16 @@ import dev.psytify.app.ui.icon.DownloadForOffline
 import dev.psytify.app.ui.icon.Edit
 import dev.psytify.app.ui.icon.Favorite
 import dev.psytify.app.ui.icon.FavoriteBorder
+import dev.psytify.app.ui.icon.Insights
+import dev.psytify.app.ui.icon.Globe
+import dev.psytify.app.ui.icon.Lock
+import dev.psytify.app.ui.icon.Groups
 import dev.psytify.app.ui.icon.Logout
 import dev.psytify.app.ui.icon.PlayCircle
+import dev.psytify.app.ui.icon.PlaylistAdd
 import dev.psytify.app.ui.icon.Refresh
 import dev.psytify.app.ui.icon.Sensors
+import dev.psytify.app.ui.icon.Share
 import dev.psytify.app.ui.icon.Shuffle
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.m3.ArtThumb
@@ -161,7 +173,9 @@ fun PageScreen(
             jamStart = jamStart,
             top = {
                 if (header != null) {
-                    item(key = "header") { PageHeader(header, back = onBack != null, onAction = act) }
+                    item(key = "header") {
+                        PageHeader(header, back = onBack != null, onAction = act, mix = page.route is Route.Mix)
+                    }
                 } else if (onBack != null) {
                     item(key = "bar-space") { Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(64.dp)) }
                 } else {
@@ -215,8 +229,9 @@ private fun BackButton(onBack: () -> Unit) {
  * kicker, the title in display type, the subtitle (the artist link), the mono facts, then
  * the pill «Riproduci» and the round actions, and the note. Left-aligned on the page's gutter, as the Home hero.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit) {
+private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> Unit, mix: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val round = header.art is Art.Round
     Column(
@@ -230,14 +245,79 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
         // Flat (D-019): no light or shadow around the art.
         Box(Modifier.size(side)) {
             when (val art = header.art) {
-                is Art.Cover -> Artwork(art.url, Modifier.fillMaxSize(), shape = MoonShapes.Hero, large = true)
+                // A personal mix (D-037): its lead picture under the Psytify mark, or the typographic card with its
+                // name; with a picture the name is the title just below, so the art does not repeat it.
+                is Art.Cover -> if (mix) {
+                    MixArt(header.kicker, header.title, art.url, side, shape = MoonShapes.Hero, band = false)
+                } else {
+                    Artwork(art.url, Modifier.fillMaxSize(), shape = MoonShapes.Hero, large = true)
+                }
                 is Art.Round -> Artwork(art.url, Modifier.fillMaxSize(), shape = CircleShape, large = true)
                 else -> ArtThumb(art, Modifier.fillMaxSize().clip(MoonShapes.Hero))
             }
         }
         Spacer(Modifier.height(PsytifyLayout.S5))
-        if (header.kicker.isNotBlank()) {
-            MonoMeta(header.kicker, color = colors.primary)
+        val isPublic = header.publicToggle
+        if (isPublic != null) {
+            // Without an account the pill only says why it does not toggle (the hint under it).
+            val hint = header.publicHint
+            val tone = if (hint == null) colors.primary else colors.onSurfaceVariant
+            Surface(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .then(
+                        if (hint == null) {
+                            Modifier.clickable(onClickLabel = "Cambia visibilità della playlist") {
+                                onAction(PageAction.TOGGLE_PUBLIC)
+                            }
+                        } else {
+                            Modifier.semantics { stateDescription = hint }
+                        },
+                    ),
+                shape = CircleShape,
+                color = colors.surfaceContainerHigh,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = PsytifyLayout.S2, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPublic) SimpIcons.Globe else SimpIcons.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = tone,
+                    )
+                    MonoMeta(header.kicker, color = tone)
+                }
+            }
+            if (hint != null) {
+                Spacer(Modifier.height(PsytifyLayout.S1))
+                Text(
+                    hint,
+                    style = PsytifyText.SECONDARY_BODY,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(PsytifyLayout.S2))
+        } else if (header.kicker.isNotBlank()) {
+            if (header.showOwnerStrip) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = SimpIcons.Globe,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = colors.primary,
+                    )
+                    MonoMeta(header.kicker, color = colors.primary)
+                }
+            } else {
+                MonoMeta(header.kicker, color = colors.primary)
+            }
             Spacer(Modifier.height(PsytifyLayout.S2))
         }
         Text(
@@ -248,24 +328,76 @@ private fun PageHeader(header: Header, back: Boolean, onAction: (PageAction) -> 
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() },
         )
-        header.subtitle?.let { subtitle ->
-            Spacer(Modifier.height(PsytifyLayout.S2))
-            Text(
-                subtitle,
-                style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Medium),
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (header.subtitleOpens) {
-                    Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri l'artista") { onAction(PageAction.OPEN_ARTIST) }
+        if (header.showOwnerStrip) {
+            Spacer(Modifier.height(PsytifyLayout.S3))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2),
+                verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S1),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                val ownerName = header.subtitle ?: "Tu"
+                val ownerAvatar = header.ownerAvatar
+                if (ownerAvatar != null) {
+                    Artwork(ownerAvatar, Modifier.size(24.dp), shape = CircleShape)
                 } else {
-                    Modifier
-                },
-            )
-        }
-        if (header.meta.isNotBlank()) {
-            Spacer(Modifier.height(PsytifyLayout.S1))
-            MonoMeta(header.meta, maxLines = 2)
+                    val initial = ownerName.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "P"
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            initial,
+                            style = PsytifyText.METADATA.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+                Text(
+                    ownerName,
+                    style = PsytifyText.SECONDARY_BODY.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (header.subtitleOpens) {
+                        Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri il profilo") {
+                            onAction(PageAction.OPEN_ARTIST)
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                if (header.meta.isNotBlank()) {
+                    Text(
+                        "• ${header.meta}",
+                        style = PsytifyText.SECONDARY_BODY,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                }
+            }
+        } else {
+            header.subtitle?.let { subtitle ->
+                Spacer(Modifier.height(PsytifyLayout.S2))
+                Text(
+                    subtitle,
+                    style = PsytifyText.SECTION_TITLE.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (header.subtitleOpens) {
+                        Modifier.clip(MoonShapes.Soft).clickable(onClickLabel = "Apri l'artista") { onAction(PageAction.OPEN_ARTIST) }
+                    } else {
+                        Modifier
+                    },
+                )
+            }
+            if (header.meta.isNotBlank()) {
+                Spacer(Modifier.height(PsytifyLayout.S1))
+                MonoMeta(header.meta, maxLines = 2)
+            }
         }
         if (header.buttons.isNotEmpty()) {
             Spacer(Modifier.height(PsytifyLayout.S5))
@@ -285,18 +417,23 @@ private fun HeaderButton.icon(): ImageVector? = when (action) {
     PageAction.SAVE -> if (on) SimpIcons.Favorite else SimpIcons.FavoriteBorder
     PageAction.RADIO -> SimpIcons.Sensors
     PageAction.DOWNLOAD_ALL -> SimpIcons.DownloadForOffline
+    PageAction.SAVE_PLAYLIST -> SimpIcons.PlaylistAdd
     PageAction.NEW_PLAYLIST -> SimpIcons.Add
     PageAction.RENAME -> SimpIcons.Edit
+    PageAction.TOGGLE_EXCLUDE_TASTE -> if (on) SimpIcons.Check else SimpIcons.Insights
     PageAction.CHANGE_IMAGE -> SimpIcons.AddPhotoAlternate
     PageAction.REMOVE_IMAGE -> SimpIcons.HideImage
     PageAction.DELETE -> SimpIcons.Delete
     PageAction.SIGN_OUT -> SimpIcons.Logout
     PageAction.VERIFY -> SimpIcons.CheckCircle
     PageAction.RETRY -> SimpIcons.Refresh
+    PageAction.SHARE -> SimpIcons.Share
+    PageAction.COLLABORATE -> SimpIcons.Groups
     PageAction.FOLLOW,
     PageAction.RELATION,
     PageAction.OPEN_ARTIST,
     PageAction.CLEAR_HISTORY,
+    PageAction.TOGGLE_PUBLIC,
     PageAction.CANCEL_BATCH,
     PageAction.REMOVE_TRACKS,
     PageAction.CANCEL_ALL,

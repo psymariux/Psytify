@@ -35,6 +35,9 @@ const THUMB_LIT: f32 = 18.0;
 /// The room above and below the track inside the band's pill, so the thumb never leaves it.
 const BAND_PAD: f32 = THUMB_LIT / 2.0 + 4.0;
 
+/// The alpha of a disabled control's ink, as `Toggle` and the other controls use.
+const DISABLED_ALPHA: f32 = 0.38;
+
 /// Callback with the band and the new value (0..=1).
 pub type OnBand = Rc<dyn Fn(usize, f32, &mut Window, &mut App)>;
 
@@ -60,6 +63,7 @@ pub struct SliderBank {
     names: Vec<SharedString>,
     tick: Option<f32>,
     step: f32,
+    disabled: bool,
     previews: Vec<(usize, Preview)>,
     on_change: Option<OnBand>,
     on_commit: Option<OnBand>,
@@ -74,10 +78,16 @@ impl SliderBank {
             names: Vec::new(),
             tick: None,
             step: 0.05,
+            disabled: false,
             previews: Vec::new(),
             on_change: None,
             on_commit: None,
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     /// The value text under each slider («+3», «0»), already ready.
@@ -129,20 +139,20 @@ fn filled_span(value: f32, tick: Option<f32>) -> (f32, f32) {
     (1.0 - high, 1.0 - low)
 }
 
-/// One vertical slider of the bank.
-#[allow(clippy::too_many_arguments)]
-fn band(
-    id: ElementId,
+struct BandOptions {
     index: usize,
     value: f32,
     tick: Option<f32>,
     step: f32,
+    disabled: bool,
     preview: Preview,
     on_change: Option<OnBand>,
     on_commit: Option<OnBand>,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::Stateful<gpui::Div> {
+}
+
+/// One vertical slider of the bank.
+fn band(id: ElementId, opts: BandOptions, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+    let BandOptions { index, value, tick, step, disabled, preview, on_change, on_commit } = opts;
     let state: Entity<SliderState> =
         window.use_keyed_state(id.clone(), cx, |_, cx: &mut Context<SliderState>| SliderState {
             bounds: Bounds::default(),
@@ -150,19 +160,23 @@ fn band(
             hover: false,
             // GPUI's Tab reads the stop on the handle: `.tab_stop` on the element alone is ignored with
             // `track_focus`, and Tab would never reach the control.
-            focus: cx.focus_handle().tab_stop(true),
+            focus: cx.focus_handle().tab_stop(!disabled),
         });
     let (drag, hover, focus) = {
         let s = state.read(cx);
         (s.drag, s.hover, s.focus.clone())
     };
-    let (hovered, dragging) = match preview {
-        Preview::Live => (hover, drag.is_some()),
-        Preview::Rest | Preview::Focused => (false, false),
-        Preview::Hover => (true, false),
-        Preview::Pressed => (true, true),
+    let (hovered, dragging) = if disabled {
+        (false, false)
+    } else {
+        match preview {
+            Preview::Live => (hover, drag.is_some()),
+            Preview::Rest | Preview::Focused => (false, false),
+            Preview::Hover => (true, false),
+            Preview::Pressed => (true, true),
+        }
     };
-    let shown = drag.unwrap_or(value);
+    let shown = if disabled { value } else { drag.unwrap_or(value) };
     let lit = hovered || dragging;
     let scheme = md::scheme();
     let bounds_state = state.clone();
@@ -188,6 +202,12 @@ fn band(
             .h(dp(height))
             .rounded(r(identity::shape::PILL))
     };
+    // Disabled: the fill, the dot and the thumb dim to the disabled ink, the faint track stays.
+    let (fill, ink) = if disabled {
+        (md::alpha(scheme.on_surface, DISABLED_ALPHA), md::alpha(scheme.on_surface, DISABLED_ALPHA))
+    } else {
+        (md::alpha(scheme.on_surface, if lit { 0.95 } else { 0.78 }), md::c(scheme.on_surface))
+    };
     let thumb_side = if lit { THUMB_LIT } else { THUMB };
     let thumb_y = (1.0 - shown) * BAND_TRACK - thumb_side / 2.0;
     let mut track = div()
@@ -197,10 +217,7 @@ fn band(
         .top(dp(BAND_PAD))
         .h(dp(BAND_TRACK))
         .child(pill(0.0, BAND_TRACK).bg(md::alpha(scheme.on_surface, if lit { 0.16 } else { 0.10 })))
-        .child(
-            pill(top * BAND_TRACK, ((bottom - top) * BAND_TRACK).max(0.0))
-                .bg(md::alpha(scheme.on_surface, if lit { 0.95 } else { 0.78 })),
-        );
+        .child(pill(top * BAND_TRACK, ((bottom - top) * BAND_TRACK).max(0.0)).bg(fill));
     if let Some(tick) = tick {
         let dot = 4.0;
         track = track.child(
@@ -210,7 +227,11 @@ fn band(
                 .top(dp((1.0 - tick) * BAND_TRACK - dot / 2.0))
                 .size(dp(dot))
                 .rounded(r(identity::shape::ROUND))
-                .bg(md::c(scheme.on_surface_variant)),
+                .bg(if disabled {
+                    md::alpha(scheme.on_surface_variant, DISABLED_ALPHA)
+                } else {
+                    md::c(scheme.on_surface_variant)
+                }),
         );
     }
     let track = track.child(measure).child(
@@ -220,7 +241,7 @@ fn band(
             .top(dp(thumb_y))
             .size(dp(thumb_side))
             .rounded(r(identity::shape::ROUND))
-            .bg(md::c(scheme.on_surface)),
+            .bg(ink),
     );
     // The global drag listeners exist only while dragging.
     let drag_listeners = {
@@ -270,66 +291,67 @@ fn band(
     } else {
         focus_ring(identity::shape::PILL, focus.clone())
     };
-    div()
+    let mut base = div()
         .id(id)
         .relative()
         .w(dp(ICON_BUTTON))
         .h(dp(BAND_TRACK + 2.0 * BAND_PAD))
         .rounded(r(identity::shape::PILL))
-        .flex_none()
-        .track_focus(&focus)
-        .tab_stop(true)
-        .cursor(CursorStyle::PointingHand)
-        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-            let frac = frac_at(down.read(cx).bounds, event.position.y);
-            down.update(cx, |s, cx| {
-                s.drag = Some(frac);
-                cx.notify();
-            });
-            if let Some(f) = &down_change {
-                f(index, frac, window, cx);
-            }
-        })
-        .on_hover(move |hovering, _, cx| {
-            hover_state.update(cx, |s, cx| {
-                if s.hover != *hovering {
-                    s.hover = *hovering;
+        .flex_none();
+    if !disabled {
+        base = base
+            .track_focus(&focus)
+            .tab_stop(true)
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+                let frac = frac_at(down.read(cx).bounds, event.position.y);
+                down.update(cx, |s, cx| {
+                    s.drag = Some(frac);
                     cx.notify();
+                });
+                if let Some(f) = &down_change {
+                    f(index, frac, window, cx);
                 }
+            })
+            .on_hover(move |hovering, _, cx| {
+                hover_state.update(cx, |s, cx| {
+                    if s.hover != *hovering {
+                        s.hover = *hovering;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_scroll(move |event, window, cx| {
+                let dy = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                if dy == 0.0 {
+                    return;
+                }
+                let current = wheel.read(cx).drag.unwrap_or(value);
+                let next = (current + dy.signum() * step).clamp(0.0, 1.0);
+                if let Some(f) = &wheel_change {
+                    f(index, next, window, cx);
+                }
+                if let Some(f) = &wheel_commit {
+                    f(index, next, window, cx);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let dir = match event.keystroke.key.as_str() {
+                    "down" => -1.0,
+                    "up" => 1.0,
+                    _ => return,
+                };
+                let next = (value + dir * step).clamp(0.0, 1.0);
+                if let Some(f) = &key_change {
+                    f(index, next, window, cx);
+                }
+                if let Some(f) = &key_commit {
+                    f(index, next, window, cx);
+                }
+                cx.stop_propagation();
             });
-        })
-        .on_scroll(move |event, window, cx| {
-            let dy = f32::from(event.delta.pixel_delta(px(16.0)).y);
-            if dy == 0.0 {
-                return;
-            }
-            let current = wheel.read(cx).drag.unwrap_or(value);
-            let next = (current + dy.signum() * step).clamp(0.0, 1.0);
-            if let Some(f) = &wheel_change {
-                f(index, next, window, cx);
-            }
-            if let Some(f) = &wheel_commit {
-                f(index, next, window, cx);
-            }
-        })
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            let dir = match event.keystroke.key.as_str() {
-                "down" => -1.0,
-                "up" => 1.0,
-                _ => return,
-            };
-            let next = (value + dir * step).clamp(0.0, 1.0);
-            if let Some(f) = &key_change {
-                f(index, next, window, cx);
-            }
-            if let Some(f) = &key_commit {
-                f(index, next, window, cx);
-            }
-            cx.stop_propagation();
-        })
-        .child(track)
-        .child(drag_listeners)
-        .child(ring)
+    }
+    base.child(track).child(drag_listeners).child(ring)
 }
 
 impl RenderOnce for SliderBank {
@@ -341,13 +363,16 @@ impl RenderOnce for SliderBank {
                 self.previews.iter().find(|(band_ix, _)| *band_ix == ix).map_or(Preview::Live, |(_, p)| *p);
             let slider = band(
                 (self.id.clone(), SharedString::from(format!("band-{ix}"))).into(),
-                ix,
-                value,
-                self.tick,
-                self.step,
-                preview,
-                self.on_change.clone(),
-                self.on_commit.clone(),
+                BandOptions {
+                    index: ix,
+                    value,
+                    tick: self.tick,
+                    step: self.step,
+                    disabled: self.disabled,
+                    preview,
+                    on_change: self.on_change.clone(),
+                    on_commit: self.on_commit.clone(),
+                },
                 window,
                 cx,
             );
@@ -364,13 +389,21 @@ impl RenderOnce for SliderBank {
                         div()
                             .pt(dp(identity::space::S1))
                             .id_type(identity::typography::NUMERIC)
-                            .text_color(md::c(scheme.on_surface))
+                            .text_color(if self.disabled {
+                                md::alpha(scheme.on_surface, DISABLED_ALPHA)
+                            } else {
+                                md::c(scheme.on_surface)
+                            })
                             .child(value_text),
                     )
                     .child(
                         div()
                             .id_type(identity::typography::METADATA)
-                            .text_color(md::c(scheme.on_surface_variant))
+                            .text_color(if self.disabled {
+                                md::alpha(scheme.on_surface_variant, DISABLED_ALPHA)
+                            } else {
+                                md::c(scheme.on_surface_variant)
+                            })
                             .child(name),
                     ),
             );

@@ -14,7 +14,8 @@ use std::time::Duration;
 use psytify_core::api::Track;
 use psytify_core::auth::Secret;
 use psytify_core::command::{
-    CatalogCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd, SocialCmd, VideoCmd,
+    CatalogCmd, CollabCmd, ConnectCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd, Resource, SettingsCmd,
+    SocialCmd, VideoCmd,
 };
 use psytify_core::{AudioChoice, Command, Core, CoreOptions, RuntimeChoice, SystemChoice, config};
 use tokio::sync::{oneshot, watch};
@@ -23,8 +24,10 @@ use uuid::Uuid;
 mod account;
 #[cfg(target_os = "android")]
 mod android;
+mod connect;
 mod cover;
 mod dialog;
+mod dj;
 mod downloads;
 #[cfg(feature = "fixtures")]
 mod fixtures;
@@ -44,10 +47,15 @@ mod test_support;
 mod theme;
 mod update;
 mod video;
+mod wrapped;
 
 pub use account::{AccountSnapshot, AccountState, SignInMode, SignInProvider, SignInStep};
+pub use connect::{
+    ConnectAction, ConnectDeviceItem, ConnectDeviceKind, ConnectPinPrompt, ConnectSnapshot, RemotePlayback,
+};
 pub use cover::CoverPreview;
 pub use dialog::DialogView;
+pub use dj::{DjAction, DjPhase, DjSnapshot, DjVibe, DjVibeOption, DjVoice, DjVoiceOption};
 pub use downloads::{DownloadMark, DownloadsSnapshot, Quality};
 use home::HomeModel;
 pub use home::{HomeAction, HomeSnapshot, HomeStatus, Shelf, ShelfKind, Tile};
@@ -65,9 +73,12 @@ pub use settings::{
     AccountLine, Band, Credit, MotionChoice, Select, SettingsAction, SettingsSnapshot, StyleChoice,
 };
 pub use social::SocialMarks;
-pub use theme::{AccentSwatch, ArtPalette, ArtworkTheme, M3Scheme};
+pub use theme::{AccentSwatch, ArtPalette, ArtSwatch, ArtworkTheme, M3Scheme, artwork_swatch};
 pub use update::{UpdateControl, UpdateLine};
 pub use video::{ClipStatus, VideoAdjust, VideoMeasure, VideoSnapshot, VideoSync};
+pub use wrapped::{
+    AuraKind, DayPart, DayPeriod, WrappedArtistItem, WrappedSlide, WrappedSnapshot, WrappedTrackItem,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -101,6 +112,9 @@ pub trait CoreListener: Send + Sync {
     fn now_playing(&self, now: Option<NowPlaying>);
     /// Something to tell the person, briefly (an import that failed, an album saved).
     fn notice(&self, text: String, error: bool);
+    /// The core asks a question: a dialog to show as it is (an invite link was looked up: «Unirti a «titolo»
+    /// di @owner?»). The answer goes to `PsytifyCore::confirm_dialog` or `cancel_dialog` with `dialog.id`.
+    fn show_dialog(&self, dialog: DialogView);
     /// The core asks the app to open a page (a catalogue artist that is now on the server).
     fn open(&self, route: Route);
     /// Starting the core again failed (`Some`, with the reason), or a later start worked (`None`).
@@ -122,6 +136,13 @@ pub trait CoreListener: Send + Sync {
     fn lyrics_changed(&self, lyrics: LyricsSnapshot);
     /// The clip of the current track as the media slot sees it; only when it changed.
     fn video_changed(&self, video: VideoSnapshot);
+    /// The DJ: its phase, words, set and the track on air; only when it changed (the track on air
+    /// follows the playback), and at each start.
+    fn dj_changed(&self, dj: DjSnapshot);
+    /// The year in listening, shaped for the story's slides; only when it changed, and at each start.
+    fn wrapped_changed(&self, wrapped: WrappedSnapshot);
+    /// LAN Connect state (discovered peers, PIN pairing, active remote target); only when changed.
+    fn connect_changed(&self, connect: ConnectSnapshot);
     /// The app's update package is downloaded at `path` (the app's files): hand it to the system's
     /// installer, which asks the person to confirm.
     fn install_update(&self, path: String);
@@ -286,6 +307,13 @@ impl Inner {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<std::sync::Arc<psytify_core::artwork::ArtworkTheme>>>>
     {
         self.current(|core| core.artwork_theme(url))
+    }
+
+    pub(crate) fn fetch_track(
+        &self,
+        id: Uuid,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<Track, psytify_core::error::AppError>>> {
+        self.current(|core| core.track(id))
     }
 
     /// Stops the core after its last write of `config.json`: start `generation` only, or whichever
@@ -464,7 +492,20 @@ impl Inner {
         track: Track,
         from_playlist: Option<(Uuid, usize)>,
     ) -> MenuView {
-        let open = menu::OpenMenu { id: self.next_overlay(), track, from_playlist };
+        let open = menu::OpenMenu {
+            id: self.next_overlay(),
+            target: menu::OpenMenuTarget::Track { track: Box::new(track), from_playlist },
+        };
+        let snapshot = self.snapshot().unwrap_or_default();
+        let view = menu::view(&open, &snapshot);
+        *self.menu.lock().unwrap_or_else(PoisonError::into_inner) = Some(open);
+        view
+    }
+
+    /// Opens the «Altro» sheet of a library `playlist`, in place of any other.
+    pub(crate) fn open_playlist_menu(self: &Arc<Self>, playlist: psytify_core::config::Playlist) -> MenuView {
+        let open =
+            menu::OpenMenu { id: self.next_overlay(), target: menu::OpenMenuTarget::Playlist(playlist) };
         let snapshot = self.snapshot().unwrap_or_default();
         let view = menu::view(&open, &snapshot);
         *self.menu.lock().unwrap_or_else(PoisonError::into_inner) = Some(open);
@@ -545,6 +586,24 @@ fn bridge_thread() -> std::io::Result<(tokio::runtime::Handle, oneshot::Sender<(
 }
 
 impl PsytifyCore {
+    /// A new playlist `name` of `tracks`, and the notice that says so; `none` is the notice when there
+    /// is nothing to save, and the playlist limit is checked as the new-playlist dialog does.
+    fn save_playlist(&self, snapshot: &psytify_core::Snapshot, name: String, tracks: Vec<Track>, none: &str) {
+        let listener = &self.inner.listener;
+        if tracks.is_empty() {
+            listener.notice(none.to_owned(), true);
+            return;
+        }
+        if snapshot.library.playlists.len() >= config::MAX_PLAYLISTS {
+            listener.notice(format!("Al massimo {} playlist", config::MAX_PLAYLISTS), true);
+            return;
+        }
+        let name = config::clean_name(&name);
+        listener.notice(format!("Playlist «{name}» creata in Libreria"), false);
+        let create = LibraryCmd::CreatePlaylist { id: Uuid::new_v4(), name, tracks, pending: Vec::new() };
+        self.inner.send(Command::library(create));
+    }
+
     fn social(&self, command: SocialCmd) {
         self.inner.send(Command::Social(command));
     }
@@ -622,14 +681,18 @@ impl PsytifyCore {
     /// tracks saved one at a time (the core's notices say how far it is). `None` when sent; otherwise
     /// why not, for the person (a link the import does not read, or too many playlists).
     pub fn import_playlist(&self, url: String) -> Option<String> {
+        let cleaned = psytify_core::import_link::extract_playlist_link(&url)
+            .map(|(u, _)| u)
+            .or_else(|| psytify_core::import_link::extract_video_link(&url).map(|(u, _)| u))
+            .unwrap_or_else(|| url.trim().to_owned());
         // A video link (without a playlist) is played: the same dialog accepts it.
-        if psytify_core::import_link::video_link(&url).is_some()
-            && psytify_core::import_link::playlist_link(&url)
+        if psytify_core::import_link::video_link(&cleaned).is_some()
+            && psytify_core::import_link::playlist_link(&cleaned)
                 == psytify_core::import_link::PlaylistLink::Other
         {
-            return self.play_video_link(url);
+            return self.play_video_link(cleaned);
         }
-        match psytify_core::import_link::playlist_link(&url) {
+        match psytify_core::import_link::playlist_link(&cleaned) {
             psytify_core::import_link::PlaylistLink::Supported(_) => {}
             psytify_core::import_link::PlaylistLink::Unsupported(service) => {
                 return Some(format!(
@@ -649,26 +712,54 @@ impl PsytifyCore {
             return Some(format!("Al massimo {} playlist", psytify_core::config::MAX_PLAYLISTS));
         }
         let save_as = Some(uuid::Uuid::new_v4());
-        self.inner.send(Command::External(ExternalCmd::ImportLink { url: url.trim().to_owned(), save_as }));
+        self.inner.send(Command::External(ExternalCmd::ImportLink { url: cleaned, save_as }));
         None
     }
 
     /// Plays the YouTube video of a pasted or shared link: the server imports it and the core plays it.
     /// `None` when sent; otherwise why not («Link non valido»). Failures after that are the core's notices.
     pub fn play_video_link(&self, url: String) -> Option<String> {
-        if psytify_core::import_link::video_link(&url).is_none() {
+        let Some((cleaned, _)) = psytify_core::import_link::extract_video_link(&url) else {
             return Some("Link non valido".to_owned());
-        }
-        self.inner.send(Command::External(ExternalCmd::PlayVideoLink { url: url.trim().to_owned() }));
+        };
+        self.inner.send(Command::External(ExternalCmd::PlayVideoLink { url: cleaned }));
         None
     }
 
     /// The heart of the player: adds the current track to «Brani che ti piacciono», or takes it out.
     pub fn toggle_like(&self) {
         let Some(snapshot) = self.inner.snapshot() else { return };
-        if let Some(track) = snapshot.playback.queue.current() {
+        let current = snapshot
+            .connect
+            .target
+            .as_ref()
+            .and_then(|target| target.track.as_ref())
+            .or_else(|| snapshot.playback.queue.current());
+        if let Some(track) = current {
             self.inner.send(Command::library(LibraryCmd::ToggleLike(track.clone())));
         }
+    }
+
+    /// Sends a LAN Connect action (device selection, PIN pairing, transfer back, disconnect, refresh).
+    pub fn connect(&self, action: ConnectAction) {
+        if let Some(cmd) = action.command() {
+            self.inner.send(Command::Connect(cmd));
+        }
+    }
+
+    /// Adjusts volume on the controlled remote device (or locally if none).
+    pub fn connect_set_volume(&self, volume: f32) {
+        self.inner.send(Command::Playback(PlaybackCmd::Volume(volume)));
+    }
+
+    /// Toggles mute on the controlled remote device (or locally if none).
+    pub fn connect_toggle_mute(&self) {
+        self.inner.send(Command::Playback(PlaybackCmd::ToggleMute));
+    }
+
+    /// Refreshes LAN Connect discovery (useful when network / MulticastLock becomes active).
+    pub fn connect_refresh(&self) {
+        self.inner.send(Command::Connect(ConnectCmd::Refresh));
     }
 
     pub fn home(&self, action: HomeAction) {
@@ -773,7 +864,12 @@ impl PsytifyCore {
     pub fn cancel_dialog(&self, dialog: u64) {
         let mut guard = self.inner.dialog.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.as_ref().is_some_and(|(id, _)| *id == dialog) {
-            *guard = None;
+            let closed = guard.take();
+            drop(guard);
+            // «Annulla» on an invite question: nothing was joined, the preview goes away.
+            if matches!(closed, Some((_, dialog::Request::JoinCollab { .. }))) {
+                self.inner.send(Command::Collab(CollabCmd::DismissInvite));
+            }
         }
     }
 
@@ -926,6 +1022,66 @@ impl PsytifyCore {
         VideoSync::new(&self.inner)
     }
 
+    /// A control of the DJ stage («Avvia il DJ», Stop, a vibe or a voice, mute, «Cambia set»). Start and
+    /// a vibe start a set, the voice and the music being the core's.
+    pub fn dj(&self, action: DjAction) {
+        self.inner.send(Command::Dj(action.command()));
+    }
+
+    /// The vibes of the picker, in order, with their names.
+    pub fn dj_vibes(&self) -> Vec<DjVibeOption> {
+        dj::vibes()
+    }
+
+    /// The voices of the picker, in order, with their names.
+    pub fn dj_voices(&self) -> Vec<DjVoiceOption> {
+        dj::voices()
+    }
+
+    /// A tap on track `index` of the DJ's set: the set plays from it, or the track toggles if it is the
+    /// one playing. A position outside the set does nothing.
+    pub fn dj_play(&self, index: u32) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let playing = dj::playing(&snapshot.playback);
+        if let Some(command) = dj::play_command(&snapshot.dj.set_tracks, index as usize, playing) {
+            self.inner.send(command);
+        }
+    }
+
+    /// «Salva come playlist» on the DJ's set: a new playlist of its tracks, and a notice that says so.
+    pub fn dj_save_set(&self) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let tracks = snapshot.dj.set_tracks.to_vec();
+        let name = dj::playlist_name(&snapshot.dj);
+        self.save_playlist(&snapshot, name, tracks, "Nessun brano nel set corrente da salvare.");
+    }
+
+    /// The Wrapped story opens: the core refreshes the year from the server (the story reads
+    /// `CoreListener::wrapped_changed`).
+    pub fn wrapped_open(&self) {
+        self.inner.send(Command::library(LibraryCmd::RefreshWrapped));
+    }
+
+    /// The story's soundtrack: the year's songs play from `start` (the first is the top song); nothing
+    /// to play does nothing.
+    pub fn wrapped_play(&self, start: u32) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let tracks = snapshot.wrapped.playlist_tracks();
+        if (start as usize) < tracks.len() {
+            self.inner
+                .send(Command::Playback(PlaybackCmd::Play { tracks: tracks.into(), start: start as usize }));
+        }
+    }
+
+    /// «Salva come playlist» on the summary card: «Psytify Wrapped 2026», a new playlist of the year's
+    /// songs, and a notice that says so.
+    pub fn wrapped_save_playlist(&self) {
+        let Some(snapshot) = self.inner.snapshot() else { return };
+        let name = wrapped::playlist_name(&snapshot.wrapped);
+        let tracks = snapshot.wrapped.playlist_tracks();
+        self.save_playlist(&snapshot, name, tracks, "Nessun brano disponibile per la playlist.");
+    }
+
     /// Debug builds with the `fixtures` feature: shows the fake social and jam views `name`
     /// (`fixtures::NAMES`) instead of the core's. `false` for an unknown name, or in any other build.
     pub fn use_fixture(&self, name: String) -> bool {
@@ -1010,6 +1166,176 @@ impl PsytifyCore {
     pub async fn stop(&self) -> Result<(), CoreFailure> {
         self.inner.stop(None).await
     }
+
+    /// The 10 «Esplora generi e mood» tiles with their representative album/track cover URLs, as the
+    /// core has them now. Only reads: the Search page asks the core for the covers when it opens
+    /// (`CatalogCmd::EnsureGenres`), and its version moves when they arrive, so the app reads the tiles
+    /// again then.
+    pub fn search_explore_genre_tiles(&self) -> Vec<ExploreGenreTile> {
+        let snapshot = self.inner.snapshot();
+        pages::search::explore_tiles(snapshot.as_deref().map(|snapshot| &*snapshot.catalog.genre_covers))
+    }
+
+    /// Parses and handles a `psytify://...` or `https://sharemusic.psymariux.dev/...` deep link (also the
+    /// text of the search field: the app opens it itself, never the browser). Returns `true` if the text
+    /// was recognized as a valid Psytify link on the share site. A collab invite only asks the core to look
+    /// the invite up: the question «Unirti a …?» comes back through `CoreListener::show_dialog`, and only
+    /// its confirmation joins.
+    pub fn open_deep_link(&self, uri: String) -> bool {
+        let share_base = self.inner.snapshot().map(|s| s.collab.share_base_url.clone()).unwrap_or_default();
+        let Some(link) = psytify_core::deep_link::parse_deep_link_with(&uri, &share_base) else {
+            return false;
+        };
+        match link.clone() {
+            psytify_core::deep_link::DeepLink::Jam { code } => {
+                self.inner.send(Command::Jam(JamCmd::Join { code, name: String::new() }));
+                self.inner.listener().open(Route::Jam);
+            }
+            psytify_core::deep_link::DeepLink::Playlist { handle, id } => {
+                let local =
+                    self.inner.snapshot().is_some_and(|s| s.library.playlists.iter().any(|p| p.id == id));
+                if local {
+                    self.inner.listener().open(Route::Playlist { id: id.to_string() });
+                } else {
+                    self.inner.listener().open(Route::FriendPlaylist { handle, id: id.to_string() });
+                }
+            }
+            psytify_core::deep_link::DeepLink::Collab { .. } => {
+                // Only a lookup (`collab_command` never joins): joining waits for the person's
+                // confirmation of the preview.
+                if let Some(command) = link.collab_command() {
+                    self.inner.send(Command::Collab(command));
+                    self.inner.listener().notice("Cerco l'invito…".to_owned(), false);
+                }
+            }
+            psytify_core::deep_link::DeepLink::Listen { track_id, seek } => {
+                if let Some(snapshot) = self.inner.snapshot()
+                    && let Some(track) = find_track_in_snapshot(&snapshot, track_id)
+                {
+                    play_deep_link_track_with(&self.inner, track, seek);
+                    return true;
+                }
+                drop(self.inner.running());
+                let Some(rx) = self.inner.fetch_track(track_id) else {
+                    self.inner.listener().notice("Impossibile caricare il brano.".to_owned(), true);
+                    return true;
+                };
+                self.inner.listener().notice("Caricamento brano…".to_owned(), false);
+                let inner = Arc::clone(&self.inner);
+                self.inner.bridge.spawn(async move {
+                    match rx.await {
+                        Ok(Ok(track)) => play_deep_link_track_with(&inner, track, seek),
+                        Ok(Err(err)) => {
+                            inner.listener().notice(format!("Brano non disponibile: {err}"), true)
+                        }
+                        Err(_) => inner.listener().notice("Richiesta brano annullata.".to_owned(), true),
+                    }
+                });
+            }
+        }
+        true
+    }
+
+    /// Whether `text` (the search field) is a Psytify link on the share site: the app offers to open it
+    /// inside itself, and `open_deep_link` does. Pure, no side effect.
+    pub fn is_share_link(&self, text: String) -> bool {
+        let share_base = self.inner.snapshot().map(|s| s.collab.share_base_url.clone()).unwrap_or_default();
+        psytify_core::deep_link::parse_deep_link_with(&text, &share_base).is_some()
+    }
+
+    /// Generates a share link for a local playlist (`https://sharemusic.psymariux.dev/p/<handle>/<id>`).
+    pub fn playlist_share_url(&self, playlist_id: String) -> Option<String> {
+        let id = playlist_id.parse::<Uuid>().ok()?;
+        let snapshot = self.inner.snapshot()?;
+        let handle =
+            snapshot.collab.playlists.get(&id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
+                psytify_core::collab::effective_handle(
+                    snapshot.social.account.profile().map(|p| p.handle.as_str()),
+                    &snapshot.collab.guest_handle,
+                )
+            });
+        let remote_id = snapshot.collab.playlists.get(&id).map_or(id, |c| c.remote_playlist_id);
+        Some(psytify_core::collab::playlist_share_url(&snapshot.collab.share_base_url, &handle, remote_id))
+    }
+
+    /// Generates or refreshes a collaborative invite link for `playlist_id`.
+    pub fn collab_invite(&self, playlist_id: String) {
+        if let Ok(id) = playlist_id.parse::<Uuid>() {
+            self.inner.send(Command::Collab(CollabCmd::CreateInvite { id }));
+        }
+    }
+
+    /// Refreshes contributors and tracks for a collaborative playlist.
+    pub fn collab_refresh(&self, playlist_id: String) {
+        if let Ok(id) = playlist_id.parse::<Uuid>() {
+            self.inner.send(Command::Collab(CollabCmd::Refresh(id)));
+        }
+    }
+
+    /// Revokes a collaborator by handle (owner only).
+    pub fn collab_revoke(&self, playlist_id: String, handle: String) {
+        if let Ok(id) = playlist_id.parse::<Uuid>() {
+            self.inner.send(Command::Collab(CollabCmd::RevokeCollaborator { id, handle }));
+        }
+    }
+}
+
+fn find_track_in_snapshot(snapshot: &psytify_core::Snapshot, id: Uuid) -> Option<Track> {
+    if let Some((_, track)) = snapshot.playback.queue.entries().find(|(_, t)| t.id == id) {
+        return Some(track.clone());
+    }
+    if let Some(track) = snapshot.library.liked.iter().find(|t| t.id == id) {
+        return Some(track.clone());
+    }
+    if let Some(track) = snapshot.library.recent.iter().find(|t| t.id == id) {
+        return Some(track.clone());
+    }
+    for playlist in snapshot.library.playlists.iter() {
+        if let Some(track) = playlist.tracks.iter().find(|t| t.id == id) {
+            return Some(track.clone());
+        }
+    }
+    if let Some(tracks) = snapshot.catalog.home.recent.ready()
+        && let Some(track) = tracks.iter().find(|t| t.id == id)
+    {
+        return Some(track.clone());
+    }
+    if let Some(tracks) = snapshot.catalog.home.alphabetical.ready()
+        && let Some(track) = tracks.iter().find(|t| t.id == id)
+    {
+        return Some(track.clone());
+    }
+    for mix in snapshot.mixes.iter() {
+        if let Some(track) = mix.tracks.iter().find(|t| t.id == id) {
+            return Some(track.clone());
+        }
+    }
+    snapshot.dj.set_tracks.iter().find(|t| t.id == id).cloned()
+}
+
+fn play_deep_link_track_with(inner: &Arc<Inner>, track: Track, seek: psytify_core::deep_link::DeepLinkSeek) {
+    // One command: the core applies the point when the track has started (a seek sent right after a
+    // `Play` would be ignored while it loads).
+    inner.send(Command::Playback(PlaybackCmd::PlayFrom { track: Box::new(track), seek }));
+}
+
+/// A tile of «Esplora generi e mood» on the idle Search screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExploreGenreTile {
+    pub num: String,
+    /// The Italian name shown on the tile.
+    pub title: String,
+    pub subtitle: String,
+    /// What a tap searches: the words the cover was found with.
+    pub search_query: String,
+    pub cover_url: Option<String>,
+}
+
+/// An extracted playlist link and its service name, detected anywhere inside search text.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportableLink {
+    pub url: String,
+    pub service: String,
 }
 
 fn jam_code_chars_owned(code: &str) -> String {
@@ -1017,34 +1343,35 @@ fn jam_code_chars_owned(code: &str) -> String {
 }
 
 /// The service of a pasted playlist link the import reads («Importa questa playlist» in Cerca), or
-/// `None` for any other text. Pure.
+/// `None` for any other text. Detects links anywhere inside `text`. Pure.
 #[uniffi::export]
 pub fn importable_playlist(text: String) -> Option<String> {
-    match psytify_core::import_link::playlist_link(&text) {
-        psytify_core::import_link::PlaylistLink::Supported(service) => Some(service.to_owned()),
-        _ => None,
-    }
+    psytify_core::import_link::extract_playlist_link(&text).map(|(_, service)| service.to_owned())
 }
 
-/// Whether a pasted text is the link of a YouTube video («Riproduci da YouTube» in Cerca). Pure.
+/// Extracts `(url, service)` for a supported playlist link anywhere inside `text`. Pure.
+#[uniffi::export]
+pub fn extract_importable_playlist(text: String) -> Option<ImportableLink> {
+    psytify_core::import_link::extract_playlist_link(&text)
+        .map(|(url, service)| ImportableLink { url, service: service.to_owned() })
+}
+
+/// Whether `text` contains a YouTube video link («Riproduci da YouTube» in Cerca). Pure.
 #[uniffi::export]
 pub fn playable_video(text: String) -> bool {
-    psytify_core::import_link::video_link(&text).is_some()
+    psytify_core::import_link::extract_video_link(&text).is_some()
 }
 
-/// The first YouTube video link in a text shared to the app («Condividi» of YouTube sends a title and
-/// the link), or `None`. Pure.
+/// The first YouTube video link in a text shared or pasted into search, or `None`. Pure.
 #[uniffi::export]
 pub fn shared_video_link(text: String) -> Option<String> {
-    text.split_whitespace()
-        .find(|word| psytify_core::import_link::video_link(word).is_some())
-        .map(str::to_owned)
+    psytify_core::import_link::extract_video_link(&text).map(|(url, _)| url)
 }
 
-/// Quick genre and mood chips shown on the idle search screen («Esplora»).
+/// Quick genre and mood titles shown on the idle search screen («Esplora»).
 #[uniffi::export]
 pub fn search_explore_genres() -> Vec<String> {
-    pages::search::EXPLORE_GENRES.iter().map(|genre| (*genre).to_owned()).collect()
+    pages::search::explore_genres()
 }
 
 /// Physical pixels per art pixel at this display density (`psytify_design::scale::art_px`): sprites

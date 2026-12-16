@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use gpui::SharedString;
 use psytify_core::api::Downloaded;
 use psytify_core::error::AppError;
-use psytify_core::snapshot::{CatalogEvent, DownloadsEvent, PlaybackEvent, Refusal, Snapshot};
+use psytify_core::snapshot::{CatalogEvent, CollabEvent, DownloadsEvent, PlaybackEvent, Refusal, Snapshot};
 
 use crate::core_model::Changed;
 
@@ -59,6 +59,13 @@ pub struct Heard {
     /// The official catalogue's artist now asked for has a page on the server: it is opened (the last, if
     /// there are more than one).
     pub open_artist: Option<uuid::Uuid>,
+    /// Invite URL ready from `CollabEvent::InviteReady` to copy to clipboard.
+    pub copy_collab_invite: Option<String>,
+    /// Collaborative playlist joined via `CollabEvent::Accepted` to open.
+    pub open_collab_playlist: Option<uuid::Uuid>,
+    /// An invite link was looked up (`CollabEvent::InvitePreviewed`): the window asks the person whether to
+    /// join (the last one, if more than one).
+    pub ask_collab_invite: Option<psytify_core::collab::InvitePreview>,
 }
 
 /// The last `seq` shown of each event ring.
@@ -70,6 +77,8 @@ pub struct Seen {
     downloads: u64,
     social: u64,
     jam: u64,
+    connect: u64,
+    collab: u64,
     /// The last settings write error already shown.
     save_error: Option<AppError>,
 }
@@ -84,6 +93,8 @@ impl Seen {
             downloads: snapshot.downloads.events.back().map_or(0, |raised| raised.seq),
             social: snapshot.social.events.back().map_or(0, |raised| raised.seq),
             jam: snapshot.jam.events.back().map_or(0, |raised| raised.seq),
+            connect: snapshot.connect.events.back().map_or(0, |raised| raised.seq),
+            collab: snapshot.collab.events.back().map_or(0, |raised| raised.seq),
             save_error: snapshot.settings.save_error.clone(),
         }
     }
@@ -146,6 +157,34 @@ impl Seen {
             for raised in snapshot.jam.events.iter().filter(|raised| raised.seq > from) {
                 self.jam = self.jam.max(raised.seq);
                 heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+            }
+        }
+        if changed.connect {
+            let from = self.connect;
+            for raised in snapshot.connect.events.iter().filter(|raised| raised.seq > from) {
+                self.connect = self.connect.max(raised.seq);
+                heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+            }
+        }
+        if changed.collab {
+            let from = self.collab;
+            for raised in snapshot.collab.events.iter().filter(|raised| raised.seq > from) {
+                self.collab = self.collab.max(raised.seq);
+                // The question is a dialog, not a notice.
+                if !matches!(raised.event, CollabEvent::InvitePreviewed(_)) {
+                    heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+                }
+                match &raised.event {
+                    CollabEvent::InvitePreviewed(preview) => heard.ask_collab_invite = Some(preview.clone()),
+                    CollabEvent::InviteReady { url, .. } => heard.copy_collab_invite = Some(url.clone()),
+                    CollabEvent::Accepted { playlist_id, .. } => {
+                        heard.open_collab_playlist = Some(*playlist_id);
+                    }
+                    CollabEvent::Synced { .. }
+                    | CollabEvent::Shared { .. }
+                    | CollabEvent::Revoked { .. }
+                    | CollabEvent::Failed(_) => {}
+                }
             }
         }
         heard
@@ -350,8 +389,10 @@ mod tests {
             social: true,
             jam: true,
             dj: true,
+            collab: true,
             wrapped: true,
             mixes: true,
+            connect: true,
             #[cfg(feature = "video")]
             video: true,
         }
@@ -601,5 +642,44 @@ mod tests {
         // The same text with another tone is another notice.
         toasts.push(Notice::error("altro"));
         assert_eq!(toasts.waiting(), 2);
+    }
+
+    #[test]
+    fn an_invite_lookup_asks_a_question_and_a_failed_one_is_a_notice() {
+        use psytify_core::collab::InvitePreview;
+        use psytify_core::snapshot::{CollabRaised, CollabView};
+
+        let preview = InvitePreview {
+            code: "INVITE42".into(),
+            playlist_id: uuid::Uuid::from_u128(9),
+            title: "Notte".into(),
+            owner_handle: "mario".into(),
+            owner_name: "Mario".into(),
+            track_count: 2,
+            cover_url: None,
+            joined_as: None,
+        };
+        let with = |events: Vec<CollabEvent>| {
+            let ring = events
+                .into_iter()
+                .enumerate()
+                .map(|(i, event)| CollabRaised { seq: i as u64 + 1, event })
+                .collect();
+            Snapshot {
+                collab: Arc::new(CollabView { events: ring, ..CollabView::default() }),
+                ..Snapshot::default()
+            }
+        };
+        let mut seen = Seen::default();
+        let heard = seen.collect(&with(vec![CollabEvent::InvitePreviewed(preview.clone())]), all());
+        assert!(heard.notices.is_empty(), "the question is a dialog, not a notice");
+        assert_eq!(heard.ask_collab_invite, Some(preview.clone()));
+        // Nothing here joins: no accepted playlist to open.
+        assert!(heard.open_collab_playlist.is_none());
+
+        let mut seen = Seen::default();
+        let failed = CollabEvent::Failed("Invito non trovato.".into());
+        let heard = seen.collect(&with(vec![CollabEvent::InvitePreviewed(preview), failed]), all());
+        assert_eq!(heard.notices, vec![Notice::error("Invito non trovato.")]);
     }
 }

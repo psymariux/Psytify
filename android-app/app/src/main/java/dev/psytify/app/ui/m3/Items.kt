@@ -431,6 +431,7 @@ fun PinnedTile(icon: ImageVector, tint: Color, modifier: Modifier) {
 }
 
 /** An album, playlist or pinned entry (the reference design's `PlaylistFullWidthItems`): 48dp art, title, «Tipo • detail». */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlaylistFullWidthItems(
     title: String,
@@ -439,12 +440,22 @@ fun PlaylistFullWidthItems(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     rightView: (@Composable () -> Unit)? = null,
 ) {
     val forceDark = LocalForceDarkText.current
     val contentColor = if (forceDark) PsytifyPalette.TEXT_PRIMARY else MaterialTheme.colorScheme.onSurface
     val subtitleColor = if (forceDark) PsytifyPalette.TEXT_SECONDARY else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(modifier.padding(horizontal = PsytifyLayout.S3).clip(MoonShapes.Tile).clickable(onClick = onClick)) {
+    Box(
+        modifier
+            .padding(horizontal = PsytifyLayout.S3)
+            .clip(MoonShapes.Tile)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = onLongClick?.let { "Altro" },
+                onLongClick = onLongClick,
+            ),
+    ) {
         Row(
             Modifier.padding(vertical = PsytifyLayout.S1 + 2.dp, horizontal = PsytifyLayout.S3).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

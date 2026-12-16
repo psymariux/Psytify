@@ -9,13 +9,14 @@
 //! ([`PageHandle::rows`]); the view carries the first [`FIRST_ROWS`]. Taps and buttons come back with
 //! the view's version, so a tap on rows that have changed since does nothing.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::{CatalogCmd, ExternalCmd, PlaybackCmd, Resource, SocialCmd};
+use psytify_core::command::{CatalogCmd, CollabCmd, ExternalCmd, PlaybackCmd, Resource, SocialCmd};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{ExternalView, ImportLinks, Importing, ImportsView};
 use uuid::Uuid;
@@ -33,6 +34,7 @@ mod downloads;
 pub(crate) mod friends;
 pub(crate) mod jam;
 mod library;
+pub(crate) mod mix;
 mod profile;
 pub(crate) mod route;
 pub(crate) mod search;
@@ -225,6 +227,8 @@ pub enum PageAction {
     /// A playlist page: rename or delete it (the dialogs).
     Rename,
     Delete,
+    /// A playlist page: exclude or re-include this playlist in the taste profile.
+    ToggleExcludeTaste,
     /// A playlist page: choose another image for it. The app opens the system's photo picker and, once the
     /// person has chosen, `PsytifyCore::playlist_cover_preview` and `set_playlist_cover` take it from there:
     /// nothing is sent to `PageHandle::act`.
@@ -233,6 +237,8 @@ pub enum PageAction {
     RemoveImage,
     /// One's own profile: sign out.
     SignOut,
+    /// A mix's page: «Salva come playlist» (once saved, it opens the playlist).
+    SavePlaylist,
     /// «Scarica tutto» on an album or a playlist.
     DownloadAll,
     /// «Annulla download» on an album or a playlist while a batch is active.
@@ -250,6 +256,12 @@ pub enum PageAction {
     Relation,
     /// Search: clear all recent searches.
     ClearHistory,
+    /// Toggle a user playlist's visibility (`PLAYLIST PUBBLICA` / `PLAYLIST PRIVATA`).
+    TogglePublic,
+    /// Playlist: copy public share link.
+    Share,
+    /// Playlist: invite collaborators and view contributors.
+    Collaborate,
 }
 
 /// A button of a row («Scaricati»).
@@ -300,16 +312,23 @@ pub struct Header {
     /// «Album · 2024», «Artista», «Playlist».
     pub kicker: String,
     pub title: String,
-    /// The artist or the owner; it opens the artist when `PageAction::OpenArtist` is among the
-    /// links.
+    /// The artist or the owner; it opens the artist or owner profile when `PageAction::OpenArtist` is registered.
     pub subtitle: Option<String>,
     pub subtitle_opens: bool,
-    /// «12 brani · 48 min · Lossless».
+    /// «12 brani · 48 min · Lossless» or playlist duration.
     pub meta: String,
     pub art: Art,
     pub buttons: Vec<HeaderButton>,
     /// A line under the buttons (how the audio of an external album arrives).
     pub note: Option<String>,
+    /// `Some(true)` -> interactive `PLAYLIST PUBBLICA` toggle, `Some(false)` -> `PLAYLIST PRIVATA`.
+    pub public_toggle: Option<bool>,
+    /// Shows the Spotify-style playlist owner metadata strip (avatar + bold owner + `• meta`).
+    pub show_owner_strip: bool,
+    /// Circular owner avatar URL (`None` renders the initial fallback when `show_owner_strip` is true).
+    pub owner_avatar: Option<String>,
+    /// Why the visibility pill does nothing («Accedi per pubblicare» without an account); `None` when it toggles.
+    pub public_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Enum)]
@@ -397,6 +416,8 @@ pub(crate) enum Page {
     Downloads,
     Friends,
     Jam,
+    /// A personal mix, by id.
+    Mix(String),
     /// A friend's public playlist.
     Public {
         handle: String,
@@ -421,6 +442,7 @@ impl Page {
             Route::Downloads => Self::Downloads,
             Route::Friends => Self::Friends,
             Route::Jam => Self::Jam,
+            Route::Mix { id } => Self::Mix(id.clone()),
             Route::FriendPlaylist { handle, id: text } => {
                 id(text).map_or(Self::Invalid, |id| Self::Public { handle: handle.clone(), id })
             }
@@ -431,6 +453,7 @@ impl Page {
     /// again under it).
     fn ensure(&self, snapshot: &Snapshot) -> Vec<Command> {
         match self {
+            Self::Search => vec![Command::Catalog(CatalogCmd::EnsureGenres)],
             Self::Album(id) => vec![Command::Catalog(CatalogCmd::Ensure(Resource::Album(*id)))],
             Self::Artist(id) => vec![Command::Catalog(CatalogCmd::Ensure(Resource::Artist(*id)))],
             Self::Source(playlist) => {
@@ -447,11 +470,20 @@ impl Page {
                 vec![Command::Social(SocialCmd::RefreshFriends)]
             }
             Self::Public { handle, id } => {
-                let open = matches!(&snapshot.social.playlist, Some(Load::Ready(open)) if open.id == *id);
+                let open = matches!(&snapshot.social.playlist, Some(Load::Ready(open)) if open.id == *id)
+                    || matches!(&snapshot.collab.opened_shared, Some(Load::Ready(open)) if open.playlist.id == *id);
                 if open {
                     Vec::new()
                 } else {
-                    vec![Command::Social(SocialCmd::OpenFriendPlaylist { handle: handle.clone(), id: *id })]
+                    let mut cmds =
+                        vec![Command::Collab(CollabCmd::OpenShared { handle: handle.clone(), id: *id })];
+                    if snapshot.social.account.me().is_some() {
+                        cmds.push(Command::Social(SocialCmd::OpenFriendPlaylist {
+                            handle: handle.clone(),
+                            id: *id,
+                        }));
+                    }
+                    cmds
                 }
             }
             _ => Vec::new(),
@@ -487,6 +519,10 @@ pub(crate) enum Target {
     JoinInvite(String),
     /// Put this text on the clipboard.
     Copy(String),
+    /// Put this text on the clipboard and show a notice.
+    CopyNotify(String, String),
+    /// Copy the public link of a library playlist and publish it on the share site.
+    SharePlaylist(String, Uuid),
 }
 
 /// What a row watches to show its state: a track of the queue or an import.
@@ -520,6 +556,9 @@ pub(crate) struct Built {
     pub(crate) actions: Vec<(PageAction, Target)>,
     /// Buttons of rows: the row, the button, what it does.
     pub(crate) row_actions: Vec<(usize, RowAction, Target)>,
+    /// The covers of the «Esplora» genre tiles (Search only): the app reads the tiles from the core when the
+    /// version moves, so a cover that arrives has to move it.
+    pub(crate) genre_covers: Arc<HashMap<String, String>>,
 }
 
 impl Built {
@@ -557,6 +596,8 @@ impl Built {
             && self.status == other.status
             && self.rows == other.rows
             && self.marks == other.marks
+            && (Arc::ptr_eq(&self.genre_covers, &other.genre_covers)
+                || self.genre_covers == other.genre_covers)
     }
 }
 
@@ -573,6 +614,7 @@ fn build(page: &Page, snapshot: &Snapshot, ui: &Ui, memo: &mut downloads::Memo) 
         Page::Liked => collection::liked(snapshot),
         Page::Playlist(id) => collection::playlist(*id, snapshot),
         Page::Profile(handle) => profile::build(handle, snapshot),
+        Page::Mix(id) => mix::build(id, snapshot),
         Page::Downloads => downloads::build(snapshot, memo),
         Page::Invalid => Built {
             status: PageStatus::Failed { message: "Questa pagina non esiste.".into() },
@@ -704,6 +746,15 @@ impl Model {
             (_, Mark::Import(import)) => self.links.track(import).map(|track| (track.clone(), None)),
             _ => None,
         }
+    }
+
+    /// The library playlist of row `index` for its long-press / ⋮ menu, when on the Library page.
+    fn playlist_at(&self, index: usize) -> Option<psytify_core::config::Playlist> {
+        let Target::Open(Route::Playlist { id }) = self.built.targets.get(index)? else {
+            return None;
+        };
+        let id = Uuid::parse_str(id).ok()?;
+        self.snapshot.library.playlists.iter().find(|p| p.id == id).cloned()
     }
 
     fn view(&self) -> PageView {
@@ -918,6 +969,17 @@ impl PageHandle {
                 Tap::Nothing
             }
             Target::Copy(text) => Tap::Copy { text },
+            Target::CopyNotify(text, notice) => {
+                self.inner.listener().notice(notice, false);
+                Tap::Copy { text }
+            }
+            Target::SharePlaylist(text, id) => {
+                self.inner.listener().notice("Link della playlist copiato".to_owned(), false);
+                // The share site must have the playlist for the link to open; a Worker that is
+                // down comes back as a collab notice.
+                self.inner.send(Command::Collab(CollabCmd::Share { id }));
+                Tap::Copy { text }
+            }
         }
     }
 }
@@ -952,17 +1014,24 @@ impl PageHandle {
         self.run(target)
     }
 
-    /// The «Altro» sheet of row `row` (long-press), if the row has a track. It stays open in the
-    /// bridge until a choice or `PsytifyCore::close_menu`.
+    /// The «Altro» sheet of row `row` (long-press / ⋮), if the row has a track or a library playlist.
+    /// It stays open in the bridge until a choice or `PsytifyCore::close_menu`.
     pub fn menu(&self, version: u64, row: u32) -> Option<MenuView> {
-        let (track, from_playlist) = {
+        let target = {
             let model = self.state.model();
             if model.version != version {
                 return None;
             }
-            model.track_at(row as usize)?
-        };
-        Some(self.inner.open_menu(track, from_playlist))
+            if let Some((track, from_playlist)) = model.track_at(row as usize) {
+                Some(Ok((track, from_playlist)))
+            } else {
+                model.playlist_at(row as usize).map(Err)
+            }
+        }?;
+        Some(match target {
+            Ok((track, from_playlist)) => self.inner.open_menu(track, from_playlist),
+            Err(playlist) => self.inner.open_playlist_menu(playlist),
+        })
     }
 
     /// Row `row` swiped to the right: its track goes to the end of the queue. `false` if the row

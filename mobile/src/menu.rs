@@ -13,7 +13,7 @@ use psytify_core::Snapshot;
 use psytify_core::api::DownloadQuality;
 use psytify_core::api::Track;
 use psytify_core::command::{DownloadsCmd, LibraryCmd, PlaybackCmd};
-use psytify_core::config::FollowedArtist;
+use psytify_core::config::{FollowedArtist, Playlist};
 use uuid::Uuid;
 
 use crate::dialog::Request;
@@ -36,6 +36,7 @@ pub enum MenuChoice {
     GoToArtist,
     GoToAlbum,
     ToggleFollow,
+    ToggleExcludeTaste,
     Copy,
     Share,
     /// «Scarica · qualità»: at the quality of the settings.
@@ -46,6 +47,10 @@ pub enum MenuChoice {
         quality: Quality,
     },
     RemoveDownload,
+    /// Playlist menu items (long-press / ⋮ on a library playlist).
+    OpenPlaylist,
+    RenamePlaylist,
+    DeletePlaylist,
 }
 
 /// A quality of «Scarica in…».
@@ -89,13 +94,22 @@ pub struct MenuView {
     pub qualities: Vec<MenuQuality>,
 }
 
+/// What an open sheet targets: a track or a library playlist.
+#[derive(Debug, Clone)]
+pub(crate) enum OpenMenuTarget {
+    Track {
+        track: Box<Track>,
+        /// The playlist and the position the row came from.
+        from_playlist: Option<(Uuid, usize)>,
+    },
+    Playlist(Playlist),
+}
+
 /// The menu the bridge keeps open.
 #[derive(Debug, Clone)]
 pub(crate) struct OpenMenu {
     pub(crate) id: u64,
-    pub(crate) track: Track,
-    /// The playlist and the position the row came from.
-    pub(crate) from_playlist: Option<(Uuid, usize)>,
+    pub(crate) target: OpenMenuTarget,
 }
 
 /// What the app must do after a choice, besides what the bridge sent to the core.
@@ -140,15 +154,43 @@ fn following(track: &Track, snapshot: &Snapshot) -> bool {
 }
 
 pub(crate) fn view(menu: &OpenMenu, snapshot: &Snapshot) -> MenuView {
-    let track = &menu.track;
     let item = |choice, label: &str| MenuItem { choice, label: label.to_owned(), enabled: true, on: false };
+    let (track, from_playlist) = match &menu.target {
+        OpenMenuTarget::Playlist(playlist) => {
+            let excluded = snapshot.library.is_playlist_taste_excluded(playlist.id);
+            let taste_label =
+                if excluded { "Includi nel profilo dei gusti" } else { "Escludi dal profilo dei gusti" };
+            let items = vec![
+                item(MenuChoice::OpenPlaylist, "Apri playlist"),
+                item(MenuChoice::RenamePlaylist, "Rinomina"),
+                MenuItem { on: excluded, ..item(MenuChoice::ToggleExcludeTaste, taste_label) },
+                item(MenuChoice::DeletePlaylist, "Elimina la playlist"),
+            ];
+            let count = playlist.tracks.len();
+            let subtitle = if count == 1 {
+                "Playlist · 1 brano".to_owned()
+            } else {
+                format!("Playlist · {count} brani")
+            };
+            return MenuView {
+                id: menu.id,
+                title: playlist.name.clone(),
+                subtitle,
+                art: Art::Cover { url: playlist.art_url() },
+                items,
+                playlists: Vec::new(),
+                qualities: Vec::new(),
+            };
+        }
+        OpenMenuTarget::Track { track, from_playlist } => (track.as_ref(), *from_playlist),
+    };
     let mut items = vec![
         item(MenuChoice::PlayNext, "Riproduci subito dopo"),
         item(MenuChoice::Enqueue, "Aggiungi alla coda"),
         item(MenuChoice::Radio, "Avvia radio"),
         item(MenuChoice::ShowPlaylists, "Aggiungi a una playlist"),
     ];
-    if menu.from_playlist.is_some() {
+    if from_playlist.is_some() {
         items.push(item(MenuChoice::RemoveFromPlaylist, "Togli da questa playlist"));
     }
     items.push(item(MenuChoice::GoToArtist, "Vai all'artista"));
@@ -158,6 +200,10 @@ pub(crate) fn view(menu: &OpenMenu, snapshot: &Snapshot) -> MenuView {
     let follows = following(track, snapshot);
     let label = if follows { "Smetti di seguire" } else { "Segui l'artista" };
     items.push(MenuItem { on: follows, ..item(MenuChoice::ToggleFollow, label) });
+    let excluded = snapshot.library.excluded_taste_tracks.contains(&track.id);
+    let taste_label =
+        if excluded { "Includi nel profilo dei gusti" } else { "Escludi dal profilo dei gusti" };
+    items.push(MenuItem { on: excluded, ..item(MenuChoice::ToggleExcludeTaste, taste_label) });
     items.push(item(MenuChoice::Copy, "Copia titolo e artista"));
     items.push(item(MenuChoice::Share, "Condividi"));
     // The download items of the desktop, decided the same way: a track whose file is in place or
@@ -200,9 +246,39 @@ pub(crate) fn view(menu: &OpenMenu, snapshot: &Snapshot) -> MenuView {
     }
 }
 
-/// What `choice` does to the track of `menu`.
+/// What `choice` does to the track or playlist of `menu`.
 pub(crate) fn choose(menu: &OpenMenu, choice: &MenuChoice, snapshot: &Snapshot) -> Outcome {
-    let track = &menu.track;
+    let (track, from_playlist) = match &menu.target {
+        OpenMenuTarget::Playlist(playlist) => {
+            return match choice {
+                MenuChoice::OpenPlaylist => {
+                    Outcome::next(Next::Open(Route::Playlist { id: playlist.id.to_string() }))
+                }
+                MenuChoice::RenamePlaylist => Outcome::next(Next::Dialog(Request::Rename {
+                    id: playlist.id,
+                    name: playlist.name.clone(),
+                })),
+                MenuChoice::DeletePlaylist => Outcome::next(Next::Dialog(Request::Delete {
+                    id: playlist.id,
+                    name: playlist.name.clone(),
+                })),
+                MenuChoice::ToggleExcludeTaste => {
+                    let excluded = snapshot.library.is_playlist_taste_excluded(playlist.id);
+                    let notice = if excluded {
+                        format!("«{}» inclusa nel profilo dei gusti", playlist.name)
+                    } else {
+                        format!("«{}» esclusa dal profilo dei gusti", playlist.name)
+                    };
+                    Outcome::send(
+                        Command::library(LibraryCmd::ToggleExcludePlaylist(playlist.id)),
+                        Some(notice),
+                    )
+                }
+                _ => Outcome::next(Next::Nothing),
+            };
+        }
+        OpenMenuTarget::Track { track, from_playlist } => (track.as_ref(), *from_playlist),
+    };
     let boxed = || Box::new(track.clone());
     match choice {
         MenuChoice::ShowPlaylists | MenuChoice::ShowQualities => Outcome::next(Next::Stay),
@@ -234,7 +310,7 @@ pub(crate) fn choose(menu: &OpenMenu, choice: &MenuChoice, snapshot: &Snapshot) 
             let add = LibraryCmd::AddToPlaylist { id: playlist.id, track: track.clone() };
             Outcome::send(Command::library(add), Some(notice))
         }
-        MenuChoice::RemoveFromPlaylist => match menu.from_playlist {
+        MenuChoice::RemoveFromPlaylist => match from_playlist {
             Some((id, index)) => {
                 Outcome::send(Command::library(LibraryCmd::RemoveFromPlaylist { id, index }), None)
             }
@@ -258,6 +334,15 @@ pub(crate) fn choose(menu: &OpenMenu, choice: &MenuChoice, snapshot: &Snapshot) 
             };
             Outcome::send(Command::library(LibraryCmd::ToggleFollow(artist)), Some(notice))
         }
+        MenuChoice::ToggleExcludeTaste => {
+            let excluded = snapshot.library.excluded_taste_tracks.contains(&track.id);
+            let notice = if excluded {
+                format!("«{}» incluso nel profilo dei gusti", track.title)
+            } else {
+                format!("«{}» escluso dal profilo dei gusti", track.title)
+            };
+            Outcome::send(Command::library(LibraryCmd::ToggleExcludeTrack(track.id)), Some(notice))
+        }
         MenuChoice::Copy => Outcome::next(Next::Copy(copy_text(track))),
         MenuChoice::Share => Outcome::next(Next::Share(copy_text(track))),
         // The core tells how it went (saved, refused, failed).
@@ -266,6 +351,9 @@ pub(crate) fn choose(menu: &OpenMenu, choice: &MenuChoice, snapshot: &Snapshot) 
             Outcome::send(Command::Downloads(DownloadsCmd::DownloadAs(boxed(), quality.core())), None)
         }
         MenuChoice::RemoveDownload => Outcome::send(Command::Downloads(DownloadsCmd::Remove(track.id)), None),
+        MenuChoice::OpenPlaylist | MenuChoice::RenamePlaylist | MenuChoice::DeletePlaylist => {
+            Outcome::next(Next::Nothing)
+        }
     }
 }
 
@@ -279,7 +367,11 @@ mod tests {
     use crate::test_support::track;
 
     fn menu(track: Track, from_playlist: Option<(Uuid, usize)>) -> OpenMenu {
-        OpenMenu { id: 1, track, from_playlist }
+        OpenMenu { id: 1, target: OpenMenuTarget::Track { track: Box::new(track), from_playlist } }
+    }
+
+    fn playlist_menu(playlist: Playlist) -> OpenMenu {
+        OpenMenu { id: 2, target: OpenMenuTarget::Playlist(playlist) }
     }
 
     fn labels(view: &MenuView) -> Vec<&str> {
@@ -299,6 +391,7 @@ mod tests {
                 "Aggiungi a una playlist",
                 "Vai all'artista",
                 "Segui l'artista",
+                "Escludi dal profilo dei gusti",
                 "Copia titolo e artista",
                 "Condividi",
             ]
@@ -336,7 +429,7 @@ mod tests {
         assert_eq!(choose(&open, &MenuChoice::ShowQualities, &core.snapshot()).next, Next::Stay);
         let out = choose(&open, &MenuChoice::RemoveDownload, &core.snapshot());
         assert!(
-            matches!(out.commands[..], [Command::Downloads(DownloadsCmd::Remove(id))] if id == open.track.id)
+            matches!(out.commands[..], [Command::Downloads(DownloadsCmd::Remove(id))] if id == track(3).id)
         );
     }
 
@@ -389,5 +482,30 @@ mod tests {
         ));
         let follow = choose(&open, &MenuChoice::ToggleFollow, &snapshot);
         assert!(follow.notice.is_some_and(|(text, _)| text.starts_with("Segui Artist 1")));
+
+        let exclude_track = choose(&open, &MenuChoice::ToggleExcludeTaste, &snapshot);
+        assert!(matches!(
+            &exclude_track.commands[..],
+            [Command::Library(cmd)] if matches!(**cmd, LibraryCmd::ToggleExcludeTrack(id) if id == track(1).id)
+        ));
+        assert_eq!(exclude_track.notice, Some(("«Track 1» escluso dal profilo dei gusti".into(), false)));
+        core.send(exclude_track.commands.into_iter().next().unwrap());
+        let updated_view = view(&open, &core.snapshot());
+        let item =
+            updated_view.items.iter().find(|item| item.choice == MenuChoice::ToggleExcludeTaste).unwrap();
+        assert_eq!(item.label, "Includi nel profilo dei gusti");
+        assert!(item.on);
+
+        let pl_menu = playlist_menu(sera.clone());
+        let pl_view = view(&pl_menu, &core.snapshot());
+        assert_eq!(
+            labels(&pl_view),
+            ["Apri playlist", "Rinomina", "Escludi dal profilo dei gusti", "Elimina la playlist"]
+        );
+        let exclude_pl = choose(&pl_menu, &MenuChoice::ToggleExcludeTaste, &core.snapshot());
+        assert!(matches!(
+            &exclude_pl.commands[..],
+            [Command::Library(cmd)] if matches!(**cmd, LibraryCmd::ToggleExcludePlaylist(id) if id == sera.id)
+        ));
     }
 }

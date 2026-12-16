@@ -21,6 +21,9 @@ enum Heard {
     Settings(Box<SettingsSnapshot>),
     Lyrics(LyricsSnapshot),
     Video(VideoSnapshot),
+    Dj(Box<DjSnapshot>),
+    Wrapped(Box<WrappedSnapshot>),
+    Dialog(crate::DialogView),
 }
 
 struct Recorder(Mutex<Sender<Heard>>);
@@ -41,6 +44,12 @@ impl CoreListener for Recorder {
     fn now_playing(&self, _now: Option<NowPlaying>) {}
 
     fn notice(&self, _text: String, _error: bool) {}
+
+    fn show_dialog(&self, dialog: crate::DialogView) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Heard::Dialog(dialog));
+        }
+    }
 
     fn open(&self, _route: Route) {}
 
@@ -81,6 +90,20 @@ impl CoreListener for Recorder {
             let _ = tx.send(Heard::Video(video));
         }
     }
+
+    fn dj_changed(&self, dj: DjSnapshot) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Heard::Dj(Box::new(dj)));
+        }
+    }
+
+    fn wrapped_changed(&self, wrapped: WrappedSnapshot) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Heard::Wrapped(Box::new(wrapped)));
+        }
+    }
+
+    fn connect_changed(&self, _connect: ConnectSnapshot) {}
 
     fn install_update(&self, _path: String) {}
 
@@ -154,6 +177,7 @@ fn the_first_state_of_each_domain_arrives_at_start() {
     let mut home = None;
     let mut settings_seen = None;
     let (mut lyrics, mut video) = (None, None);
+    let (mut dj, mut wrapped) = (None, None);
     while playback.is_none() || home.is_none() {
         match rx.recv_timeout(WAIT).unwrap() {
             Heard::Playback(p) => playback = Some(p),
@@ -163,11 +187,19 @@ fn the_first_state_of_each_domain_arrives_at_start() {
             Heard::Settings(settings) => settings_seen = Some(settings),
             Heard::Lyrics(l) => lyrics = Some(l),
             Heard::Video(v) => video = Some(v),
+            Heard::Dj(d) => dj = Some(d),
+            Heard::Wrapped(w) => wrapped = Some(w),
+            Heard::Dialog(d) => panic!("unexpected dialog {d:?}"),
         }
     }
     // Lyrics and the clip come with the playback, before the Home.
     assert_eq!(lyrics.map(|l| l.status), Some(LyricsStatus::NoTrack));
     assert_eq!(video, Some(VideoSnapshot { has_clip: false, status: ClipStatus::Idle, failures: 0 }));
+    // The DJ and the year in listening come with the first state too: an idle DJ and an empty story.
+    let dj = dj.expect("the DJ is told at start");
+    assert_eq!((dj.phase, dj.active, dj.tracks.len()), (DjPhase::Idle, false, 0));
+    let wrapped = wrapped.expect("the year in listening is told at start");
+    assert!(wrapped.empty && wrapped.slides == [WrappedSlide::Empty]);
     // The settings come right after, in the same publication.
     while settings_seen.is_none() {
         if let Heard::Settings(settings) = rx.recv_timeout(WAIT).unwrap() {
@@ -201,8 +233,8 @@ fn an_unreachable_backend_turns_the_home_into_an_error_and_retry_loads_again() {
 fn commands_reach_the_core_and_only_changed_domains_are_told() {
     let dir = data_dir();
     let (core, rx) = start(&dir);
-    // The first state of the playback, lyrics, clip, Home, account and settings.
-    for _ in 0..6 {
+    // The first state of the playback, lyrics, clip, DJ, year in listening, Home, account and settings.
+    for _ in 0..8 {
         rx.recv_timeout(WAIT).unwrap();
     }
     // Shuffle changes the playback domain only: no Home rebuild comes with it.
@@ -445,6 +477,15 @@ fn a_pasted_playlist_link_is_recognised_and_other_text_is_not() {
             .as_deref(),
         Some("Spotify")
     );
+    assert_eq!(
+        crate::extract_importable_playlist(
+            "ecco https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1!".into()
+        ),
+        Some(crate::ImportableLink {
+            url: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1".into(),
+            service: "Spotify".into(),
+        })
+    );
     assert_eq!(crate::importable_playlist("khruangbin".into()), None);
     assert_eq!(crate::importable_playlist("https://music.apple.com/it/playlist/x/pl.u-1".into()), None);
 }
@@ -452,6 +493,7 @@ fn a_pasted_playlist_link_is_recognised_and_other_text_is_not() {
 #[test]
 fn video_links_are_recognised_and_found_in_shared_text() {
     assert!(crate::playable_video("https://youtu.be/oWfGOVWrueo?si=x".into()));
+    assert!(crate::playable_video("guarda https://music.youtube.com/watch?v=oWfGOVWrueo".into()));
     assert!(!crate::playable_video("khruangbin".into()));
     assert_eq!(
         crate::shared_video_link("Guarda questo https://youtu.be/oWfGOVWrueo?si=x".into()).as_deref(),
@@ -474,4 +516,55 @@ fn importing_a_link_the_import_does_not_read_says_why() {
     let (core, _rx) = start(&dir);
     let reason = core.import_playlist("khruangbin".into());
     assert!(reason.is_some_and(|text| text.contains("Spotify")));
+}
+
+#[test]
+fn the_dj_and_wrapped_pickers_and_empty_saves_answer_without_a_set() {
+    let dir = data_dir();
+    let (core, rx) = start(&dir);
+    assert_eq!(core.dj_vibes().len(), 6);
+    assert_eq!(
+        core.dj_voices().iter().map(|voice| voice.label.as_str()).collect::<Vec<_>>(),
+        ["Diego", "Isabella", "Giuseppe"]
+    );
+    // A tap on a set that is not there, soundtrack of an empty year and saves of nothing: no command, no crash.
+    core.dj_play(3);
+    core.wrapped_play(0);
+    core.dj_save_set();
+    core.wrapped_save_playlist();
+    core.wrapped_open();
+    // Mute is the core's command and comes back as a DJ snapshot that says so.
+    core.dj(DjAction::ToggleMute);
+    loop {
+        match rx.recv_timeout(WAIT) {
+            Ok(Heard::Dj(dj)) if dj.muted => break,
+            Ok(_) => {}
+            Err(err) => panic!("the muted DJ never came: {err}"),
+        }
+    }
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn deep_links_and_playlist_share_url_work_via_mobile_bridge() {
+    let dir = data_dir();
+    let (core, _rx) = start(&dir);
+    assert!(!core.open_deep_link("https://example.com/nope".into()));
+    // A look-alike host, plain http and a link too long to be read are not Psytify links.
+    assert!(!core.open_deep_link("https://sharemusic.psymariux.dev.evil.example/collab/INVITE42".into()));
+    assert!(!core.open_deep_link("http://sharemusic.psymariux.dev/collab/INVITE42".into()));
+    assert!(!core.open_deep_link(format!("psytify://jam?code=K7QXM3&x={}", "a".repeat(3000))));
+    assert!(core.open_deep_link("psytify://jam?code=K7QXM3".into()));
+    let id = uuid::Uuid::from_u128(42);
+    assert!(core.open_deep_link(format!("psytify://playlist/mario/{id}")));
+    assert!(core.open_deep_link("psytify://collab/INVITE42".into()));
+    let url = core.playlist_share_url(id.to_string()).expect("share url");
+    // Signed out, the link carries this install's own guest handle, not a name every install shares.
+    let prefix = "https://sharemusic.psymariux.dev/p/ospite-";
+    assert!(url.starts_with(prefix) && url.ends_with(&format!("/{id}")), "{url}");
+    // The same handle again: it is stored, not made at each call.
+    assert_eq!(core.playlist_share_url(id.to_string()).as_deref(), Some(url.as_str()));
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
 }

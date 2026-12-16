@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::api::ApiClient;
 use crate::api::wrapped::ServerWrapped;
 use crate::auth::Session;
+use crate::connect::ConnectOp;
 use crate::dj;
 use crate::error::AppError;
 use crate::state::jam::JamOp;
@@ -14,7 +15,7 @@ use crate::state::playback::AudioOp;
 use crate::state::system::{DiscordOp, MediaOp};
 #[cfg(feature = "video")]
 use crate::state::video;
-use crate::state::{catalog, downloads, external, jam, library, playback, settings, social};
+use crate::state::{catalog, collab, downloads, external, jam, library, playback, settings, social};
 
 /// An effect to run.
 #[derive(Debug)]
@@ -35,6 +36,8 @@ pub(crate) enum Effect {
     /// An operation on the jam room link, which the host holds on its own thread: it starts it,
     /// sends it the local state, closes it. The room's events come back as `Input::Jam`.
     Jam(JamOp),
+    /// An operation on the LAN Connect link (mDNS discovery/advertisement and WebSocket control).
+    Connect(ConnectOp),
     /// Opens an address in the system browser (sign-in with GitHub, Google or Discord): the host
     /// runs it at once with `platform::open_url`, and if it does not open it answers with
     /// `Done::Social(BrowserFailed)`. The address is a `Secret`: it does not appear in logs.
@@ -83,6 +86,7 @@ pub(crate) enum Job {
     Social(social::Job),
     Jam(jam::Job),
     Dj(dj::Job),
+    Collab(collab::Job),
     Wrapped {
         api: Result<ApiClient, AppError>,
         session: Session,
@@ -103,6 +107,7 @@ pub(crate) enum Done {
     Social(social::Done),
     Jam(jam::Done),
     Dj(dj::Done),
+    Collab(collab::Done),
     Wrapped(Result<ServerWrapped, AppError>),
     #[cfg(feature = "video")]
     Video(video::Done),
@@ -122,6 +127,7 @@ impl Job {
             Self::Social(job) => Done::Social(job.run().await),
             Self::Jam(job) => Done::Jam(job.run().await),
             Self::Dj(job) => Done::Dj(job.run().await),
+            Self::Collab(job) => Done::Collab(job.run().await),
             Self::Wrapped { api, session } => {
                 let result = async {
                     let token = session.bearer().await?;
@@ -148,6 +154,7 @@ impl Job {
             Self::Social(job) => Done::Social(job.lost()),
             Self::Jam(job) => Done::Jam(job.lost()),
             Self::Dj(job) => Done::Dj(job.lost()),
+            Self::Collab(job) => Done::Collab(job.lost()),
             Self::Wrapped { .. } => Done::Wrapped(Err(AppError::Network)),
             #[cfg(feature = "video")]
             Self::Video(job) => Done::Video(job.lost()),

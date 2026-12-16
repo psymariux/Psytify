@@ -107,7 +107,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
-            other if other.starts_with("psytify://") => {
+            other
+                if other.starts_with("psytify://")
+                    || other.starts_with("https://sharemusic.psymariux.dev/") =>
+            {
                 let link =
                     app::parse_deep_link(other).ok_or_else(|| format!("link psytify non valido: {other}"))?;
                 launch.deep_link = Some(link);

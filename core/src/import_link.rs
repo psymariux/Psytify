@@ -105,6 +105,52 @@ pub fn video_link(text: &str) -> Option<VideoLink> {
     Some(VideoLink { id: candidate, playlist })
 }
 
+/// Strips surrounding wrapper brackets/quotes and trailing sentence punctuation from a whitespace
+/// token so embedded URLs inside pasted text are cleanly extracted.
+fn clean_embedded_token(token: &str) -> &str {
+    token
+        .trim_start_matches(['(', '<', '[', '{', '"', '\''])
+        .trim_end_matches([')', '>', ']', '}', '"', '\'', ',', ';', '.', '!', '?'])
+}
+
+/// Finds a supported playlist link anywhere inside `text` (for example pasted with surrounding words,
+/// parentheses, or trailing punctuation) and returns `(url, service_name)`. Pure.
+pub fn extract_playlist_link(text: &str) -> Option<(String, &'static str)> {
+    let trimmed = text.trim();
+    if let PlaylistLink::Supported(service) = playlist_link(trimmed) {
+        return Some((trimmed.to_owned(), service));
+    }
+    for raw in trimmed.split_whitespace() {
+        let candidate = clean_embedded_token(raw);
+        if candidate.len() < 8 {
+            continue;
+        }
+        if let PlaylistLink::Supported(service) = playlist_link(candidate) {
+            return Some((candidate.to_owned(), service));
+        }
+    }
+    None
+}
+
+/// Finds a YouTube / YouTube Music video link anywhere inside `text` (for example shared with a
+/// title or surrounding words) and returns `(url, VideoLink)`. Pure.
+pub fn extract_video_link(text: &str) -> Option<(String, VideoLink)> {
+    let trimmed = text.trim();
+    if let Some(link) = video_link(trimmed) {
+        return Some((trimmed.to_owned(), link));
+    }
+    for raw in trimmed.split_whitespace() {
+        let candidate = clean_embedded_token(raw);
+        if candidate.len() < 8 {
+            continue;
+        }
+        if let Some(link) = video_link(candidate) {
+            return Some((candidate.to_owned(), link));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +238,42 @@ mod tests {
         ] {
             assert_eq!(video_link(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn embedded_spotify_and_youtube_links_are_detected_anywhere_in_text() {
+        assert_eq!(
+            extract_playlist_link(
+                "la mia playlist (https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1)!"
+            ),
+            Some(("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1".to_owned(), "Spotify"))
+        );
+        assert_eq!(
+            extract_playlist_link(
+                "ascolta music.youtube.com/playlist?list=PLlqZM4covn1EbvC_6cuERQ59QaMbPkUyE,"
+            ),
+            Some((
+                "music.youtube.com/playlist?list=PLlqZM4covn1EbvC_6cuERQ59QaMbPkUyE".to_owned(),
+                "YouTube Music"
+            ))
+        );
+        assert_eq!(
+            extract_playlist_link("ciao https://youtube.com/playlist?list=PLlqZM4covn1EbvC"),
+            Some(("https://youtube.com/playlist?list=PLlqZM4covn1EbvC".to_owned(), "YouTube"))
+        );
+        assert_eq!(extract_playlist_link("ciao linkin park"), None);
+
+        let (url, link) =
+            extract_video_link("Guarda questo video: https://youtu.be/oWfGOVWrueo?si=abc.").unwrap();
+        assert_eq!(url, "https://youtu.be/oWfGOVWrueo?si=abc");
+        assert_eq!(link.id, "oWfGOVWrueo");
+
+        let (url, link) =
+            extract_video_link("Brano live <https://music.youtube.com/watch?v=oWfGOVWrueo&list=PLabc>")
+                .unwrap();
+        assert_eq!(url, "https://music.youtube.com/watch?v=oWfGOVWrueo&list=PLabc");
+        assert!(link.playlist);
+
+        assert_eq!(extract_video_link("youtube senza link"), None);
     }
 }

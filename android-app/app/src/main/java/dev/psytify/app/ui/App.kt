@@ -15,15 +15,22 @@ import androidx.compose.ui.unit.dp
 import dev.psytify.app.rust.PlayerState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onSizeChanged
+import dev.psytify.app.rust.DjAction
+import dev.psytify.app.ui.m3.DjStageDialog
+import dev.psytify.app.ui.m3.ListeningLauncher
 import dev.psytify.app.ui.m3.LocalBottomOverlay
+import dev.psytify.app.ui.m3.LocalListening
+import dev.psytify.app.ui.m3.WrappedStoryDialog
 import dev.psytify.app.ui.m3.BottomBarFade
 import androidx.compose.ui.platform.LocalDensity
 import dev.psytify.app.design.PsytifyM3Motion
 import dev.psytify.app.ui.m3.BarTab
 import dev.psytify.app.ui.m3.PsytifyBottomBar
 import dev.psytify.app.ui.m3.LibraryScreen
+import dev.psytify.app.ui.m3.ConnectSheet
 import dev.psytify.app.ui.m3.MiniPlayer
 import dev.psytify.app.ui.m3.NowPlayingSheet
+import dev.psytify.app.ui.m3.RemotePlayingBar
 import dev.psytify.app.ui.m3.CoreProblem
 import dev.psytify.app.ui.m3.EmptyState
 import dev.psytify.app.ui.m3.ImportPlaylistDialog
@@ -99,6 +106,10 @@ private const val MAX_STACK = 50
 /** The settings screen in a back stack: not a page of the core, so not a `routeKey`. */
 private const val SETTINGS_KEY = "settings-screen"
 
+/** The full-screen listening surfaces that can be open over the shell (the DJ's stage and the Wrapped story). */
+private const val STAGE_DJ = "dj"
+private const val STAGE_WRAPPED = "wrapped"
+
 /** A place of the navigation: the tab, how deep its stack is and the key on top (none at the tab's first screen). */
 private fun placeKey(tab: Tab, depth: Int, top: String?): String = "${tab.name}/$depth/${top.orEmpty()}"
 
@@ -154,8 +165,24 @@ internal fun Shell() {
         val home by CoreHub.home.collectAsStateWithLifecycle()
         val marks by CoreHub.marks.collectAsStateWithLifecycle()
         val playback by CoreHub.playback.collectAsStateWithLifecycle()
+        val connect by CoreHub.connect.collectAsStateWithLifecycle()
+        val dj by CoreHub.dj.collectAsStateWithLifecycle()
+        val wrapped by CoreHub.wrapped.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+        // The DJ's stage or the Wrapped story, open over the shell (null: neither).
+        var stage by rememberSaveable { mutableStateOf<String?>(null) }
+        val listening = remember(core) {
+            ListeningLauncher(
+                openDj = { stage = STAGE_DJ },
+                startDj = {
+                    core.dj(DjAction.Start)
+                    stage = STAGE_DJ
+                },
+                openWrapped = { stage = STAGE_WRAPPED },
+            )
+        }
         var playerOpen by rememberSaveable { mutableStateOf(false) }
+        var showConnect by rememberSaveable { mutableStateOf(false) }
         val settings by CoreHub.settings.collectAsStateWithLifecycle()
         // «Video» in place of the lyrics (D-027), a UI preference in config.json: shown until the core says it.
         var clipChosen by remember { mutableStateOf<Boolean?>(null) }
@@ -171,6 +198,15 @@ internal fun Shell() {
             val link = shared ?: return@LaunchedEffect
             CoreHub.takeSharedLink()
             core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false)
+        }
+        // A Psytify deep link (ACTION_VIEW: psytify://... or https://sharemusic.psymariux.dev/...).
+        val deepLink by CoreHub.deepLink.collectAsStateWithLifecycle()
+        LaunchedEffect(deepLink) {
+            val uri = deepLink ?: return@LaunchedEffect
+            CoreHub.takeDeepLink()
+            if (!core.openDeepLink(uri)) {
+                CoreHub.notice("Link Psytify non riconosciuto", true)
+            }
         }
         val saved = rememberSaveableStateHolder()
         val stack = stacks[tab].orEmpty()
@@ -233,19 +269,22 @@ internal fun Shell() {
             menu = view
         }
         LaunchedEffect(Unit) { CoreHub.opens.collect { route -> open(route) } }
+        // An invite link was looked up: «Unirti a …?». Only its «Accetta» joins the playlist.
+        LaunchedEffect(Unit) { CoreHub.dialogs.collect { asked -> dialog = asked } }
         // Each time the app comes back: the Home loads if it has not (the core may have restarted).
         LifecycleStartEffect(core) {
             core.home(HomeAction.ENSURE)
             onStopOrDispose {}
         }
-        val current = playback?.takeIf { it.snapshot.track != null }
+        val effectivePlayback = remember(playback, connect) { CoreHub.effectivePlayback(playback, connect) }
+        val current = effectivePlayback?.takeIf { it.snapshot.track != null }
         val showPlayer = playerOpen && current != null
 
         BackHandler(enabled = !showPlayer && stack.isNotEmpty()) { setStack(tab, stack.dropLast(1)) }
         BackHandler(enabled = !showPlayer && stack.isEmpty() && tab != Tab.HOME) { select(Tab.HOME) }
         // With Home at its root no handler is on: Android plays its own back-to-home animation.
 
-        val covered = menu != null || dialog != null || importing != null || showPlayer
+        val covered = menu != null || dialog != null || importing != null || showPlayer || showConnect || stage != null
         // What a sheet or the player covers is out of TalkBack's reach: focus stays on top.
         val hidden = Modifier.clearAndSetSemantics {}
         val still = LocalReduceMotion.current
@@ -263,7 +302,7 @@ internal fun Shell() {
         Box(Modifier.fillMaxSize().then(if (covered) hidden else Modifier)) {
             val top = stack.lastOrNull()
             val place = placeKey(tab, stack.size, top)
-            CompositionLocalProvider(LocalBottomOverlay provides overlay) {
+            CompositionLocalProvider(LocalBottomOverlay provides overlay, LocalListening provides listening) {
                 AnimatedContent(
                     targetState = place,
                     modifier = Modifier.fillMaxSize(),
@@ -311,6 +350,12 @@ internal fun Shell() {
                                 onMenu = ::showMenu,
                                 onImport = { link -> importing = link },
                                 onPlayVideo = { link -> core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false) },
+                                // A Psytify link pasted in the search opens inside the app, never the browser.
+                                onOpenLink = { link ->
+                                    query = ""
+                                    core.searchInput("")
+                                    if (!core.openDeepLink(link)) CoreHub.notice("Link Psytify non riconosciuto", true)
+                                },
                                 onClose = { select(Tab.HOME) },
                                 modifier = screen,
                             )
@@ -356,6 +401,9 @@ internal fun Shell() {
                     )
                 }
                 Notices()
+                connect?.target?.let { remote ->
+                    RemotePlayingBar(remote.deviceName, onClick = { showConnect = true })
+                }
                 failure?.let { reason -> CoreProblem(reason, onRetry = { core.retryStart() }, modifier = Modifier.onSizeChanged { problemPx = it.height }) }
                 PsytifyBottomBar(
                     modifier = Modifier.onSizeChanged { barPx = it.height },
@@ -392,6 +440,8 @@ internal fun Shell() {
                                     if (profile.lastOrNull() != jam) setStack(Tab.PROFILE, (profile + jam).takeLast(MAX_STACK))
                                 },
                                 modifier = modifier,
+                                remoteDevice = connect?.target?.deviceName,
+                                onConnect = { showConnect = true },
                             )
                         }
                     },
@@ -409,7 +459,20 @@ internal fun Shell() {
                 },
                 onDismiss = { playerOpen = false },
                 onMenu = ::showMenu,
+                remoteDevice = connect?.target?.deviceName,
+                onConnect = { showConnect = true },
             )
+        }
+        if (showConnect) {
+            ConnectSheet(
+                connect = connect,
+                core = core,
+                onDismiss = { showConnect = false },
+            )
+        }
+        when (stage) {
+            STAGE_DJ -> DjStageDialog(dj, core, onClose = { stage = null })
+            STAGE_WRAPPED -> WrappedStoryDialog(wrapped, core, onClose = { stage = null })
         }
         menu?.let { open ->
             TrackSheet(

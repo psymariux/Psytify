@@ -172,7 +172,6 @@ impl Render for Gallery {
                 unread_news: 0,
                 account: AccountChip::Hidden,
                 on_news: None,
-                on_about: None,
                 on_settings: None,
                 on_account: None,
             },

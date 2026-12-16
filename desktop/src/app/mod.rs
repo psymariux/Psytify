@@ -2676,7 +2676,6 @@ impl Shell {
     fn title_utility(&self) -> TitleUtility {
         match self.history.current() {
             Page::News => TitleUtility::News,
-            Page::Settings(Some(nav::Section::About)) => TitleUtility::About,
             Page::Settings(_) => TitleUtility::Settings,
             Page::Profile(key)
                 if self.own_handle.as_deref().is_some_and(|handle| PersonKey::of(handle) == key) =>
@@ -2723,7 +2722,6 @@ impl Shell {
                     unread_news: self.unread_news,
                     account: self.account.clone(),
                     on_news: open(Page::News),
-                    on_about: open(Page::Settings(Some(nav::Section::About))),
                     on_settings: open(Page::Settings(None)),
                     on_account,
                 };

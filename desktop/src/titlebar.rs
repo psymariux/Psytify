@@ -1,6 +1,6 @@
 //! Client-side title bar (CSD decorations, Wayland and X11): mark, history (Indietro and Avanti, lit only
-//! if there is a step), drag region, top-right utility cluster (Novità with unread count, Informazioni,
-//! Impostazioni, and the account pill), vertical separator, window controls, plus the window's resize edges.
+//! if there is a step), drag region, top-right utility cluster (Impostazioni, Novità with unread count,
+//! and the account pill), vertical separator, window controls, plus the window's resize edges.
 
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Div, Entity, HitboxBehavior, InteractiveElement, IntoElement,
@@ -137,7 +137,6 @@ pub enum TitleUtility {
     #[default]
     None,
     News,
-    About,
     Settings,
     Profile,
     SignIn,
@@ -151,7 +150,7 @@ pub struct TitleBarState {
     pub on_close: OnClose,
     /// Ctrl+B: the sidebar between expanded and rail.
     pub on_sidebar: Option<OnClose>,
-    /// Active top-right utility item (lights up Novità, Informazioni, Impostazioni, or the account pill).
+    /// Active top-right utility item (lights up Impostazioni, Novità, or the account pill).
     pub active: TitleUtility,
     /// Unread releases count shown as a badge on Novità.
     pub unread_news: usize,
@@ -159,8 +158,6 @@ pub struct TitleBarState {
     pub account: AccountChip,
     /// Opens Novità (`Page::News`).
     pub on_news: Option<OnClose>,
-    /// Opens Informazioni (`Page::Settings(Some(Section::About))`).
-    pub on_about: Option<OnClose>,
     /// Opens Impostazioni (`Page::Settings(None)`).
     pub on_settings: Option<OnClose>,
     /// Opens the user's profile or sign-in.
@@ -243,7 +240,7 @@ fn to_on_click(handler: Option<OnClose>) -> Option<OnClick> {
     })
 }
 
-/// A 32 dp circular utility action in the title bar's top-right cluster (Novità, Informazioni, Impostazioni).
+/// A 32 dp circular utility action in the title bar's top-right cluster (Impostazioni, Novità).
 #[allow(clippy::too_many_arguments)]
 fn utility_button(
     id: &'static str,
@@ -430,7 +427,7 @@ fn account_pill(
 }
 
 /// The title bar's row, [`TITLE_H`] high, flat on the background (D-013): the 16 dp Psytify mark and the
-/// history at the start, the top-right utility cluster (Novità, Informazioni, Impostazioni, account pill),
+/// history at the start, the top-right utility cluster (Impostazioni, Novità, account pill),
 /// a subtle vertical separator and the window controls at the end. `Shell` keeps it in a cached view.
 pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div {
     let on_close = state.on_close;
@@ -475,7 +472,6 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         });
     let _ = (state.search, state.playing, state.on_sidebar);
     let news_on = state.active == TitleUtility::News;
-    let about_on = state.active == TitleUtility::About;
     let settings_on = state.active == TitleUtility::Settings;
     let account_on = match state.account {
         AccountChip::SignedOut => state.active == TitleUtility::SignIn,
@@ -488,32 +484,22 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .items_center()
         .gap(dp(6.0))
         .child(utility_button(
-            "title-news",
-            icons::NOTIFICATIONS,
-            "Novità",
-            news_on,
-            Some(state.unread_news),
-            state.on_news,
-            window,
-            cx,
-        ))
-        .child(utility_button(
-            "title-about",
-            icons::INFO,
-            "Informazioni",
-            about_on,
-            None,
-            state.on_about,
-            window,
-            cx,
-        ))
-        .child(utility_button(
             "title-settings",
             icons::SETTINGS,
             "Impostazioni",
             settings_on,
             None,
             state.on_settings,
+            window,
+            cx,
+        ))
+        .child(utility_button(
+            "title-news",
+            icons::NOTIFICATIONS,
+            "Novità",
+            news_on,
+            Some(state.unread_news),
+            state.on_news,
             window,
             cx,
         ))

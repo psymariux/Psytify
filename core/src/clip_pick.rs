@@ -112,6 +112,11 @@ const LIVE_SHORTEST_PERCENT: u64 = 55;
 /// ...and this much longer (an extended ending, a speech between songs), in percent and at least by [`LIVE_SLACK`].
 const LIVE_LONGEST_PERCENT: u64 = 200;
 const LIVE_SLACK: Duration = Duration::from_secs(90);
+/// Any other video from a trusted channel (extended intros and outros) may be this percent of the track at the
+/// shortest...
+const OTHER_SHORTEST_PERCENT: u64 = 50;
+/// ...and this percent at the longest.
+const OTHER_LONGEST_PERCENT: u64 = 200;
 
 /// Judges `candidate` for `track`.
 pub fn judge(track: &Wanted<'_>, candidate: &Candidate) -> Verdict {
@@ -142,8 +147,20 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
     let title = tokens(&candidate.title);
     let channel = tokens(&candidate.channel);
 
+    let artist_names = artist_names(track.artist);
+    let in_channel = artist_names.iter().any(|name| in_squashed(&channel, name));
+    let label_channel = channel.last().is_some_and(|last| last.ends_with("vevo"))
+        || LABEL_WORDS.iter().any(|word| channel.iter().any(|token| token == word));
+    let channel_official = in_channel || label_channel;
+
     // 1. A channel that only carries auto-generated audio, or a still image.
-    if channel_is_topic(&channel) || candidate.still_image {
+    //
+    // Exception: a still image on a VEVO or label channel is kept as a last resort (`ClipKind::Other`, lowest
+    // score, see below). A label's upload of a track with a still cover is often the only upload there is, and a
+    // cover with the song is better than nothing when the listener asked for a video. The artist's own channel
+    // is not enough on its own: it also carries plain audio uploads, which the listener does not want.
+    let still_kept = candidate.still_image && label_channel;
+    if channel_is_topic(&channel) || (candidate.still_image && !still_kept) {
         return reject(Reject::AudioOnly);
     }
 
@@ -153,8 +170,6 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
     let Some(rest) = remove_phrase(&title, &wanted_title) else {
         return reject(Reject::NotTheTrack);
     };
-    let artist_names = artist_names(track.artist);
-    let in_channel = artist_names.iter().any(|name| in_squashed(&channel, name));
     let artist_in_title =
         artist_names.iter().find_map(|name| remove_phrase(&rest, std::slice::from_ref(name)));
     if !in_channel && artist_in_title.is_none() {
@@ -172,10 +187,9 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
     let visualizer = VISUALIZER_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
     let marker_official = OFFICIAL_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
     let marker_video = VIDEO_MARKERS.iter().any(|marker| has_phrase(&rest, marker));
-    let channel_official = in_channel
-        || channel.last().is_some_and(|last| last.ends_with("vevo"))
-        || LABEL_WORDS.iter().any(|word| channel.iter().any(|token| token == word));
-    let kind = if live {
+    let kind = if still_kept {
+        ClipKind::Other
+    } else if live {
         ClipKind::Live
     } else if visualizer {
         ClipKind::Visualizer
@@ -190,6 +204,9 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
         (None, _) => Fit::Unknown,
         (Some(length), ClipKind::Live) => live_fit(track.duration, length),
         (Some(length), ClipKind::Official) => official_fit(track.duration, length),
+        // A trusted channel's plain upload may carry an extended intro or outro: wide tolerance. An upload
+        // from an unknown channel keeps the strict studio slack, it is the likeliest to be the wrong video.
+        (Some(length), ClipKind::Other) if channel_official => other_fit(track.duration, length),
         (Some(length), _) => studio_fit(track.duration, length),
     };
     if fit == Fit::No {
@@ -204,7 +221,29 @@ fn judged(track: &Wanted<'_>, candidate: &Candidate) -> (Verdict, u32) {
             Fit::Yes => 8,
             Fit::Unknown | Fit::No => 0,
         };
+    // A kept still image is the last resort: it ranks below every other video of its kind.
+    let score = if still_kept { 0 } else { score };
     (Verdict::Accept(kind), score)
+}
+
+/// A broader search for a track whose strict search found no video: the title without brackets, «feat.» or
+/// remaster tails, and only the first artist (no album, no co-artists), e.g. «Despacito Luis Fonsi». Pure: the
+/// server runs it, this only builds the words.
+pub fn broaden_search(track: &Wanted<'_>) -> String {
+    let title = clean_title(track.title);
+    let title = if title.is_empty() { track.title.trim().to_owned() } else { title };
+    let lower = track.artist.to_lowercase();
+    let first = lower
+        .split([',', '&', '/', ';', '×'])
+        .flat_map(|part| part.split(" feat. "))
+        .flat_map(|part| part.split(" and "))
+        .map(str::trim)
+        .find(|part| !part.is_empty());
+    // The artist keeps its original letter case: cut it from the original string at the same place.
+    let artist = first
+        .and_then(|first| lower.find(first).map(|at| track.artist[at..at + first.len()].to_owned()))
+        .unwrap_or_else(|| track.artist.trim().to_owned());
+    format!("{title} {artist}").trim().to_owned()
 }
 
 // ---------- Length ----------
@@ -241,6 +280,24 @@ fn official_fit(track: Duration, video: Duration) -> Fit {
     let shortest = track_ms * OFFICIAL_SHORTEST_PERCENT / 100;
     let longest = (track_ms * OFFICIAL_LONGEST_PERCENT / 100).max(track_ms + STUDIO_SLACK.as_millis() as u64);
     if video_ms < shortest || video_ms > longest { Fit::No } else { Fit::Yes }
+}
+
+/// A video of the kind [`ClipKind::Other`] from a trusted channel: between [`OTHER_SHORTEST_PERCENT`] and
+/// [`OTHER_LONGEST_PERCENT`] of the track.
+fn other_fit(track: Duration, video: Duration) -> Fit {
+    let (track_ms, video_ms) = (track.as_millis() as u64, video.as_millis() as u64);
+    if track_ms == 0 {
+        return Fit::Unknown;
+    }
+    if track.abs_diff(video) <= Duration::from_secs(6) {
+        return Fit::Close;
+    }
+    if video_ms < track_ms * OTHER_SHORTEST_PERCENT / 100 || video_ms > track_ms * OTHER_LONGEST_PERCENT / 100
+    {
+        Fit::No
+    } else {
+        Fit::Yes
+    }
 }
 
 fn live_fit(track: Duration, video: Duration) -> Fit {
@@ -292,12 +349,21 @@ const OFFICIAL_MARKERS: &[&[&str]] = &[
     &["video", "officielle"],
     &["official", "mv"],
     &["mv"],
+    // «M/V» (K-Pop and other Asian music videos) is split into «m» and «v» by the tokeniser.
+    &["m", "v"],
+    &["music", "film"],
 ];
 
 const VIDEO_MARKERS: &[&[&str]] =
     &[&["video"], &["music", "video"], &["videoclip"], &["video", "clip"], &["clip"]];
 
-const VISUALIZER_MARKERS: &[&[&str]] = &[&["visualizer"], &["visualiser"]];
+const VISUALIZER_MARKERS: &[&[&str]] = &[
+    &["visualizer"],
+    &["visualiser"],
+    &["official", "visualizer"],
+    &["official", "visualiser"],
+    &["animated"],
+];
 
 /// Words that mark a label's or a distributor's channel, beside the artist's own name and VEVO.
 const LABEL_WORDS: &[&str] = &[
@@ -932,5 +998,83 @@ mod tests {
             video("Radiohead - Creep (Live)", "Some Uploader", 290),
         ];
         assert_eq!(pick(&creep(), &candidates).unwrap().kind, ClipKind::Live);
+    }
+
+    #[test]
+    fn a_plain_upload_on_a_trusted_channel_may_be_much_longer_or_shorter() {
+        // 1.6x the track: beyond the studio slack, inside the wide tolerance for «Other».
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep", "Radiohead", 238 * 18 / 10),
+            Verdict::Accept(ClipKind::Other)
+        );
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep", "Radiohead", 130),
+            Verdict::Accept(ClipKind::Other)
+        );
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep", "Radiohead", 100),
+            Verdict::Reject(Reject::Duration)
+        );
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep", "Radiohead", 500),
+            Verdict::Reject(Reject::Duration)
+        );
+    }
+
+    #[test]
+    fn animated_videos_are_visualizers() {
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep (Animated Video)", "Radiohead", 238),
+            Verdict::Accept(ClipKind::Visualizer)
+        );
+    }
+
+    #[test]
+    fn mv_and_music_film_are_official_markers() {
+        let kpop = Wanted { title: "Dynamite", artist: "BTS", duration: secs(199) };
+        assert_eq!(
+            verdict(&kpop, "BTS - Dynamite M/V", "HYBE LABELS Music", 199),
+            Verdict::Accept(ClipKind::Official)
+        );
+        assert_eq!(
+            verdict(&creep(), "Radiohead - Creep (Music Film)", "Radiohead", 240),
+            Verdict::Accept(ClipKind::Official)
+        );
+    }
+
+    #[test]
+    fn a_still_image_on_a_label_channel_is_a_last_resort() {
+        let mut still = video("Radiohead - Creep (Official Video)", "RadioheadVEVO", 238);
+        still.still_image = true;
+        assert_eq!(judge(&creep(), &still), Verdict::Accept(ClipKind::Other));
+        // It ranks below any other video of its kind.
+        let plain = video("Radiohead - Creep", "Some Uploader", 238);
+        let ranked = rank(&creep(), &[still.clone(), plain.clone()]);
+        assert_eq!(ranked[0].candidate, plain);
+        assert_eq!(ranked[1].score, 0);
+        // The auto-generated channels and unknown uploaders stay rejected.
+        let mut topic = video("Creep", "Radiohead - Topic", 238);
+        topic.still_image = true;
+        assert_eq!(judge(&creep(), &topic), Verdict::Reject(Reject::AudioOnly));
+        let mut stranger = video("Radiohead - Creep", "Some Uploader", 238);
+        stranger.still_image = true;
+        assert_eq!(judge(&creep(), &stranger), Verdict::Reject(Reject::AudioOnly));
+        // Lyric and audio markers still reject it.
+        let mut lyrics = video("Radiohead - Creep (Lyrics)", "RadioheadVEVO", 238);
+        lyrics.still_image = true;
+        assert_eq!(judge(&creep(), &lyrics), Verdict::Reject(Reject::Lyrics));
+    }
+
+    #[test]
+    fn broader_search_is_the_clean_title_and_the_first_artist() {
+        let track = Wanted {
+            title: "Despacito (feat. Daddy Yankee) - Remastered 2019",
+            artist: "Luis Fonsi, Daddy Yankee",
+            duration: secs(229),
+        };
+        assert_eq!(broaden_search(&track), "Despacito Luis Fonsi");
+        assert_eq!(broaden_search(&creep()), "Creep Radiohead");
+        let and = Wanted { title: "Song", artist: "Simon and Garfunkel", duration: secs(100) };
+        assert_eq!(broaden_search(&and), "Song Simon");
     }
 }

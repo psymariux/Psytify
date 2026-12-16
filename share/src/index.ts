@@ -14,6 +14,8 @@ export interface D1DatabaseLike {
 export interface Env {
   DB?: D1DatabaseLike;
   DOWNLOAD_URL?: string;
+  /** Comma-separated SHA-256 signing-certificate fingerprints for Android App Links. */
+  ANDROID_CERT_SHA256?: string;
 }
 
 export interface CollabTrackInput {
@@ -77,9 +79,24 @@ const MAX_TITLE_LEN = 120;
 const MAX_ARTIST_LEN = 120;
 const MAX_URL_LEN = 512;
 const MAX_TRACKS = 500;
+/** Longest accepted JSON request body, in bytes. */
+const MAX_BODY_BYTES = 512_000;
+/** Active members (owner included) per playlist. */
+const MAX_ACTIVE_MEMBERS = 50;
+/** D1 allows at most 100 bound parameters per statement: 6 tracks x 15 columns = 90. */
+const TRACKS_PER_INSERT = 6;
+/** Statements per `batch()` call. 500 tracks fit in ~85, so a publish stays one atomic batch. */
+const MAX_BATCH_STATEMENTS = 100;
+/** `/listen` shows sender-supplied text on a Psytify page: keep it short. */
+const MAX_LISTEN_TEXT_LEN = 120;
+
+const ANDROID_PACKAGE = "dev.psytify.app";
+const DEFAULT_ANDROID_CERT_SHA256 =
+  "AA:B7:55:43:89:99:B1:39:6E:93:85:75:AB:68:1E:ED:98:14:F8:BD:A3:D6:09:95:F5:80:0E:57:95:6D:BF:77";
+const SHA256_FINGERPRINT_RE = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HANDLE_RE = /^[a-zA-Z0-9._-]{2,40}$/;
+const HANDLE_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,38}[a-zA-Z0-9])$/;
 const CODE_RE = /^[a-zA-Z0-9_-]{4,32}$/;
 const EPOCH_MS_RE = /^\d{1,13}$/;
 
@@ -95,16 +112,26 @@ export function escapeHtml(raw: string): string {
     .replaceAll("/", "&#x2F;");
 }
 
+/**
+ * Characters that can reorder or hide text (bidi embeddings/overrides/isolates and marks),
+ * line/paragraph separators and the BOM.
+ */
+const INVISIBLE_FORMAT_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2028\u2029\u2066-\u2069\uFEFF]/u;
+
 export function cleanText(raw: string | null | undefined, maxLen: number): string {
   if (!raw) return "";
   let cleaned = "";
   for (const ch of raw.trim()) {
     const code = ch.codePointAt(0) ?? 0;
-    if (code >= 0x20 && code !== 0x7f) {
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      cleaned += " ";
+    } else if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || INVISIBLE_FORMAT_RE.test(ch)) {
+      // C0/C1 control characters and bidi/format controls are dropped.
+    } else {
       cleaned += ch;
     }
   }
-  return cleaned.replace(/\s+/g, " ").trim().slice(0, maxLen);
+  return Array.from(cleaned.replace(/\s+/g, " ").trim()).slice(0, maxLen).join("");
 }
 
 export function sanitizeHttpsUrl(raw: string | null | undefined): string | null {
@@ -192,7 +219,10 @@ interface PageOptions {
   meta?: string;
   coverUrl?: string | null;
   primaryLabel?: string;
+  /** `psytify://` deep link behind the primary button. */
   primaryHref?: string;
+  /** Bounce straight into the app with a script-free `<meta http-equiv="refresh">`. */
+  autoOpen?: boolean;
   downloadUrl: string;
   extraHtml?: string;
 }
@@ -220,11 +250,21 @@ function renderPage(opts: PageOptions): string {
       ? `<a class="btn btn-primary" href="${escapeHtml(opts.primaryHref)}">${escapeHtml(opts.primaryLabel)}</a>`
       : "";
 
+  // The deep link is escaped as a whole: it lands inside a double-quoted attribute.
+  const refreshTag =
+    opts.autoOpen && opts.primaryHref
+      ? `\n  <meta http-equiv="refresh" content="${escapeHtml(`0;url=${opts.primaryHref}`)}" />`
+      : "";
+  const openingNote =
+    opts.autoOpen && opts.primaryHref
+      ? `<p class="note">Apertura di Psytify… Se non succede nulla, tocca «Apri in Psytify» o scarica l'app.</p>`
+      : "";
+
   return `<!DOCTYPE html>
 <html lang="it">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />${refreshTag}
   <title>${titleEsc}</title>
   <meta property="og:site_name" content="Psytify" />
   <meta property="og:title" content="${ogTitleEsc}" />
@@ -362,6 +402,9 @@ function renderPage(opts: PageOptions): string {
       border: 1px solid var(--border);
     }
     .btn-secondary:hover { border-color: var(--accent); }
+    @media (prefers-reduced-motion: reduce) {
+      .btn { transition: none; }
+    }
     .section {
       margin-top: 20px;
       padding-top: 16px;
@@ -434,7 +477,7 @@ function renderPage(opts: PageOptions): string {
       ${primaryBtn}
       <a class="btn btn-secondary" href="${escapeHtml(safeDownload)}" rel="noopener noreferrer">Scarica Psytify</a>
     </div>
-    <p class="note">Se Psytify è già installato su questo dispositivo, il pulsante lo aprirà direttamente al punto giusto.</p>
+    ${openingNote}
   </main>
 </body>
 </html>`;
@@ -478,15 +521,56 @@ function bearerToken(request: Request): string | null {
   return match ? match[1] : null;
 }
 
-async function readJsonBody<T>(request: Request): Promise<T | null> {
+type JsonBody<T> = { ok: true; value: T } | { ok: false; response: Response };
+
+/**
+ * Reads a JSON object body: `Content-Type: application/json` only (415), `Content-Length` checked
+ * before reading and the streamed size capped in bytes (413), anything else unparsable is 400.
+ */
+async function readJsonBody<T>(request: Request): Promise<JsonBody<T>> {
+  const invalid = (): JsonBody<T> => ({ ok: false, response: jsonResponse(400, { error: "Payload JSON non valido." }) });
+  const contentType = (request.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/json") {
+    return {
+      ok: false,
+      response: jsonResponse(415, { error: "Content-Type deve essere application/json." }),
+    };
+  }
+  const tooLarge = (): JsonBody<T> => ({
+    ok: false,
+    response: jsonResponse(413, { error: "Payload troppo grande." }),
+  });
+  const declared = request.headers.get("Content-Length");
+  if (declared !== null && /^\d+$/.test(declared.trim()) && Number(declared) > MAX_BODY_BYTES) {
+    return tooLarge();
+  }
   try {
-    const text = await request.text();
-    if (!text || text.length > 512_000) return null;
-    const parsed = JSON.parse(text) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    return parsed as T;
+    const reader = request.body?.getReader();
+    if (!reader) return invalid();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return tooLarge();
+      }
+      chunks.push(value);
+    }
+    if (total === 0) return invalid();
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return invalid();
+    return { ok: true, value: parsed as T };
   } catch {
-    return null;
+    return invalid();
   }
 }
 
@@ -588,20 +672,28 @@ async function loadBundle(db: D1DatabaseLike, playlistId: string) {
   return { playlist, members: membersRes.results, tracks: tracksRes.results };
 }
 
-const INSERT_TRACK_SQL =
-  "INSERT OR IGNORE INTO collab_tracks (playlist_id, track_id, position, title, artist_id, artist_name, album_id, album_title, duration_ms, cover_url, audio_format, has_video, downloadable, added_by_handle, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const TRACK_COLUMNS =
+  "(playlist_id, track_id, position, title, artist_id, artist_name, album_id, album_title, duration_ms, cover_url, audio_format, has_video, downloadable, added_by_handle, added_at)";
+const TRACK_ROW_PLACEHOLDERS = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-function insertTrackStatement(
+interface TrackToInsert {
+  position: number;
+  track: CollabTrackInput;
+  addedBy: string;
+  addedAt: number;
+}
+
+/** Multi-row inserts, at most `TRACKS_PER_INSERT` rows each so D1's 100-parameter cap holds. */
+function insertTrackStatements(
   db: D1DatabaseLike,
   playlistId: string,
-  position: number,
-  t: CollabTrackInput,
-  addedBy: string,
-  addedAt: number,
-): D1PreparedStatementLike {
-  return db
-    .prepare(INSERT_TRACK_SQL)
-    .bind(
+  rows: TrackToInsert[],
+): D1PreparedStatementLike[] {
+  const statements: D1PreparedStatementLike[] = [];
+  for (let i = 0; i < rows.length; i += TRACKS_PER_INSERT) {
+    const chunk = rows.slice(i, i + TRACKS_PER_INSERT);
+    const sql = `INSERT OR IGNORE INTO collab_tracks ${TRACK_COLUMNS} VALUES ${chunk.map(() => TRACK_ROW_PLACEHOLDERS).join(", ")}`;
+    const values = chunk.flatMap(({ position, track: t, addedBy, addedAt }) => [
       playlistId,
       t.id,
       position,
@@ -617,17 +709,33 @@ function insertTrackStatement(
       t.downloadable ? 1 : 0,
       addedBy,
       addedAt,
-    );
+    ]);
+    statements.push(db.prepare(sql).bind(...values));
+  }
+  return statements;
 }
 
-/** Runs statements atomically through `batch()` when available, one by one otherwise. */
-async function runAll(db: D1DatabaseLike, statements: D1PreparedStatementLike[]): Promise<void> {
-  if (statements.length === 0) return;
-  if (db.batch) {
-    await db.batch(statements);
-    return;
+/**
+ * Runs statements through `batch()` (one implicit transaction per call), at most
+ * `MAX_BATCH_STATEMENTS` per call; one by one when the binding has no `batch()`. A publish of
+ * `MAX_TRACKS` tracks needs ~85 statements, so it stays a single all-or-nothing batch. Returns
+ * the per-statement results (`meta.changes`).
+ */
+async function runAll(
+  db: D1DatabaseLike,
+  statements: D1PreparedStatementLike[],
+): Promise<Array<{ meta?: { changes?: number } }>> {
+  const results: Array<{ meta?: { changes?: number } }> = [];
+  if (statements.length === 0) return results;
+  if (!db.batch) {
+    for (const stmt of statements) results.push(await stmt.run());
+    return results;
   }
-  for (const stmt of statements) await stmt.run();
+  for (let i = 0; i < statements.length; i += MAX_BATCH_STATEMENTS) {
+    const out = await db.batch(statements.slice(i, i + MAX_BATCH_STATEMENTS));
+    results.push(...(out as Array<{ meta?: { changes?: number } }>));
+  }
+  return results;
 }
 
 async function authorizeMember(
@@ -655,6 +763,37 @@ async function authorizeMember(
     }
   }
   return { status: 403, error: "Accesso non autorizzato o collaborazione revocata." };
+}
+
+/** Normalises the configured fingerprints; falls back to the release certificate. */
+export function androidCertFingerprints(raw: string | undefined): string[] {
+  const parsed = (raw ?? "")
+    .split(",")
+    .map((f) => f.trim().toUpperCase())
+    .filter((f) => SHA256_FINGERPRINT_RE.test(f));
+  return parsed.length > 0 ? [...new Set(parsed)] : [DEFAULT_ANDROID_CERT_SHA256];
+}
+
+/** Digital Asset Links: lets Android open https share links straight in the app. */
+function assetLinksResponse(env: Env): Response {
+  const body = [
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: ANDROID_PACKAGE,
+        sha256_cert_fingerprints: androidCertFingerprints(env.ANDROID_CERT_SHA256),
+      },
+    },
+  ];
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
 }
 
 function handleListenPage(url: URL, downloadUrl: string): Response {
@@ -697,8 +836,11 @@ function handleListenPage(url: URL, downloadUrl: string): Response {
     );
   }
 
-  const title = cleanText(url.searchParams.get("title"), MAX_TITLE_LEN) || "Brano su Psytify";
-  const artist = cleanText(url.searchParams.get("artist"), MAX_ARTIST_LEN);
+  // The track lives only in the sender's library, so the page cannot look it up: title and artist
+  // come from the link (needed for Discord/Telegram previews). They are escaped, stripped of
+  // control/bidi characters and capped, and the page never presents them as verified.
+  const title = cleanText(url.searchParams.get("title"), MAX_LISTEN_TEXT_LEN) || "Brano su Psytify";
+  const artist = cleanText(url.searchParams.get("artist"), MAX_LISTEN_TEXT_LEN);
   const cover = sanitizeHttpsUrl(url.searchParams.get("cover"));
   const epochMs = parseEpochMs(url.searchParams.get("t"));
   const deepLink =
@@ -720,6 +862,7 @@ function handleListenPage(url: URL, downloadUrl: string): Response {
       coverUrl: cover,
       primaryLabel: "Apri in Psytify",
       primaryHref: deepLink,
+      autoOpen: true,
       downloadUrl,
     }),
   );
@@ -738,8 +881,9 @@ function renderJamPage(code: string, pageUrl: string, downloadUrl: string): Resp
       kicker: "Psytify Jam",
       heading: `Sessione ${code}`,
       subtitle: "Ascolta in sincronia con chi ha condiviso la stanza.",
-      primaryLabel: "Unisciti in Psytify",
+      primaryLabel: "Apri in Psytify",
       primaryHref: deepLink,
+      autoOpen: true,
       downloadUrl,
     }),
   );
@@ -769,8 +913,12 @@ async function handlePlaylistPage(
     );
   }
 
+  // The handle in the URL is never shown as the owner: it is attacker-controlled. Only the
+  // stored owner is displayed, and a URL that names someone else is a 404.
   let heading = "Playlist condivisa";
-  let subtitle = `di @${handle}`;
+  let subtitle = "Apri questa playlist condivisa in Psytify.";
+  let ogTitle = "Playlist condivisa — Psytify";
+  let deepHandle = handle;
   let meta: string | undefined;
   let cover: string | null = null;
   let extraHtml = "";
@@ -778,9 +926,28 @@ async function handlePlaylistPage(
   if (env.DB) {
     const bundle = await loadBundle(env.DB, playlistId);
     if (bundle) {
+      if (bundle.playlist.owner_handle.toLowerCase() !== handle.toLowerCase()) {
+        return htmlResponse(
+          404,
+          renderPage({
+            pageTitle: "Playlist non trovata — Psytify",
+            ogTitle: "Playlist non trovata — Psytify",
+            ogDescription: "Questa playlist non esiste a questo indirizzo.",
+            ogType: "website",
+            ogUrl: pageUrl,
+            kicker: "404",
+            heading: "Playlist non trovata",
+            subtitle: "Il link non corrisponde a nessuna playlist condivisa.",
+            downloadUrl,
+          }),
+        );
+      }
+      deepHandle = bundle.playlist.owner_handle;
       heading = bundle.playlist.title;
       subtitle = `di ${bundle.playlist.owner_name} (@${bundle.playlist.owner_handle})`;
-      cover = bundle.playlist.cover_url ?? bundle.tracks.find((t) => t.cover_url)?.cover_url ?? null;
+      ogTitle = `${heading} · @${bundle.playlist.owner_handle} — Psytify`;
+      // Only the owner-set cover: a collaborator's track art must not become the page image.
+      cover = bundle.playlist.cover_url;
       const totalMs = bundle.tracks.reduce((sum, t) => sum + t.duration_ms, 0);
       const mins = Math.round(totalMs / 60_000);
       meta = `${bundle.tracks.length} brani${mins > 0 ? ` · ${mins} min` : ""}`;
@@ -803,12 +970,12 @@ async function handlePlaylistPage(
     }
   }
 
-  const deepLink = `psytify://playlist/${encodeURIComponent(handle)}/${playlistId}`;
+  const deepLink = `psytify://playlist/${encodeURIComponent(deepHandle)}/${playlistId}`;
   return htmlResponse(
     200,
     renderPage({
       pageTitle: `${heading} — Psytify`,
-      ogTitle: `${heading} · @${handle} — Psytify`,
+      ogTitle,
       ogDescription: "Apri questa playlist direttamente in Psytify.",
       ogType: "music.playlist",
       ogUrl: pageUrl,
@@ -820,6 +987,7 @@ async function handlePlaylistPage(
       coverUrl: cover,
       primaryLabel: "Apri in Psytify",
       primaryHref: deepLink,
+      autoOpen: true,
       downloadUrl,
       extraHtml,
     }),
@@ -851,7 +1019,7 @@ async function handleCollabPage(
 
   const code = inviteCode.trim();
   let heading = "Invito a collaborare";
-  let subtitle = "Accetta l'invito in Psytify per aggiungere o modificare brani.";
+  let subtitle = "Apri l'invito in Psytify: l'accettazione avviene nell'app, dopo la tua conferma.";
   let meta: string | undefined;
   let cover: string | null = null;
   let extraHtml = "";
@@ -879,8 +1047,8 @@ async function handleCollabPage(
     const bundle = await loadBundle(env.DB, row.id);
     if (bundle) {
       heading = bundle.playlist.title;
-      subtitle = `Invito collaborativo di ${bundle.playlist.owner_name} (@${bundle.playlist.owner_handle})`;
-      cover = bundle.playlist.cover_url ?? bundle.tracks.find((t) => t.cover_url)?.cover_url ?? null;
+      subtitle = `Invito collaborativo di ${bundle.playlist.owner_name} (@${bundle.playlist.owner_handle}). Si accetta nell'app, dopo la tua conferma.`;
+      cover = bundle.playlist.cover_url;
       meta = `${bundle.tracks.length} brani · ${bundle.members.length} collaboratori`;
       if (bundle.members.length > 0) {
         const chips = bundle.members
@@ -897,7 +1065,7 @@ async function handleCollabPage(
     renderPage({
       pageTitle: `${heading} — Invito Psytify`,
       ogTitle: `${heading} — Invito collaborativo Psytify`,
-      ogDescription: subtitle,
+      ogDescription: "Apri l'invito in Psytify: l'accettazione avviene nell'app, dopo la tua conferma.",
       ogType: "music.playlist",
       ogUrl: pageUrl,
       ogImage: cover,
@@ -906,8 +1074,9 @@ async function handleCollabPage(
       subtitle,
       meta,
       coverUrl: cover,
-      primaryLabel: "Accetta invito in Psytify",
+      primaryLabel: "Apri in Psytify",
       primaryHref: deepLink,
+      autoOpen: true,
       downloadUrl,
       extraHtml,
     }),
@@ -922,8 +1091,9 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
   const sub = url.pathname.replace(/^\/api\/v1\/collab/, "");
 
   if (request.method === "POST" && sub === "/playlists") {
-    const body = await readJsonBody<Record<string, unknown>>(request);
-    if (!body) return jsonResponse(400, { error: "Payload JSON non valido." });
+    const parsedBody = await readJsonBody<Record<string, unknown>>(request);
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.value;
     const title = cleanText(typeof body.title === "string" ? body.title : "", MAX_TITLE_LEN);
     const ownerHandle = typeof body.owner_handle === "string" ? body.owner_handle.trim() : "";
     const ownerName =
@@ -959,12 +1129,49 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
       if (!auth.isOwner) return jsonResponse(403, { error: "Solo il proprietario può aggiornare i metadati." });
 
       const inviteCode = existing.invite_code ?? randomCode(8);
-      const statements: D1PreparedStatementLike[] = [
-        db
+      if (!Array.isArray(body.tracks)) {
+        // Metadata only: nothing destructive, so no precondition.
+        await db
           .prepare("UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ?, updated_at = ? WHERE id = ?")
-          .bind(title, coverUrl, inviteCode, now, playlistId),
-      ];
-      if (Array.isArray(body.tracks)) {
+          .bind(title, coverUrl, inviteCode, Math.max(now, existing.updated_at + 1), playlistId)
+          .run();
+      } else {
+        // Republishing the track list replaces it, so the owner must prove they saw the latest
+        // version: `if_updated_at` is the `playlist.updated_at` they last received.
+        if (body.if_updated_at === undefined || body.if_updated_at === null) {
+          return jsonResponse(428, {
+            error: "Serve if_updated_at: aggiorna la playlist prima di ripubblicarla.",
+            code: "precondition_required",
+            current_updated_at: existing.updated_at,
+          });
+        }
+        const expected = body.if_updated_at;
+        if (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 0) {
+          return jsonResponse(400, { error: "if_updated_at non valido." });
+        }
+        const stale = (current: number) =>
+          jsonResponse(409, {
+            error: "La playlist è cambiata dall'ultima sincronizzazione: aggiornala prima di ripubblicare.",
+            code: "playlist_changed",
+            current_updated_at: current,
+          });
+        if (existing.updated_at !== expected) return stale(existing.updated_at);
+
+        // Compare-and-swap on updated_at: closes the window between the check above and the
+        // writes below (a collaborator editing in between makes this 0 changes).
+        const nextUpdatedAt = Math.max(now, expected + 1);
+        const claimed = await db
+          .prepare("UPDATE collab_playlists SET updated_at = ? WHERE id = ? AND updated_at = ?")
+          .bind(nextUpdatedAt, playlistId, expected)
+          .run();
+        if ((claimed.meta?.changes ?? 0) === 0) {
+          const fresh = await db
+            .prepare("SELECT updated_at FROM collab_playlists WHERE id = ?")
+            .bind(playlistId)
+            .first<{ updated_at: number }>();
+          return stale(fresh?.updated_at ?? existing.updated_at);
+        }
+
         // Keep who added each track: the owner re-publishing must not take credit for
         // tracks the collaborators contributed.
         const prior = await db
@@ -972,22 +1179,40 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
           .bind(playlistId)
           .all<Pick<TrackRow, "track_id" | "added_by_handle" | "added_at">>();
         const priorById = new Map(prior.results.map((r) => [r.track_id, r]));
-        statements.push(db.prepare("DELETE FROM collab_tracks WHERE playlist_id = ?").bind(playlistId));
-        tracks.forEach((t, i) => {
-          const was = priorById.get(t.id);
-          statements.push(
-            insertTrackStatement(
-              db,
-              playlistId,
-              i,
-              t,
-              was?.added_by_handle ?? existing.owner_handle,
-              was?.added_at ?? now,
-            ),
-          );
-        });
+        const statements: D1PreparedStatementLike[] = [
+          db
+            .prepare("UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ? WHERE id = ?")
+            .bind(title, coverUrl, inviteCode, playlistId),
+          // Only tracks the owner could have seen: one a collaborator added after the check
+          // above (added_at > expected) survives.
+          db
+            .prepare("DELETE FROM collab_tracks WHERE playlist_id = ? AND added_at <= ?")
+            .bind(playlistId, expected),
+          ...insertTrackStatements(
+            db,
+            playlistId,
+            tracks.map((t, i) => {
+              const was = priorById.get(t.id);
+              return {
+                position: i,
+                track: t,
+                addedBy: was?.added_by_handle ?? existing.owner_handle,
+                addedAt: was?.added_at ?? now,
+              };
+            }),
+          ),
+        ];
+        try {
+          await runAll(db, statements);
+        } catch {
+          // The batch is atomic: nothing was written. Release the claim so the client can retry.
+          await db
+            .prepare("UPDATE collab_playlists SET updated_at = ? WHERE id = ? AND updated_at = ?")
+            .bind(expected, playlistId, nextUpdatedAt)
+            .run();
+          return jsonResponse(500, { error: "Errore interno." });
+        }
       }
-      await runAll(db, statements);
       const bundle = await loadBundle(db, playlistId);
       if (!bundle) return jsonResponse(500, { error: "Errore interno." });
       return jsonResponse(
@@ -1011,7 +1236,11 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
           "INSERT INTO collab_members (playlist_id, handle, display_name, role, token_hash, joined_at, revoked_at) VALUES (?, ?, ?, 'owner', ?, ?, NULL)",
         )
         .bind(playlistId, ownerHandle, ownerName, ownerTokenHash, now),
-      ...tracks.map((t, i) => insertTrackStatement(db, playlistId, i, t, ownerHandle, now)),
+      ...insertTrackStatements(
+        db,
+        playlistId,
+        tracks.map((t, i) => ({ position: i, track: t, addedBy: ownerHandle, addedAt: now })),
+      ),
     ];
     try {
       await runAll(db, createStatements);
@@ -1035,8 +1264,9 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
   }
 
   if (request.method === "POST" && sub === "/accept") {
-    const body = await readJsonBody<Record<string, unknown>>(request);
-    if (!body) return jsonResponse(400, { error: "Payload JSON non valido." });
+    const parsedBody = await readJsonBody<Record<string, unknown>>(request);
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.value;
     const inviteCode = typeof body.invite_code === "string" ? body.invite_code.trim() : "";
     const handle = typeof body.handle === "string" ? body.handle.trim() : "";
     const displayName = cleanText(typeof body.display_name === "string" ? body.display_name : handle, 80) || handle;
@@ -1070,12 +1300,27 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const memberToken = randomToken();
     const memberTokenHash = await sha256Hex(memberToken);
     const now = Date.now();
-    await db
+    // Cap and handle uniqueness are enforced inside the INSERT so concurrent accepts cannot
+    // slip past the check above.
+    const inserted = await db
       .prepare(
-        "INSERT INTO collab_members (playlist_id, handle, display_name, role, token_hash, joined_at, revoked_at) VALUES (?, ?, ?, 'collaborator', ?, ?, NULL)",
+        "INSERT INTO collab_members (playlist_id, handle, display_name, role, token_hash, joined_at, revoked_at) " +
+          "SELECT ?, ?, ?, 'collaborator', ?, ?, NULL " +
+          "WHERE (SELECT COUNT(*) FROM collab_members WHERE playlist_id = ? AND revoked_at IS NULL) < ? " +
+          "AND NOT EXISTS (SELECT 1 FROM collab_members WHERE playlist_id = ? AND lower(handle) = lower(?))",
       )
-      .bind(playlist.id, handle, displayName, memberTokenHash, now)
+      .bind(playlist.id, handle, displayName, memberTokenHash, now, playlist.id, MAX_ACTIVE_MEMBERS, playlist.id, handle)
       .run();
+    if ((inserted.meta?.changes ?? 0) === 0) {
+      const active = await db
+        .prepare("SELECT COUNT(*) AS n FROM collab_members WHERE playlist_id = ? AND revoked_at IS NULL")
+        .bind(playlist.id)
+        .first<{ n: number }>();
+      if ((active?.n ?? 0) >= MAX_ACTIVE_MEMBERS) {
+        return jsonResponse(409, { error: "Troppi collaboratori", code: "too_many_collaborators" });
+      }
+      return jsonResponse(409, { error: "Questo handle collabora già a questa playlist." });
+    }
 
     const bundle = await loadBundle(db, playlist.id);
     if (!bundle) return jsonResponse(500, { error: "Errore interno." });
@@ -1122,8 +1367,9 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
     if ("error" in auth) return jsonResponse(auth.status, { error: auth.error });
 
-    const body = await readJsonBody<Record<string, unknown>>(request);
-    const track = sanitizeTrack(body?.track ?? body);
+    const parsedBody = await readJsonBody<Record<string, unknown>>(request);
+    if (!parsedBody.ok) return parsedBody.response;
+    const track = sanitizeTrack(parsedBody.value.track ?? parsedBody.value);
     if (!track) return jsonResponse(400, { error: "Brano non valido." });
 
     const existingTracks = await db
@@ -1138,7 +1384,9 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     if (!already) {
       const nextPos = existingTracks.results.reduce((max, t) => Math.max(max, t.position), -1) + 1;
       await runAll(db, [
-        insertTrackStatement(db, playlistId, nextPos, track, auth.handle, now),
+        ...insertTrackStatements(db, playlistId, [
+          { position: nextPos, track, addedBy: auth.handle, addedAt: now },
+        ]),
         db.prepare("UPDATE collab_playlists SET updated_at = ? WHERE id = ?").bind(now, playlistId),
       ]);
     }
@@ -1191,28 +1439,43 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     if (revokeDeleteMatch) {
       handle = decodeURIComponent(revokeDeleteMatch[2]).trim();
     } else {
-      const body = await readJsonBody<Record<string, unknown>>(request);
-      handle = typeof body?.handle === "string" ? body.handle.trim() : "";
+      const parsedBody = await readJsonBody<Record<string, unknown>>(request);
+      if (!parsedBody.ok) return parsedBody.response;
+      handle = typeof parsedBody.value.handle === "string" ? parsedBody.value.handle.trim() : "";
     }
     if (!isValidHandle(handle)) return jsonResponse(400, { error: "Handle non valido." });
     if (handle.toLowerCase() === auth.playlist.owner_handle.toLowerCase()) {
       return jsonResponse(400, { error: "Non puoi revocare il proprietario." });
     }
 
+    // Revoke and rotate the invite code in one batch: whoever was revoked still knows the old
+    // code and must not be able to rejoin under another handle. The rotation only happens if a
+    // member was actually revoked by this very request (revoked_at = now).
     const now = Date.now();
-    const res = await db
-      .prepare(
-        "UPDATE collab_members SET revoked_at = ?, token_hash = '' WHERE playlist_id = ? AND handle = ? AND role = 'collaborator' AND revoked_at IS NULL",
-      )
-      .bind(now, playlistId, handle)
-      .run();
-    if ((res.meta?.changes ?? 0) === 0) {
+    const newCode = randomCode(8);
+    const [revoked] = await runAll(db, [
+      db
+        .prepare(
+          "UPDATE collab_members SET revoked_at = ?, token_hash = '' WHERE playlist_id = ? AND lower(handle) = lower(?) AND role = 'collaborator' AND revoked_at IS NULL",
+        )
+        .bind(now, playlistId, handle),
+      db
+        .prepare(
+          "UPDATE collab_playlists SET invite_code = ? WHERE id = ? AND EXISTS (SELECT 1 FROM collab_members WHERE playlist_id = ? AND lower(handle) = lower(?) AND role = 'collaborator' AND revoked_at = ?)",
+        )
+        .bind(newCode, playlistId, playlistId, handle, now),
+    ]);
+    if ((revoked?.meta?.changes ?? 0) === 0) {
       return jsonResponse(404, { error: "Collaboratore non trovato." });
     }
 
     const bundle = await loadBundle(db, playlistId);
     if (!bundle) return jsonResponse(500, { error: "Errore interno." });
-    return jsonResponse(200, serializePlaylist(bundle.playlist, bundle.members, bundle.tracks));
+    // The owner gets the new code both inside `playlist.invite_code` and at the top level.
+    return jsonResponse(
+      200,
+      serializePlaylist(bundle.playlist, bundle.members, bundle.tracks, { invite_code: bundle.playlist.invite_code }, true),
+    );
   }
 
   const inviteRotateMatch = /^\/playlists\/([^/]+)\/invite$/.exec(sub);
@@ -1224,11 +1487,11 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     if (!auth.isOwner) {
       return jsonResponse(403, { error: "Solo il proprietario può rigenerare il codice invito." });
     }
+    // Not a content change: updated_at (the republish precondition) stays as it is.
     const inviteCode = randomCode(8);
-    const now = Date.now();
     await db
-      .prepare("UPDATE collab_playlists SET invite_code = ?, updated_at = ? WHERE id = ?")
-      .bind(inviteCode, now, playlistId)
+      .prepare("UPDATE collab_playlists SET invite_code = ? WHERE id = ?")
+      .bind(inviteCode, playlistId)
       .run();
     return jsonResponse(200, { invite_code: inviteCode });
   }
@@ -1276,6 +1539,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         downloadUrl,
       }),
     );
+  }
+
+  if (path === "/.well-known/assetlinks.json") {
+    return assetLinksResponse(env);
   }
 
   if (path === "/listen") {

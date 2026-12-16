@@ -60,6 +60,10 @@ pub const POLL: Duration = Duration::from_secs(15);
 pub const FRIENDS_REFRESH_COOLDOWN: Duration = Duration::from_secs(20);
 /// Cooldown applied to friends/invites polling after a `429` response.
 pub const FRIENDS_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(30);
+/// A cached profile younger than this opens at once (and is reread silently); an older one shows as loading.
+pub const PROFILE_STALE: Duration = Duration::from_secs(300);
+/// Profiles kept for opening at once: beyond that, the oldest goes out.
+pub const PROFILE_CACHE: usize = 8;
 /// A jump beyond this difference from the expected position updates the track being listened to.
 pub const PRESENCE_DRIFT: Duration = Duration::from_secs(5);
 /// Between two updates of the track being listened to, at least this time (one jump after another).
@@ -99,6 +103,9 @@ pub enum SocialCmd {
     FriendAction { handle: String, add: bool },
     /// Searches people by username; an empty text clears the results.
     SearchUsers(String),
+    /// Silently loads the profile of `handle` into the recent-profiles cache without opening it (the friends
+    /// list sends it when a row is hovered).
+    PrefetchProfile(String),
     /// Opens the profile of `handle` (its loading is in the view); if it is already open and ready it does
     /// nothing.
     OpenProfile(String),
@@ -585,6 +592,10 @@ pub(crate) struct Social {
     last_friends_at: Option<Instant>,
     friends_in_flight: bool,
     friends_cooldown_until: Option<Instant>,
+    /// The profiles seen or prefetched most recently, oldest first: opening one of them is immediate.
+    profiles: Vec<(String, Instant, Arc<OpenProfile>)>,
+    /// The handles whose profile is being fetched, so a prefetch does not repeat a request.
+    fetching: Vec<String>,
 }
 
 impl Default for Social {
@@ -624,6 +635,8 @@ impl Social {
             last_friends_at: None,
             friends_in_flight: false,
             friends_cooldown_until: None,
+            profiles: Vec::new(),
+            fetching: Vec::new(),
         }
     }
 
@@ -799,9 +812,10 @@ impl Social {
                 let open =
                     matches!(&self.view.open, Some((open, load)) if *open == handle && !load.needs_load());
                 if !open {
-                    self.load_profile(handle, effects);
+                    self.open_profile(handle, now, effects);
                 }
             }
+            SocialCmd::PrefetchProfile(handle) => self.prefetch_profile(handle, now, effects),
             SocialCmd::ReloadProfile => {
                 if let Some((handle, _)) = self.view.open.clone() {
                     self.load_profile(handle, effects);
@@ -991,6 +1005,8 @@ impl Social {
         self.last_friends_at = None;
         self.friends_in_flight = false;
         self.friends_cooldown_until = None;
+        self.profiles.clear();
+        self.fetching.clear();
         Self::run(effects, Job::SignOut { api: self.api(), session });
     }
 
@@ -1279,10 +1295,62 @@ impl Social {
         );
     }
 
+    /// Opens a profile: a recent one (younger than [`PROFILE_STALE`]) shows at once and is reread silently;
+    /// otherwise it shows as loading.
+    fn open_profile(&mut self, handle: String, now: Instant, effects: &mut Vec<Effect>) {
+        let cached = self
+            .profiles
+            .iter()
+            .find(|(cached, at, _)| *cached == handle && now.saturating_duration_since(*at) < PROFILE_STALE)
+            .map(|(_, _, profile)| Arc::clone(profile));
+        match cached {
+            Some(profile) => {
+                self.view_mut().open = Some((handle.clone(), Load::Ready(profile)));
+                self.fetch_profile(handle, effects);
+            }
+            None => self.load_profile(handle, effects),
+        }
+    }
+
+    /// Loads the profile into the cache without opening it; a fresh or already requested one is left alone.
+    fn prefetch_profile(&mut self, handle: String, now: Instant, effects: &mut Vec<Effect>) {
+        let fresh = self
+            .profiles
+            .iter()
+            .any(|(cached, at, _)| *cached == handle && now.saturating_duration_since(*at) < PROFILE_STALE);
+        if !fresh {
+            self.fetch_profile(handle, effects);
+        }
+    }
+
+    /// Shows the profile as loading and asks the server for it (a retry, or a relation that has changed).
     fn load_profile(&mut self, handle: String, effects: &mut Vec<Effect>) {
+        self.profiles.retain(|(cached, ..)| *cached != handle);
+        // A request already in flight may carry the old state: this one is asked anyway.
+        self.fetching.retain(|h| *h != handle);
+        if self.session.is_some() {
+            self.view_mut().open = Some((handle.clone(), Load::Loading));
+        }
+        self.fetch_profile(handle, effects);
+    }
+
+    /// The request alone, one at a time per handle.
+    fn fetch_profile(&mut self, handle: String, effects: &mut Vec<Effect>) {
         let Some(session) = self.session.clone() else { return };
-        self.view_mut().open = Some((handle.clone(), Load::Loading));
+        if self.fetching.contains(&handle) {
+            return;
+        }
+        self.fetching.push(handle.clone());
         Self::run(effects, Job::UserPage { api: self.api(), session, handle });
+    }
+
+    /// Remembers a profile as the most recent, dropping the oldest beyond [`PROFILE_CACHE`].
+    fn remember_profile(&mut self, handle: &str, profile: Arc<OpenProfile>, now: Instant) {
+        self.profiles.retain(|(cached, ..)| cached != handle);
+        self.profiles.push((handle.to_owned(), now, profile));
+        if self.profiles.len() > PROFILE_CACHE {
+            self.profiles.remove(0);
+        }
     }
 
     fn friend_action(&mut self, handle: String, add: bool, effects: &mut Vec<Effect>) {
@@ -1590,12 +1658,18 @@ impl Social {
                 }
             }
             Done::ProfileLoaded { handle, result } => {
+                self.fetching.retain(|h| *h != handle);
+                let result = result.map(Arc::<OpenProfile>::from);
+                if let Ok(profile) = &result {
+                    self.remember_profile(&handle, Arc::clone(profile), now);
+                }
+                // A failed silent reread leaves the profile that is showing.
                 if let Some((open, load)) = &self.view.open
                     && *open == handle
-                    && load.is_loading()
+                    && (load.is_loading() || result.is_ok())
                     && let Some((_, load)) = &mut self.view_mut().open
                 {
-                    *load = Load::of(result.map(Arc::from));
+                    *load = Load::of(result);
                 }
             }
             Done::FriendChanged { handle, result } => self.friend_changed(handle, result, now, effects),
@@ -2727,6 +2801,67 @@ mod tests {
 
         // "Riprova" on the open profile rereads it.
         assert_eq!(works(&rig.cmd(SocialCmd::ReloadProfile)), [SocialWork::OpenProfile("luca".into())]);
+    }
+
+    fn ready_profile(handle: &str) -> Done {
+        Done::ProfileLoaded {
+            handle: handle.into(),
+            result: Ok(Box::new(OpenProfile {
+                page: page(handle, Relation::None),
+                recent: Arc::from(Vec::new()),
+            })),
+        }
+    }
+
+    #[test]
+    fn a_recent_profile_opens_at_once_and_is_reread_silently() {
+        let (mut rig, _) = Rig::signed_in(true);
+        rig.cmd(SocialCmd::OpenProfile("luca".into()));
+        rig.done(ready_profile("luca"));
+        rig.cmd(SocialCmd::OpenProfile("sara".into()));
+        assert!(matches!(&rig.view().open, Some((h, load)) if h == "sara" && load.is_loading()));
+
+        // Back to a profile seen a moment ago: ready at once, with a request behind it.
+        let effects = rig.cmd(SocialCmd::OpenProfile("luca".into()));
+        assert!(matches!(&rig.view().open, Some((h, Load::Ready(_))) if h == "luca"));
+        assert_eq!(works(&effects), [SocialWork::OpenProfile("luca".into())]);
+        // A failed silent reread leaves what is showing.
+        rig.done(Done::ProfileLoaded { handle: "luca".into(), result: Err(AppError::Network) });
+        assert!(matches!(&rig.view().open, Some((h, Load::Ready(_))) if h == "luca"));
+
+        // Beyond PROFILE_STALE it shows as loading again.
+        rig.now += PROFILE_STALE + secs(1);
+        rig.cmd(SocialCmd::OpenProfile("sara".into()));
+        rig.cmd(SocialCmd::OpenProfile("luca".into()));
+        assert!(matches!(&rig.view().open, Some((h, load)) if h == "luca" && load.is_loading()));
+    }
+
+    #[test]
+    fn prefetching_a_profile_fills_the_cache_without_opening_it() {
+        let (mut rig, _) = Rig::signed_in(true);
+        let effects = rig.cmd(SocialCmd::PrefetchProfile("luca".into()));
+        assert_eq!(works(&effects), [SocialWork::OpenProfile("luca".into())]);
+        assert!(rig.view().open.is_none(), "the page is not opened");
+        assert!(
+            works(&rig.cmd(SocialCmd::PrefetchProfile("luca".into()))).is_empty(),
+            "one request at a time per person"
+        );
+        rig.done(ready_profile("luca"));
+        assert!(rig.view().open.is_none());
+        assert!(works(&rig.cmd(SocialCmd::PrefetchProfile("luca".into()))).is_empty(), "fresh: not repeated");
+        rig.cmd(SocialCmd::OpenProfile("luca".into()));
+        assert!(matches!(&rig.view().open, Some((_, Load::Ready(_)))));
+    }
+
+    #[test]
+    fn the_profile_cache_keeps_only_the_most_recent() {
+        let (mut rig, _) = Rig::signed_in(true);
+        for n in 0..=PROFILE_CACHE {
+            rig.cmd(SocialCmd::PrefetchProfile(format!("p{n}")));
+            rig.done(ready_profile(&format!("p{n}")));
+        }
+        assert_eq!(rig.social.profiles.len(), PROFILE_CACHE);
+        assert!(rig.social.profiles.iter().all(|(h, ..)| h != "p0"), "the oldest went out");
     }
 
     #[test]

@@ -38,7 +38,7 @@ use crate::state::library::{LibraryCmd, LibraryView};
 use crate::state::playback::PlaybackCmd;
 
 /// Wait after the last key before launching the search.
-pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 /// Tracks per shelf of the Home (alphabetical).
 const HOME_SECTION_SIZE: u32 = 12;
 /// Recent tracks from which releases, novelties and mixes are derived (the most the server gives).
@@ -52,17 +52,17 @@ pub const GENRE_RETRY: Duration = Duration::from_secs(60);
 /// Tracks per page of the library list.
 const LIBRARY_PAGE: u32 = 50;
 /// Albums shown in the library (a single page, from A to Z).
-const LIBRARY_ALBUMS: u32 = 100;
+const LIBRARY_ALBUMS: u32 = 200;
 /// Artist pages kept in memory: beyond that, the least used goes out.
-pub const ARTIST_PAGES: usize = 40;
+pub const ARTIST_PAGES: usize = 80;
 /// Album pages kept in memory: beyond that, the least used goes out.
-pub const ALBUM_PAGES: usize = 24;
+pub const ALBUM_PAGES: usize = 48;
 /// After how long a cached page is downloaded again (silently) when opened.
-pub const STALE_AFTER: Duration = Duration::from_secs(90);
+pub const STALE_AFTER: Duration = Duration::from_secs(300);
 /// Artist pages loaded in advance at a time: abundance would cost the server.
 const PREFETCH_BATCH: usize = 8;
 /// Saved tracks without a cover reread from the server at startup, at most.
-const STALE_REFRESH: usize = 24;
+const STALE_REFRESH: usize = 48;
 /// Reread tracks remembered for the session, so they are not reread twice.
 const REFRESHED: usize = 256;
 /// Events kept in the view: a frontend that reads at each publish does not lose any.
@@ -2235,7 +2235,10 @@ mod tests {
         let mut config = CoreConfig::default();
         let mut with_cover = track(500);
         with_cover.cover_url = Some("c".into());
-        config.liked = std::iter::once(with_cover).chain((1..=40).map(track)).collect::<Vec<_>>().into();
+        config.liked = std::iter::once(with_cover)
+            .chain((1..=STALE_REFRESH as u128 + 16).map(track))
+            .collect::<Vec<_>>()
+            .into();
         let library = crate::state::library::Library::new(config.library(), 1);
         let mut effects = Vec::new();
         rig.catalog.after_library(&library.view, &mut effects);

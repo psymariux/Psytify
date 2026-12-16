@@ -122,8 +122,8 @@ use sign_in_page::SignInPage;
 use source_page::SourcePage;
 use stage_view::{StageView, StageViewEvent};
 use track_menu::{
-    DownloadItems, MenuChoice, MenuLevel, TrackMenu, choice_notice, copy_text, download_label,
-    exclude_taste_item, follow_item, like_item, playlist_items, quality_items,
+    DownloadItems, MenuChoice, MenuLevel, SIDE_GAP, TrackMenu, choice_notice, copy_text, download_label,
+    exclude_taste_item, follow_item, like_item, playlist_items, quality_items, side_panel_offset,
 };
 use update_banner::{BANNER_H, Place, UpdateBanner, update_line};
 use wrapped_page::WrappedPage;
@@ -1730,11 +1730,10 @@ impl Shell {
         let Some(open) = self.menu.as_mut() else { return };
         let OpenMenuKind::Track { level, .. } = &mut open.kind else { return };
         match choice {
-            MenuChoice::ShowPlaylists | MenuChoice::ShowQualities | MenuChoice::Back => {
+            MenuChoice::ShowPlaylists | MenuChoice::ShowQualities => {
                 *level = match choice {
                     MenuChoice::ShowPlaylists => MenuLevel::Playlists,
-                    MenuChoice::ShowQualities => MenuLevel::Qualities,
-                    _ => MenuLevel::Main,
+                    _ => MenuLevel::Qualities,
                 };
                 cx.notify();
                 return;
@@ -1802,7 +1801,7 @@ impl Shell {
                 core.downloads(DownloadsCmd::DownloadAs(Box::new(menu.track), quality))
             }
             MenuChoice::RemoveDownload => core.downloads(DownloadsCmd::Remove(menu.track.id)),
-            MenuChoice::ShowPlaylists | MenuChoice::ShowQualities | MenuChoice::Back => {}
+            MenuChoice::ShowPlaylists | MenuChoice::ShowQualities => {}
         }
     }
 
@@ -2115,14 +2114,16 @@ impl Shell {
         state: TrackMenuState<'_>,
         cx: &mut Context<Self>,
     ) -> MenuPanel {
-        let TrackMenuState { level, playlists, liked, following, excluded_taste, downloads } = state;
+        // The main panel is always the same: the playlists and qualities open in a side panel
+        // ([`Self::track_side_panel`]).
+        let TrackMenuState { liked, following, excluded_taste, downloads, .. } = state;
         let choose = |id: &'static str, label: &'static str, icon: &'static str, choice: MenuChoice| {
             MenuItem::new(id, label).icon(icon).on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| this.menu_choice(choice, window, cx)),
             )
         };
-        match level {
-            MenuLevel::Main => {
+        {
+            {
                 let (like, like_icon) = like_item(liked);
                 let mut panel = MenuPanel::new()
                     .item(choose("menu-play", "Riproduci", sprite::ICON_PLAY, MenuChoice::Play))
@@ -2213,12 +2214,27 @@ impl Shell {
                 }
                 panel
             }
+        }
+    }
+
+    /// The side panel of the track menu, to the right of the main one: the playlists («Nuova playlist…» then
+    /// the list) or the qualities of «Scarica in…». Its point is the top-left corner; `None` while the menu
+    /// shows only the main panel.
+    fn track_side_panel(
+        &self,
+        menu: &TrackMenu,
+        at: gpui::Point<gpui::Pixels>,
+        state: TrackMenuState<'_>,
+        cx: &mut Context<Self>,
+    ) -> Option<(gpui::Point<gpui::Pixels>, MenuPanel)> {
+        let TrackMenuState { level, playlists, downloads, .. } = state;
+        let top = side_panel_offset(level, menu.from_playlist.is_some(), menu.track.album.is_some())?;
+        let panel = match level {
+            MenuLevel::Main => return None,
             MenuLevel::Qualities => {
                 let current = downloads.quality;
                 quality_items().into_iter().enumerate().fold(
-                    MenuPanel::new()
-                        .item(choose("menu-back", "Indietro", sprite::ICON_CHEVRON_LEFT, MenuChoice::Back))
-                        .separator(),
+                    MenuPanel::new(),
                     |panel, (ix, (quality, label))| {
                         panel.item(
                             MenuItem::new(("menu-quality", ix), label).checked(quality == current).on_click(
@@ -2240,9 +2256,11 @@ impl Shell {
                     )
                 });
                 MenuPanel::new()
-                    .item(choose("menu-back", "Indietro", sprite::ICON_CHEVRON_LEFT, MenuChoice::Back))
-                    .separator()
-                    .item(choose("menu-new", "Nuova playlist…", sprite::ICON_PLUS, MenuChoice::NewPlaylist))
+                    .item(MenuItem::new("menu-new", "Nuova playlist…").icon(sprite::ICON_PLUS).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.menu_choice(MenuChoice::NewPlaylist, window, cx)
+                        }),
+                    ))
                     .child(
                         div()
                             .id("menu-playlists")
@@ -2253,7 +2271,35 @@ impl Shell {
                             .children(lists),
                     )
             }
-        }
+        };
+        let point = gpui::point(at.x + dp(psytify_design::tokens::size::MENU_W + SIDE_GAP), at.y + dp(top));
+        Some((point, panel))
+    }
+
+    /// The side panel of the open menu, if its level asks for one.
+    fn menu_side_panel(
+        &self,
+        open: &OpenMenu,
+        cx: &mut Context<Self>,
+    ) -> Option<(gpui::Point<gpui::Pixels>, MenuPanel)> {
+        let OpenMenuKind::Track { menu, level, playlists, liked, following, excluded_taste, downloads } =
+            &open.kind
+        else {
+            return None;
+        };
+        self.track_side_panel(
+            menu,
+            open.at,
+            TrackMenuState {
+                level: *level,
+                playlists,
+                liked: *liked,
+                following: *following,
+                excluded_taste: *excluded_taste,
+                downloads: *downloads,
+            },
+            cx,
+        )
     }
 
     /// Opens a Psytify link (`psytify://...` or a link of the share site) inside the app, with the same
@@ -3503,6 +3549,10 @@ impl Render for Shell {
             // The panel covers the scrim: a click on an entry does not reach the scrim (which closes).
             let panel = div().occlude().child(self.menu_panel(open, cx));
             root = root.child(popup("track-menu", open.at, panel));
+            // The playlists and the qualities open beside the main panel, which stays.
+            if let Some((at, side)) = self.menu_side_panel(open, cx) {
+                root = root.child(popup("track-menu-side", at, div().occlude().child(side)));
+            }
         } else {
             let exit =
                 self.menu_exit.progress(crate::motion::duration(MOTION_FAST, cx), std::time::Instant::now());
@@ -3515,6 +3565,14 @@ impl Render for Shell {
                     panel,
                     Some(progress),
                 ));
+                if let Some((at, side)) = self.menu_side_panel(open, cx) {
+                    root = root.child(crate::components::menu::popup_leaving(
+                        "track-menu-side",
+                        at,
+                        div().child(side),
+                        Some(progress),
+                    ));
+                }
             }
         }
         let dialog_exit =

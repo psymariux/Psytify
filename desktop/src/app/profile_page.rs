@@ -492,21 +492,23 @@ impl ProfilePage {
         let relation = open.page.relation;
         match relation_action(relation) {
             None => {
-                header = header
-                    .action(
-                        Button::new("profile-edit", "Modifica profilo")
-                            .secondary()
-                            .icon(sprite::ICON_EDIT)
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(PageEvent::OpenAccountSettings)
-                            })),
-                    )
-                    .action(
+                header = header.action(
+                    Button::new("profile-edit", "Modifica profilo")
+                        .secondary()
+                        .icon(sprite::ICON_EDIT)
+                        .on_click(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)),
+                        ),
+                );
+                // Only while the Wrapped is open (28 November to 15 January).
+                if psytify_core::wrapped::wrapped_available() {
+                    header = header.action(
                         Button::new("profile-wrapped", "Il tuo Wrapped")
                             .primary()
                             .icon(sprite::ICON_SPARKLE)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_wrapped(cx))),
                     );
+                }
             }
             Some((label, icon, click)) => {
                 let handle = open.page.profile.handle.clone();

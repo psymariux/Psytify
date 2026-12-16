@@ -74,8 +74,26 @@ const STAGGER_MS: f32 = identity::motion::STAGGER_MS as f32 * 2.0;
 /// How long one element takes to arrive (`PANEL`) and how far it rises while it does.
 const ITEM_MS: f32 = identity::motion::PANEL.default_ms as f32;
 const ITEM_RISE: f32 = identity::motion::ENTER_RISE * 3.0;
-/// Past this the slide's entrance is over and the page stops asking for frames.
-const ENTRANCE_END_MS: f32 = 10.0 * STAGGER_MS + ITEM_MS;
+/// The cross-fade between two slides (`PAGE`): the old one fades out while the new one fades in.
+const FADE_MS: f32 = identity::motion::PAGE.default_ms as f32;
+/// A slide scales up from this to 1.0 as it comes in.
+const ENTER_SCALE_FROM: f32 = 0.95;
+/// A cover scales up from this to 1.0 as it comes in.
+const POP_FROM: f32 = 0.9;
+/// The number counters run this long (a reveal of a figure, longer than any one move of the motion tokens).
+const COUNT_MS: f32 = 1500.0;
+/// The top artist's and the top song's cover pulse once, this long, up to `PULSE_PEAK` and back.
+const PULSE_MS: f32 = 600.0;
+const PULSE_PEAK: f32 = 1.03;
+/// The progress segments' height in dp.
+const SEGMENT_H: f32 = 5.0;
+/// Past this the slide's entrance is over (the last element has arrived and the last counter has counted) and
+/// the page stops asking for frames.
+const ENTRANCE_END_MS: f32 = {
+    let moves = 10.0 * STAGGER_MS + ITEM_MS;
+    let counters = 7.0 * STAGGER_MS + COUNT_MS;
+    if counters > moves { counters } else { moves }
+};
 
 /// The slides, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +336,34 @@ fn arrival_at(enter_ms: f32, ix: usize) -> f32 {
     ease_out(((enter_ms - ix as f32 * STAGGER_MS) / ITEM_MS).clamp(0.0, 1.0))
 }
 
+/// How far the counter of element `ix` has counted `enter_ms` after the slide came on: it starts when the
+/// element starts to arrive and eases out over `COUNT_MS`. Pure.
+fn count_progress(enter_ms: f32, ix: usize) -> f32 {
+    ease_out(((enter_ms - ix as f32 * STAGGER_MS) / COUNT_MS).clamp(0.0, 1.0))
+}
+
+/// How far the cross-fade between two slides has gone `elapsed_ms` after the change, eased out. Pure.
+fn fade_progress(elapsed_ms: f32) -> f32 {
+    ease_out((elapsed_ms / FADE_MS).clamp(0.0, 1.0))
+}
+
+/// The scale of an incoming slide at cross-fade progress `fade`: `ENTER_SCALE_FROM` up to 1.0. Pure.
+fn enter_scale(fade: f32) -> f32 {
+    ENTER_SCALE_FROM + (1.0 - ENTER_SCALE_FROM) * fade.clamp(0.0, 1.0)
+}
+
+/// The scale of cover element `ix` `enter_ms` after the slide came on: it grows from `POP_FROM` to 1.0 as it
+/// arrives and, when `pulse`, swells to `PULSE_PEAK` and back once, `PULSE_MS` long, right after. Pure.
+fn cover_scale(enter_ms: f32, ix: usize, pulse: bool) -> f32 {
+    let pop = POP_FROM + (1.0 - POP_FROM) * arrival_at(enter_ms, ix);
+    if !pulse {
+        return pop;
+    }
+    let t = ((enter_ms - (ix as f32 * STAGGER_MS + ITEM_MS)) / PULSE_MS).clamp(0.0, 1.0);
+    let swell = if t < 0.5 { ease_out(t * 2.0) } else { ease_out((1.0 - t) * 2.0) };
+    pop + (PULSE_PEAK - 1.0) * swell
+}
+
 /// The slide's colours: the text roles are always the identity's; the ground, the lines, the planes and the
 /// bright come from the cover's field when the slide has one, else they are the canonical tokens.
 #[derive(Clone, Copy)]
@@ -373,6 +419,8 @@ pub struct WrappedPage {
     swatches: Swatches,
     /// How the slide's designed measures scale to this window (set at every draw).
     scale: f32,
+    /// The slide that was on before the last change, while it cross-fades out (`FADE_MS`).
+    leaving: Option<usize>,
     /// How long the slide has been on, in ms, for the staggered entrance (set at every draw; large under
     /// reduced motion, so that everything is there at once).
     enter_ms: f32,
@@ -413,6 +461,7 @@ impl WrappedPage {
             saving_poster: false,
             swatches: Swatches::new(),
             scale: 1.0,
+            leaving: None,
             enter_ms: ENTRANCE_END_MS,
             spot: PlayingSpot::new(),
             focus: cx.focus_handle(),
@@ -464,6 +513,7 @@ impl WrappedPage {
     fn reset_story(&mut self) {
         let now = Instant::now();
         self.slide = 0;
+        self.leaving = None;
         self.slide_started = now;
         self.slide_elapsed = Duration::ZERO;
         self.last_tick = Some(now);
@@ -530,6 +580,7 @@ impl WrappedPage {
         let clamped = target.min(SLIDE_COUNT - 1);
         if clamped != self.slide {
             let now = Instant::now();
+            self.leaving = Some(self.slide);
             self.slide = clamped;
             self.slide_started = now;
             self.slide_elapsed = Duration::ZERO;
@@ -709,19 +760,49 @@ impl WrappedPage {
     fn chrome(&self, progress: f32, paused: bool, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
         let segments = (0..SLIDE_COUNT).map(|ix| {
             let fill_t = segment_fill(ix, self.slide, progress);
+            let active = ix == self.slide && fill_t > 0.0 && fill_t < 1.0;
+            // The filled part is `text-primary` a little softened; the active one's leading edge is brighter,
+            // with a soft halo of the slide's bright just behind it.
+            let mut fill = div()
+                .relative()
+                .h_full()
+                .w(gpui::relative(fill_t))
+                .rounded(r(identity::shape::PILL))
+                .bg(if active { ink.text.opacity(0.82) } else { ink.text });
+            if active {
+                fill = fill
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h_full()
+                            .w(dp(SEGMENT_H * 4.0))
+                            .rounded(r(identity::shape::PILL))
+                            .bg(ink.accent.opacity(0.45)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h_full()
+                            .w(dp(SEGMENT_H * 1.6))
+                            .rounded(r(identity::shape::PILL))
+                            .bg(ink.text),
+                    );
+            }
             div()
                 .id(("wrapped-seg", ix))
                 .flex_1()
-                .h(dp(4.0))
+                .h(dp(SEGMENT_H))
                 .rounded(r(identity::shape::PILL))
                 .bg(ink.line)
                 .overflow_hidden()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_slide(ix, cx)))
-                .child(
-                    div().h_full().w(gpui::relative(fill_t)).rounded(r(identity::shape::PILL)).bg(ink.text),
-                )
+                .child(fill)
         });
 
         let pause_icon = if paused { sprite::ICON_PLAY } else { sprite::ICON_PAUSE };
@@ -873,19 +954,40 @@ impl WrappedPage {
         div().relative().top(dp((1.0 - arrived) * ITEM_RISE)).opacity(arrived).child(content)
     }
 
+    /// `target` as far as the counter of element `ix` has counted: 0 up to `target` over `COUNT_MS`, eased.
+    fn counted(&self, target: u64, ix: usize) -> u64 {
+        scaled_count(target, count_progress(self.enter_ms, ix))
+    }
+
+    /// Cover element `ix` of the entrance: it fades in and grows from 0.9 to 1.0, and with `pulse` swells once
+    /// more by 3% right after. The cover keeps its `side` of room in the layout, so nothing around it moves.
+    fn reveal_cover(&self, ix: usize, side: f32, pulse: bool, cover: impl FnOnce(f32) -> Cover) -> Div {
+        let arrived = self.arrival(ix);
+        let drawn = side * cover_scale(self.enter_ms, ix, pulse);
+        div()
+            .flex_none()
+            .w(dp(side))
+            .h(dp(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(arrived)
+            .child(div().flex_none().child(cover(drawn)))
+    }
+
     // ---------------------------------------------------------------------------------------------------
     // Slides
 
     fn render_slide(&self, slide: Slide, enter_t: f32, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
         match slide {
             Slide::Intro => self.slide_intro(ink, cx),
-            Slide::Minutes => self.slide_minutes(enter_t, ink),
+            Slide::Minutes => self.slide_minutes(ink),
             Slide::Moment => self.slide_moment(enter_t, ink),
-            Slide::Artist => self.slide_artist(enter_t, ink),
+            Slide::Artist => self.slide_artist(ink),
             Slide::Artists => self.slide_artists(ink),
-            Slide::Song => self.slide_song(enter_t, ink),
+            Slide::Song => self.slide_song(ink),
             Slide::Songs => self.slide_songs(ink, cx),
-            Slide::Aura => self.slide_aura(enter_t, ink),
+            Slide::Aura => self.slide_aura(ink),
             Slide::Summary => self.slide_summary(ink, cx),
         }
     }
@@ -937,10 +1039,9 @@ impl WrappedPage {
         let column = |first: usize, drop: f32| {
             let mut col = div().flex().flex_col().gap(dp(self.s(S4))).pt(dp(self.s(drop)));
             for (ix, url) in sources.iter().skip(first).step_by(2).take(2).enumerate() {
-                col = col.child(self.reveal(
-                    2 + first + ix * 2,
-                    Cover::new(side).radius(identity::shape::TILE).url(Some(SharedString::from(url.clone()))),
-                ));
+                col = col.child(self.reveal_cover(2 + first + ix * 2, side, false, |drawn| {
+                    Cover::new(drawn).radius(identity::shape::TILE).url(Some(SharedString::from(url.clone())))
+                }));
             }
             col
         };
@@ -952,9 +1053,9 @@ impl WrappedPage {
     }
 
     /// 2. Minutes listened: the number at a scale that fills the canvas, the three counts as a column.
-    fn slide_minutes(&self, enter_t: f32, ink: Ink) -> AnyElement {
+    fn slide_minutes(&self, ink: Ink) -> AnyElement {
         let report = &self.report;
-        let minutes = thousands(scaled_count(report.total_minutes, enter_t));
+        let minutes = thousands(self.counted(report.total_minutes, 2));
         let stat = |ix: usize, label: &str, value: u64| {
             self.reveal(
                 4 + ix,
@@ -966,7 +1067,7 @@ impl WrappedPage {
                     .flex()
                     .flex_col()
                     .gap(dp(S1))
-                    .child(self.mono(thousands(scaled_count(value, enter_t)), 76.0, ink.text))
+                    .child(self.mono(thousands(self.counted(value, 4 + ix)), 76.0, ink.text))
                     .child(self.mono(label.to_uppercase(), 13.0, ink.muted)),
             )
         };
@@ -1091,18 +1192,15 @@ impl WrappedPage {
     }
 
     /// 4. The top artist: the portrait as large as the canvas allows, the name as a statement.
-    fn slide_artist(&self, enter_t: f32, ink: Ink) -> AnyElement {
+    fn slide_artist(&self, ink: Ink) -> AnyElement {
         let Some(artist) = self.report.top_artists.first() else {
             return self.empty_slide(ink);
         };
         let side = self.s(470.0);
-        let plays = thousands(scaled_count(u64::from(artist.plays), enter_t));
-        let left = self.reveal(
-            0,
-            div()
-                .flex_none()
-                .child(Cover::new(side).circle().url(artist.cover_url.clone().map(SharedString::from))),
-        );
+        let plays = thousands(self.counted(u64::from(artist.plays), 4));
+        let left = self.reveal_cover(0, side, true, |drawn| {
+            Cover::new(drawn).circle().url(artist.cover_url.clone().map(SharedString::from))
+        });
         let mut right = div()
             .flex()
             .flex_col()
@@ -1224,20 +1322,17 @@ impl WrappedPage {
     }
 
     /// 6. The top song: the cover large, the title as a statement.
-    fn slide_song(&self, enter_t: f32, ink: Ink) -> AnyElement {
+    fn slide_song(&self, ink: Ink) -> AnyElement {
         let Some(top) = self.report.top_tracks.first() else {
             return self.empty_slide(ink);
         };
         let side = self.s(470.0);
-        let plays = thousands(scaled_count(u64::from(top.plays), enter_t));
-        let left = self.reveal(
-            0,
-            div().flex_none().child(
-                Cover::new(side)
-                    .radius(identity::shape::TILE)
-                    .url(top.track.cover_url.clone().map(SharedString::from)),
-            ),
-        );
+        let plays = thousands(self.counted(u64::from(top.plays), 5));
+        let left = self.reveal_cover(0, side, true, |drawn| {
+            Cover::new(drawn)
+                .radius(identity::shape::TILE)
+                .url(top.track.cover_url.clone().map(SharedString::from))
+        });
         let playing = self.now.is_some_and(|(id, state)| id == top.track.id && state == PlayState::Playing);
         let mut right = div()
             .flex()
@@ -1374,7 +1469,7 @@ impl WrappedPage {
     }
 
     /// 8. The listening aura, with what the year added up to.
-    fn slide_aura(&self, enter_t: f32, ink: Ink) -> AnyElement {
+    fn slide_aura(&self, ink: Ink) -> AnyElement {
         let report = &self.report;
         let cell = |ix: usize, glyph: Glyph, value: String, label: &str| {
             self.reveal(
@@ -1412,27 +1507,22 @@ impl WrappedPage {
             .child(cell(
                 0,
                 icons::SPEAKER,
-                format!("{}%", scaled_count(u64::from(report.lossless_percent), enter_t)),
+                format!("{}%", self.counted(u64::from(report.lossless_percent), 3)),
                 "Lossless",
             ))
             .child(cell(
                 1,
                 icons::GROUPS,
-                thousands(scaled_count(report.unique_artists as u64, enter_t)),
+                thousands(self.counted(report.unique_artists as u64, 4)),
                 "Artisti",
             ))
             .child(cell(
                 2,
                 icons::MUSIC_NOTE,
-                thousands(scaled_count(report.unique_tracks as u64, enter_t)),
+                thousands(self.counted(report.unique_tracks as u64, 5)),
                 "Brani diversi",
             ))
-            .child(cell(
-                3,
-                icons::HEADPHONES,
-                thousands(scaled_count(report.total_plays, enter_t)),
-                "Ascolti",
-            ));
+            .child(cell(3, icons::HEADPHONES, thousands(self.counted(report.total_plays, 6)), "Ascolti"));
         self.split(left, right).into_any_element()
     }
 
@@ -1606,7 +1696,7 @@ impl WrappedPage {
             .child(self.reveal(
                 2,
                 self.body_text(
-                    "Salvalo come playlist, condividilo come immagine o riascolta tutto da capo.",
+                    "Condividilo come immagine, salvalo come playlist o riascolta tutto da capo.",
                     17.0,
                     page.muted,
                 ),
@@ -1621,25 +1711,25 @@ impl WrappedPage {
                         .flex_col()
                         .gap(dp(S3))
                         .child(
-                            Button::new("wrapped-playlist", "Salva come playlist")
+                            Button::new("wrapped-share", "Condividi il tuo Wrapped")
                                 .primary()
+                                .large()
+                                .icon(icons::ICON_SHARE)
+                                .width(button_w)
+                                .loading(self.saving_poster)
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.save_poster_png(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("wrapped-playlist", "Salva come playlist")
+                                .secondary()
                                 .large()
                                 .icon(icons::ICON_PLAYLIST_ADD)
                                 .width(button_w)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.create_wrapped_playlist(cx)
                                 })),
-                        )
-                        .child(
-                            Button::new("wrapped-export", "Esporta immagine")
-                                .secondary()
-                                .large()
-                                .icon(icons::ICON_IMAGE_DOWN)
-                                .width(button_w)
-                                .loading(self.saving_poster)
-                                .on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.save_poster_png(cx)),
-                                ),
                         )
                         .child(
                             Button::new("wrapped-replay", "Riascolta")
@@ -1652,6 +1742,11 @@ impl WrappedPage {
                 ),
             );
         self.split(self.reveal(0, card), actions).into_any_element()
+    }
+
+    /// The colours of `slide`: its cover's field, or the neutral tokens (the empty story, the summary's page).
+    fn slide_ink(&self, slide: Slide, empty: bool) -> Ink {
+        Ink::new(if empty || slide == Slide::Summary { None } else { self.field_for(slide) })
     }
 
     /// The report has nothing to tell yet: one calm slide.
@@ -1701,6 +1796,7 @@ impl Render for WrappedPage {
             }
             self.last_tick = Some(now);
             if self.slide_elapsed >= SLIDE_DURATION {
+                self.leaving = Some(self.slide);
                 self.slide = next_slide_index(self.slide);
                 self.slide_elapsed = Duration::ZERO;
                 self.slide_started = now;
@@ -1719,6 +1815,11 @@ impl Render for WrappedPage {
         if self.enter_ms < ENTRANCE_END_MS {
             window.request_animation_frame();
         }
+        // The cross-fade: the slide that was on stays drawn (fully arrived) under the new one while it fades out.
+        let fade = if motion::reduced(cx) { 1.0 } else { fade_progress(self.enter_ms) };
+        if fade >= 1.0 {
+            self.leaving = None;
+        }
         let progress = if self.slide + 1 >= SLIDE_COUNT {
             1.0
         } else {
@@ -1728,7 +1829,9 @@ impl Render for WrappedPage {
         let slide = if empty { Slide::Intro } else { SLIDES[self.slide.min(SLIDE_COUNT - 1)] };
         let navigable = !empty && slide != Slide::Summary;
         // The slide's colours: the field of its cover, or the neutral tokens (the empty story, the summary's page).
-        let ink = Ink::new(if empty || slide == Slide::Summary { None } else { self.field_for(slide) });
+        let ink = self.slide_ink(slide, empty);
+        let leaving = self.leaving.filter(|_| !empty).map(|ix| SLIDES[ix.min(SLIDE_COUNT - 1)]);
+        let leaving_ink = leaving.map(|gone| self.slide_ink(gone, false));
 
         let mut root = div()
             .id("wrapped-page")
@@ -1738,9 +1841,15 @@ impl Render for WrappedPage {
             .size_full()
             .overflow_hidden()
             .bg(md::window())
+            // The colour fields cross-fade with the slides: the old one stays as the ground and the new one
+            // comes in over it, so there is never a bare page between two slides.
+            .children(leaving_ink.map(|gone| div().absolute().top_0().left_0().size_full().bg(gone.ground)))
             .child(
-                // The slide's colour field comes in over the page ground as the slide arrives.
-                div().absolute().top_0().left_0().size_full().bg(ink.ground).opacity(self.arrival(0)),
+                div().absolute().top_0().left_0().size_full().bg(ink.ground).opacity(if leaving.is_some() {
+                    fade
+                } else {
+                    self.arrival(0)
+                }),
             )
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 this.toggle_pause(cx);
@@ -1795,6 +1904,20 @@ impl Render for WrappedPage {
                 );
         }
 
+        // The slide that is leaving, drawn as it stood once fully arrived; the new one grows in from 95%.
+        let base_scale = self.scale;
+        let base_enter = self.enter_ms;
+        let outgoing = leaving.map(|gone| {
+            self.enter_ms = ENTRANCE_END_MS;
+            let element = self.render_slide(gone, 1.0, leaving_ink.unwrap_or(ink), cx);
+            self.enter_ms = base_enter;
+            element
+        });
+        if leaving.is_some() {
+            self.scale = base_scale * enter_scale(fade);
+        }
+        let incoming = if empty { self.empty_slide(ink) } else { self.render_slide(slide, enter_t, ink, cx) };
+        self.scale = base_scale;
         let body = div()
             .id("wrapped-body")
             .flex_1()
@@ -1805,7 +1928,21 @@ impl Render for WrappedPage {
             .flex_col()
             .justify_center()
             .relative()
-            .child(if empty { self.empty_slide(ink) } else { self.render_slide(slide, enter_t, ink, cx) });
+            .children(outgoing.map(|gone| {
+                // Out of the layout, over the same area, and not to be touched while it goes.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .opacity(1.0 - fade)
+                    .occlude()
+                    .child(gone)
+            }))
+            .child(div().w_full().opacity(if leaving.is_some() { fade } else { 1.0 }).child(incoming));
 
         let chrome = if empty {
             // Nothing to count: only the edition and the way out.
@@ -1933,6 +2070,40 @@ mod tests {
         for ix in 0..10 {
             assert_eq!(arrival_at(ENTRANCE_END_MS, ix), 1.0);
         }
+    }
+
+    #[test]
+    fn counters_count_up_over_a_second_and_a_half_and_end_before_the_entrance_does() {
+        assert_eq!(count_progress(0.0, 2), 0.0);
+        let mid = 2.0 * STAGGER_MS + COUNT_MS / 2.0;
+        assert!(count_progress(mid, 2) > 0.5 && count_progress(mid, 2) < 1.0);
+        assert_eq!(count_progress(2.0 * STAGGER_MS + COUNT_MS, 2), 1.0);
+        for ix in 0..8 {
+            assert_eq!(count_progress(ENTRANCE_END_MS, ix), 1.0);
+        }
+        assert_eq!(scaled_count(1000, count_progress(ENTRANCE_END_MS, 7)), 1000);
+    }
+
+    #[test]
+    fn slides_cross_fade_and_scale_up_into_place() {
+        assert_eq!(fade_progress(0.0), 0.0);
+        assert_eq!(fade_progress(FADE_MS), 1.0);
+        assert!(fade_progress(FADE_MS / 2.0) > 0.5);
+        assert!((enter_scale(0.0) - 0.95).abs() < 1e-6);
+        assert_eq!(enter_scale(1.0), 1.0);
+    }
+
+    #[test]
+    fn covers_grow_in_and_the_top_ones_pulse_once() {
+        assert!((cover_scale(0.0, 0, false) - POP_FROM).abs() < 1e-6);
+        assert_eq!(cover_scale(ENTRANCE_END_MS, 0, false), 1.0);
+        // The pulse starts when the cover has arrived, peaks and settles back to 1.0.
+        let landed = ITEM_MS;
+        assert!((cover_scale(landed, 0, true) - 1.0).abs() < 1e-6);
+        let peak = cover_scale(landed + PULSE_MS / 2.0, 0, true);
+        assert!((peak - PULSE_PEAK).abs() < 1e-4);
+        assert!((cover_scale(landed + PULSE_MS, 0, true) - 1.0).abs() < 1e-6);
+        assert!(cover_scale(ENTRANCE_END_MS, 0, true) <= 1.0 + 1e-6);
     }
 
     #[test]

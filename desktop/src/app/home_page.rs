@@ -1639,6 +1639,11 @@ impl HomePage {
     /// Prominent Moonlit editorial cards for Interactive DJ (`Page::Dj`) and «Il tuo Wrapped» (`Page::Wrapped`).
     fn spotlight(&self, cx: &mut Context<Self>) -> AnyElement {
         let dj_card = self.dj_card(cx);
+        // The Wrapped's card is there only in its season (28 November to 15 January); the DJ's holds the row alone.
+        if !psytify_core::wrapped::wrapped_available() {
+            let container = div().w_full().flex().flex_col().gap(dp(S4)).child(dj_card);
+            return div().px(dp(self.frame.margin)).pb(dp(S7)).child(container).into_any_element();
+        }
         let wrapped_card = self.wrapped_card(cx);
         let container = if self.frame.inner >= SPOTLIGHT_SIDE_BY_SIDE {
             div()

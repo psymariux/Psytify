@@ -1080,7 +1080,14 @@ mod tests {
         let single =
             feed.releases.iter().find(|r| r.title == "Lucciole sul Po").expect("the followed single");
         assert!(single.is_new() && !single.is_album && single.kind_label() == "Singolo", "{titles:?}");
-        assert_eq!(feed.feature.as_ref().map(|r| r.title.as_str()), Some("Lucciole sul Po"));
+        // The feature rotates by day among the equally ranked followed new releases (`feed::lead`), so the
+        // test asks what holds on every day: it is one of them.
+        let feature = feed.feature.as_ref().expect("a feature");
+        assert!(
+            feature.is_new() && feed.news.iter().any(|r| r.id == feature.id),
+            "the feature is a followed new release: {}",
+            feature.title
+        );
         let album = feed.releases.iter().find(|r| r.title == "Stelle di Kyoto").expect("the popular album");
         assert!(album.is_new() && album.fans() == Some(2_400_000));
         assert!(!titles.contains(&"Concerto per la Neve"), "the old classic is left out: {titles:?}");

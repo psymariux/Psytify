@@ -266,6 +266,8 @@ test("collaborative playlist API: create, accept invite, authorize add/remove, r
     env,
   );
   assert.equal(forbiddenRevoke.status, 403);
+  // A refusal for a member who still has access is not a revocation.
+  assert.notEqual(((await forbiddenRevoke.json()) as { code?: string }).code, "access_revoked");
 
   // 6. Owner revokes collaborator "luca"
   const revokeRes = await handleRequest(
@@ -291,6 +293,8 @@ test("collaborative playlist API: create, accept invite, authorize add/remove, r
     env,
   );
   assert.equal(revokedDel.status, 403);
+  // The app drops a collaborator binding only on this code, never on the wording.
+  assert.equal(((await revokedDel.json()) as { code?: string }).code, "access_revoked");
 
   // 8. Owner removes track B cleanly
   const ownerDel = await handleRequest(

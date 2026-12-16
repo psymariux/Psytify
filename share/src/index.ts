@@ -738,11 +738,14 @@ async function runAll(
   return results;
 }
 
+/** Error code of a token that no active member holds (revoked or never valid). */
+export const ACCESS_REVOKED = "access_revoked";
+
 async function authorizeMember(
   db: D1DatabaseLike,
   playlistId: string,
   token: string | null,
-): Promise<{ playlist: PlaylistRow; handle: string; isOwner: boolean } | { status: number; error: string }> {
+): Promise<{ playlist: PlaylistRow; handle: string; isOwner: boolean } | { status: number; error: string; code?: string }> {
   if (!token) return { status: 401, error: "Token di autorizzazione mancante." };
   const playlist = await db
     .prepare("SELECT * FROM collab_playlists WHERE id = ?")
@@ -762,7 +765,9 @@ async function authorizeMember(
       return { playlist, handle: member.handle, isOwner: false };
     }
   }
-  return { status: 403, error: "Accesso non autorizzato o collaborazione revocata." };
+  // `access_revoked`: the token belongs to no active member (revoked, or never valid). The app drops a
+  // collaborator binding only on this code.
+  return { status: 403, error: "Accesso non autorizzato o collaborazione revocata.", code: ACCESS_REVOKED };
 }
 
 /** Normalises the configured fingerprints; falls back to the release certificate. */
@@ -1125,7 +1130,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
 
     if (existing) {
       const auth = await authorizeMember(db, playlistId, bearerToken(request));
-      if ("error" in auth) return jsonResponse(auth.status, { error: auth.error });
+      if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
       if (!auth.isOwner) return jsonResponse(403, { error: "Solo il proprietario può aggiornare i metadati." });
 
       const inviteCode = existing.invite_code ?? randomCode(8);
@@ -1294,7 +1299,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
       return jsonResponse(409, { error: "Questo handle collabora già a questa playlist." });
     }
     if (existingMember) {
-      return jsonResponse(403, { error: "Accesso revocato dal proprietario di questa playlist." });
+      return jsonResponse(403, { error: "Accesso revocato dal proprietario di questa playlist.", code: ACCESS_REVOKED });
     }
 
     const memberToken = randomToken();
@@ -1365,7 +1370,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const playlistId = tracksPostMatch[1].trim();
     if (!isValidUuid(playlistId)) return jsonResponse(400, { error: "ID playlist non valido." });
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
-    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error });
+    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
 
     const parsedBody = await readJsonBody<Record<string, unknown>>(request);
     if (!parsedBody.ok) return parsedBody.response;
@@ -1404,7 +1409,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
       return jsonResponse(400, { error: "ID non valido." });
     }
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
-    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error });
+    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
 
     const now = Date.now();
     await db
@@ -1430,7 +1435,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const playlistId = (revokeDeleteMatch?.[1] ?? revokePostMatch?.[1] ?? "").trim();
     if (!isValidUuid(playlistId)) return jsonResponse(400, { error: "ID playlist non valido." });
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
-    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error });
+    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
     if (!auth.isOwner) {
       return jsonResponse(403, { error: "Solo il proprietario può revocare un collaboratore." });
     }
@@ -1483,7 +1488,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const playlistId = inviteRotateMatch[1].trim();
     if (!isValidUuid(playlistId)) return jsonResponse(400, { error: "ID playlist non valido." });
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
-    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error });
+    if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
     if (!auth.isOwner) {
       return jsonResponse(403, { error: "Solo il proprietario può rigenerare il codice invito." });
     }

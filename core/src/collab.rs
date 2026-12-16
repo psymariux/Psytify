@@ -34,10 +34,9 @@ pub mod wire {
     /// `code` of the error JSON of a republish that lost a race (409) or sent no precondition (428).
     pub const CODE_PLAYLIST_CHANGED: &str = "playlist_changed";
     pub const CODE_PRECONDITION_REQUIRED: &str = "precondition_required";
-    /// `code`s the Worker may give a collaborator whose access was taken away.
-    pub const CODES_REVOKED: [&str; 3] = ["access_revoked", "collaboration_revoked", "revoked"];
-    /// The Worker's Italian text for the same, when it gives no `code` (the stem is matched).
-    pub const REVOKED_TEXT_STEM: &str = "revocat";
+    /// `code` the Worker gives a token that no active member holds (revoked, or never valid): the only
+    /// answer on which a collaborator binding is dropped.
+    pub const CODE_ACCESS_REVOKED: &str = "access_revoked";
     /// Largest body the Worker takes (413 above it).
     pub const MAX_BODY_BYTES: usize = 512_000;
 }
@@ -830,9 +829,7 @@ fn classify<T: serde::de::DeserializeOwned>(status: u16, text: &str) -> Result<T
     {
         return Err(CollabError::Changed { current_updated_at: body.current_updated_at });
     }
-    if matches!(status, 401 | 403)
-        && (wire::CODES_REVOKED.contains(&code) || message.to_lowercase().contains(wire::REVOKED_TEXT_STEM))
-    {
+    if matches!(status, 401 | 403) && code == wire::CODE_ACCESS_REVOKED {
         return Err(CollabError::Revoked);
     }
     Err(CollabError::Rejected(message))
@@ -1060,11 +1057,12 @@ mod tests {
 
     #[test]
     fn only_the_workers_own_json_can_say_access_was_revoked() {
-        let revoked: Result<CollabBundle, _> =
-            classify(403, &worker_error("Accesso non autorizzato o collaborazione revocata.", None));
-        assert_eq!(revoked.unwrap_err(), CollabError::Revoked);
         let by_code: Result<CollabBundle, _> = classify(403, &worker_error("x", Some("access_revoked")));
         assert_eq!(by_code.unwrap_err(), CollabError::Revoked);
+        // Only the code counts, never the wording: a 403 that merely mentions a revocation keeps the binding.
+        let by_text: Result<CollabBundle, _> =
+            classify(403, &worker_error("Accesso non autorizzato o collaborazione revocata.", None));
+        assert!(matches!(by_text.unwrap_err(), CollabError::Rejected(_)));
         // A firewall or access-gate page is not the Worker: nothing is lost.
         let waf: Result<CollabBundle, _> = classify(403, "<html><title>Attention Required</title></html>");
         assert_eq!(waf.unwrap_err(), CollabError::Blocked);

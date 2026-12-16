@@ -574,15 +574,34 @@ pub fn normalize_server(input: &str) -> Option<String> {
     (!url.is_empty() && url != default_api_url()).then(|| url.to_owned())
 }
 
-/// Normalizes a share site URL, falling back to [`DEFAULT_SHARE_BASE_URL`] if empty or invalid.
+/// Whether a URL points at this machine (`localhost`, `127.0.0.0/8`, `::1`): the only place where a share
+/// site may speak plain `http` (a local development Worker).
+pub fn is_loopback_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Normalizes a share site URL, falling back to [`DEFAULT_SHARE_BASE_URL`] if empty or invalid. `https`
+/// is always accepted; `http` only for a loopback host (a development Worker on this machine). A base
+/// with credentials, a query or a fragment is not a base.
 pub fn normalize_share_url(input: &str) -> String {
     let trimmed = input.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return DEFAULT_SHARE_BASE_URL.to_owned();
     }
     if let Ok(parsed) = reqwest::Url::parse(trimmed)
-        && matches!(parsed.scheme(), "https" | "http")
         && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && match parsed.scheme() {
+            "https" => true,
+            "http" => is_loopback_url(&parsed),
+            _ => false,
+        }
     {
         return trimmed.to_owned();
     }
@@ -835,6 +854,14 @@ mod tests {
         assert_eq!(CoreConfig::default().share_base_url, DEFAULT_SHARE_BASE_URL);
         assert_eq!(share_base_url(""), DEFAULT_SHARE_BASE_URL);
         assert_eq!(share_base_url("https://share.custom.dev/"), "https://share.custom.dev");
+        // Plain http only for a loopback development Worker; anything else falls back to the default.
+        assert_eq!(normalize_share_url("http://127.0.0.1:8787/"), "http://127.0.0.1:8787");
+        assert_eq!(normalize_share_url("http://localhost:8787"), "http://localhost:8787");
+        assert_eq!(normalize_share_url("http://[::1]:8787"), "http://[::1]:8787");
+        assert_eq!(normalize_share_url("http://share.custom.dev"), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(normalize_share_url("http://10.0.0.5:8787"), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(normalize_share_url("https://user:pw@share.custom.dev"), DEFAULT_SHARE_BASE_URL);
+        assert_eq!(normalize_share_url("ftp://share.custom.dev"), DEFAULT_SHARE_BASE_URL);
         let parsed: Config =
             serde_json::from_str(r#"{"share_base_url": "https://share.custom.dev/"}"#).unwrap();
         assert_eq!(parsed.core.share_base_url, "https://share.custom.dev/");

@@ -19,7 +19,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, div,
 };
 use psytify_core::api::Track;
-use psytify_core::collab::CollabRole;
+use psytify_core::collab::{CollabRole, InvitePreview};
 use psytify_core::command::{CollabCmd, ExternalCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
 use psytify_core::import_link::{PlaylistLink, SUPPORTED, playlist_link, video_link};
@@ -76,6 +76,11 @@ pub enum DialogRequest {
     Collab {
         id: Uuid,
         name: String,
+    },
+    /// «Unirti a «titolo» di @owner?» after an invite link was looked up. «Accetta» is the only way in:
+    /// no link joins a playlist by itself.
+    JoinCollab {
+        preview: InvitePreview,
     },
 }
 
@@ -194,7 +199,8 @@ impl PlaylistDialog {
             | DialogRequest::Unfriend { .. }
             | DialogRequest::PlaylistCover { .. }
             | DialogRequest::RemoveCover { .. }
-            | DialogRequest::Collab { .. } => None,
+            | DialogRequest::Collab { .. }
+            | DialogRequest::JoinCollab { .. } => None,
         };
         let placeholder = match &request {
             DialogRequest::ImportLink => "https://open.spotify.com/playlist/…",
@@ -312,6 +318,10 @@ impl PlaylistDialog {
         if self.cover == CoverStep::Working {
             return;
         }
+        // «Annulla» on an invite question: nothing was joined, the preview goes away.
+        if matches!(self.request, DialogRequest::JoinCollab { .. }) {
+            self.core.read(cx).collab(CollabCmd::DismissInvite);
+        }
         if matches!(self.cover, CoverStep::Failed(_)) {
             self.core.read(cx).social(SocialCmd::DismissCoverError);
         }
@@ -400,6 +410,15 @@ impl PlaylistDialog {
                 } else {
                     self.core.read(cx).collab(CollabCmd::CreateInvite { id: *id });
                     return;
+                }
+            }
+            DialogRequest::JoinCollab { preview } => {
+                // The only place that joins: the person pressed «Accetta» (or Enter on it).
+                self.core.read(cx).collab(CollabCmd::AcceptInvite { code: preview.code.clone() });
+                DialogEvent::Done {
+                    notice: Some(Notice::info("Mi unisco alla playlist…")),
+                    open: None,
+                    deleted: None,
                 }
             }
             DialogRequest::ImportLink => {
@@ -491,6 +510,11 @@ impl Render for PlaylistDialog {
             )
             .button(cancel)
             .button(ok("Togli").destructive()),
+            DialogRequest::JoinCollab { preview } => {
+                Dialog::new(SharedString::from(preview.question()), SharedString::from(preview.detail()))
+                    .button(cancel)
+                    .button(ok("Accetta").primary())
+            }
             DialogRequest::ImportLink => Dialog::new("Importa una playlist", import_hint())
                 .button(cancel)
                 .button(ok("Importa").primary()),

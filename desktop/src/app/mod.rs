@@ -67,9 +67,7 @@ use gpui::{
     Styled, Subscription, Window, deferred, div,
 };
 use psytify_core::api::{SourcePlaylist, Track};
-use psytify_core::command::{
-    CatalogCmd, CollabCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd,
-};
+use psytify_core::command::{CatalogCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd};
 use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, Snapshot, SocialView};
@@ -339,7 +337,7 @@ struct OpenMenu {
 /// The playlist list in the menu scrolls beyond ten entries.
 const MENU_LIST_MAX_H: f32 = 10.0 * psytify_design::tokens::size::MENU_ITEM_H;
 
-pub use psytify_core::deep_link::{DeepLink, DeepLinkSeek, now_epoch_ms, parse_deep_link, resolve_deep_seek};
+pub use psytify_core::deep_link::{DeepLink, DeepLinkSeek, parse_deep_link, parse_deep_link_with};
 
 fn find_track_in_snapshot(snapshot: &Snapshot, id: uuid::Uuid) -> Option<Track> {
     if let Some((_, track)) = snapshot.playback.queue.entries().find(|(_, t)| t.id == id) {
@@ -500,7 +498,6 @@ pub struct Shell {
     /// The playlist just created: it opens when the core publishes it.
     pending_playlist: Option<uuid::Uuid>,
     /// Pending Discord Listen-Along seek applied once the target track begins playing (`started > min_started`).
-    pending_deep_seek: Option<(uuid::Uuid, DeepLinkSeek, u64)>,
     /// The open «Altro» menu: the track, the panel and the playlists (id and name) taken on opening.
     menu: Option<OpenMenu>,
     /// Downloads queued or in progress: the number on the «Scaricati» entry of the sidebar.
@@ -571,6 +568,15 @@ impl Shell {
                     let core = core.clone();
                     let shell = this.clone();
                     move |text, _, cx| {
+                        // A Psytify link pasted into the field opens inside the app (never the browser): the
+                        // text is the clipboard's, so typing never opens one by accident.
+                        if shell
+                            .update(cx, |shell, cx| shell.open_pasted_share_link(text, cx))
+                            .unwrap_or(false)
+                        {
+                            core.read(cx).catalog(CatalogCmd::SearchInput(String::new()));
+                            return;
+                        }
                         // Every key goes to the core, which waits 300 ms after the last one before searching.
                         // A playlist link is not searched: Cerca offers to import it.
                         let link = search_page::pasted_link(text).is_some()
@@ -590,6 +596,10 @@ impl Shell {
                     let shell = this.clone();
                     move |text, _, cx| match (search_page::pasted_video(text), search_page::pasted_link(text))
                     {
+                        // Enter on a Psytify share link (sharemusic.psymariux.dev or psytify://) opens it here.
+                        _ if shell
+                            .update(cx, |shell, cx| shell.open_share_link(text, cx))
+                            .unwrap_or(false) => {}
                         // Enter on a video link plays it, on a playlist link imports it: as the rows of Cerca.
                         (Some(url), _) => {
                             shell.update(cx, |shell, cx| shell.play_video_link(url, cx)).ok();
@@ -741,7 +751,6 @@ impl Shell {
             toast_exit: crate::motion::Exit::default(),
             toast_last: None,
             pending_playlist: None,
-            pending_deep_seek: None,
             menu: None,
             busy_downloads: snapshot.downloads.busy_count(),
             unread_news: snapshot.library.unread_news,
@@ -1043,7 +1052,7 @@ impl Shell {
 
     /// Handles a `psytify://` deep link from launch arguments or the single-instance Unix socket.
     pub fn handle_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
-        match link {
+        match link.clone() {
             DeepLink::Jam { code } => {
                 self.core.read(cx).jam(JamCmd::Join { code, name: String::new() });
                 self.show(Page::Jam, cx);
@@ -1055,9 +1064,13 @@ impl Shell {
                     self.open_person(&handle, Some(id), cx);
                 }
             }
-            DeepLink::Collab { invite_code } => {
-                self.core.read(cx).collab(CollabCmd::AcceptInvite { code: invite_code });
-                self.notify(Notice::info("Accetto invito collaborativo…"), cx);
+            DeepLink::Collab { .. } => {
+                // Only a lookup (`collab_command` never joins): the question «Unirti a …?» opens when it
+                // is back, and only its «Accetta» joins. No web page, argument or socket write can.
+                if let Some(command) = link.collab_command() {
+                    self.core.read(cx).collab(command);
+                    self.notify(Notice::info("Cerco l'invito…"), cx);
+                }
             }
             DeepLink::Listen { track_id, seek } => {
                 let snapshot = self.core.read(cx).snapshot();
@@ -1091,9 +1104,8 @@ impl Shell {
     }
 
     fn play_deep_link_track(&mut self, track: Track, seek: DeepLinkSeek, cx: &mut Context<Self>) {
-        let min_started = self.core.read(cx).snapshot().playback.started;
-        self.pending_deep_seek = Some((track.id, seek, min_started));
-        self.core.read(cx).playback(PlaybackCmd::Play { tracks: Arc::from([track]), start: 0 });
+        // The core applies the point when the track has started.
+        self.core.read(cx).playback(PlaybackCmd::PlayFrom { track: Box::new(track), seek });
     }
 
     /// What to do when the core publishes: notices and the mark. The views update by themselves.
@@ -1144,20 +1156,6 @@ impl Shell {
             // A track with or without a clip moves the clip's place.
             #[cfg(feature = "video")]
             self.sync_panels(cx);
-            if let Some((target_id, seek, min_started)) = self.pending_deep_seek
-                && let Some(current) = snapshot.playback.queue.current()
-                && current.id == target_id
-            {
-                if snapshot.playback.is_playing() && snapshot.playback.started > min_started {
-                    self.pending_deep_seek = None;
-                    let target = resolve_deep_seek(seek, now_epoch_ms(), current.duration_ms);
-                    if !target.is_zero() {
-                        core.read(cx).playback(PlaybackCmd::SeekTo(target));
-                    }
-                } else if matches!(snapshot.playback.state, PlaybackState::Error(_)) {
-                    self.pending_deep_seek = None;
-                }
-            }
         }
         // The setting, or the server's video turning out unsuitable, changes what the lyrics areas show.
         #[cfg(feature = "video")]
@@ -1229,6 +1227,16 @@ impl Shell {
         }
         if let Some(id) = heard.open_collab_playlist {
             self.show(Page::Playlist(id), cx);
+        }
+        if let Some(preview) = heard.ask_collab_invite {
+            match preview.joined_as {
+                // Already a member: nothing to ask.
+                Some(local) => {
+                    self.show(Page::Playlist(local), cx);
+                    self.notify(Notice::info("Fai già parte di questa playlist."), cx);
+                }
+                None => self.open_dialog(DialogRequest::JoinCollab { preview }, window, cx),
+            }
         }
     }
 
@@ -2248,6 +2256,30 @@ impl Shell {
         }
     }
 
+    /// Opens a Psytify link (`psytify://...` or a link of the share site) inside the app, with the same
+    /// handling as a deep link (a collab invite asks «Unirti a …?» first). `false` if `text` is no such link.
+    fn open_share_link(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let share_base = self.core.read(cx).snapshot().collab.share_base_url.clone();
+        let Some(link) = parse_deep_link_with(text, &share_base) else { return false };
+        self.handle_deep_link(link, cx);
+        true
+    }
+
+    /// The search field changed to `text`: if it is a Psytify link that the clipboard holds (it was pasted)
+    /// it opens here, and the field empties.
+    fn open_pasted_share_link(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let pasted = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|clip| clip.trim() == text.trim());
+        if !pasted || !self.open_share_link(text, cx) {
+            return false;
+        }
+        let field = self.search.clone();
+        cx.defer(move |cx| field.update(cx, |field, cx| field.set_text(String::new(), cx)));
+        true
+    }
+
     /// Plays the video of a pasted YouTube link: the server imports it and the core plays it (a link that
     /// does not work is a notice from the core).
     fn play_video_link(&mut self, url: String, cx: &mut Context<Self>) {
@@ -2259,6 +2291,10 @@ impl Shell {
     /// the row plays it.
     fn paste_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        // A Psytify link opens inside the app, as if it had been clicked.
+        if self.open_share_link(&text, cx) {
+            return;
+        }
         if search_page::pasted_video(&text).is_none() && search_page::pasted_link(&text).is_none() {
             return;
         }
@@ -3669,18 +3705,5 @@ mod tests {
             parse_deep_link("psytify://collab/INVITE42"),
             Some(DeepLink::Collab { invite_code: "INVITE42".to_owned() })
         );
-    }
-
-    #[test]
-    fn deep_link_seek_computes_elapsed_and_clamps_to_duration() {
-        assert_eq!(
-            resolve_deep_seek(DeepLinkSeek::StartedAtEpochMs(10_000), 25_000, 120_000),
-            Duration::from_secs(15)
-        );
-        assert_eq!(
-            resolve_deep_seek(DeepLinkSeek::StartedAtEpochMs(10_000), 500_000, 120_000),
-            Duration::from_secs(120)
-        );
-        assert_eq!(resolve_deep_seek(DeepLinkSeek::PositionMs(30_000), 0, 20_000), Duration::from_secs(20));
     }
 }

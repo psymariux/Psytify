@@ -112,6 +112,9 @@ pub trait CoreListener: Send + Sync {
     fn now_playing(&self, now: Option<NowPlaying>);
     /// Something to tell the person, briefly (an import that failed, an album saved).
     fn notice(&self, text: String, error: bool);
+    /// The core asks a question: a dialog to show as it is (an invite link was looked up: «Unirti a «titolo»
+    /// di @owner?»). The answer goes to `PsytifyCore::confirm_dialog` or `cancel_dialog` with `dialog.id`.
+    fn show_dialog(&self, dialog: DialogView);
     /// The core asks the app to open a page (a catalogue artist that is now on the server).
     fn open(&self, route: Route);
     /// Starting the core again failed (`Some`, with the reason), or a later start worked (`None`).
@@ -861,7 +864,12 @@ impl PsytifyCore {
     pub fn cancel_dialog(&self, dialog: u64) {
         let mut guard = self.inner.dialog.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.as_ref().is_some_and(|(id, _)| *id == dialog) {
-            *guard = None;
+            let closed = guard.take();
+            drop(guard);
+            // «Annulla» on an invite question: nothing was joined, the preview goes away.
+            if matches!(closed, Some((_, dialog::Request::JoinCollab { .. }))) {
+                self.inner.send(Command::Collab(CollabCmd::DismissInvite));
+            }
         }
     }
 
@@ -1168,13 +1176,17 @@ impl PsytifyCore {
         pages::search::explore_tiles(snapshot.as_deref().map(|snapshot| &*snapshot.catalog.genre_covers))
     }
 
-    /// Parses and handles a `psytify://...` or `https://sharemusic.psymariux.dev/...` deep link.
-    /// Returns `true` if the URI was recognized as a valid Psytify deep link.
+    /// Parses and handles a `psytify://...` or `https://sharemusic.psymariux.dev/...` deep link (also the
+    /// text of the search field: the app opens it itself, never the browser). Returns `true` if the text
+    /// was recognized as a valid Psytify link on the share site. A collab invite only asks the core to look
+    /// the invite up: the question «Unirti a …?» comes back through `CoreListener::show_dialog`, and only
+    /// its confirmation joins.
     pub fn open_deep_link(&self, uri: String) -> bool {
-        let Some(link) = psytify_core::deep_link::parse_deep_link(&uri) else {
+        let share_base = self.inner.snapshot().map(|s| s.collab.share_base_url.clone()).unwrap_or_default();
+        let Some(link) = psytify_core::deep_link::parse_deep_link_with(&uri, &share_base) else {
             return false;
         };
-        match link {
+        match link.clone() {
             psytify_core::deep_link::DeepLink::Jam { code } => {
                 self.inner.send(Command::Jam(JamCmd::Join { code, name: String::new() }));
                 self.inner.listener().open(Route::Jam);
@@ -1188,9 +1200,13 @@ impl PsytifyCore {
                     self.inner.listener().open(Route::FriendPlaylist { handle, id: id.to_string() });
                 }
             }
-            psytify_core::deep_link::DeepLink::Collab { invite_code } => {
-                self.inner.send(Command::Collab(CollabCmd::AcceptInvite { code: invite_code }));
-                self.inner.listener().notice("Accetto invito collaborativo…".to_owned(), false);
+            psytify_core::deep_link::DeepLink::Collab { .. } => {
+                // Only a lookup (`collab_command` never joins): joining waits for the person's
+                // confirmation of the preview.
+                if let Some(command) = link.collab_command() {
+                    self.inner.send(Command::Collab(command));
+                    self.inner.listener().notice("Cerco l'invito…".to_owned(), false);
+                }
             }
             psytify_core::deep_link::DeepLink::Listen { track_id, seek } => {
                 if let Some(snapshot) = self.inner.snapshot()
@@ -1220,6 +1236,13 @@ impl PsytifyCore {
         true
     }
 
+    /// Whether `text` (the search field) is a Psytify link on the share site: the app offers to open it
+    /// inside itself, and `open_deep_link` does. Pure, no side effect.
+    pub fn is_share_link(&self, text: String) -> bool {
+        let share_base = self.inner.snapshot().map(|s| s.collab.share_base_url.clone()).unwrap_or_default();
+        psytify_core::deep_link::parse_deep_link_with(&text, &share_base).is_some()
+    }
+
     /// Generates a share link for a local playlist (`https://sharemusic.psymariux.dev/p/<handle>/<id>`).
     pub fn playlist_share_url(&self, playlist_id: String) -> Option<String> {
         let id = playlist_id.parse::<Uuid>().ok()?;
@@ -1228,6 +1251,7 @@ impl PsytifyCore {
             snapshot.collab.playlists.get(&id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
                 psytify_core::collab::effective_handle(
                     snapshot.social.account.profile().map(|p| p.handle.as_str()),
+                    &snapshot.collab.guest_handle,
                 )
             });
         let remote_id = snapshot.collab.playlists.get(&id).map_or(id, |c| c.remote_playlist_id);
@@ -1290,16 +1314,9 @@ fn find_track_in_snapshot(snapshot: &psytify_core::Snapshot, id: Uuid) -> Option
 }
 
 fn play_deep_link_track_with(inner: &Arc<Inner>, track: Track, seek: psytify_core::deep_link::DeepLinkSeek) {
-    let duration_ms = track.duration_ms;
-    inner.send(Command::Playback(PlaybackCmd::Play { tracks: Arc::from([track]), start: 0 }));
-    let target = psytify_core::deep_link::resolve_deep_seek(
-        seek,
-        psytify_core::deep_link::now_epoch_ms(),
-        duration_ms,
-    );
-    if !target.is_zero() {
-        inner.send(Command::Playback(PlaybackCmd::SeekTo(target)));
-    }
+    // One command: the core applies the point when the track has started (a seek sent right after a
+    // `Play` would be ignored while it loads).
+    inner.send(Command::Playback(PlaybackCmd::PlayFrom { track: Box::new(track), seek }));
 }
 
 /// A tile of «Esplora generi e mood» on the idle Search screen.

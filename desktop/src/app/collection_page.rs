@@ -666,6 +666,7 @@ impl CollectionPage {
                 self.collab.playlists.get(&id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
                     psytify_core::collab::effective_handle(
                         self.social.account.profile().map(|p| p.handle.as_str()),
+                        &self.collab.guest_handle,
                     )
                 });
             let remote_id = self.collab.playlists.get(&id).map_or(id, |c| c.remote_playlist_id);

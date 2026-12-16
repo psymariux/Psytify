@@ -397,6 +397,18 @@ impl Pump {
                 CollabEvent::InviteReady { url, .. } => {
                     listener.notice(format!("Link invito pronto: {url}"), false);
                 }
+                // An invite was looked up: the person is asked (a dialog), unless already in.
+                CollabEvent::InvitePreviewed(preview) => match preview.joined_as {
+                    Some(local) => {
+                        listener.notice("Fai già parte di questa playlist.".to_owned(), false);
+                        listener.open(Route::Playlist { id: local.to_string() });
+                    }
+                    None => {
+                        let view = inner
+                            .open_dialog(crate::dialog::Request::JoinCollab { preview: preview.clone() });
+                        listener.show_dialog(view);
+                    }
+                },
                 other => listener.notice(other.message(), other.is_error()),
             }
         }

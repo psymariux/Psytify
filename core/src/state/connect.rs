@@ -18,6 +18,7 @@ use crate::connect::link::{AccountSecret, ConnectOp, Event};
 use crate::connect::protocol::{
     ControlCommand, DeviceKind, MAX_TRANSFER_QUEUE, QUEUE_HEAD_LIMIT, RemoteState,
 };
+use crate::deep_link::{now_epoch_ms, resolve_deep_seek};
 use crate::effect::Effect;
 use crate::player::{Clock, PlaybackState, Repeat, seek};
 use crate::state::playback::{PlaybackCmd, PlaybackView};
@@ -449,6 +450,15 @@ impl Connect {
                 tracks: tracks.iter().take(MAX_TRANSFER_QUEUE).cloned().collect(),
                 index: *start,
                 position_ms: 0,
+                playing: true,
+            },
+            PlaybackCmd::PlayFrom { track, seek } => ControlCommand::Transfer {
+                tracks: vec![(**track).clone()],
+                index: 0,
+                position_ms: u64::try_from(
+                    resolve_deep_seek(*seek, now_epoch_ms(), track.duration_ms).as_millis(),
+                )
+                .unwrap_or(u64::MAX),
                 playing: true,
             },
             PlaybackCmd::ShufflePlay(tracks) => ControlCommand::Transfer {

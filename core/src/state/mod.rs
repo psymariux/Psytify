@@ -405,7 +405,9 @@ impl CoreState {
                 Done::Social(done) => self.social.done(done, now, &mut effects),
                 Done::Jam(done) => self.jam.done(done, now, &mut effects),
                 Done::Dj(done) => self.dj.done(done, now, &mut effects),
-                Done::Collab(done) => self.collab.done(done, now, &mut effects),
+                Done::Collab(done) => {
+                    self.collab.done(done, &self.library.view.playlists, now, &mut effects);
+                }
                 Done::Wrapped(result) => {
                     if let Ok(server) = result {
                         self.server_wrapped = Some(server);
@@ -423,6 +425,7 @@ impl CoreState {
                 self.downloads.start(&mut effects);
                 self.social.start(&mut effects);
                 self.connect.start_if_auto(&mut effects);
+                self.collab.start();
             }
             // Each domain saves through the settings: that is where the closing waits for the disk.
             Input::Shutdown => {
@@ -1536,7 +1539,10 @@ mod tests {
             Input::Done(Done::Collab(collab::Done::Published {
                 local_id: pid,
                 share_only: true,
-                result: Ok(bundle(Some("ABCD1234"), Some("owner-token"))),
+                result: Ok(crate::collab::Published {
+                    bundle: bundle(Some("ABCD1234"), Some("owner-token")),
+                    merged: None,
+                }),
             })),
             Instant::now(),
         );

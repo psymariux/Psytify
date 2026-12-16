@@ -646,7 +646,7 @@ fn a_playlist_row_knows_its_place_for_the_menu() {
     );
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Share),
-        Some((_, Target::SharePlaylist(url, shared))) if *shared == id && url.ends_with(&format!("/p/psytify/{id}"))
+        Some((_, Target::SharePlaylist(url, shared))) if *shared == id && url.contains("/p/ospite-") && url.ends_with(&format!("/{id}"))
     ));
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Delete),

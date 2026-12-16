@@ -23,6 +23,7 @@ enum Heard {
     Video(VideoSnapshot),
     Dj(Box<DjSnapshot>),
     Wrapped(Box<WrappedSnapshot>),
+    Dialog(crate::DialogView),
 }
 
 struct Recorder(Mutex<Sender<Heard>>);
@@ -43,6 +44,12 @@ impl CoreListener for Recorder {
     fn now_playing(&self, _now: Option<NowPlaying>) {}
 
     fn notice(&self, _text: String, _error: bool) {}
+
+    fn show_dialog(&self, dialog: crate::DialogView) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Heard::Dialog(dialog));
+        }
+    }
 
     fn open(&self, _route: Route) {}
 
@@ -182,6 +189,7 @@ fn the_first_state_of_each_domain_arrives_at_start() {
             Heard::Video(v) => video = Some(v),
             Heard::Dj(d) => dj = Some(d),
             Heard::Wrapped(w) => wrapped = Some(w),
+            Heard::Dialog(d) => panic!("unexpected dialog {d:?}"),
         }
     }
     // Lyrics and the clip come with the playback, before the Home.
@@ -543,12 +551,20 @@ fn deep_links_and_playlist_share_url_work_via_mobile_bridge() {
     let dir = data_dir();
     let (core, _rx) = start(&dir);
     assert!(!core.open_deep_link("https://example.com/nope".into()));
+    // A look-alike host, plain http and a link too long to be read are not Psytify links.
+    assert!(!core.open_deep_link("https://sharemusic.psymariux.dev.evil.example/collab/INVITE42".into()));
+    assert!(!core.open_deep_link("http://sharemusic.psymariux.dev/collab/INVITE42".into()));
+    assert!(!core.open_deep_link(format!("psytify://jam?code=K7QXM3&x={}", "a".repeat(3000))));
     assert!(core.open_deep_link("psytify://jam?code=K7QXM3".into()));
     let id = uuid::Uuid::from_u128(42);
     assert!(core.open_deep_link(format!("psytify://playlist/mario/{id}")));
     assert!(core.open_deep_link("psytify://collab/INVITE42".into()));
     let url = core.playlist_share_url(id.to_string()).expect("share url");
-    assert_eq!(url, format!("https://sharemusic.psymariux.dev/p/psytify/{id}"));
+    // Signed out, the link carries this install's own guest handle, not a name every install shares.
+    let prefix = "https://sharemusic.psymariux.dev/p/ospite-";
+    assert!(url.starts_with(prefix) && url.ends_with(&format!("/{id}")), "{url}");
+    // The same handle again: it is stored, not made at each call.
+    assert_eq!(core.playlist_share_url(id.to_string()).as_deref(), Some(url.as_str()));
     drop(core);
     let _ = std::fs::remove_dir_all(dir);
 }

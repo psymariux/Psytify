@@ -63,6 +63,9 @@ pub struct Heard {
     pub copy_collab_invite: Option<String>,
     /// Collaborative playlist joined via `CollabEvent::Accepted` to open.
     pub open_collab_playlist: Option<uuid::Uuid>,
+    /// An invite link was looked up (`CollabEvent::InvitePreviewed`): the window asks the person whether to
+    /// join (the last one, if more than one).
+    pub ask_collab_invite: Option<psytify_core::collab::InvitePreview>,
 }
 
 /// The last `seq` shown of each event ring.
@@ -167,8 +170,12 @@ impl Seen {
             let from = self.collab;
             for raised in snapshot.collab.events.iter().filter(|raised| raised.seq > from) {
                 self.collab = self.collab.max(raised.seq);
-                heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+                // The question is a dialog, not a notice.
+                if !matches!(raised.event, CollabEvent::InvitePreviewed(_)) {
+                    heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+                }
                 match &raised.event {
+                    CollabEvent::InvitePreviewed(preview) => heard.ask_collab_invite = Some(preview.clone()),
                     CollabEvent::InviteReady { url, .. } => heard.copy_collab_invite = Some(url.clone()),
                     CollabEvent::Accepted { playlist_id, .. } => {
                         heard.open_collab_playlist = Some(*playlist_id);
@@ -635,5 +642,44 @@ mod tests {
         // The same text with another tone is another notice.
         toasts.push(Notice::error("altro"));
         assert_eq!(toasts.waiting(), 2);
+    }
+
+    #[test]
+    fn an_invite_lookup_asks_a_question_and_a_failed_one_is_a_notice() {
+        use psytify_core::collab::InvitePreview;
+        use psytify_core::snapshot::{CollabRaised, CollabView};
+
+        let preview = InvitePreview {
+            code: "INVITE42".into(),
+            playlist_id: uuid::Uuid::from_u128(9),
+            title: "Notte".into(),
+            owner_handle: "mario".into(),
+            owner_name: "Mario".into(),
+            track_count: 2,
+            cover_url: None,
+            joined_as: None,
+        };
+        let with = |events: Vec<CollabEvent>| {
+            let ring = events
+                .into_iter()
+                .enumerate()
+                .map(|(i, event)| CollabRaised { seq: i as u64 + 1, event })
+                .collect();
+            Snapshot {
+                collab: Arc::new(CollabView { events: ring, ..CollabView::default() }),
+                ..Snapshot::default()
+            }
+        };
+        let mut seen = Seen::default();
+        let heard = seen.collect(&with(vec![CollabEvent::InvitePreviewed(preview.clone())]), all());
+        assert!(heard.notices.is_empty(), "the question is a dialog, not a notice");
+        assert_eq!(heard.ask_collab_invite, Some(preview.clone()));
+        // Nothing here joins: no accepted playlist to open.
+        assert!(heard.open_collab_playlist.is_none());
+
+        let mut seen = Seen::default();
+        let failed = CollabEvent::Failed("Invito non trovato.".into());
+        let heard = seen.collect(&with(vec![CollabEvent::InvitePreviewed(preview), failed]), all());
+        assert_eq!(heard.notices, vec![Notice::error("Invito non trovato.")]);
     }
 }

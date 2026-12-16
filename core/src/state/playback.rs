@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::api::client::is_rate_limited;
 use crate::api::{self, Album, ApiClient, ArtistPage, Quality, Track};
 use crate::config::{self, PlaybackFields, taste};
+use crate::deep_link::{DeepLinkSeek, now_epoch_ms, resolve_deep_seek};
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::feed::Feed;
@@ -166,6 +167,13 @@ pub enum PlaybackCmd {
     Play {
         tracks: Arc<[Track]>,
         start: usize,
+    },
+    /// Replaces the queue with this one track and starts it at the point of a shared link (Listen Along): the
+    /// position is worked out when the audio is open, so the time the track took to load is not lost. It
+    /// is the same for every frontend; a seek sent right after a `Play` would be ignored while loading.
+    PlayFrom {
+        track: Box<Track>,
+        seek: DeepLinkSeek,
     },
     /// Like [`PlaybackCmd::Play`], but the track waits at 0:00 in silence (state `Paused`, nothing of it heard
     /// or read) until [`PlaybackCmd::Release`], any other start, a stop or a toggle. The DJ uses it to keep
@@ -531,6 +539,8 @@ struct Target {
     track: Uuid,
     position: Duration,
     playing: bool,
+    /// A shared link's point: counted again when the audio opens (the load took time).
+    seek: Option<DeepLinkSeek>,
 }
 
 /// A request for automatic playback that is on its way.
@@ -923,6 +933,19 @@ impl Playback {
                 self.queue_mut().replace(tracks.to_vec(), start, seed);
                 self.start_current(now, effects);
             }
+            PlaybackCmd::PlayFrom { track, seek } => {
+                self.next_ticket();
+                let seed = self.next_seed();
+                // A lone track has nothing to repeat «all»: as in `Play`.
+                if self.view.queue.repeat() == Repeat::All {
+                    self.queue_mut().set_repeat(Repeat::Off);
+                }
+                let id = track.id;
+                let position = resolve_deep_seek(seek, now_epoch_ms(), track.duration_ms);
+                self.queue_mut().replace(vec![*track], 0, seed);
+                self.target = Some(Target { track: id, position, playing: true, seek: Some(seek) });
+                self.start_current(now, effects);
+            }
             PlaybackCmd::PlayHeld { tracks, start } => {
                 self.next_ticket();
                 let seed = self.next_seed();
@@ -960,8 +983,12 @@ impl Playback {
                 PlaybackState::Loading { track_id } => match &mut self.target {
                     Some(target) if target.track == track_id => target.playing = false,
                     _ => {
-                        self.target =
-                            Some(Target { track: track_id, position: Duration::ZERO, playing: false })
+                        self.target = Some(Target {
+                            track: track_id,
+                            position: Duration::ZERO,
+                            playing: false,
+                            seek: None,
+                        })
                     }
                 },
                 PlaybackState::Paused | PlaybackState::Stopped | PlaybackState::Error(_) => {}
@@ -1564,9 +1591,16 @@ impl Playback {
         // A track of the group: one moves to the shared position and, if the group is paused, one
         // stops there. A track different from the one expected discards the reference.
         if let Some(target) = self.target.take()
-            && self.view.queue.current().is_some_and(|t| t.id == target.track)
+            && let Some(current) = self.view.queue.current()
+            && current.id == target.track
         {
-            self.seek_to(target.position, now, effects);
+            // A shared link's point is counted from now: the load took time.
+            let position = target
+                .seek
+                .map_or(target.position, |seek| resolve_deep_seek(seek, now_epoch_ms(), current.duration_ms));
+            if target.seek.is_none() || !position.is_zero() {
+                self.seek_to(position, now, effects);
+            }
             if !target.playing {
                 self.pause(now, effects);
             }
@@ -1584,7 +1618,7 @@ impl Playback {
                 if let Some((track, position)) = resume
                     && self.view.queue.current().is_some_and(|current| current.id == track)
                 {
-                    self.target = Some(Target { track, position, playing: true });
+                    self.target = Some(Target { track, position, playing: true, seek: None });
                 }
             }
             PlaybackState::Loading { .. } => {}
@@ -1719,7 +1753,7 @@ impl Playback {
             queue.replace(tracks, index, seed);
         }
         let Some(track) = self.view.queue.entries().nth(index).map(|(_, t)| t.id) else { return };
-        let target = Target { track, position, playing };
+        let target = Target { track, position, playing, seek: None };
         // The track is already loading: it is enough to remember the position, without starting again.
         if let PlaybackState::Loading { track_id } = self.view.state
             && track_id == track
@@ -1774,7 +1808,7 @@ impl Playback {
             if let PlaybackState::Loading { track_id } = self.view.state
                 && track_id == target_track_id
             {
-                self.target = Some(Target { track: target_track_id, position, playing });
+                self.target = Some(Target { track: target_track_id, position, playing, seek: None });
                 return;
             }
             self.seek_to(position, now, effects);
@@ -1787,7 +1821,7 @@ impl Playback {
         let queue = self.queue_mut();
         queue.set_shuffle(false, seed);
         queue.replace(tracks, clamped_index, seed);
-        self.target = Some(Target { track: target_track_id, position, playing });
+        self.target = Some(Target { track: target_track_id, position, playing, seek: None });
         self.start_current(now, effects);
     }
 
@@ -3899,6 +3933,69 @@ mod tests {
         // Another track of the group loads from the start.
         rig.cmd(align(None, 1, secs(5), true));
         assert_eq!(rig.state(), PlaybackState::Loading { track_id: id(2) });
+    }
+
+    /// The seeks the audio was asked for, in order.
+    fn seeks(rig: &Rig) -> Vec<Duration> {
+        rig.ops
+            .iter()
+            .filter_map(|op| match op {
+                AudioOp::Seek(at) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shared_link_starts_the_track_at_its_point_without_a_seek_that_would_be_ignored() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayFrom {
+            track: Box::new(track(1, 200)),
+            seek: DeepLinkSeek::PositionMs(45_000),
+        });
+        // A seek sent now would be ignored: the track is still loading.
+        rig.cmd(PlaybackCmd::SeekTo(secs(99)));
+        assert!(seeks(&rig).is_empty());
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        assert!(seeks(&rig).is_empty(), "applied when the audio has opened the track");
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(seeks(&rig), [secs(45)], "the point is applied as the track starts");
+        assert!(rig.view().is_playing());
+        assert_eq!(rig.view().clock.at(rig.now), secs(45));
+        assert_eq!(rig.view().queue.len(), 1);
+    }
+
+    #[test]
+    fn a_shared_link_counts_its_wall_clock_point_when_the_audio_opens_and_clamps_it() {
+        let mut rig = Rig::new();
+        let started_30s_ago = crate::deep_link::now_epoch_ms().saturating_sub(30_000);
+        rig.cmd(PlaybackCmd::PlayFrom {
+            track: Box::new(track(1, 200)),
+            seek: DeepLinkSeek::StartedAtEpochMs(started_30s_ago),
+        });
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        let [at] = seeks(&rig)[..] else { panic!("{:?}", seeks(&rig)) };
+        assert!(at >= secs(30) && at < secs(40), "{at:?}");
+
+        // Past the end: the end of the track. Zero: no seek at all.
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayFrom {
+            track: Box::new(track(1, 20)),
+            seek: DeepLinkSeek::PositionMs(90_000),
+        });
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert_eq!(seeks(&rig), [secs(20)]);
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::PlayFrom { track: Box::new(track(1, 20)), seek: DeepLinkSeek::PositionMs(0) });
+        let (_, generation) = rig.loads().pop().expect("a load");
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert!(seeks(&rig).is_empty());
     }
 
     #[test]

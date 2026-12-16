@@ -36,6 +36,8 @@ pub enum RowArt {
     Round(Option<SharedString>),
     /// A sprite on a `GRAPHITE` field (the heart of «Brani che ti piacciono»), tinted `ICON_ACTIVE`.
     Sprite(&'static str),
+    /// A sprite in the accent on a soft accent wash: a feature entry (the DJ) among plain library rows.
+    Accent(&'static str),
     /// A monochrome glyph or brand mark on a `surface-container-highest` tile.
     Glyph(Glyph),
     /// No art (a ranking of names, where the index is already there).
@@ -217,6 +219,19 @@ pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .child(Icon::new(glyph, tint).size((side * 0.5).clamp(16.0, 32.0)))
+                .into_any_element()
+        }
+        RowArt::Accent(name) => {
+            let glyph = icons::for_sprite(name).unwrap_or(icons::MUSIC_NOTE);
+            div()
+                .flex_none()
+                .size(dp(side))
+                .rounded(dp(radius))
+                .bg(md::alpha(scheme.primary, 0.18))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(glyph, md::c(scheme.primary)).size((side * 0.5).clamp(16.0, 32.0)))
                 .into_any_element()
         }
         RowArt::Glyph(glyph) => {

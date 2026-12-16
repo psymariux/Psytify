@@ -1,5 +1,5 @@
 //! «Libreria»: what is yours, in one list, like the phone Library. At the top the title with «Nuova playlist»; then «Brani che ti
-//! piacciono» and the playlists (a click opens them; rename and delete on hover, through `Shell`'s dialog),
+//! piacciono» (and above it the DJ, whose only door is here) and the playlists (a click opens them; rename and delete on hover, through `Shell`'s dialog),
 //! the saved albums and the followed artists. Each section's rows flow into columns (desktop v2 §2) and the
 //! page enters with the page-enter move.
 //!
@@ -52,6 +52,8 @@ impl Section {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Heading(Section),
+    /// «Psytify DJ»: the interactive DJ, opened from here (it has no sidebar entry).
+    Dj,
     Liked,
     Playlist(usize),
     /// No playlist: a line on how to make one.
@@ -64,6 +66,7 @@ enum Row {
 fn plan(playlists: usize, albums: usize, artists: usize) -> Vec<Row> {
     let mut rows = Vec::with_capacity(playlists + albums + artists + 5);
     rows.push(Row::Heading(Section::Playlists));
+    rows.push(Row::Dj);
     rows.push(Row::Liked);
     rows.extend((0..playlists).map(Row::Playlist));
     if playlists == 0 {
@@ -105,7 +108,8 @@ fn run(row: &Row) -> Option<Section> {
         Row::Liked | Row::Playlist(_) => Some(Section::Playlists),
         Row::Album(_) => Some(Section::Albums),
         Row::Artist(_) => Some(Section::Artists),
-        Row::Heading(_) | Row::NoPlaylists => None,
+        // The DJ stays a full-width line above the playlists, in the list and in the grid.
+        Row::Heading(_) | Row::Dj | Row::NoPlaylists => None,
     }
 }
 /// The texts of an entry, ready.
@@ -362,6 +366,12 @@ impl LibraryPage {
                 };
                 plain_heading_at(section.title().into(), count.to_string().into(), margin).into_any_element()
             }
+            Row::Dj => ListRow::new("lib-dj", RowArt::Accent(sprite::ICON_RADIO), "Psytify DJ")
+                .inset(SPACE_3)
+                .soft()
+                .detail("Il tuo DJ interattivo")
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
+                .into_any_element(),
             Row::Liked => {
                 ListRow::new("lib-liked", RowArt::Sprite(sprite::ICON_HEART_FILL), "Brani che ti piacciono")
                     .inset(SPACE_3)
@@ -543,11 +553,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn liked_songs_and_playlists_come_first_then_albums_and_artists() {
+    fn the_dj_and_the_liked_songs_and_playlists_come_first_then_albums_and_artists() {
         assert_eq!(
             plan(2, 1, 1),
             vec![
                 Row::Heading(Section::Playlists),
+                Row::Dj,
                 Row::Liked,
                 Row::Playlist(0),
                 Row::Playlist(1),
@@ -561,7 +572,10 @@ mod tests {
 
     #[test]
     fn an_empty_library_still_has_the_liked_songs_and_says_how_to_make_a_playlist() {
-        assert_eq!(plan(0, 0, 0), vec![Row::Heading(Section::Playlists), Row::Liked, Row::NoPlaylists]);
+        assert_eq!(
+            plan(0, 0, 0),
+            vec![Row::Heading(Section::Playlists), Row::Dj, Row::Liked, Row::NoPlaylists]
+        );
     }
 
     #[test]

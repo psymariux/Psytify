@@ -15,8 +15,7 @@
 //! - Foot, left: the title and the artist. The transport, the seek line, the heart and the volume are the player
 //!   bar's, which stays on screen under the stage (D-024), so they are not repeated here; the full-screen clip
 //!   (no bar) keeps its own copy of them in its auto-hiding controls.
-//! - Top left: a small floating bar of round buttons: *Coda* (Q), the clip full screen (V, when the track has
-//!   one), the window's full screen (F11), *Impostazioni* (Ctrl+,), close (Esc).
+//! - Top left: a small floating bar of round buttons: *Coda* (Q), *Impostazioni* (Ctrl+,), close (Esc).
 //! - Foot, right: lyrics on and off, the clip and the cover (with a clip on offer), and the lyric size.
 //!
 //! Entering and leaving: `Shell` eases a reveal from 0 to 1 (or back) in `MOTION_PANEL` and shares it
@@ -53,7 +52,7 @@ use super::lyrics_view::{Look, LyricsView};
 use super::media::slot_height;
 use super::media::{Slot, media_slot};
 use super::now_panel::NowTrack;
-use crate::actions::{OpenSettings, ToggleFullscreen, ToggleQueue};
+use crate::actions::{OpenSettings, ToggleQueue};
 use crate::components::icon_button::IconButton;
 use crate::components::like_button::LikeButton;
 use crate::components::player_control::{PlayerControl, Repeat, Transport};
@@ -184,7 +183,8 @@ pub enum StageViewEvent {
     Close,
     /// The Cover / Video switch.
     Video(bool),
-    /// The full-screen clip on or off.
+    /// The full-screen clip on or off (no button asks for it any more; only a video build still leaves it).
+    #[cfg_attr(not(feature = "video"), allow(dead_code))]
     Full(bool),
 }
 
@@ -579,36 +579,15 @@ impl StageView {
             .children(children)
     }
 
-    /// The top bar: *Coda*, the clip full screen (with a clip), the window's full screen, *Impostazioni*,
-    /// close. Each is a real command of the window (an action, with its shortcut) or of the stage.
-    fn toolbar(&self, now: &NowTrack, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let fullscreen = window.is_fullscreen();
-        let entity = cx.entity().downgrade();
+    /// The top bar: *Coda*, *Impostazioni*, close. Each is a real command of the window (an action, with its
+    /// shortcut) or of the stage.
+    fn toolbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut buttons = vec![
             IconButton::new("stage-queue", sprite::ICON_QUEUE)
                 .tooltip("Coda", Some("Q"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleQueue), cx))
                 .into_any_element(),
         ];
-        if now.has_video {
-            buttons.push(
-                IconButton::new("stage-full", sprite::ICON_VIDEO)
-                    .tooltip("Video a schermo intero", Some("V"))
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(true))).ok();
-                    })
-                    .into_any_element(),
-            );
-        }
-        buttons.push(
-            IconButton::new(
-                "stage-window-full",
-                if fullscreen { sprite::ICON_FULLSCREEN_EXIT } else { sprite::ICON_FULLSCREEN },
-            )
-            .tooltip(if fullscreen { "Esci dallo schermo intero" } else { "Schermo intero" }, Some("F11"))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFullscreen), cx))
-            .into_any_element(),
-        );
         buttons.push(
             IconButton::new("stage-settings", sprite::ICON_SETTINGS)
                 .tooltip("Impostazioni", Some("Ctrl ,"))
@@ -841,17 +820,11 @@ impl StageView {
                 );
             }
         }
-        let lyrics_entity = entity.clone();
         let lyrics_btn = IconButton::new("stage-full-lyrics", sprite::ICON_LYRICS)
             .tooltip("Testo e copertina", None)
             .on_click(move |_, _, cx| {
                 // Turns the clip off (and keeps it off): the stage shows the cover and the lyrics.
-                lyrics_entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(false))).ok();
-            });
-        let exit = IconButton::new("stage-full-exit", sprite::ICON_FULLSCREEN_EXIT)
-            .tooltip("Esci dallo schermo intero", Some("Esc"))
-            .on_click(move |_, _, cx| {
-                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(false))).ok();
+                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(false))).ok();
             });
         let scrim = || md::window().opacity(0.72);
         Some(
@@ -873,7 +846,7 @@ impl StageView {
                         .flex()
                         .justify_end()
                         .bg(scrim())
-                        .child(Self::float([lyrics_btn.into_any_element(), exit.into_any_element()])),
+                        .child(Self::float([lyrics_btn.into_any_element()])),
                 )
                 .child(
                     div()
@@ -1001,13 +974,7 @@ impl Render for StageView {
             .child(Self::foot_scrim(block_h + layout.edge))
             .child(right)
             // In reading order, for Tab: the top bar, the titles, the foot's pair.
-            .child(
-                div()
-                    .absolute()
-                    .left(dp(layout.edge))
-                    .top(dp(layout.edge))
-                    .child(self.toolbar(&now, window, cx)),
-            )
+            .child(div().absolute().left(dp(layout.edge)).top(dp(layout.edge)).child(self.toolbar(cx)))
             .child(div().absolute().left(dp(layout.edge)).bottom(dp(layout.edge)).child(titles))
             .child(
                 div().absolute().right(dp(layout.edge)).bottom(dp(layout.edge)).child(self.foot_buttons(cx)),

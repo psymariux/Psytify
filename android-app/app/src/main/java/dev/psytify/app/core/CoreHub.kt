@@ -131,6 +131,10 @@ object CoreHub : CoreListener {
     /** A YouTube link shared to the app, waiting for the screen to play it. */
     val sharedLink: StateFlow<String?> = sharedLinkState.asStateFlow()
 
+    private val deepLinkState = MutableStateFlow<String?>(null)
+    /** A `psytify://` or `https://sharemusic.psymariux.dev/...` deep link waiting to be opened. */
+    val deepLink: StateFlow<String?> = deepLinkState.asStateFlow()
+
     private val offeredUpdateState = MutableStateFlow<String?>(null)
     /** Release tag surfaced by `updateOffered(tag)` for an immediate in-app prompt. */
     val offeredUpdate: StateFlow<String?> = offeredUpdateState.asStateFlow()
@@ -146,6 +150,17 @@ object CoreHub : CoreListener {
 
     fun takeSharedLink() {
         sharedLinkState.value = null
+    }
+
+    /** Records an incoming `ACTION_VIEW` deep link URI for the UI shell to route. */
+    fun openDeepLink(uri: String) {
+        if (uri.isNotBlank()) {
+            deepLinkState.value = uri
+        }
+    }
+
+    fun takeDeepLink() {
+        deepLinkState.value = null
     }
 
     /** Outlives the activity and the service: a stop started as they go away still finishes. */

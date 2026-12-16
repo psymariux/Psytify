@@ -168,6 +168,8 @@ pub const ICON_IMAGE_DOWN: &str = "icon_image_down";
 pub const ICON_RESTART: &str = "icon_restart";
 /// LAN Connect device picker button on the player bar (Lucide monitor-speaker, as Spotify Connect).
 pub const ICON_SPEAKER: &str = "icon_speaker";
+/// Share playlist link.
+pub const ICON_SHARE: &str = "icon_share_link";
 
 /// The Lucide glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -188,6 +190,7 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_IMAGE_DOWN => IMAGE_DOWN,
         ICON_RESTART => RESTART_ALT,
         ICON_SPEAKER => MONITOR_SPEAKER,
+        ICON_SHARE => SHARE,
         "icon_shuffle" => SHUFFLE,
         "icon_repeat" => REPEAT,
         "icon_repeat_one" => REPEAT_ONE,

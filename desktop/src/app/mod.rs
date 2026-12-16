@@ -67,7 +67,9 @@ use gpui::{
     Styled, Subscription, Window, deferred, div,
 };
 use psytify_core::api::{SourcePlaylist, Track};
-use psytify_core::command::{CatalogCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd};
+use psytify_core::command::{
+    CatalogCmd, CollabCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd,
+};
 use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, Snapshot, SocialView};
@@ -337,105 +339,7 @@ struct OpenMenu {
 /// The playlist list in the menu scrolls beyond ten entries.
 const MENU_LIST_MAX_H: f32 = 10.0 * psytify_design::tokens::size::MENU_ITEM_H;
 
-/// Target seek position encoded in a `psytify://listen` Discord Listen-Along link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeepLinkSeek {
-    /// Elapsed position since track start (`at=<pos_ms>`).
-    PositionMs(u64),
-    /// Wall-clock UTC epoch when playback started (`t=<start_epoch_ms>`).
-    StartedAtEpochMs(u64),
-}
-
-/// Parsed `psytify://` deep link from Discord Rich Presence or desktop launcher.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeepLink {
-    Listen { track_id: uuid::Uuid, seek: DeepLinkSeek },
-    Jam { code: String },
-}
-
-impl DeepLink {
-    /// Formats this deep link back into a canonical `psytify://` URI.
-    pub fn to_uri(&self) -> String {
-        match self {
-            Self::Listen { track_id, seek: DeepLinkSeek::PositionMs(ms) } => {
-                format!("psytify://listen?track={track_id}&at={ms}")
-            }
-            Self::Listen { track_id, seek: DeepLinkSeek::StartedAtEpochMs(epoch_ms) } => {
-                format!("psytify://listen?track={track_id}&t={epoch_ms}")
-            }
-            Self::Jam { code } => format!("psytify://jam/{code}"),
-        }
-    }
-}
-
-/// Parses `psytify://listen?track=<uuid>&t=<start_epoch_ms>` (or `at=<pos_ms>`) and `psytify://jam/<code>`.
-pub fn parse_deep_link(raw: &str) -> Option<DeepLink> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("psytify://")?;
-    let (path, query) = match rest.split_once('?') {
-        Some((p, q)) => (p.trim_matches('/'), q),
-        None => (rest.trim_matches('/'), ""),
-    };
-    if let Some(code) = path.strip_prefix("jam/") {
-        let code = code.split('/').next().unwrap_or("").trim();
-        if !code.is_empty() {
-            return Some(DeepLink::Jam { code: code.to_owned() });
-        }
-        return None;
-    }
-    if path == "jam" {
-        for pair in query.split('&').filter(|s| !s.is_empty()) {
-            if let Some((key, val)) = pair.split_once('=')
-                && matches!(key, "code" | "jam")
-                && !val.trim().is_empty()
-            {
-                return Some(DeepLink::Jam { code: val.trim().to_owned() });
-            }
-        }
-        return None;
-    }
-    if path != "listen" && !path.is_empty() {
-        return None;
-    }
-    let mut track_id = None;
-    let mut at_ms = None;
-    let mut start_epoch_ms = None;
-    for pair in query.split('&').filter(|s| !s.is_empty()) {
-        let Some((key, val)) = pair.split_once('=') else { continue };
-        let val = val.trim();
-        match key {
-            "jam" if !val.is_empty() => return Some(DeepLink::Jam { code: val.to_owned() }),
-            "track" => track_id = uuid::Uuid::parse_str(val).ok(),
-            "at" => at_ms = val.parse::<u64>().ok(),
-            "t" => start_epoch_ms = val.parse::<u64>().ok(),
-            _ => {}
-        }
-    }
-    let track_id = track_id?;
-    let seek = match (at_ms, start_epoch_ms) {
-        (Some(ms), _) => DeepLinkSeek::PositionMs(ms),
-        (None, Some(epoch_ms)) => DeepLinkSeek::StartedAtEpochMs(epoch_ms),
-        (None, None) => DeepLinkSeek::PositionMs(0),
-    };
-    Some(DeepLink::Listen { track_id, seek })
-}
-
-fn resolve_deep_seek(seek: DeepLinkSeek, now_epoch_ms: u64, duration_ms: u64) -> Duration {
-    let raw_ms = match seek {
-        DeepLinkSeek::PositionMs(ms) => ms,
-        DeepLinkSeek::StartedAtEpochMs(start_ms) => now_epoch_ms.saturating_sub(start_ms),
-    };
-    let clamped_ms = if duration_ms > 0 { raw_ms.min(duration_ms) } else { raw_ms };
-    Duration::from_millis(clamped_ms)
-}
-
-fn now_epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
-}
+pub use psytify_core::deep_link::{DeepLink, DeepLinkSeek, now_epoch_ms, parse_deep_link, resolve_deep_seek};
 
 fn find_track_in_snapshot(snapshot: &Snapshot, id: uuid::Uuid) -> Option<Track> {
     if let Some((_, track)) = snapshot.playback.queue.entries().find(|(_, t)| t.id == id) {
@@ -1144,6 +1048,17 @@ impl Shell {
                 self.core.read(cx).jam(JamCmd::Join { code, name: String::new() });
                 self.show(Page::Jam, cx);
             }
+            DeepLink::Playlist { handle, id } => {
+                if self.core.read(cx).snapshot().library.playlists.iter().any(|p| p.id == id) {
+                    self.show(Page::Playlist(id), cx);
+                } else {
+                    self.open_person(&handle, Some(id), cx);
+                }
+            }
+            DeepLink::Collab { invite_code } => {
+                self.core.read(cx).collab(CollabCmd::AcceptInvite { code: invite_code });
+                self.notify(Notice::info("Accetto invito collaborativo…"), cx);
+            }
             DeepLink::Listen { track_id, seek } => {
                 let snapshot = self.core.read(cx).snapshot();
                 if let Some(track) = find_track_in_snapshot(&snapshot, track_id) {
@@ -1308,6 +1223,12 @@ impl Shell {
         if let Some(id) = heard.open_artist {
             // The official catalogue's artist asked for by the search is on the server: its page opens.
             self.show(Page::Artist(id), cx);
+        }
+        if let Some(url) = heard.copy_collab_invite {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+        }
+        if let Some(id) = heard.open_collab_playlist {
+            self.show(Page::Playlist(id), cx);
         }
     }
 
@@ -3740,6 +3661,14 @@ mod tests {
         );
         assert_eq!(parse_deep_link("psytify://listen?track=not-a-uuid"), None);
         assert_eq!(parse_deep_link("https://example.com/listen"), None);
+        assert_eq!(
+            parse_deep_link(&format!("psytify://playlist/mario/{id}")),
+            Some(DeepLink::Playlist { handle: "mario".to_owned(), id })
+        );
+        assert_eq!(
+            parse_deep_link("psytify://collab/INVITE42"),
+            Some(DeepLink::Collab { invite_code: "INVITE42".to_owned() })
+        );
     }
 
     #[test]

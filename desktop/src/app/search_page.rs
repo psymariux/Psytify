@@ -837,15 +837,27 @@ impl SearchPage {
             }
         }
         if changed.library {
+            // The local matches read these three lists; a library change that leaves them alone (the listening
+            // clock, the stats) neither rebuilds the rows nor repaints.
+            let rows_stale = !snapshot.library.liked.same(&self.library.liked)
+                || !snapshot.library.recent.same(&self.library.recent)
+                || !snapshot.library.playlists.same(&self.library.playlists);
             self.library = Arc::clone(&snapshot.library);
-            self.liked = core.read(cx).liked();
+            let liked = core.read(cx).liked();
+            if !Arc::ptr_eq(&self.liked, &liked) {
+                self.liked = liked;
+                dirty = true;
+            }
             if !snapshot.library.search_history.same(&self.search_history) {
                 self.search_history = snapshot.library.search_history.clone();
+                dirty = true;
             }
-            if !self.catalog.search.submitted.is_empty() {
-                self.rebuild_rows(false);
+            if rows_stale {
+                if !self.catalog.search.submitted.is_empty() {
+                    self.rebuild_rows(false);
+                }
+                dirty = true;
             }
-            dirty = true;
         }
         if changed.downloads {
             self.downloads = Arc::clone(&snapshot.downloads);

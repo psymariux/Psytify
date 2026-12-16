@@ -199,6 +199,15 @@ internal fun Shell() {
             CoreHub.takeSharedLink()
             core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false)
         }
+        // A Psytify deep link (ACTION_VIEW: psytify://... or https://sharemusic.psymariux.dev/...).
+        val deepLink by CoreHub.deepLink.collectAsStateWithLifecycle()
+        LaunchedEffect(deepLink) {
+            val uri = deepLink ?: return@LaunchedEffect
+            CoreHub.takeDeepLink()
+            if (!core.openDeepLink(uri)) {
+                CoreHub.notice("Link Psytify non riconosciuto", true)
+            }
+        }
         val saved = rememberSaveableStateHolder()
         val stack = stacks[tab].orEmpty()
         // Every change of a back stack goes through here: a screen that leaves the stack leaves its saved state too

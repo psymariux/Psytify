@@ -120,6 +120,77 @@ fn is_public_host(host: &str) -> bool {
         && lower != "::1"
 }
 
+/// Maximum URL length accepted by Discord Rich Presence buttons.
+const MAX_BUTTON_URL_LEN: usize = 512;
+
+/// Builds a public share URL `<share_base>/listen?track=<id>[&t=<start_ms>]&title=...&artist=...[&cover=...]`.
+/// Drops optional fields if needed to stay within Discord's 512-char button URL limit.
+pub fn build_listen_url(
+    share_base_url: &str,
+    track_id: Uuid,
+    start_epoch_ms: Option<u64>,
+    title: &str,
+    artist: &str,
+    cover_url: Option<&str>,
+) -> Option<String> {
+    let base = public_listen_base(share_base_url)?;
+    let endpoint = format!("{base}/listen");
+    let public_cover = cover_url.filter(|u| is_public_cover(u));
+
+    let assemble = |t_title: &str, t_artist: &str, t_cover: Option<&str>| -> Option<String> {
+        let mut url = reqwest::Url::parse(&endpoint).ok()?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("track", &track_id.to_string());
+            if let Some(ms) = start_epoch_ms {
+                pairs.append_pair("t", &ms.to_string());
+            }
+            if !t_title.is_empty() {
+                pairs.append_pair("title", t_title);
+            }
+            if !t_artist.is_empty() {
+                pairs.append_pair("artist", t_artist);
+            }
+            if let Some(cover) = t_cover {
+                pairs.append_pair("cover", cover);
+            }
+        }
+        Some(url.into())
+    };
+
+    if let Some(full) = assemble(title, artist, public_cover)
+        && full.len() <= MAX_BUTTON_URL_LEN
+    {
+        return Some(full);
+    }
+    if let Some(no_cover) = assemble(title, artist, None)
+        && no_cover.len() <= MAX_BUTTON_URL_LEN
+    {
+        return Some(no_cover);
+    }
+    let short_title: String = title.chars().take(40).collect();
+    let short_artist: String = artist.chars().take(40).collect();
+    if let Some(trimmed) = assemble(&short_title, &short_artist, None)
+        && trimmed.len() <= MAX_BUTTON_URL_LEN
+    {
+        return Some(trimmed);
+    }
+    assemble("", "", None)
+}
+
+/// Builds a public Jam invite URL `<share_base>/jam?code=<code>`.
+pub fn build_jam_url(share_base_url: &str, code: &str) -> Option<String> {
+    let base = public_listen_base(share_base_url)?;
+    let code = code.trim();
+    if code.is_empty() {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&format!("{base}/jam")).ok()?;
+    url.query_pairs_mut().append_pair("code", code);
+    let out: String = url.into();
+    (out.len() <= MAX_BUTTON_URL_LEN).then_some(out)
+}
+
 /// Human-readable quality label for Discord Rich Presence.
 pub fn format_quality_label(audio_format: &str, lossless_tier: bool) -> String {
     match (audio_format.trim().to_ascii_lowercase().as_str(), lossless_tier) {
@@ -164,11 +235,12 @@ impl Activity {
         self.audio_format = audio_format.into();
         self.quality_label = quality_label;
         self.listen_url = listen_url.filter(|url| is_public_https_url(url)).map(|url| {
-            if url.contains("?track=")
+            if url.contains("track=")
                 && !url.contains("&t=")
+                && !url.contains("?t=")
                 && let Some((start_ms, _)) = self.span
             {
-                format!("{url}&t={start_ms}")
+                append_start_timestamp(&url, start_ms)
             } else {
                 url
             }
@@ -226,6 +298,8 @@ impl Activity {
         let mut buttons = Vec::new();
         if let Some(listen_url) = self.listen_url.as_deref().filter(|url| is_public_https_url(url)) {
             let label = if listen_url.contains("?jam=")
+                || listen_url.contains("/jam?")
+                || listen_url.contains("/jam/")
                 || self.mode_label.as_deref().is_some_and(|m| m.starts_with("Jam"))
             {
                 "Unisciti alla Jam"
@@ -255,6 +329,33 @@ impl Activity {
         }
         activity
     }
+}
+
+fn append_start_timestamp(url: &str, start_ms: u64) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        let pairs: Vec<(String, String)> =
+            parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        parsed.set_query(None);
+        {
+            let mut qp = parsed.query_pairs_mut();
+            let mut inserted = false;
+            for (k, v) in &pairs {
+                qp.append_pair(k, v);
+                if k == "track" && !inserted {
+                    qp.append_pair("t", &start_ms.to_string());
+                    inserted = true;
+                }
+            }
+            if !inserted {
+                qp.append_pair("t", &start_ms.to_string());
+            }
+        }
+        let candidate: String = parsed.into();
+        if candidate.len() <= MAX_BUTTON_URL_LEN {
+            return candidate;
+        }
+    }
+    url.to_owned()
 }
 
 /// Where the thread looks for Discord, and how long it waits: replaced by the tests.
@@ -596,6 +697,34 @@ mod tests {
         assert_eq!(
             public_listen_base("https://music.psymariux.dev/"),
             Some("https://music.psymariux.dev".into())
+        );
+
+        // Share URL builders: proper escaping, public cover filtering, length cap, and <=32 char button labels.
+        let url = build_listen_url(
+            "https://sharemusic.psymariux.dev/",
+            id,
+            None,
+            "A & B = C",
+            "Artista",
+            Some("https://backend.example/v1/cover?t=SIGNED"),
+        )
+        .expect("listen url");
+        assert!(!url.contains("SIGNED"));
+        assert!(url.contains("title=A+%26+B+%3D+C") || url.contains("title=A%20%26%20B%20%3D%20C"));
+        let activity_with_meta = playing(None).with_metadata(id, "flac", None, Some(url), None);
+        let built = activity_with_meta.to_json();
+        let btns = built["buttons"].as_array().expect("buttons");
+        assert_eq!(btns.len(), 2);
+        for btn in btns {
+            let label = btn["label"].as_str().expect("label");
+            assert!(label.chars().count() <= 32, "button label too long: {label}");
+            let btn_url = btn["url"].as_str().expect("url");
+            assert!(btn_url.len() <= MAX_BUTTON_URL_LEN);
+        }
+        assert!(btns[0]["url"].as_str().is_some_and(|u| u.contains("&t=970000")));
+        assert_eq!(
+            build_jam_url("https://sharemusic.psymariux.dev", "K7QXM3").as_deref(),
+            Some("https://sharemusic.psymariux.dev/jam?code=K7QXM3")
         );
     }
 

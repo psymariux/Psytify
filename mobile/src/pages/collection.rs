@@ -9,7 +9,7 @@ use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::api::Track;
 use psytify_core::catalog::Load;
-use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
+use psytify_core::command::{CollabCmd, LibraryCmd, PlaybackCmd, SocialCmd};
 use psytify_core::snapshot::CoverPhase;
 use uuid::Uuid;
 
@@ -71,6 +71,20 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
     // only says why it does not toggle.
     let can_publish = snapshot.social.account.me().is_some();
     let public = playlist.public && can_publish;
+    let handle = snapshot
+        .collab
+        .playlists
+        .get(&playlist.id)
+        .map(|c| c.owner_handle.clone())
+        .unwrap_or_else(|| psytify_core::collab::effective_handle(profile.map(|p| p.handle.as_str())));
+    let remote_id = snapshot.collab.playlists.get(&playlist.id).map_or(playlist.id, |c| c.remote_playlist_id);
+    let share_url =
+        psytify_core::collab::playlist_share_url(&snapshot.collab.share_base_url, &handle, remote_id);
+    page.action(PageAction::Share, Target::SharePlaylist(share_url, playlist.id));
+    page.action(
+        PageAction::Collaborate,
+        Target::Dialog(Request::Collab { id: playlist.id, name: playlist.name.clone() }),
+    );
     if let Some(header) = page.header.as_mut() {
         header.kicker = if public { "Playlist pubblica" } else { "Playlist privata" }.into();
         header.public_toggle = Some(public);
@@ -80,6 +94,8 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
         header.subtitle_opens = owner_handle.is_some();
         header.owner_avatar = profile.and_then(|p| p.avatar_url.clone());
         header.meta = format::playlist_length(tracks.len(), total);
+        header.buttons.push(button(PageAction::Share, "Condividi", false, false));
+        header.buttons.push(button(PageAction::Collaborate, "Invita collaboratori", false, false));
         header.buttons.push(HeaderButton {
             enabled: working.is_none(),
             ..button(PageAction::ChangeImage, "Cambia immagine", false, false)
@@ -96,6 +112,11 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
             if excluded { "Includi nel profilo dei gusti" } else { "Escludi dal profilo dei gusti" };
         header.buttons.push(button(PageAction::ToggleExcludeTaste, taste_label, false, excluded));
         header.buttons.push(button(PageAction::Delete, "Elimina", false, false));
+        if let Some(info) = snapshot.collab.playlists.get(&playlist.id)
+            && info.contributors.len() > 1
+        {
+            header.meta = format!("{} · {} collaboratori", header.meta, info.contributors.len());
+        }
         header.note = working;
     }
     let (id, name) = (playlist.id, playlist.name.clone());
@@ -141,37 +162,96 @@ fn cover_work(snapshot: &Snapshot, playlist: Uuid) -> Option<String> {
 /// A friend's public playlist (from their profile): «Playlist pubblica», the owner (who opens their
 /// profile), Riproduci, Casuale and «Scarica tutto»; the core keeps one open (`SocialView::playlist`).
 pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
-    let open = match &snapshot.social.playlist {
-        Some(Load::Ready(open)) if open.id == id => Arc::clone(open),
-        Some(Load::Failed(error)) => {
-            let mut page = Built::titled("Playlist pubblica");
+    if let Some(Load::Ready(open)) = &snapshot.social.playlist
+        && open.id == id
+    {
+        let tracks = Arc::clone(&open.tracks);
+        let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
+        let cover =
+            open.cover_url.clone().or_else(|| tracks.iter().find_map(|track| track.cover_url.clone()));
+        let mut page = collection(&open.name, Art::Cover { url: cover }, &tracks, snapshot);
+        page.title = "Playlist pubblica".into();
+        if let Some(header) = page.header.as_mut() {
+            header.kicker = "Playlist pubblica".into();
+            header.show_owner_strip = true;
+            header.subtitle = Some(open.owner.display_name.clone());
+            header.subtitle_opens = true;
+            header.owner_avatar = open.owner.avatar_url.clone();
+            header.meta = format::playlist_length(tracks.len(), total);
+            let share_url = psytify_core::collab::playlist_share_url(
+                &snapshot.collab.share_base_url,
+                &open.owner.handle,
+                open.id,
+            );
+            header.buttons.push(button(PageAction::Share, "Condividi", false, false));
+            page.action(
+                PageAction::Share,
+                Target::CopyNotify(share_url, "Link della playlist copiato".to_owned()),
+            );
+        }
+        let owner = Route::Profile { handle: open.owner.handle.clone() };
+        page.action(PageAction::OpenArtist, Target::Open(owner));
+        if tracks.is_empty() {
+            page.status = PageStatus::Empty { message: "Questa playlist è vuota.".into() };
+        }
+        return page;
+    }
+    if let Some(Load::Ready(bundle)) = &snapshot.collab.opened_shared
+        && bundle.playlist.id == id
+    {
+        let tracks: Arc<[Track]> =
+            Arc::from(bundle.tracks.iter().cloned().map(Track::from).collect::<Vec<_>>());
+        let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
+        let cover = bundle
+            .playlist
+            .cover_url
+            .clone()
+            .or_else(|| tracks.iter().find_map(|track| track.cover_url.clone()));
+        let mut page = collection(&bundle.playlist.title, Art::Cover { url: cover }, &tracks, snapshot);
+        page.title = "Playlist condivisa".into();
+        if let Some(header) = page.header.as_mut() {
+            header.kicker = "Playlist condivisa".into();
+            header.show_owner_strip = true;
+            header.subtitle = Some(bundle.playlist.owner_name.clone());
+            header.subtitle_opens = true;
+            header.meta = format::playlist_length(tracks.len(), total);
+            let share_url = psytify_core::collab::playlist_share_url(
+                &snapshot.collab.share_base_url,
+                &bundle.playlist.owner_handle,
+                bundle.playlist.id,
+            );
+            header.buttons.push(button(PageAction::Share, "Condividi", false, false));
+            page.action(
+                PageAction::Share,
+                Target::CopyNotify(share_url, "Link della playlist copiato".to_owned()),
+            );
+        }
+        let owner = Route::Profile { handle: bundle.playlist.owner_handle.clone() };
+        page.action(PageAction::OpenArtist, Target::Open(owner));
+        if tracks.is_empty() {
+            page.status = PageStatus::Empty { message: "Questa playlist è vuota.".into() };
+        }
+        return page;
+    }
+    let failed = match (&snapshot.social.playlist, &snapshot.collab.opened_shared) {
+        (Some(Load::Failed(error)), Some(Load::Failed(_)) | None) | (None, Some(Load::Failed(error))) => {
+            Some(error.to_string())
+        }
+        _ => None,
+    };
+    if let Some(message) = failed {
+        let mut page = Built::titled("Playlist pubblica");
+        if snapshot.social.account.me().is_some() {
             let reload = SocialCmd::OpenFriendPlaylist { handle: handle.to_owned(), id };
             page.action(PageAction::Retry, Target::Send(Command::Social(reload)));
-            page.status = PageStatus::Failed { message: error.to_string() };
-            return page;
+        } else {
+            let reload = CollabCmd::OpenShared { handle: handle.to_owned(), id };
+            page.action(PageAction::Retry, Target::Send(Command::Collab(reload)));
         }
-        _ => return Built::titled("Playlist pubblica"),
-    };
-    let tracks = Arc::clone(&open.tracks);
-    let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
-    // The owner's own image if they chose one, else the first cover.
-    let cover = open.cover_url.clone().or_else(|| tracks.iter().find_map(|track| track.cover_url.clone()));
-    let mut page = collection(&open.name, Art::Cover { url: cover }, &tracks, snapshot);
-    page.title = "Playlist pubblica".into();
-    if let Some(header) = page.header.as_mut() {
-        header.kicker = "Playlist pubblica".into();
-        header.show_owner_strip = true;
-        header.subtitle = Some(open.owner.display_name.clone());
-        header.subtitle_opens = true;
-        header.owner_avatar = open.owner.avatar_url.clone();
-        header.meta = format::playlist_length(tracks.len(), total);
+        page.status = PageStatus::Failed { message };
+        return page;
     }
-    let owner = Route::Profile { handle: open.owner.handle.clone() };
-    page.action(PageAction::OpenArtist, Target::Open(owner));
-    if tracks.is_empty() {
-        page.status = PageStatus::Empty { message: "Questa playlist è vuota.".into() };
-    }
-    page
+    Built::titled("Playlist pubblica")
 }
 
 pub(super) fn collection(title: &str, art: Art, tracks: &Arc<[Track]>, snapshot: &Snapshot) -> Built {

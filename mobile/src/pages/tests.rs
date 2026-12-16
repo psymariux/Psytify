@@ -636,12 +636,18 @@ fn a_playlist_row_knows_its_place_for_the_menu() {
             "Riproduci",
             "Casuale",
             "Scarica i brani disponibili",
+            "Condividi",
+            "Invita collaboratori",
             "Cambia immagine",
             "Rinomina",
             "Escludi dal profilo dei gusti",
             "Elimina",
         ]
     );
+    assert!(matches!(
+        page.built.actions.iter().find(|(action, _)| *action == PageAction::Share),
+        Some((_, Target::SharePlaylist(url, shared))) if *shared == id && url.ends_with(&format!("/p/psytify/{id}"))
+    ));
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Delete),
         Some((_, Target::Dialog(Request::Delete { name, .. }))) if name == "Sera"

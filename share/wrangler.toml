@@ -1,0 +1,14 @@
+name = "psytify-share"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+workers_dev = true
+
+routes = [
+  { pattern = "sharemusic.psymariux.dev/*", zone_name = "psymariux.dev" },
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "psytify-collab"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"

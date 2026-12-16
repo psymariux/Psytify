@@ -371,8 +371,11 @@ impl PlayerBar {
             dirty = true;
         }
         if changed.library {
-            self.liked = core.read(cx).liked();
-            dirty = true;
+            let liked = core.read(cx).liked();
+            if !Arc::ptr_eq(&self.liked, &liked) {
+                self.liked = liked;
+                dirty = true;
+            }
         }
         if changed.jam {
             let chip = jam_chip(&core.read(cx).jam_view());
@@ -445,8 +448,17 @@ impl Render for PlayerBar {
         let duration = self.now.as_ref().map_or(Duration::ZERO, |now| now.duration);
         let position = self.position.at(clock, active, duration, now);
         let fraction = fraction_of(position, duration);
-        // Frames only while something moves: the cross-fade, or the track playing in a bar that shows.
-        keep_running(window, swap.is_some() || (is_running && !self.hidden));
+        // Frames at vsync only while a transition or seek smoothing runs; steady playback refreshes
+        // on the shared 5 Hz / 1 s clock schedule (`request_refresh`).
+        let animate = swap.is_some() || (is_running && !self.hidden && self.position.is_smoothing());
+        keep_running(window, animate);
+        if !animate && is_running && !self.hidden {
+            crate::md::anim::request_refresh(
+                window,
+                cx,
+                crate::components::progress::playback_step_ms(position),
+            );
+        }
         let elapsed = self.elapsed_label(position);
         let total = self.now.as_ref().map_or_else(|| SharedString::from("0:00"), |now| now.total.clone());
 

@@ -822,8 +822,6 @@ impl StageView {
         if shown <= 0.01 {
             return None;
         }
-        // The seek line moves with the audio while the controls show.
-        crate::motion::keep_running(window, self.view.is_playing());
         let now = self.now.clone().filter(|now| now.has_video)?;
         let (ox, oy) = self.origin.get();
         let viewport = window.viewport_size();
@@ -831,6 +829,18 @@ impl StageView {
         let layout = Layout::of(width, height);
         let entity = cx.entity().downgrade();
         let block = self.block(&now, &layout);
+        // Vsync only while smoothing a seek; steady playback refreshes on the 5 Hz / 1 s clock schedule.
+        if self.view.is_playing() {
+            if self.position.is_smoothing() {
+                crate::motion::keep_running(window, true);
+            } else {
+                crate::md::anim::request_refresh(
+                    window,
+                    cx,
+                    crate::components::progress::playback_step_ms(self.position.last()),
+                );
+            }
+        }
         let lyrics_entity = entity.clone();
         let lyrics_btn = IconButton::new("stage-full-lyrics", sprite::ICON_LYRICS)
             .tooltip("Testo e copertina", None)

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+pub use crate::collab::{CollabBundle, CollabContributor, CollabPlaylistMeta, CollabRole, CollabTrack};
 pub use crate::connect::DeviceKind;
 pub use crate::dj::{DjPhase, DjVibe, DjView, DjVoice};
 pub use crate::mixes::{MixKind, PersonalMix};
@@ -12,6 +13,7 @@ pub use crate::offline::{LocalFile, Lost, LostReason, SavedTrack};
 pub use crate::state::video::{Clip, ClipState, VideoView};
 pub use crate::state::{
     catalog::{CatalogEvent, CatalogRaised, CatalogView, HomeView, LibraryListing, OpenLibrary, SearchView},
+    collab::{CollabEvent, CollabInfo, CollabRaised, CollabView},
     connect::{ConnectDevice, ConnectEvent, ConnectRaised, ConnectView, PinPrompt, RemoteTarget, ThisDevice},
     downloads::{
         Batch, DownloadsEvent, DownloadsRaised, DownloadsView, Item, ItemState, Refusal, UpdateState,
@@ -47,6 +49,7 @@ pub struct Snapshot {
     pub social: Arc<SocialView>,
     pub jam: Arc<JamView>,
     pub dj: Arc<DjView>,
+    pub collab: Arc<CollabView>,
     pub wrapped: Arc<WrappedReport>,
     pub mixes: Arc<[PersonalMix]>,
     pub connect: Arc<ConnectView>,
@@ -66,6 +69,7 @@ pub struct DomainVersions {
     pub social: u64,
     pub jam: u64,
     pub dj: u64,
+    pub collab: u64,
     pub wrapped: u64,
     pub mixes: u64,
     pub connect: u64,

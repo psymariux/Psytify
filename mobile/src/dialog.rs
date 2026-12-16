@@ -7,7 +7,7 @@
 use psytify_core::Command;
 use psytify_core::Snapshot;
 use psytify_core::api::Track;
-use psytify_core::command::{LibraryCmd, SocialCmd};
+use psytify_core::command::{CollabCmd, LibraryCmd, SocialCmd};
 use psytify_core::config::{self, MAX_PLAYLISTS};
 use uuid::Uuid;
 
@@ -37,6 +37,11 @@ pub(crate) enum Request {
     /// Removing a friend, from their profile (the owner's choice: a confirmation, as on the desktop).
     Unfriend {
         handle: String,
+        name: String,
+    },
+    /// Collaborative playlist invite & contributors summary.
+    Collab {
+        id: Uuid,
         name: String,
     },
 }
@@ -113,6 +118,38 @@ pub(crate) fn view(id: u64, request: &Request, snapshot: &Snapshot) -> DialogVie
             confirm: "Togli".into(),
             destructive: true,
         },
+        Request::Collab { id: playlist_id, name } => {
+            if let Some(info) = snapshot.collab.playlists.get(playlist_id) {
+                let members: Vec<String> =
+                    info.contributors.iter().map(|c| format!("@{} ({})", c.handle, c.display_name)).collect();
+                let url = info.invite_url.as_deref().unwrap_or("");
+                let hint = if url.is_empty() {
+                    format!("Collaboratori: {}", members.join(", "))
+                } else {
+                    format!("Collaboratori: {}\nLink invito: {url}", members.join(", "))
+                };
+                DialogView {
+                    id,
+                    title: format!("Collaboratori · {name}"),
+                    hint: Some(hint),
+                    field: None,
+                    confirm: "Copia link invito".into(),
+                    destructive: false,
+                }
+            } else {
+                DialogView {
+                    id,
+                    title: format!("Invita collaboratori · {name}"),
+                    hint: Some(
+                        "Genera un link invito per permettere ad altri di aggiungere e rimuovere brani."
+                            .into(),
+                    ),
+                    field: None,
+                    confirm: "Genera link invito".into(),
+                    destructive: false,
+                }
+            }
+        }
     }
 }
 
@@ -153,6 +190,17 @@ pub(crate) fn confirm(request: Request, text: Option<String>, snapshot: &Snapsho
         // The core tells the outcome with its own social event.
         Request::Unfriend { handle, .. } => {
             Outcome::send(Command::Social(SocialCmd::FriendAction { handle, add: false }), None)
+        }
+        Request::Collab { id, .. } => {
+            if let Some(url) = snapshot.collab.playlists.get(&id).and_then(|c| c.invite_url.clone()) {
+                Outcome {
+                    commands: vec![Command::Collab(CollabCmd::Refresh(id))],
+                    notice: Some(("Link invito collaborativo copiato".to_owned(), false)),
+                    next: Next::Copy(url),
+                }
+            } else {
+                Outcome::send(Command::Collab(CollabCmd::CreateInvite { id }), None)
+            }
         }
     }
 }

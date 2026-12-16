@@ -6,22 +6,36 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.8.7] - 2026-12-15
+## [0.8.7] - 2026-12-16
 
 ### Added
 - Phone: the DJ, as a full-screen stage with live captions, vibes, voices and the next tracks of the set, and the Wrapped story with nine slides, progress bars, tap to move and hold to pause. Both are reachable from the Home and the Profile.
 - Phone: «Creati per te» on the Home, built from the personal mixes, and a page for each mix with play, shuffle, download and save as playlist.
+- **Connect**: on the same Wi-Fi, see your other Psytify devices and control one from another, or move playback to it at the same track and second, like Spotify Connect. Signed in, only devices on your own account can connect; signed out, the target shows a one-time 6-digit PIN. On desktop the Connect button sits on the player bar; on the phone it is in the full player and the mini player.
+- **Share and collaborate**: «Condividi» copies a `sharemusic.psymariux.dev` link to a playlist, and «Invita collaboratori» creates an invite link so friends can add and remove tracks. On Android a shared link opens Psytify directly; on a computer the page hands over to the app at once, and a link pasted into *Cerca* opens inside the app. An invite is accepted only inside the app, after you confirm it.
+- **Escludi dal profilo dei gusti**, from the menu of a track or a playlist (right click on desktop, long press on the phone): excluded music still plays, but no longer shapes your mixes, the DJ, the Home, radio or your Wrapped.
+- Equaliser **Automatico**: with the equaliser on, Psytify measures the start of each track and sets the ten bands for it, within ±6 dB. Your own curve comes back when you turn it off.
+- Playlists can be **public or private**, from the pill under the title, and the header shows the owner, the number of tracks and the length.
+- Desktop: drag the left edge of the *In riproduzione* panel to make it narrower or wider (double click to reset); the width is remembered.
+- The DJ has its own icon.
 
 ### Changed
 - «Aggiungi alla coda» plays the track right after the current one, before the rest of the album or playlist; tracks added one after the other play in that order, on desktop and phone.
 - DJ: the song waits in silence while the DJ speaks and starts as soon as the voice ends. The next set's voice is prepared during the last track of a set, the voice request gives up sooner, and the music never waits more than a few seconds.
 - DJ: new spoken lines, shorter and more natural, varied at every set, with a personality for each voice and track and artist names cleaned up before they are read.
 - Desktop: mix cards and the mix page take the colour of the mix's artwork, the Wrapped slides are larger, on a colour field from the year's covers, with entry motion and big ranked lists, and the DJ and Wrapped cards on the Home are proper promo cards.
+- *Cerca*: the genre and mood tiles show a real cover for each genre and take its colour, and the Spotify and YouTube link cards carry their logos. Pasted Spotify and YouTube links are recognised better, and short words no longer match unrelated words by a typo («rock» does not find «lock»).
+- Discord: «Ascolta dallo stesso punto» opens a page on `sharemusic.psymariux.dev` that hands over to Psytify at the same second, so it works for your friends, next to «Scarica Psytify».
+- Every interface icon now comes from the same Lucide family.
+- Desktop: the *In riproduzione* panel floats over the page again when the window is too narrow, and the Queue and Lyrics never squeeze their tabs.
+- Less work while music plays: the listening-time save every 15 seconds no longer rebuilds the mixes and Wrapped (about 0.65 ms to under 1 µs on a large library) or the Home and open pages, and the desktop player redraws at most five times a second while nothing moves.
 
 ### Fixed
 - Covers no longer flicker on screens with many of them: the desktop never evicts a cover it is still drawing, and the phone keeps far more covers in memory.
 - Phone: long lists keep their rows while the page updates (a new track, a like, a download) instead of emptying and refilling them.
 - Phone: the mixes no longer disappear without listening history, offline or when the server does not answer.
+- Desktop: *Novità* no longer floats its empty messages in the middle of the page or clips round artist cards at the edge.
+- Phone: a friend's public playlist no longer shows a menu that does nothing.
 
 ## [0.8.6] - 2026-12-15
 

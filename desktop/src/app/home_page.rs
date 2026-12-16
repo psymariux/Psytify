@@ -597,9 +597,35 @@ impl HomePage {
             rebuild |= taken;
         }
         if changed.library && !Arc::ptr_eq(&snapshot.library, &self.library) {
-            self.library = Arc::clone(&snapshot.library);
-            self.liked = core.read(cx).liked();
-            rebuild = true;
+            let prev = &self.library;
+            let next = &snapshot.library;
+            let structural = !Arc::ptr_eq(&prev.feed, &next.feed)
+                || prev.unread_news != next.unread_news
+                || prev.news_seen != next.news_seen
+                || !prev.recent.same(&next.recent)
+                || !prev.stats.same(&next.stats)
+                || !prev.liked.same(&next.liked)
+                || !prev.playlists.same(&next.playlists)
+                || !prev.saved_albums.same(&next.saved_albums)
+                || !prev.followed.same(&next.followed)
+                || !prev.excluded_taste_tracks.same(&next.excluded_taste_tracks)
+                || !prev.excluded_taste_playlists.same(&next.excluded_taste_playlists)
+                || (prev.listened_ms == 0) != (next.listened_ms == 0);
+            if structural {
+                if !prev.liked.same(&next.liked) {
+                    self.liked = core.read(cx).liked();
+                }
+                rebuild = true;
+            } else if prev.listened_ms != next.listened_ms {
+                let next_label = listened_label(next.listened_ms);
+                if let Some(listening) = &mut self.listening
+                    && listening.time.as_ref() != next_label
+                {
+                    listening.time = next_label.into();
+                    dirty = true;
+                }
+            }
+            self.library = Arc::clone(next);
         }
         if !Arc::ptr_eq(&snapshot.mixes, &self.personal_mixes) {
             self.personal_mixes = Arc::clone(&snapshot.mixes);
@@ -609,7 +635,8 @@ impl HomePage {
             self.dj = Arc::clone(&snapshot.dj);
             dirty = true;
         }
-        if !Arc::ptr_eq(&snapshot.wrapped, &self.wrapped) {
+        let wrapped_changed = !Arc::ptr_eq(&snapshot.wrapped, &self.wrapped);
+        if wrapped_changed {
             self.wrapped = Arc::clone(&snapshot.wrapped);
             dirty = true;
         }
@@ -630,7 +657,9 @@ impl HomePage {
         if rebuild {
             self.rebuild();
         }
-        self.follow_colours(cx);
+        if rebuild || wrapped_changed {
+            self.follow_colours(cx);
+        }
         if rebuild || dirty {
             cx.notify();
         }

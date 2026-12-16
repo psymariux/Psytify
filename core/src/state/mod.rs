@@ -24,11 +24,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use uuid::Uuid;
+
 use crate::api::wrapped::ServerWrapped;
 use crate::api::{ApiClient, Track};
 use crate::command::{Command, SettingsCmd};
 use crate::config::taste::{FollowedArtist, PlayStat};
-use crate::config::{self, Config};
+use crate::config::{self, Config, Playlist};
 use crate::dj;
 use crate::effect::{self, Done, Effect, TimerKey};
 use crate::mixes::{self, PersonalMix};
@@ -66,6 +68,35 @@ pub(crate) enum Input {
     Shutdown,
 }
 
+/// Keys what decides [`library::LibraryView::excluded_taste_ids`]: the excluded tracks and playlists, and
+/// (only while some playlist is excluded) the playlists themselves, whose tracks are excluded with them.
+#[derive(Debug, Clone)]
+struct ExclusionKey {
+    tracks: Shared<Uuid>,
+    playlists: Shared<Uuid>,
+    playlist_tracks: Option<Shared<Playlist>>,
+}
+
+impl ExclusionKey {
+    fn from_view(library: &library::LibraryView) -> Self {
+        Self {
+            tracks: library.excluded_taste_tracks.clone(),
+            playlists: library.excluded_taste_playlists.clone(),
+            playlist_tracks: (!library.excluded_taste_playlists.is_empty())
+                .then(|| library.playlists.clone()),
+        }
+    }
+
+    fn matches(&self, library: &library::LibraryView) -> bool {
+        self.tracks.same(&library.excluded_taste_tracks)
+            && self.playlists.same(&library.excluded_taste_playlists)
+            && match &self.playlist_tracks {
+                Some(playlists) => playlists.same(&library.playlists),
+                None => library.excluded_taste_playlists.is_empty(),
+            }
+    }
+}
+
 /// Keys the inputs that [`wrapped::compute_wrapped`] actually reads so sub-minute listening flushes
 /// and unrelated library edits (`playlists`, `search_history`, `news_seen`) skip recomputing Wrapped.
 #[derive(Debug, Clone)]
@@ -76,6 +107,7 @@ struct WrappedKey {
     listened_minutes: u64,
     saved_len: usize,
     used_bytes: u64,
+    exclusions: ExclusionKey,
 }
 
 impl WrappedKey {
@@ -87,6 +119,7 @@ impl WrappedKey {
             listened_minutes: library.listened_ms / 60_000,
             saved_len: downloads.saved.len(),
             used_bytes: downloads.used_bytes,
+            exclusions: ExclusionKey::from_view(library),
         }
     }
 
@@ -97,6 +130,7 @@ impl WrappedKey {
             && self.listened_minutes == library.listened_ms / 60_000
             && self.saved_len == downloads.saved.len()
             && self.used_bytes == downloads.used_bytes
+            && self.exclusions.matches(library)
     }
 }
 
@@ -109,6 +143,7 @@ struct MixesKey {
     liked: Shared<Track>,
     followed: Shared<FollowedArtist>,
     feed_source: Option<Arc<[Track]>>,
+    exclusions: ExclusionKey,
     seed: u64,
 }
 
@@ -120,6 +155,7 @@ impl MixesKey {
             liked: library.liked.clone(),
             followed: library.followed.clone(),
             feed_source: library.feed_source.clone(),
+            exclusions: ExclusionKey::from_view(library),
             seed,
         }
     }
@@ -136,6 +172,7 @@ impl MixesKey {
             && self.liked.same(&library.liked)
             && self.followed.same(&library.followed)
             && feed_same
+            && self.exclusions.matches(library)
     }
 }
 
@@ -1551,5 +1588,50 @@ mod tests {
         assert!(Arc::ptr_eq(&mixes_before, &state.mixes));
         assert!(!Arc::ptr_eq(&wrapped_before, &state.wrapped));
         assert_eq!(state.wrapped.total_minutes, 1);
+    }
+
+    #[test]
+    fn toggling_a_taste_exclusion_rebuilds_mixes_and_wrapped() {
+        let mut state = CoreState::new(Config::default(), None, 7);
+        let (first, second) = (track(1), track(2));
+        command(&mut state, Command::library(LibraryCmd::CountPlay { track: first.clone(), at: 100 }));
+        command(&mut state, Command::library(LibraryCmd::CountPlay { track: second.clone(), at: 200 }));
+        let wrapped_before = Arc::clone(&state.wrapped);
+        let mixes_key_before = state.mixes_key.clone().expect("the mixes are keyed");
+        assert_eq!(state.wrapped.total_plays, 2);
+
+        // Excluding a track: Wrapped drops its plays, and the mixes are rebuilt from the new key.
+        command(&mut state, Command::library(LibraryCmd::ToggleExcludeTrack(first.id)));
+        assert!(!Arc::ptr_eq(&wrapped_before, &state.wrapped));
+        assert_eq!(state.wrapped.total_plays, 1);
+        let mixes_key = state.mixes_key.clone().expect("the mixes are keyed");
+        assert!(!mixes_key_before.matches(&state.library.view, state.library.mix_seed()));
+        assert!(mixes_key.matches(&state.library.view, state.library.mix_seed()));
+
+        // Re-including brings the plays back.
+        command(&mut state, Command::library(LibraryCmd::ToggleExcludeTrack(first.id)));
+        assert_eq!(state.wrapped.total_plays, 2);
+
+        // Excluding a playlist excludes its tracks, and editing it while excluded rebuilds again.
+        let playlist = Uuid::from_u128(77);
+        command(
+            &mut state,
+            Command::library(LibraryCmd::CreatePlaylist {
+                id: playlist,
+                name: "Skip".to_owned(),
+                tracks: vec![second.clone()],
+                pending: Vec::new(),
+            }),
+        );
+        command(&mut state, Command::library(LibraryCmd::ToggleExcludePlaylist(playlist)));
+        assert_eq!(state.wrapped.total_plays, 1);
+        command(&mut state, Command::library(LibraryCmd::RemoveFromPlaylist { id: playlist, index: 0 }));
+        assert_eq!(state.wrapped.total_plays, 2);
+        assert!(
+            state
+                .mixes_key
+                .as_ref()
+                .is_some_and(|key| key.matches(&state.library.view, state.library.mix_seed()))
+        );
     }
 }

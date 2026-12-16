@@ -184,6 +184,8 @@ fn library_pages_changed(prev: &LibraryView, next: &LibraryView) -> bool {
         || prev.news_seen != next.news_seen
         || prev.unread_news != next.unread_news
         || !prev.search_history.same(&next.search_history)
+        || !prev.excluded_taste_tracks.same(&next.excluded_taste_tracks)
+        || !prev.excluded_taste_playlists.same(&next.excluded_taste_playlists)
         || !Arc::ptr_eq(&prev.feed, &next.feed)
 }
 
@@ -478,5 +480,16 @@ mod tests {
 
         let with_news = LibraryView { unread_news: 1, ..base.clone() };
         assert!(library_pages_changed(&base, &with_news));
+    }
+
+    #[test]
+    fn taste_exclusions_reach_the_open_pages() {
+        let base = LibraryView::default();
+        let id = uuid::Uuid::from_u128(5);
+        let track_excluded = LibraryView { excluded_taste_tracks: vec![id].into(), ..base.clone() };
+        assert!(library_pages_changed(&base, &track_excluded));
+        let playlist_excluded = LibraryView { excluded_taste_playlists: vec![id].into(), ..base.clone() };
+        assert!(library_pages_changed(&base, &playlist_excluded));
+        assert!(!library_pages_changed(&track_excluded, &track_excluded.clone()));
     }
 }

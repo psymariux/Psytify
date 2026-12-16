@@ -116,16 +116,17 @@ impl Nav {
     ];
 
     pub fn label(self) -> &'static str {
+        use psytify_core::locale::{S, t};
         match self {
-            Self::Home => "Home",
-            Self::Search => "Cerca",
-            Self::Library => "Libreria",
-            Self::News => "Novità",
-            Self::Downloads => "Scaricati",
-            Self::Jam => "Jam",
-            Self::Dj => "DJ",
-            Self::Friends => "Amici",
-            Self::Settings => "Impostazioni",
+            Self::Home => t(S::nav_home),
+            Self::Search => t(S::nav_search),
+            Self::Library => t(S::nav_library),
+            Self::News => t(S::nav_news),
+            Self::Downloads => t(S::nav_downloads),
+            Self::Jam => t(S::nav_jam),
+            Self::Dj => t(S::nav_dj),
+            Self::Friends => t(S::nav_friends),
+            Self::Settings => t(S::nav_settings),
         }
     }
 

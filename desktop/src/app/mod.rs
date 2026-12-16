@@ -2125,22 +2125,18 @@ impl Shell {
         {
             {
                 let (like, like_icon) = like_item(liked);
+                use psytify_core::locale::{S, t};
                 let mut panel = MenuPanel::new()
-                    .item(choose("menu-play", "Riproduci", sprite::ICON_PLAY, MenuChoice::Play))
-                    .item(choose(
-                        "menu-next",
-                        "Riproduci subito dopo",
-                        sprite::ICON_NEXT,
-                        MenuChoice::PlayNext,
-                    ))
-                    .item(choose("menu-queue", "Aggiungi alla coda", sprite::ICON_QUEUE, MenuChoice::Enqueue))
-                    .item(choose("menu-radio", "Avvia radio", sprite::ICON_RADIO, MenuChoice::Radio))
+                    .item(choose("menu-play", t(S::menu_play), sprite::ICON_PLAY, MenuChoice::Play))
+                    .item(choose("menu-next", t(S::menu_play_next), sprite::ICON_NEXT, MenuChoice::PlayNext))
+                    .item(choose("menu-queue", t(S::menu_enqueue), sprite::ICON_QUEUE, MenuChoice::Enqueue))
+                    .item(choose("menu-radio", t(S::menu_radio), sprite::ICON_RADIO, MenuChoice::Radio))
                     .separator()
                     .item(choose("menu-like", like, like_icon, MenuChoice::ToggleLike))
                     .item(
                         choose(
                             "menu-lists",
-                            "Aggiungi a una playlist",
+                            t(S::menu_add_playlist),
                             sprite::ICON_LIST,
                             MenuChoice::ShowPlaylists,
                         )
@@ -2150,7 +2146,7 @@ impl Shell {
                     panel = panel.item(
                         choose(
                             "menu-remove",
-                            "Togli da questa playlist",
+                            t(S::menu_remove_playlist),
                             sprite::ICON_TRASH,
                             MenuChoice::RemoveFromPlaylist,
                         )
@@ -2159,14 +2155,14 @@ impl Shell {
                 }
                 panel = panel.separator().item(choose(
                     "menu-artist",
-                    "Vai all'artista",
+                    t(S::menu_go_artist),
                     sprite::ICON_ACCOUNT,
                     MenuChoice::GoToArtist,
                 ));
                 if menu.track.album.is_some() {
                     panel = panel.item(choose(
                         "menu-album",
-                        "Vai all'album",
+                        t(S::menu_go_album),
                         sprite::ICON_LIBRARY,
                         MenuChoice::GoToAlbum,
                     ));
@@ -2181,7 +2177,7 @@ impl Shell {
                         taste_icon,
                         MenuChoice::ToggleExcludeTaste,
                     ))
-                    .item(choose("menu-copy", "Copia titolo e artista", sprite::ICON_COPY, MenuChoice::Copy));
+                    .item(choose("menu-copy", t(S::menu_copy), sprite::ICON_COPY, MenuChoice::Copy));
                 // Downloads after «Copia».
                 if downloads.offer || downloads.remove {
                     panel = panel.separator();
@@ -2197,7 +2193,7 @@ impl Shell {
                         .item(
                             choose(
                                 "menu-download-as",
-                                "Scarica in…",
+                                t(S::menu_download_as),
                                 sprite::ICON_DOWNLOAD,
                                 MenuChoice::ShowQualities,
                             )
@@ -2207,7 +2203,7 @@ impl Shell {
                 if downloads.remove {
                     panel = panel.item(choose(
                         "menu-download-remove",
-                        "Rimuovi dai download",
+                        t(S::menu_remove_download),
                         sprite::ICON_TRASH,
                         MenuChoice::RemoveDownload,
                     ));
@@ -2256,11 +2252,16 @@ impl Shell {
                     )
                 });
                 MenuPanel::new()
-                    .item(MenuItem::new("menu-new", "Nuova playlist…").icon(sprite::ICON_PLUS).on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .item(
+                        MenuItem::new(
+                            "menu-new",
+                            psytify_core::locale::t(psytify_core::locale::S::menu_new_playlist),
+                        )
+                        .icon(sprite::ICON_PLUS)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.menu_choice(MenuChoice::NewPlaylist, window, cx)
-                        }),
-                    ))
+                        })),
+                    )
                     .child(
                         div()
                             .id("menu-playlists")

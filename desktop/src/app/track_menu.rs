@@ -136,28 +136,31 @@ pub fn copy_text(track: &Track) -> String {
 
 /// The entry to save or remove a track from liked songs: label and icon.
 pub fn like_item(liked: bool) -> (&'static str, &'static str) {
+    use psytify_core::locale::{S, t};
     if liked {
-        ("Rimuovi dai brani che ti piacciono", psytify_design::sprite::ICON_HEART_FILL)
+        (t(S::menu_unlike), psytify_design::sprite::ICON_HEART_FILL)
     } else {
-        ("Salva nei brani che ti piacciono", psytify_design::sprite::ICON_HEART)
+        (t(S::menu_like), psytify_design::sprite::ICON_HEART)
     }
 }
 
 /// The entry to follow the artist: label and icon according to whether you already follow them.
 pub fn follow_item(following: bool) -> (&'static str, &'static str) {
+    use psytify_core::locale::{S, t};
     if following {
-        ("Smetti di seguire", psytify_design::sprite::ICON_CHECK)
+        (t(S::menu_unfollow), psytify_design::sprite::ICON_CHECK)
     } else {
-        ("Segui l'artista", psytify_design::sprite::ICON_USER_PLUS)
+        (t(S::menu_follow), psytify_design::sprite::ICON_USER_PLUS)
     }
 }
 
 /// The entry to exclude or re-include a track or playlist in the taste profile: label and icon.
 pub fn exclude_taste_item(excluded: bool) -> (&'static str, &'static str) {
+    use psytify_core::locale::{S, t};
     if excluded {
-        ("Includi nel profilo dei gusti", psytify_design::sprite::ICON_CHECK)
+        (t(S::menu_include_taste), psytify_design::sprite::ICON_CHECK)
     } else {
-        ("Escludi dal profilo dei gusti", psytify_design::sprite::ICON_SPARKLE)
+        (t(S::menu_exclude_taste), psytify_design::sprite::ICON_SPARKLE)
     }
 }
 

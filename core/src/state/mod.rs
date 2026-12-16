@@ -205,6 +205,7 @@ impl CoreState {
     /// starting: the reducer does not touch files). Without `path` nothing is written. `seed` keeps
     /// the Home's mixes fixed for the session (the host picks it: the reducer has no clock).
     pub(crate) fn new(config: Config, path: Option<PathBuf>, seed: u64) -> Self {
+        crate::locale::set(config.core.locale);
         let library = library::Library::new(config.core.library(), seed);
         let playback = playback::Playback::new(
             config.core.playback(),

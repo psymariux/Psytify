@@ -221,6 +221,8 @@ final class CoreBridge: CoreListener, @unchecked Sendable {
         return true
     }
 
+    func showDialog(dialog: DialogView) {}
+
     func downloadsChanged(downloads: DownloadsSnapshot) {}
 
     func marksChanged(marks: SocialMarks) {}

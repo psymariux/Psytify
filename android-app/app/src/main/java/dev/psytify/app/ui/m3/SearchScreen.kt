@@ -94,6 +94,7 @@ import dev.psytify.app.ui.icon.AvTimer
 import dev.psytify.app.ui.icon.Close
 import dev.psytify.app.ui.icon.FavoriteBorder
 import dev.psytify.app.ui.icon.GraphicEq
+import dev.psytify.app.ui.icon.Groups
 import dev.psytify.app.ui.icon.Headphones
 import dev.psytify.app.ui.icon.Insights
 import dev.psytify.app.ui.icon.Lyrics
@@ -127,6 +128,7 @@ fun SearchScreen(
     onPlayVideo: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenLink: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
@@ -141,6 +143,8 @@ fun SearchScreen(
     }
     val videoUrl = remember(query) { sharedVideoLink(query) }
     val playlistLink = remember(query) { extractImportablePlaylist(query) }
+    // A link of the share site (or psytify://): it opens in the app, a collab invite after a confirmation.
+    val shareLink = remember(query) { CoreHub.core?.isShareLink(query) == true }
     var barHeightPx by remember { mutableIntStateOf(0) }
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     var placeholder by remember { mutableIntStateOf(0) }
@@ -162,7 +166,7 @@ fun SearchScreen(
             modifier = Modifier.fillMaxSize(),
             state = list,
             chipsInHeader = true,
-            hideEmpty = query.isEmpty() || videoUrl != null || playlistLink != null,
+            hideEmpty = query.isEmpty() || videoUrl != null || playlistLink != null || shareLink,
             top = {
                 item(key = "search-bar-space") { Spacer(Modifier.height(with(density) { barHeightPx.toDp() })) }
                 // A pasted Spotify or YouTube link: the action card appears immediately, as on the desktop.
@@ -182,6 +186,26 @@ fun SearchScreen(
                             Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2)) {
                                 Text("Riproduci da YouTube", style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
                                 Text("Il video del link parte subito", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                if (shareLink) {
+                    item(key = "search-open-link") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    focus.clearFocus()
+                                    onOpenLink(query.trim())
+                                }
+                                .padding(vertical = PsytifyLayout.S2, horizontal = PhoneGutter),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PinnedTile(SimpIcons.Groups, MaterialTheme.colorScheme.onSurface, Modifier.size(52.dp))
+                            Column(Modifier.weight(1f).padding(start = PsytifyLayout.S3, end = PsytifyLayout.S2)) {
+                                Text("Apri in Psytify", style = PsytifyText.TRACK_TITLE, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text("Il link si apre qui, senza browser", style = PsytifyText.SECONDARY_BODY, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
                         }
                     }

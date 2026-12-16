@@ -53,7 +53,10 @@ class MainActivity : ComponentActivity() {
         )
         // Debug builds only (src/debug): `--es fixture NAME` shows fake social and jam views.
         DebugHooks.fixture(intent)
-        takeShared(intent)
+        // A link or share is taken once: not again when the system recreates the activity (rotation, process
+        // restart: `savedInstanceState`) or brings it back from the recents (`LAUNCHED_FROM_HISTORY`), which
+        // would repeat the intent that started it.
+        if (savedInstanceState == null) consumeIntent(intent) else setIntent(Intent())
         setContent {
             val settings by CoreHub.settings.collectAsStateWithLifecycle()
             val style = settings?.style ?: StyleChoice.MATERIAL
@@ -71,7 +74,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        takeShared(intent)
+        consumeIntent(intent)
+    }
+
+    /** Takes what [intent] carries once, then clears it so a later recreation finds nothing to repeat. */
+    private fun consumeIntent(intent: Intent?) {
+        val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!fromHistory) takeShared(intent)
+        setIntent(Intent())
     }
 
     /** Handles shared YouTube links (ACTION_SEND) and Psytify deep links (ACTION_VIEW). */

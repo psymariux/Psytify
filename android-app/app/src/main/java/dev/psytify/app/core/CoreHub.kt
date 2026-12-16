@@ -11,6 +11,7 @@ import dev.psytify.app.rust.AccountSnapshot
 import dev.psytify.app.rust.ConnectSnapshot
 import dev.psytify.app.rust.CoreFailure
 import dev.psytify.app.rust.CoreListener
+import dev.psytify.app.rust.DialogView
 import dev.psytify.app.rust.DjSnapshot
 import dev.psytify.app.rust.sharedVideoLink
 import dev.psytify.app.rust.DownloadsSnapshot
@@ -126,6 +127,13 @@ object CoreHub : CoreListener {
     private val openEvents = MutableSharedFlow<Route>(extraBufferCapacity = 4)
     /** Pages the core asks to open (a catalogue artist now on the server). */
     val opens: SharedFlow<Route> = openEvents.asSharedFlow()
+
+    private val dialogEvents = MutableSharedFlow<DialogView>(extraBufferCapacity = 2)
+    /**
+     * Questions the core asks: «Unirti a «titolo» di @owner?» after an invite link was looked up. Shown with the
+     * playlist dialog; its answer goes to `confirmDialog` / `cancelDialog` with the dialog's id.
+     */
+    val dialogs: SharedFlow<DialogView> = dialogEvents.asSharedFlow()
 
     private val sharedLinkState = MutableStateFlow<String?>(null)
     /** A YouTube link shared to the app, waiting for the screen to play it. */
@@ -256,6 +264,10 @@ object CoreHub : CoreListener {
 
     override fun open(route: Route) {
         openEvents.tryEmit(route)
+    }
+
+    override fun showDialog(dialog: DialogView) {
+        dialogEvents.tryEmit(dialog)
     }
 
     override fun accountChanged(account: AccountSnapshot) {

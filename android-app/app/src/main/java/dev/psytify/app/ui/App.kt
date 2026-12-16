@@ -269,6 +269,8 @@ internal fun Shell() {
             menu = view
         }
         LaunchedEffect(Unit) { CoreHub.opens.collect { route -> open(route) } }
+        // An invite link was looked up: «Unirti a …?». Only its «Accetta» joins the playlist.
+        LaunchedEffect(Unit) { CoreHub.dialogs.collect { asked -> dialog = asked } }
         // Each time the app comes back: the Home loads if it has not (the core may have restarted).
         LifecycleStartEffect(core) {
             core.home(HomeAction.ENSURE)
@@ -348,6 +350,12 @@ internal fun Shell() {
                                 onMenu = ::showMenu,
                                 onImport = { link -> importing = link },
                                 onPlayVideo = { link -> core.playVideoLink(link)?.let { CoreHub.notice(it, true) } ?: CoreHub.notice("Apro il video…", false) },
+                                // A Psytify link pasted in the search opens inside the app, never the browser.
+                                onOpenLink = { link ->
+                                    query = ""
+                                    core.searchInput("")
+                                    if (!core.openDeepLink(link)) CoreHub.notice("Link Psytify non riconosciuto", true)
+                                },
                                 onClose = { select(Tab.HOME) },
                                 modifier = screen,
                             )

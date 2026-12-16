@@ -99,30 +99,27 @@ pub fn derive_session_key(shared_key: &[u8; 32], server_nonce: &str, client_nonc
     hasher.finalize().into()
 }
 
-/// Generates a uniform 6-digit pairing PIN using OS CSPRNG (`getrandom`).
-pub fn generate_pin() -> String {
+/// Generates a uniform 6-digit pairing PIN using OS CSPRNG (`getrandom`); `None` when the OS gives no
+/// randomness. Callers keep an empty PIN then, which the link refuses: no pairing beats a guessable PIN.
+pub fn generate_pin() -> Option<String> {
     // Rejection sampling over u32 avoids modulo bias across 1_000_000 values.
     const LIMIT: u32 = (u32::MAX / 1_000_000) * 1_000_000;
     let mut buf = [0u8; 4];
     loop {
-        if getrandom::fill(&mut buf).is_err() {
-            // Unreachable on supported platforms; deterministic fallback avoids panic.
-            return "000000".to_owned();
-        }
+        getrandom::fill(&mut buf).ok()?;
         let val = u32::from_le_bytes(buf);
         if val < LIMIT {
-            return format!("{:06}", val % 1_000_000);
+            return Some(format!("{:06}", val % 1_000_000));
         }
     }
 }
 
-/// Generates a 128-bit random hex nonce.
-pub fn random_nonce() -> String {
+/// Generates a 128-bit random hex nonce; `None` when the OS gives no randomness (the caller then refuses
+/// the handshake or the message: a fixed nonce would make replays possible).
+pub fn random_nonce() -> Option<String> {
     let mut buf = [0u8; 16];
-    if getrandom::fill(&mut buf).is_err() {
-        return "00000000000000000000000000000000".to_owned();
-    }
-    hex::encode(buf)
+    getrandom::fill(&mut buf).ok()?;
+    Some(hex::encode(buf))
 }
 
 /// Current wall-clock time in milliseconds since UNIX epoch.
@@ -282,7 +279,7 @@ mod tests {
     #[test]
     fn pin_is_six_ascii_digits() {
         for _ in 0..20 {
-            let pin = generate_pin();
+            let pin = generate_pin().expect("os randomness");
             assert_eq!(pin.len(), 6);
             assert!(pin.bytes().all(|b| b.is_ascii_digit()));
         }
@@ -290,8 +287,8 @@ mod tests {
 
     #[test]
     fn hello_auth_accepts_valid_and_rejects_wrong_account_or_pin() {
-        let server_nonce = random_nonce();
-        let client_nonce = random_nonce();
+        let server_nonce = random_nonce().expect("os randomness");
+        let client_nonce = random_nonce().expect("os randomness");
         let client_id = Uuid::new_v4();
         let target_id = Uuid::new_v4();
         let now = 1_700_000_000_000;
@@ -336,7 +333,8 @@ mod tests {
         let key = derive_session_key(&derive_account_key("user_1"), "s_nonce", "c_nonce");
         let now = 1_700_000_000_000;
         let payload = serde_json::json!({"cmd": "toggle"});
-        let env = seal(&key, 1, &payload, now, "n1".into()).unwrap();
+        let nonce = || random_nonce().expect("os randomness");
+        let env = seal(&key, 1, &payload, now, nonce()).unwrap();
 
         let mut seen = HashSet::new();
         let decoded: serde_json::Value = open(&key, &env, 1, now, &mut seen).unwrap();
@@ -349,17 +347,17 @@ mod tests {
         // Tampered payload fails HMAC.
         let mut tampered = env.clone();
         tampered.payload_json = r#"{"cmd":"next"}"#.into();
-        tampered.nonce = "n2".into();
+        tampered.nonce = nonce();
         assert_eq!(open::<serde_json::Value>(&key, &tampered, 1, now, &mut seen), Err(AuthError::InvalidMac));
 
         // Tampered MAC fails HMAC.
         let mut bad_mac = env.clone();
-        bad_mac.nonce = "n3".into();
+        bad_mac.nonce = nonce();
         bad_mac.mac = "00".repeat(32);
         assert_eq!(open::<serde_json::Value>(&key, &bad_mac, 1, now, &mut seen), Err(AuthError::InvalidMac));
 
         // Stale timestamp fails.
-        let env2 = seal(&key, 2, &payload, now, "n4".into()).unwrap();
+        let env2 = seal(&key, 2, &payload, now, nonce()).unwrap();
         assert_eq!(
             open::<serde_json::Value>(&key, &env2, 2, now + MAX_CLOCK_SKEW_MS + 1, &mut seen),
             Err(AuthError::TimestampExpired)

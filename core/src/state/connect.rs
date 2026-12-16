@@ -76,7 +76,7 @@ impl Default for ThisDevice {
             name: default_device_name(),
             kind: DeviceKind::current(),
             port: None,
-            pin: Some(generate_pin()),
+            pin: generate_pin(),
         }
     }
 }
@@ -216,15 +216,20 @@ impl Default for Connect {
     }
 }
 
+/// The PIN the Connect UI shows: none when the OS gave no randomness (the link then refuses pairing).
+fn shown_pin(pin: &str) -> Option<String> {
+    (!pin.is_empty()).then(|| pin.to_owned())
+}
+
 impl Connect {
     pub(crate) fn new(auto_start: bool) -> Self {
-        let pin = generate_pin();
+        let pin = generate_pin().unwrap_or_default();
         let this_device = ThisDevice {
             id: Uuid::new_v4(),
             name: default_device_name(),
             kind: DeviceKind::current(),
             port: None,
-            pin: Some(pin.clone()),
+            pin: shown_pin(&pin),
         };
         let view = Arc::new(ConnectView {
             active: false,
@@ -284,9 +289,9 @@ impl Connect {
         }
         self.account = next.clone();
         if self.account.is_none() {
-            self.pin = generate_pin();
+            self.pin = generate_pin().unwrap_or_default();
         }
-        let next_pin_view = self.account.is_none().then(|| self.pin.clone());
+        let next_pin_view = if self.account.is_none() { shown_pin(&self.pin) } else { None };
         let name = self.view.this_device.name.clone();
         if self.view.this_device.pin != next_pin_view {
             Arc::make_mut(&mut self.view).this_device.pin = next_pin_view;
@@ -382,9 +387,9 @@ impl Connect {
                 view.connecting_to = None;
             }
             ConnectCmd::RegeneratePin => {
-                self.pin = generate_pin();
+                self.pin = generate_pin().unwrap_or_default();
                 if self.account.is_none() {
-                    Arc::make_mut(&mut self.view).this_device.pin = Some(self.pin.clone());
+                    Arc::make_mut(&mut self.view).this_device.pin = shown_pin(&self.pin);
                     if self.started {
                         effects.push(Effect::Connect(ConnectOp::SetIdentity {
                             device_name: self.view.this_device.name.clone(),
@@ -504,7 +509,7 @@ impl Connect {
             Event::PinRotated(new_pin) => {
                 self.pin = new_pin;
                 if self.account.is_none() {
-                    Arc::make_mut(&mut self.view).this_device.pin = Some(self.pin.clone());
+                    Arc::make_mut(&mut self.view).this_device.pin = shown_pin(&self.pin);
                 }
             }
             Event::ControllerAttached { client_id, client_name } => {

@@ -58,6 +58,7 @@ import dev.psytify.app.rust.RemotePlayback
 import dev.psytify.app.ui.icon.Check
 import dev.psytify.app.ui.icon.Close
 import dev.psytify.app.ui.icon.Info
+import dev.psytify.app.ui.icon.Laptop
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.icon.Refresh
 import dev.psytify.app.ui.icon.Sensors
@@ -516,8 +517,8 @@ private fun HelpRow(icon: ImageVector, title: String, body: String) {
 }
 
 private fun deviceIcon(kind: ConnectDeviceKind): ImageVector = when (kind) {
-    ConnectDeviceKind.Desktop -> SimpIcons.Speaker
-    ConnectDeviceKind.Mobile -> SimpIcons.Smartphone
+    ConnectDeviceKind.DESKTOP -> SimpIcons.Laptop
+    ConnectDeviceKind.MOBILE -> SimpIcons.Smartphone
 }
 
 /**

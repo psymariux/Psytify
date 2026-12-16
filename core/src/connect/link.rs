@@ -372,7 +372,7 @@ enum PinFailure {
 
 async fn handle_incoming(stream: TcpStream, shared: ServerShared) {
     let Ok(mut ws) = accept_async(stream).await else { return };
-    let server_nonce = random_nonce();
+    let Some(server_nonce) = random_nonce() else { return };
     let (device_id, device_name, device_kind, requires_pin, auth_gen) = {
         let auth = shared.auth.lock().unwrap_or_else(PoisonError::into_inner);
         (
@@ -458,7 +458,7 @@ async fn handle_incoming(stream: TcpStream, shared: ServerShared) {
                         auth.failed_pin_attempts += 1;
                         if auth.failed_pin_attempts >= MAX_PIN_ATTEMPTS {
                             auth.failed_pin_attempts = 0;
-                            let next_pin = generate_pin();
+                            let next_pin = generate_pin().unwrap_or_default();
                             auth.pin = next_pin.clone();
                             Err(PinFailure::Wrong { locked: true, rotated: Some(next_pin) })
                         } else {
@@ -617,7 +617,8 @@ where
 {
     let seq = *out_seq;
     *out_seq = seq.saturating_add(1);
-    let env = seal(session_key, seq, payload, now_unix_ms(), random_nonce()).map_err(|_| ())?;
+    let nonce = random_nonce().ok_or(())?;
+    let env = seal(session_key, seq, payload, now_unix_ms(), nonce).map_err(|_| ())?;
     let text = encode_frame(&WireFrame::Envelope(env)).map_err(|_| ())?;
     ws.send(Message::Text(text.into())).await.map_err(|_| ())
 }
@@ -683,7 +684,11 @@ async fn run_client(
 
     let (target_id, target_name, target_kind, requires_pin, server_nonce) = hello;
     let display_name = if target_name.is_empty() { fallback_name } else { target_name };
-    let client_nonce = random_nonce();
+    let Some(client_nonce) = random_nonce() else {
+        let _ = events
+            .send(Event::ConnectionFailed { peer_id, reason: "Connessione sicura non disponibile".into() });
+        return;
+    };
     let now_ms = now_unix_ms();
 
     let (auth_frame, session_key) = if !requires_pin && let Some(account) = &account {
@@ -788,7 +793,8 @@ async fn run_client(
                 let Some(cmd) = cmd else { break };
                 let seq = out_seq;
                 out_seq = seq.saturating_add(1);
-                let Ok(env) = seal(&session_key, seq, &cmd, now_unix_ms(), random_nonce()) else { continue };
+                let Some(nonce) = random_nonce() else { continue };
+                let Ok(env) = seal(&session_key, seq, &cmd, now_unix_ms(), nonce) else { continue };
                 let Ok(text) = encode_frame(&WireFrame::Envelope(env)) else { continue };
                 if ws.send(Message::Text(text.into())).await.is_err() {
                     let _ = events.send(Event::Disconnected { peer_id, reason: Some("Connessione persa".into()) });
@@ -903,7 +909,7 @@ mod tests {
 
     fn auth_pin_frame(server_id: Uuid, server_nonce: &str, pin: &str) -> WireFrame {
         let key = derive_pin_key(server_id, pin);
-        let client_nonce = random_nonce();
+        let client_nonce = random_nonce().expect("os randomness");
         let client_id = Uuid::new_v4();
         let timestamp_ms = now_unix_ms();
         let hmac = compute_hello_hmac(&HelloAuth {
@@ -918,7 +924,7 @@ mod tests {
     }
 
     fn auth_account_frame(secret: &AccountSecret, server_nonce: &str) -> WireFrame {
-        let client_nonce = random_nonce();
+        let client_nonce = random_nonce().expect("os randomness");
         let client_id = Uuid::new_v4();
         let timestamp_ms = now_unix_ms();
         let hmac = compute_hello_hmac(&HelloAuth {

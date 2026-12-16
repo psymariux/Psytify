@@ -79,8 +79,7 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
             )
         });
     let remote_id = snapshot.collab.playlists.get(&playlist.id).map_or(playlist.id, |c| c.remote_playlist_id);
-    let share_url =
-        psytify_core::collab::playlist_share_url(&snapshot.collab.share_base_url, &handle, remote_id);
+    let share_url = snapshot.collab.share_url(&handle, remote_id);
     page.action(PageAction::Share, Target::SharePlaylist(share_url, playlist.id));
     page.action(
         PageAction::Collaborate,
@@ -179,11 +178,7 @@ pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
             header.subtitle_opens = true;
             header.owner_avatar = open.owner.avatar_url.clone();
             header.meta = format::playlist_length(tracks.len(), total);
-            let share_url = psytify_core::collab::playlist_share_url(
-                &snapshot.collab.share_base_url,
-                &open.owner.handle,
-                open.id,
-            );
+            let share_url = snapshot.collab.share_url(&open.owner.handle, open.id);
             header.buttons.push(button(PageAction::Share, "Condividi", false, false));
             page.action(
                 PageAction::Share,
@@ -216,11 +211,7 @@ pub(super) fn public(handle: &str, id: Uuid, snapshot: &Snapshot) -> Built {
             header.subtitle = Some(bundle.playlist.owner_name.clone());
             header.subtitle_opens = true;
             header.meta = format::playlist_length(tracks.len(), total);
-            let share_url = psytify_core::collab::playlist_share_url(
-                &snapshot.collab.share_base_url,
-                &bundle.playlist.owner_handle,
-                bundle.playlist.id,
-            );
+            let share_url = snapshot.collab.share_url(&bundle.playlist.owner_handle, bundle.playlist.id);
             header.buttons.push(button(PageAction::Share, "Condividi", false, false));
             page.action(
                 PageAction::Share,

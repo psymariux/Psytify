@@ -3,9 +3,9 @@
 //! Supported links:
 //! - `psytify://listen?track=<uuid>&t=<start_epoch_ms>` (or `at=<pos_ms>`)
 //! - `psytify://jam?code=<code>` and `psytify://jam/<code>` and `psytify://listen?jam=<code>`
-//! - `psytify://playlist/<handle>/<uuid>`
+//! - `psytify://playlist/<handle>/<uuid>` and `psytify://playlist/<handle>/<slug>` (the playlist's name)
 //! - `psytify://collab/<invite_code>`
-//! - Matching `https://` links from the share Worker (`/listen`, `/jam`, `/p/<handle>/<id>`, `/collab/<code>`).
+//! - Matching `https://` links from the share Worker (`/listen`, `/jam`, `/p/<handle>/<id or slug>`, `/collab/<code>`).
 
 use std::time::Duration;
 
@@ -25,10 +25,26 @@ pub enum DeepLinkSeek {
 /// Parsed deep link from Discord Rich Presence, system URL handler, or share pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLink {
-    Listen { track_id: Uuid, seek: DeepLinkSeek },
-    Jam { code: String },
-    Playlist { handle: String, id: Uuid },
-    Collab { invite_code: String },
+    Listen {
+        track_id: Uuid,
+        seek: DeepLinkSeek,
+    },
+    Jam {
+        code: String,
+    },
+    Playlist {
+        handle: String,
+        id: Uuid,
+    },
+    /// A playlist named in the link (`/p/<handle>/<slug>`): which one it is only the share site knows
+    /// ([`crate::command::CollabCmd::ResolveSlug`]).
+    PlaylistSlug {
+        handle: String,
+        slug: String,
+    },
+    Collab {
+        invite_code: String,
+    },
 }
 
 impl DeepLink {
@@ -38,6 +54,9 @@ impl DeepLink {
         match self {
             Self::Collab { invite_code } => {
                 Some(crate::command::CollabCmd::PreviewInvite { code: invite_code.clone() })
+            }
+            Self::PlaylistSlug { handle, slug } => {
+                Some(crate::command::CollabCmd::ResolveSlug { handle: handle.clone(), slug: slug.clone() })
             }
             Self::Listen { .. } | Self::Jam { .. } | Self::Playlist { .. } => None,
         }
@@ -54,6 +73,7 @@ impl DeepLink {
             }
             Self::Jam { code } => format!("psytify://jam?code={code}"),
             Self::Playlist { handle, id } => format!("psytify://playlist/{handle}/{id}"),
+            Self::PlaylistSlug { handle, slug } => format!("psytify://playlist/{handle}/{slug}"),
             Self::Collab { invite_code } => format!("psytify://collab/{invite_code}"),
         }
     }
@@ -186,11 +206,16 @@ fn parse_path_and_query(path: &str, query: &str, https_share: bool) -> Option<De
     if let Some(rest) = playlist_rest {
         let mut parts = rest.split('/').filter(|s| !s.is_empty());
         let handle = percent_decode(parts.next()?.trim());
-        let id = Uuid::parse_str(parts.next()?.trim()).ok()?;
+        let reference = percent_decode(parts.next()?.trim());
         if parts.next().is_some() || !valid_handle(&handle) {
             return None;
         }
-        return Some(DeepLink::Playlist { handle, id });
+        if let Ok(id) = Uuid::parse_str(&reference) {
+            return Some(DeepLink::Playlist { handle, id });
+        }
+        // The playlist's name in the link: the Worker only ever gives lowercase slugs.
+        let slug = reference.to_ascii_lowercase();
+        return crate::collab::is_valid_slug(&slug).then_some(DeepLink::PlaylistSlug { handle, slug });
     }
     if let Some(code) = path.strip_prefix("collab/") {
         let code = percent_decode(code.split('/').next().unwrap_or("").trim());
@@ -282,10 +307,32 @@ mod tests {
     }
 
     #[test]
+    fn a_link_with_the_playlist_name_is_a_slug_link_that_asks_the_share_site_which_one_it_is() {
+        let link = DeepLink::PlaylistSlug { handle: "mario".into(), slug: "notti-d-estate-k7qxm3".into() };
+        assert_eq!(
+            parse_deep_link("https://sharemusic.psymariux.dev/p/mario/notti-d-estate-k7qxm3"),
+            Some(link.clone())
+        );
+        assert_eq!(
+            parse_deep_link("https://sharemusic.psymariux.dev/p/mario/Notti-D-Estate-K7QXM3/"),
+            Some(link.clone())
+        );
+        assert_eq!(parse_deep_link(&link.to_uri()), Some(link.clone()));
+        assert_eq!(
+            link.collab_command().map(|c| format!("{c:?}")),
+            Some(r#"ResolveSlug { handle: "mario", slug: "notti-d-estate-k7qxm3" }"#.to_owned())
+        );
+        // A profile link is not a playlist.
+        assert_eq!(parse_deep_link("https://sharemusic.psymariux.dev/p/mario"), None);
+    }
+
+    #[test]
     fn rejects_malformed_links_and_round_trips_uris() {
         let id = Uuid::from_u128(7);
         assert_eq!(parse_deep_link("psytify://listen?track=not-a-uuid"), None);
         assert_eq!(parse_deep_link("psytify://playlist/x/not-a-uuid"), None);
+        assert_eq!(parse_deep_link("psytify://playlist/mario/Bad_Slug"), None);
+        assert_eq!(parse_deep_link("psytify://playlist/mario/-lead"), None);
         assert_eq!(parse_deep_link("psytify://collab/a"), None);
         assert_eq!(parse_deep_link("https://sharemusic.psymariux.dev/unknown"), None);
 

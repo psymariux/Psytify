@@ -34,6 +34,7 @@ use crate::components::button::Button;
 use crate::components::overlay::Dialog;
 use crate::components::search_field::SearchField;
 use crate::components::tile::Cover;
+use crate::components::toggle::Toggle;
 use crate::core_model::{Changed, CoreModel};
 use crate::notices::Notice;
 use crate::theme::{IdText, TypeStyle, col, dp};
@@ -633,6 +634,25 @@ impl Render for PlaylistDialog {
                             .type_role(TYPE_META)
                             .text_color(crate::theme::md::c(scheme.on_surface_variant))
                             .child("Genera un link invito per condividere questa playlist e permettere ad altri di aggiungere o rimuovere brani."),
+                    );
+                }
+                // «Rendi pubblica»: the playlist is listed on the owner's profile, and anyone can open it there. A
+                // playlist not yet on the share site is put there by the first switch; a joined one is not ours.
+                if info.as_ref().is_none_or(|i| i.role == CollabRole::Owner) {
+                    let public = info.as_ref().is_some_and(|i| i.public);
+                    let public_core = self.core.clone();
+                    body = body.child(
+                        Toggle::new("collab-public", public)
+                            .label("Rendi pubblica")
+                            .description(
+                                "Compare tra le playlist pubbliche del tuo profilo e chiunque può aprirla.",
+                            )
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                public_core
+                                    .read(cx)
+                                    .collab(CollabCmd::SetPublic { id: id_copy, public: !public });
+                            }),
                     );
                 }
                 let primary_label = if info.as_ref().and_then(|i| i.invite_url.as_ref()).is_some() {

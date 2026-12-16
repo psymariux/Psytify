@@ -14,11 +14,20 @@ import {
   escapeHtml,
   handleRequest,
   isValidHandle,
+  isValidSlug,
   sanitizeHttpsUrl,
+  slugifyTitle,
 } from "../src/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATION_SQL = fs.readFileSync(path.join(__dirname, "../migrations/0001_collab.sql"), "utf8");
+const MIGRATIONS_DIR = path.join(__dirname, "../migrations");
+// Every migration in order, as `wrangler d1 migrations apply` runs them.
+const MIGRATION_SQL = fs
+  .readdirSync(MIGRATIONS_DIR)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => fs.readFileSync(path.join(MIGRATIONS_DIR, name), "utf8"))
+  .join("\n");
 
 /** Batch sizes seen by the mock, to prove a publish stays within the statement cap. */
 const batchSizes: number[] = [];
@@ -1005,4 +1014,141 @@ test("cleanText drops bidi and control characters", () => {
   assert.equal(cleanText("tab\there\nnew\u0000\u0085line\u007f", 50), "tab here newline");
   assert.equal(cleanText("  spaced   out  ", 50), "spaced out");
   assert.equal(cleanText("😀😀😀", 2), "😀😀");
+});
+
+const SLUG_PL = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+async function publishNamed(env: Env, id: string, title: string, handle = "mario", extra: Record<string, unknown> = {}) {
+  const res = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ id, title, owner_handle: handle, tracks: [TRACK_A], ...extra }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 201);
+  return (await res.json()) as { auth_token: string; playlist: { slug: string; public: boolean; id: string } };
+}
+
+test("slugifyTitle folds accents, drops symbols, caps the length and never comes out empty", () => {
+  assert.equal(slugifyTitle("Città d'estate!"), "citta-d-estate");
+  assert.equal(slugifyTitle("  Mix   2026 -- Night  "), "mix-2026-night");
+  assert.equal(slugifyTitle("日本語!!!"), "playlist");
+  assert.equal(slugifyTitle(""), "playlist");
+  const long = slugifyTitle("word ".repeat(40));
+  assert.ok(long.length <= 50 && !long.endsWith("-"), long);
+  assert.ok(isValidSlug("citta-d-estate-k7qxm3"));
+  assert.ok(!isValidSlug("Bad_Slug"));
+  assert.ok(!isValidSlug("-lead"));
+});
+
+test("a published playlist gets a slug made of its title and the link opens by slug or by UUID", async () => {
+  const env: Env = { DB: createMockD1() };
+  const owner = await publishNamed(env, SLUG_PL, "Notti d'estate");
+  assert.match(owner.playlist.slug, /^notti-d-estate-[a-z0-9]{6}$/);
+  assert.equal(owner.playlist.public, false);
+
+  const bySlug = await handleRequest(req(`/p/mario/${owner.playlist.slug}`), env);
+  assert.equal(bySlug.status, 200);
+  const html = await bySlug.text();
+  assert.match(html, /Notti d&#39;estate|Notti d'estate/);
+  // The app link names the playlist by UUID.
+  assert.ok(html.includes(`playlist&#x2F;mario&#x2F;${SLUG_PL}`));
+
+  assert.equal((await handleRequest(req(`/p/mario/${SLUG_PL}`), env)).status, 200);
+  // The slug belongs to its owner: another handle does not resolve it.
+  // A link that matches nothing shows the generic page: no title, no tracks.
+  for (const path of [`/p/ceo/${owner.playlist.slug}`, "/p/mario/notti-d-estate-zzzzzz"]) {
+    const other = await (await handleRequest(req(path), env)).text();
+    assert.ok(!other.includes("Notti"), path);
+  }
+
+  const api = await handleRequest(req(`/api/v1/collab/by-slug/mario/${owner.playlist.slug}`), env);
+  assert.equal(api.status, 200);
+  const bundle = (await api.json()) as { playlist: { id: string; invite_code: string | null } };
+  assert.equal(bundle.playlist.id, SLUG_PL);
+  assert.equal(bundle.playlist.invite_code, null);
+});
+
+test("two playlists with the same title get different slugs; a republish keeps the slug", async () => {
+  const env: Env = { DB: createMockD1() };
+  const a = await publishNamed(env, SLUG_PL, "Mix");
+  const b = await publishNamed(env, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "Mix");
+  assert.notEqual(a.playlist.slug, b.playlist.slug);
+
+  const res = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: authed(a.auth_token),
+      body: JSON.stringify({ id: SLUG_PL, title: "Renamed", owner_handle: "mario" }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { playlist: { slug: string } }).playlist.slug, a.playlist.slug);
+});
+
+test("a playlist from before slugs gets one on its next publish", async () => {
+  const db = createMockD1();
+  const env: Env = { DB: db };
+  const owner = await publishNamed(env, SLUG_PL, "Old one");
+  await db.prepare("UPDATE collab_playlists SET slug = NULL WHERE id = ?").bind(SLUG_PL).run();
+  assert.equal((await handleRequest(req(`/p/mario/${SLUG_PL}`), env)).status, 200);
+  const res = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: authed(owner.auth_token),
+      body: JSON.stringify({ id: SLUG_PL, title: "Old one", owner_handle: "mario" }),
+    }),
+    env,
+  );
+  assert.match(((await res.json()) as { playlist: { slug: string } }).playlist.slug, /^old-one-[a-z0-9]{6}$/);
+});
+
+test("the profile lists only public playlists, and PATCH /p/<handle>/<slug> flips the flag for the owner only", async () => {
+  const env: Env = { DB: createMockD1() };
+  const hidden = await publishNamed(env, SLUG_PL, "Private mix");
+  const shown = await publishNamed(env, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "Open mix", "mario", { public: true });
+  assert.equal(shown.playlist.public, true);
+
+  const list = async () =>
+    (await (await handleRequest(req("/p/mario", { headers: { Accept: "application/json" } }), env)).json()) as {
+      playlists: Array<{ id: string; slug: string; path: string; track_count: number }>;
+    };
+  let profile = await list();
+  assert.deepEqual(profile.playlists.map((p) => p.id), [shown.playlist.id]);
+  assert.equal(profile.playlists[0].path, `/p/mario/${shown.playlist.slug}`);
+  assert.equal(profile.playlists[0].track_count, 1);
+
+  const html = await (await handleRequest(req("/p/mario"), env)).text();
+  assert.ok(html.includes("Playlist pubbliche") && html.includes("Open mix") && !html.includes("Private mix"));
+
+  const patch = (slug: string, token: string | null, body: unknown) =>
+    handleRequest(
+      req(`/p/mario/${slug}`, {
+        method: "PATCH",
+        headers: token ? authed(token) : JSON_HEADERS,
+        body: JSON.stringify(body),
+      }),
+      env,
+    );
+  assert.equal((await patch(hidden.playlist.slug, null, { public: true })).status, 401);
+  assert.equal((await patch(hidden.playlist.slug, shown.auth_token, { public: true })).status, 403);
+  assert.equal((await patch(hidden.playlist.slug, hidden.auth_token, { public: "yes" })).status, 400);
+  const on = await patch(hidden.playlist.slug, hidden.auth_token, { public: true });
+  assert.equal(on.status, 200);
+  assert.equal(((await on.json()) as { public: boolean }).public, true);
+  profile = await list();
+  assert.equal(profile.playlists.length, 2);
+
+  assert.equal((await patch(shown.playlist.slug, shown.auth_token, { public: false })).status, 200);
+  profile = await list();
+  assert.deepEqual(profile.playlists.map((p) => p.id), [hidden.playlist.id]);
+  // Visibility does not move updated_at: an owner's republish in progress stays valid.
+  const before = await updatedAt(env, SLUG_PL);
+  await patch(hidden.playlist.slug, hidden.auth_token, { public: false });
+  assert.equal(await updatedAt(env, SLUG_PL), before);
+
+  assert.equal((await handleRequest(req("/p/not%20valid", { headers: { Accept: "application/json" } }), env)).status, 400);
 });

@@ -1064,6 +1064,14 @@ impl Shell {
                     self.open_person(&handle, Some(id), cx);
                 }
             }
+            DeepLink::PlaylistSlug { .. } => {
+                // The playlist's name is in the link: the share site says which one it is, and the answer
+                // (`CollabEvent::PlaylistResolved`) opens it.
+                if let Some(command) = link.collab_command() {
+                    self.core.read(cx).collab(command);
+                    self.notify(Notice::info("Cerco la playlist…"), cx);
+                }
+            }
             DeepLink::Collab { .. } => {
                 // Only a lookup (`collab_command` never joins): the question «Unirti a …?» opens when it
                 // is back, and only its «Accetta» joins. No web page, argument or socket write can.
@@ -1222,8 +1230,11 @@ impl Shell {
             // The official catalogue's artist asked for by the search is on the server: its page opens.
             self.show(Page::Artist(id), cx);
         }
-        if let Some(url) = heard.copy_collab_invite {
+        if let Some(url) = heard.copy_collab_invite.or(heard.copy_share_link) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+        }
+        if let Some((handle, id)) = heard.open_shared_playlist {
+            self.open_person(&handle, Some(id), cx);
         }
         if let Some(id) = heard.open_collab_playlist {
             self.show(Page::Playlist(id), cx);

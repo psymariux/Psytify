@@ -63,6 +63,11 @@ pub struct Heard {
     pub copy_collab_invite: Option<String>,
     /// Collaborative playlist joined via `CollabEvent::Accepted` to open.
     pub open_collab_playlist: Option<uuid::Uuid>,
+    /// The playlist was put on the share site (`CollabEvent::Shared`): its link, with the name in it, to copy.
+    pub copy_share_link: Option<String>,
+    /// A link with a playlist's name in it was looked up (`CollabEvent::PlaylistResolved`): the owner's handle
+    /// and the playlist to open.
+    pub open_shared_playlist: Option<(String, uuid::Uuid)>,
     /// An invite link was looked up (`CollabEvent::InvitePreviewed`): the window asks the person whether to
     /// join (the last one, if more than one).
     pub ask_collab_invite: Option<psytify_core::collab::InvitePreview>,
@@ -171,17 +176,28 @@ impl Seen {
             for raised in snapshot.collab.events.iter().filter(|raised| raised.seq > from) {
                 self.collab = self.collab.max(raised.seq);
                 // The question is a dialog, not a notice.
-                if !matches!(raised.event, CollabEvent::InvitePreviewed(_)) {
-                    heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error()));
+                match &raised.event {
+                    CollabEvent::InvitePreviewed(_) => {}
+                    // The link is copied when the playlist is on the site: that is what the person asked for.
+                    CollabEvent::Shared { .. } => {
+                        heard.notices.push(Notice::info("Link della playlist copiato"))
+                    }
+                    // The page opens by itself: no notice for a lookup.
+                    CollabEvent::PlaylistResolved { .. } => {}
+                    _ => heard.notices.push(Notice::tinted(raised.event.message(), raised.event.is_error())),
                 }
                 match &raised.event {
+                    CollabEvent::Shared { url, .. } => heard.copy_share_link = Some(url.clone()),
+                    CollabEvent::PlaylistResolved { handle, id } => {
+                        heard.open_shared_playlist = Some((handle.clone(), *id));
+                    }
                     CollabEvent::InvitePreviewed(preview) => heard.ask_collab_invite = Some(preview.clone()),
                     CollabEvent::InviteReady { url, .. } => heard.copy_collab_invite = Some(url.clone()),
                     CollabEvent::Accepted { playlist_id, .. } => {
                         heard.open_collab_playlist = Some(*playlist_id);
                     }
                     CollabEvent::Synced { .. }
-                    | CollabEvent::Shared { .. }
+                    | CollabEvent::VisibilityChanged { .. }
                     | CollabEvent::Revoked { .. }
                     | CollabEvent::Failed(_) => {}
                 }
@@ -681,5 +697,42 @@ mod tests {
         let failed = CollabEvent::Failed("Invito non trovato.".into());
         let heard = seen.collect(&with(vec![CollabEvent::InvitePreviewed(preview), failed]), all());
         assert_eq!(heard.notices, vec![Notice::error("Invito non trovato.")]);
+    }
+
+    #[test]
+    fn a_shared_playlist_copies_its_named_link_and_a_looked_up_name_link_opens_its_playlist() {
+        use psytify_core::snapshot::{CollabRaised, CollabView};
+
+        let with = |events: Vec<CollabEvent>| {
+            let ring = events
+                .into_iter()
+                .enumerate()
+                .map(|(i, event)| CollabRaised { seq: i as u64 + 1, event })
+                .collect();
+            Snapshot {
+                collab: Arc::new(CollabView { events: ring, ..CollabView::default() }),
+                ..Snapshot::default()
+            }
+        };
+        let url = "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3".to_owned();
+        let mut seen = Seen::default();
+        let shared = CollabEvent::Shared { playlist_id: uuid::Uuid::from_u128(1), url: url.clone() };
+        let heard = seen.collect(&with(vec![shared]), all());
+        assert_eq!(heard.copy_share_link, Some(url));
+        assert_eq!(heard.notices, vec![Notice::info("Link della playlist copiato")]);
+
+        let mut seen = Seen::default();
+        let resolved = CollabEvent::PlaylistResolved { handle: "luca".into(), id: uuid::Uuid::from_u128(7) };
+        let heard = seen.collect(&with(vec![resolved]), all());
+        assert_eq!(heard.open_shared_playlist, Some(("luca".to_owned(), uuid::Uuid::from_u128(7))));
+        assert!(heard.notices.is_empty(), "the page opening is the answer");
+
+        let mut seen = Seen::default();
+        let visible = CollabEvent::VisibilityChanged { playlist_id: uuid::Uuid::from_u128(1), public: true };
+        let heard = seen.collect(&with(vec![visible]), all());
+        assert_eq!(
+            heard.notices,
+            vec![Notice::tinted("Playlist pubblica: si vede sul tuo profilo".to_owned(), false)]
+        );
     }
 }

@@ -1037,7 +1037,7 @@ test("slugifyTitle folds accents, drops symbols, caps the length and never comes
   assert.equal(slugifyTitle("日本語!!!"), "playlist");
   assert.equal(slugifyTitle(""), "playlist");
   const long = slugifyTitle("word ".repeat(40));
-  assert.ok(long.length <= 50 && !long.endsWith("-"), long);
+  assert.ok(long.length <= 47 && !long.endsWith("-"), long);
   assert.ok(isValidSlug("citta-d-estate-k7qxm3"));
   assert.ok(!isValidSlug("Bad_Slug"));
   assert.ok(!isValidSlug("-lead"));
@@ -1046,7 +1046,7 @@ test("slugifyTitle folds accents, drops symbols, caps the length and never comes
 test("a published playlist gets a slug made of its title and the link opens by slug or by UUID", async () => {
   const env: Env = { DB: createMockD1() };
   const owner = await publishNamed(env, SLUG_PL, "Notti d'estate");
-  assert.match(owner.playlist.slug, /^notti-d-estate-[a-z0-9]{6}$/);
+  assert.match(owner.playlist.slug, /^notti-d-estate-[a-z0-9]{16}$/);
   assert.equal(owner.playlist.public, false);
 
   const bySlug = await handleRequest(req(`/p/mario/${owner.playlist.slug}`), env);
@@ -1103,7 +1103,7 @@ test("a playlist from before slugs gets one on its next publish", async () => {
     }),
     env,
   );
-  assert.match(((await res.json()) as { playlist: { slug: string } }).playlist.slug, /^old-one-[a-z0-9]{6}$/);
+  assert.match(((await res.json()) as { playlist: { slug: string } }).playlist.slug, /^old-one-[a-z0-9]{16}$/);
 });
 
 test("the profile lists only public playlists, and PATCH /p/<handle>/<slug> flips the flag for the owner only", async () => {

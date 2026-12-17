@@ -935,7 +935,8 @@ impl LocalCore {
     /// A user's profile has arrived (or not).
     pub fn user_opened(&mut self, handle: &str, result: Result<UserPage, AppError>) -> Option<Arc<Snapshot>> {
         let result = result.map(|page| Box::new(social::build_open_profile(page)));
-        self.social_done(social::Done::ProfileLoaded { handle: handle.to_owned(), result })
+        let ticket = self.state.social.profile_ticket(handle);
+        self.social_done(social::Done::ProfileLoaded { handle: handle.to_owned(), ticket, result })
     }
 
     /// The people search has answered.

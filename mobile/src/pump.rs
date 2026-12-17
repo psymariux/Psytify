@@ -398,8 +398,17 @@ impl Pump {
                     listener.notice(format!("Link invito pronto: {url}"), false);
                 }
                 // A link with the playlist's name in it was looked up: it opens like the one with its id.
-                CollabEvent::PlaylistResolved { handle, id } => {
-                    listener.open(Route::FriendPlaylist { handle: handle.clone(), id: id.to_string() });
+                // One's own playlist (or the copy of one joined) opens editable, as with the id link.
+                CollabEvent::PlaylistResolved { handle, id, local } => {
+                    let own = local
+                        .iter()
+                        .chain([id])
+                        .find(|candidate| snapshot.library.playlists.iter().any(|p| p.id == **candidate));
+                    match own {
+                        Some(own) => listener.open(Route::Playlist { id: own.to_string() }),
+                        None => listener
+                            .open(Route::FriendPlaylist { handle: handle.clone(), id: id.to_string() }),
+                    }
                 }
                 // An invite was looked up: the person is asked (a dialog), unless already in.
                 CollabEvent::InvitePreviewed(preview) => match preview.joined_as {

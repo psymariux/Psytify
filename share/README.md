@@ -98,10 +98,11 @@ The pages load the Geist fonts from Google Fonts (`fonts.googleapis.com`, `fonts
    npx wrangler d1 migrations apply psytify-collab --remote
    ```
 
-## DNS & Custom Route
+## Domain
 
-In Cloudflare Dashboard → `psymariux.dev` → DNS:
-- Ensure an `A` or `AAAA` proxied (orange cloud) DNS record exists for `sharemusic` (e.g., `AAAA sharemusic 100::` proxied) so the Worker route `sharemusic.psymariux.dev/*` in `wrangler.toml` receives traffic.
+`sharemusic.psymariux.dev` is a Workers **custom domain** (`custom_domain = true` in `wrangler.toml`): `wrangler deploy` creates its DNS record and certificate in the `psymariux.dev` zone, so there is no DNS record to add by hand.
+
+Live since 2026-12-16: D1 database `psytify-collab` (`f8b2a3a7-6382-45c0-a1c1-e59908fe1512`, region EEUR, migration `0001` applied).
 
 ## Local Development & Tests
 
@@ -123,9 +124,9 @@ npx wrangler dev
 From scratch:
 
 1. `cd share && npm install && npx wrangler login`
-2. `npx wrangler d1 create psytify-collab`, then put the printed `database_id` in `wrangler.toml`.
+2. Only for a new account: `npx wrangler d1 create psytify-collab`, then put the printed `database_id` in `wrangler.toml` (the current one is already there).
 3. `npx wrangler d1 migrations apply psytify-collab --remote` (applies every file in `migrations/`; never edit an applied one, add `0002_*.sql` instead).
-4. DNS: proxied `AAAA sharemusic 100::` in the `psymariux.dev` zone (see above).
+4. Nothing to do for DNS: the custom domain is created by the deploy (see «Domain»).
 5. Optional: set `ANDROID_CERT_SHA256` (extra signing certificates) and `DOWNLOAD_URL` in `[vars]`.
 6. `npx wrangler deploy`
 7. Add the rate-limiting rule above.

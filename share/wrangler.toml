@@ -15,5 +15,5 @@ ANDROID_CERT_SHA256 = "AA:B7:55:43:89:99:B1:39:6E:93:85:75:AB:68:1E:ED:98:14:F8:
 [[d1_databases]]
 binding = "DB"
 database_name = "psytify-collab"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "f8b2a3a7-6382-45c0-a1c1-e59908fe1512"
 migrations_dir = "migrations"

@@ -99,9 +99,13 @@ const DEFAULT_ANDROID_CERT_SHA256 =
   "AA:B7:55:43:89:99:B1:39:6E:93:85:75:AB:68:1E:ED:98:14:F8:BD:A3:D6:09:95:F5:80:0E:57:95:6D:BF:77";
 const SHA256_FINGERPRINT_RE = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
-/** Longest readable part of a slug; the `-<suffix>` that follows keeps the whole under `MAX_SLUG_LEN`. */
-const SLUG_BASE_MAX = 50;
-const SLUG_SUFFIX_LEN = 6;
+/** Longest readable part of a slug; the `-<suffix>` that follows keeps the whole within `MAX_SLUG_LEN`. */
+const SLUG_BASE_MAX = 47;
+/**
+ * Random tail of a slug: 16 characters of a 32-letter alphabet, 80 bits. The title part is guessable, so
+ * this alone keeps a private playlist's link (its only access) out of reach of enumeration.
+ */
+const SLUG_SUFFIX_LEN = 16;
 const MAX_SLUG_LEN = 64;
 /** Public playlists listed on a profile. */
 const MAX_PUBLIC_PLAYLISTS = 100;
@@ -566,7 +570,7 @@ async function allocateSlug(db: D1DatabaseLike, ownerHandle: string, title: stri
       .first();
     if (!taken) return candidate;
   }
-  return `${base}-${randomToken().slice(0, 12)}`;
+  return `${base}-${randomSlugSuffix()}${randomSlugSuffix()}`.slice(0, MAX_SLUG_LEN);
 }
 
 function randomToken(): string {

@@ -6,6 +6,30 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-17
+
+### Added
+- **i18n**: Italian and English locale infrastructure with atomic global, 80+ string keys, nav and menu labels wired through `locale::t()`.
+- **Share links with playlist slug**: share URLs now show the playlist name instead of a UUID (e.g. `notti-d-estate-k7qxm3`).
+- **Public playlists on profile**: playlists can be toggled public and appear on the user's profile page.
+- **DJ in Library**: the interactive DJ moved into the Library section with its own branded identity and accent icon.
+- **Wrapped yearly schedule**: Wrapped now runs Nov 28 – Jan 15, with smoother slide transitions, animated number counters and a share button.
+- **Side popup pickers**: playlist and quality pickers in the track menu appear as side popups instead of replacing the main menu.
+- **Broader video clip discovery**: wider matching for M/V, Music Film, Official Visualizer, relaxed duration tolerance for trusted channels.
+
+### Changed
+- **Explore before Search**: the genre exploration section now appears above search results.
+- **Genre cards redesigned**: full-bleed background images with genre name and description overlaid, Spotify-style.
+- **Titlebar**: removed the info button, swapped settings and notifications order.
+- **Adaptive menu height**: context menus now cap at 80% of the window height.
+- **Removed fullscreen video button** and F11 shortcut hint from settings.
+
+### Performance
+- Artist page cache 40→80, album page cache 24→48, stale time 90s→300s.
+- Search debounce 300ms→180ms.
+- Profile caching: 8 recent profiles with 300s TTL.
+- Library album cache 100→200, stale refresh 24h→48h.
+
 ## [0.8.7] - 2026-12-16
 
 ### Added

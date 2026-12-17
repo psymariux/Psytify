@@ -397,6 +397,10 @@ impl Pump {
                 CollabEvent::InviteReady { url, .. } => {
                     listener.notice(format!("Link invito pronto: {url}"), false);
                 }
+                // A link with the playlist's name in it was looked up: it opens like the one with its id.
+                CollabEvent::PlaylistResolved { handle, id } => {
+                    listener.open(Route::FriendPlaylist { handle: handle.clone(), id: id.to_string() });
+                }
                 // An invite was looked up: the person is asked (a dialog), unless already in.
                 CollabEvent::InvitePreviewed(preview) => match preview.joined_as {
                     Some(local) => {

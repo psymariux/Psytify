@@ -17,9 +17,59 @@ use crate::error::AppError;
 use crate::state::downloads::DownloadsView;
 use crate::state::library::LibraryView;
 
-const WRAPPED_YEAR: u32 = 2026;
+/// The Wrapped season opens on this day (month, day), as the big streaming services' yearly recaps do, and
+/// stays open until `SEASON_END` of the next year.
+const SEASON_START: (u32, u32) = (11, 28);
+/// Last day (month, day) of the season, in January of the year after the one being recapped.
+const SEASON_END: (u32, u32) = (1, 15);
 const POSTER_W: u32 = 900;
 const POSTER_H: u32 = 1440;
+
+/// The calendar day of `unix_secs` in UTC, as `(year, month 1..=12, day 1..=31)`. Pure (days-from-civil
+/// inverse, proleptic Gregorian).
+fn civil_from_unix(unix_secs: u64) -> (u32, u32, u32) {
+    let z = (unix_secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as u32;
+    (year, month, day)
+}
+
+fn today() -> (u32, u32, u32) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    civil_from_unix(secs)
+}
+
+/// Whether `(month, day)` falls in the Wrapped season: from 28 November to 15 January. Pure.
+pub fn season_contains(month: u32, day: u32) -> bool {
+    (month, day) >= SEASON_START || (month, day) <= SEASON_END
+}
+
+/// The year a recap made on `(year, month, day)` is about: the year that is ending, or the one that just
+/// ended while the season runs into January; outside the season, the last one that was published. Pure.
+pub fn wrapped_year_on(year: u32, month: u32, day: u32) -> u32 {
+    if (month, day) >= SEASON_START { year } else { year.saturating_sub(1) }
+}
+
+/// Whether the Wrapped is open today (28 November to 15 January), the same window as the big streaming
+/// services' yearly recaps. The Home and the profile show its entry point only while this is `true`.
+pub fn wrapped_available() -> bool {
+    let (_, month, day) = today();
+    season_contains(month, day)
+}
+
+/// The year today's Wrapped is about (see [`wrapped_year_on`]).
+pub fn wrapped_year() -> u32 {
+    let (year, month, day) = today();
+    wrapped_year_on(year, month, day)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrappedArtist {
@@ -117,7 +167,7 @@ pub struct WrappedReport {
 impl Default for WrappedReport {
     fn default() -> Self {
         Self {
-            year: WRAPPED_YEAR,
+            year: wrapped_year(),
             total_plays: 0,
             total_minutes: 0,
             unique_tracks: 0,
@@ -394,7 +444,7 @@ pub fn compute_wrapped(
     );
 
     WrappedReport {
-        year: WRAPPED_YEAR,
+        year: wrapped_year(),
         total_plays,
         total_minutes,
         unique_tracks,
@@ -780,6 +830,35 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn civil_dates_come_out_of_unix_seconds() {
+        assert_eq!(super::civil_from_unix(0), (1970, 1, 1));
+        assert_eq!(super::civil_from_unix(951_782_400), (2000, 2, 29));
+        assert_eq!(super::civil_from_unix(1_796_083_200), (2026, 12, 1));
+        assert_eq!(super::civil_from_unix(1_798_761_600), (2027, 1, 1));
+    }
+
+    #[test]
+    fn the_season_runs_from_28_november_to_15_january() {
+        assert!(!super::season_contains(11, 27));
+        assert!(super::season_contains(11, 28));
+        assert!(super::season_contains(12, 31));
+        assert!(super::season_contains(1, 1));
+        assert!(super::season_contains(1, 15));
+        assert!(!super::season_contains(1, 16));
+        assert!(!super::season_contains(7, 4));
+    }
+
+    #[test]
+    fn the_wrapped_year_is_the_one_that_is_ending_or_just_ended() {
+        assert_eq!(super::wrapped_year_on(2026, 12, 16), 2026);
+        assert_eq!(super::wrapped_year_on(2026, 11, 28), 2026);
+        assert_eq!(super::wrapped_year_on(2027, 1, 10), 2026);
+        // Off season: the last published one.
+        assert_eq!(super::wrapped_year_on(2027, 6, 1), 2026);
+        assert_eq!(super::wrapped_year_on(2026, 11, 27), 2025);
+    }
+
     use super::*;
     use crate::api::models::fixtures::track;
     use crate::api::wrapped::{ServerWrappedArtist, ServerWrappedTrack};

@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    linear_color_stop, linear_gradient, list,
 };
 use psytify_core::api::{
     AlbumSummary, ArtistSummary, DiscoverItem, MetaArtist, SearchResults, SourceItem, SourceKind,
@@ -58,7 +59,7 @@ use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{Note, note_at, title_meta_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::source_row::{SourceData, SourceRow};
-use crate::components::tile::{AlbumTile, Cover, TILE_PAD};
+use crate::components::tile::{AlbumTile, Cover, CoverBackdrop, TILE_PAD};
 use crate::components::tooltip::with_tooltip;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
@@ -1942,21 +1943,8 @@ fn filter_chip(
 
 /// Height (dp) of each Apple Music / Spotify-style «Esplora generi e mood» visual card.
 const GENRE_CARD_H: f32 = 114.0;
-/// Square side (dp) of the cover in the bottom-right corner of a genre card. The deposit's covers are
-/// already the centred square of their source, so a source that is not square fills it all the same.
-const GENRE_COVER_SIDE: f32 = 64.0;
 /// Minimum WCAG AA contrast for genre card subtitles over artwork-derived fields.
 const GENRE_SUBTITLE_CONTRAST: f64 = 4.5;
-
-/// Side (dp) of the Spotify and YouTube marks: Spotify's guidelines ask for 21 px at least. The marks stay
-/// monochrome `on-surface`, which both brands allow.
-const BRAND_MARK_DP: f32 = 22.0;
-const _: () = assert!(BRAND_MARK_DP >= 21.0, "Spotify's mark is not drawn under 21 px");
-
-/// «10 GENERI E MOOD»: the metadata beside the Esplora title, counted from the tiles shown. Pure.
-fn genre_count_label(count: usize) -> String {
-    format!("{count} GENERI E MOOD")
-}
 
 fn playlist_brand_glyph(service: &str) -> Glyph {
     match service {
@@ -2016,6 +2004,7 @@ impl SearchPage {
         &self,
         ix: usize,
         genre: &ExploreGenre,
+        card_width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2026,6 +2015,7 @@ impl SearchPage {
         let cover_url = self.catalog.genre_covers.get(genre.title).cloned();
         let swatch: Option<Swatch> = cover_url.as_deref().and_then(|url| self.swatches.get(url));
 
+        // The ground under the artwork (and what shows while it loads or offline).
         let fill = match swatch {
             Some(swatch) if v.pressed => md::c(swatch.field_towards(scheme.on_surface, 0.14)),
             Some(swatch) if v.hover_t > 0.0 => {
@@ -2043,11 +2033,6 @@ impl SearchPage {
             None if v.hovered || v.pressed => accent.opacity(0.45),
             None => md::c(scheme.outline_variant),
         };
-        let num_color = match swatch {
-            Some(swatch) => md::c(swatch.bright),
-            None if v.hovered || v.pressed => accent,
-            None => md::c(scheme.on_surface_variant),
-        };
         let subtitle_color = md::c(legible_genre_subtitle(swatch.map(|s| s.field)));
         let icon_color =
             if v.hovered || v.pressed { md::c(scheme.on_surface) } else { md::c(scheme.on_surface_variant) };
@@ -2059,15 +2044,22 @@ impl SearchPage {
 
         let has_ready_art = cover_url.as_deref().is_some_and(|url| Covers::art(url, cx).is_some());
 
+        // The artwork fills the card; a gradient of the swatch's field (the window colour before the swatch
+        // is known) rises from the bottom so the title reads (AA) wherever the picture is bright.
+        let scrim = swatch.map_or(md::c(palette::BACKGROUND), |s| md::c(s.field));
         let art_layer: AnyElement = if let Some(url) = cover_url.filter(|_| has_ready_art) {
             div()
                 .absolute()
-                .bottom(dp(SPACE_3))
-                .right(dp(SPACE_3))
-                .child(Cover::new(GENRE_COVER_SIDE).radius(identity::shape::XS * 2.0).url(Some(url.into())))
+                .size_full()
+                .child(CoverBackdrop::new(url, card_width).radius(identity::shape::TILE))
+                .child(div().absolute().size_full().bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(scrim.opacity(0.0), 0.25),
+                    linear_color_stop(scrim.opacity(0.94), 0.8),
+                )))
                 .into_any_element()
         } else {
-            // Refined typographic + icon fallback while artwork is loading or offline.
+            // Icon fallback while the artwork is loading or offline.
             let badge_bg = match swatch {
                 Some(s) => md::alpha(s.bright, 0.16),
                 None => md::alpha(scheme.on_surface, 0.06),
@@ -2090,49 +2082,41 @@ impl SearchPage {
                 .into_any_element()
         };
 
-        let text_pad_r = if has_ready_art { GENRE_COVER_SIDE + SPACE_2 } else { 36.0 };
         let card = wired
             .element
             .relative()
             .flex_1()
             .min_w_0()
             .h(dp(GENRE_CARD_H))
-            .p(dp(SPACE_4))
             .rounded(r(identity::shape::TILE))
             .overflow_hidden()
             .bg(fill)
             .child(art_layer)
             .child(
                 div()
-                    .relative()
-                    .h_full()
-                    .pr(dp(text_pad_r))
+                    .absolute()
+                    .size_full()
+                    .p(dp(SPACE_4))
                     .flex()
                     .flex_col()
-                    .justify_between()
-                    .child(div().id_type(METADATA).text_color(num_color).child(genre.num))
+                    .justify_end()
+                    .gap(dp(2.0))
+                    .min_w_0()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(dp(2.0))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id_type(SECTION_TITLE)
-                                    .text_size(dp(SECTION_TITLE.min_size))
-                                    .font_weight(geist_weight(600))
-                                    .text_color(md::c(scheme.on_surface))
-                                    .truncate()
-                                    .child(genre.title),
-                            )
-                            .child(
-                                div()
-                                    .id_type(METADATA)
-                                    .text_color(subtitle_color)
-                                    .line_clamp(2)
-                                    .child(genre.subtitle),
-                            ),
+                            .id_type(SECTION_TITLE)
+                            .text_size(dp(SECTION_TITLE.min_size))
+                            .font_weight(geist_weight(700))
+                            .text_color(md::c(scheme.on_surface))
+                            .truncate()
+                            .child(genre.title),
+                    )
+                    .child(
+                        div()
+                            .id_type(METADATA)
+                            .text_color(subtitle_color)
+                            .line_clamp(2)
+                            .child(genre.subtitle),
                     ),
             )
             .child(ring);
@@ -2149,17 +2133,49 @@ impl SearchPage {
         .into_any_element()
     }
 
-    /// Rich editorial Esplora idle view: recent searches (with clear/remove) + visual genre/mood cards.
+    /// Esplora idle view: the genre/mood cards first, then the search prompt and the recent searches (with
+    /// clear/remove).
     fn idle_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
         let margin = self.frame.margin();
-        let accent = raw(ACCENT_WARM);
+
+        let cols = explore_columns(self.frame.frame.inner);
+        let card_width = (self.frame.frame.inner - SPACE_3 * (cols as f32 - 1.0)) / cols as f32;
+        let genre_rows: Vec<AnyElement> = EXPLORE_GENRES
+            .chunks(cols)
+            .enumerate()
+            .map(|(row_ix, chunk)| {
+                let mut cards: Vec<AnyElement> = chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(col_ix, genre)| {
+                        self.genre_card(row_ix * cols + col_ix, genre, card_width, window, cx)
+                    })
+                    .collect();
+                while cards.len() < cols {
+                    cards.push(div().flex_1().min_w_0().into_any_element());
+                }
+                div().w_full().flex().gap(dp(SPACE_3)).children(cards).into_any_element()
+            })
+            .collect();
+
+        let explore = div()
+            .flex()
+            .flex_col()
+            .gap(dp(SPACE_3))
+            .child(
+                div()
+                    .id_type(SECTION_TITLE)
+                    .text_size(dp(SECTION_TITLE.max_size))
+                    .text_color(md::c(scheme.on_surface))
+                    .child("Esplora"),
+            )
+            .child(div().w_full().flex().flex_col().gap(dp(SPACE_3)).children(genre_rows));
 
         let header = div()
             .flex()
             .flex_col()
             .gap(dp(SPACE_2))
-            .child(div().id_type(METADATA).text_color(accent).child("ESPLORA"))
             .child(div().id_type(PAGE_TITLE).text_color(md::c(scheme.on_surface)).child("Cerca nel catalogo"))
             .child(
                 div().id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(
@@ -2175,6 +2191,7 @@ impl SearchPage {
             .flex()
             .flex_col()
             .gap(dp(SPACE_6))
+            .child(explore)
             .child(header);
 
         if !self.search_history.is_empty() {
@@ -2286,107 +2303,6 @@ impl SearchPage {
                     .child(div().flex().flex_wrap().gap(dp(SPACE_2)).children(pills)),
             );
         }
-
-        let cols = explore_columns(self.frame.frame.inner);
-        let genre_rows: Vec<AnyElement> = EXPLORE_GENRES
-            .chunks(cols)
-            .enumerate()
-            .map(|(row_ix, chunk)| {
-                let mut cards: Vec<AnyElement> = chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(col_ix, genre)| self.genre_card(row_ix * cols + col_ix, genre, window, cx))
-                    .collect();
-                while cards.len() < cols {
-                    cards.push(div().flex_1().min_w_0().into_any_element());
-                }
-                div().w_full().flex().gap(dp(SPACE_3)).children(cards).into_any_element()
-            })
-            .collect();
-
-        column = column.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(dp(SPACE_3))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(dp(SPACE_3))
-                        .child(
-                            div()
-                                .id_type(SECTION_TITLE)
-                                .text_size(dp(SECTION_TITLE.max_size))
-                                .text_color(md::c(scheme.on_surface))
-                                .child("Esplora generi e mood"),
-                        )
-                        .child(
-                            div()
-                                .id_type(METADATA)
-                                .text_color(md::c(scheme.on_surface_variant))
-                                .child(genre_count_label(EXPLORE_GENRES.len())),
-                        ),
-                )
-                .child(div().w_full().flex().flex_col().gap(dp(SPACE_3)).children(genre_rows)),
-        );
-
-        let hint = |icons_row: AnyElement, title: &'static str, detail: &'static str| {
-            div()
-                .flex_1()
-                .min_w(dp(220.0))
-                .flex()
-                .items_start()
-                .gap(dp(SPACE_3))
-                .px(dp(SPACE_4))
-                .py(dp(SPACE_3))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::alpha(scheme.on_surface, 0.03))
-                .border_1()
-                .border_color(md::c(scheme.outline_variant))
-                .child(div().pt(dp(2.0)).flex().items_center().gap(dp(6.0)).child(icons_row))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(dp(2.0))
-                        .child(
-                            div().id_type(SECONDARY_BODY).text_color(md::c(scheme.on_surface)).child(title),
-                        )
-                        .child(
-                            div()
-                                .id_type(METADATA)
-                                .text_color(md::c(scheme.on_surface_variant))
-                                .child(detail),
-                        ),
-                )
-        };
-
-        let brand_tint = md::c(scheme.on_surface);
-        column = column.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(dp(SPACE_3))
-                .child(hint(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(dp(6.0))
-                        .child(Icon::new(SPOTIFY_GLYPH, brand_tint).size(BRAND_MARK_DP))
-                        .child(Icon::new(YOUTUBE_GLYPH, brand_tint).size(BRAND_MARK_DP))
-                        .into_any_element(),
-                    "Link playlist Spotify o YouTube",
-                    "Incolla l'URL per importare i brani in una playlist",
-                ))
-                .child(hint(
-                    Icon::new(YOUTUBE_GLYPH, brand_tint).size(BRAND_MARK_DP).into_any_element(),
-                    "Link video YouTube",
-                    "Incolla l'URL di un video per riprodurlo subito",
-                )),
-        );
 
         div()
             .id("search-idle-scroll")
@@ -2893,12 +2809,6 @@ mod tests {
         assert_eq!(playlist_brand_glyph("YouTube"), YOUTUBE_GLYPH);
         assert_eq!(playlist_brand_glyph("YouTube Music"), YOUTUBE_GLYPH);
         assert_eq!(playlist_brand_glyph("Deezer"), icons::FORMAT_LIST_BULLETED);
-    }
-
-    #[test]
-    fn the_genre_label_counts_the_tiles() {
-        assert_eq!(genre_count_label(EXPLORE_GENRES.len()), "10 GENERI E MOOD");
-        assert_eq!(genre_count_label(3), "3 GENERI E MOOD");
     }
 
     #[test]

@@ -118,6 +118,71 @@ fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::
     let _ = window.paint_image(bounds, bounds, corners, image, 0, false);
 }
 
+/// A cover that fills a box of any shape (a genre card): the square image is scaled until it covers the
+/// whole box and centred, and what overflows is cropped, as CSS `object-fit: cover`. It draws nothing until
+/// the artwork is there, so the surface under it (the placeholder) shows meanwhile.
+#[derive(IntoElement)]
+pub struct CoverBackdrop {
+    url: SharedString,
+    radius: f32,
+    /// The expected width in dp of the box, to pick the version that covers its device pixels.
+    width_hint: f32,
+}
+
+impl CoverBackdrop {
+    pub fn new(url: impl Into<SharedString>, width_hint: f32) -> Self {
+        Self { url: url.into(), radius: identity::shape::XS, width_hint }
+    }
+
+    /// The corner radius in dp.
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+}
+
+impl RenderOnce for CoverBackdrop {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let device_px = f32::from(dp(self.width_hint)) * window.scale_factor();
+        let sized = Covers::art(&self.url, cx);
+        let art = match Covers::tier(&self.url, device_px, cx) {
+            Some(image) => Some(Art::Whole(image)),
+            None => sized.map(Art::Sized),
+        };
+        let radius = f32::from(dp(self.radius));
+        match art {
+            Some(art) => canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| paint_backdrop(window, cx, &art, bounds, radius),
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+            None => div().absolute().size_full().into_any_element(),
+        }
+    }
+}
+
+/// Paints `art` over `slot` so that it covers it entirely, centred, cropped to the slot.
+fn paint_backdrop(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>, radius: f32) {
+    Covers::drain_retired(window, cx);
+    let scale = window.scale_factor();
+    let (width, height) = (f32::from(slot.size.width), f32::from(slot.size.height));
+    let side = width.max(height);
+    let image = match art {
+        Art::Sized(art) => art.for_device_px(side * scale),
+        Art::Whole(image) => Arc::clone(image),
+    };
+    let origin = point(
+        px(f32::from(slot.origin.x) - (side - width) / 2.0),
+        px(f32::from(slot.origin.y) - (side - height) / 2.0),
+    );
+    let image_bounds = Bounds::new(origin, size(px(side), px(side)));
+    let r = px(radius.min(width.min(height) / 2.0));
+    let corners = Corners { top_left: r, top_right: r, bottom_right: r, bottom_left: r };
+    let _ = window.paint_image(slot, image_bounds, corners, image, 0, false);
+}
+
 impl RenderOnce for Cover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let device_px = f32::from(dp(self.side)) * window.scale_factor();

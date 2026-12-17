@@ -19,8 +19,9 @@ use gpui::{
 use psytify_core::api::Track;
 use psytify_core::api::social::{NowPlaying, Relation, UserPage};
 use psytify_core::catalog::Load;
-use psytify_core::command::{LibraryCmd, PlaybackCmd, SocialCmd};
-use psytify_core::snapshot::{DownloadsView, OpenProfile, SocialView};
+use psytify_core::collab::PublicPlaylist;
+use psytify_core::command::{CollabCmd, LibraryCmd, PlaybackCmd, SocialCmd};
+use psytify_core::snapshot::{CollabView, DownloadsView, OpenProfile, SocialView};
 use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY};
@@ -109,8 +110,9 @@ enum Row {
     Mutual(usize),
 }
 
-/// The profile's rows. Pure.
-fn plan(page: &UserPage, recent: usize) -> Vec<Row> {
+/// The profile's rows (`playlists`: how many public playlists are listed, from the account and from the share
+/// site together). Pure.
+fn plan(page: &UserPage, recent: usize, playlists: usize) -> Vec<Row> {
     let mut rows = Vec::new();
     match &page.activity {
         Some(activity) => {
@@ -130,9 +132,9 @@ fn plan(page: &UserPage, recent: usize) -> Vec<Row> {
         None if page.relation != Relation::Me => rows.push(Row::Private),
         None => {}
     }
-    if !page.playlists.is_empty() {
+    if playlists > 0 {
         rows.push(Row::Heading(Section::Playlists));
-        rows.extend((0..page.playlists.len()).map(Row::Playlist));
+        rows.extend((0..playlists).map(Row::Playlist));
     }
     if !page.mutual_friends.is_empty() {
         rows.push(Row::Heading(Section::Mutual));
@@ -211,6 +213,27 @@ fn dedup_recent(recent: &[Track]) -> Arc<[Track]> {
     Arc::from(unique)
 }
 
+/// The public playlists of a profile as rows (id, name, detail): the account's, then the share site's that the
+/// account does not list. Pure.
+fn public_playlists(page: &UserPage, shared: &[PublicPlaylist]) -> Vec<(Uuid, SharedString, SharedString)> {
+    let detail = |track_count: u64| -> SharedString {
+        let tracks = if track_count == 1 { "1 brano".to_owned() } else { format!("{track_count} brani") };
+        format!("Playlist pubblica · {tracks}").into()
+    };
+    let known: HashSet<Uuid> = page.playlists.iter().map(|playlist| playlist.id).collect();
+    page.playlists
+        .iter()
+        .map(|playlist| (playlist.id, playlist.name.clone().into(), detail(u64::from(playlist.track_count))))
+        .chain(shared.iter().filter(|playlist| !known.contains(&playlist.id)).map(|playlist| {
+            (
+                playlist.id,
+                playlist.title.clone().into(),
+                detail(u64::try_from(playlist.track_count).unwrap_or(0)),
+            )
+        }))
+        .collect()
+}
+
 /// A profile's ready texts.
 #[derive(Clone, Debug, Default)]
 struct Texts {
@@ -226,7 +249,9 @@ struct Texts {
 }
 
 impl Texts {
-    fn of(open: &OpenProfile) -> Self {
+    /// `shared`: the playlists the person put on the share site as public; those the account already lists are
+    /// not shown twice.
+    fn of(open: &OpenProfile, shared: &[PublicPlaylist]) -> Self {
         let page = &open.page;
         let activity = page.activity.as_ref();
         let recent_tracks = dedup_recent(&open.recent);
@@ -269,22 +294,7 @@ impl Texts {
                 .unwrap_or_default(),
             recent: recent_tracks.iter().map(RowText::of).collect(),
             recent_tracks,
-            playlists: page
-                .playlists
-                .iter()
-                .map(|playlist| {
-                    let tracks = if playlist.track_count == 1 {
-                        "1 brano".to_owned()
-                    } else {
-                        format!("{} brani", playlist.track_count)
-                    };
-                    (
-                        playlist.id,
-                        playlist.name.clone().into(),
-                        format!("Playlist pubblica · {tracks}").into(),
-                    )
-                })
-                .collect(),
+            playlists: public_playlists(page, shared),
             mutual: page
                 .mutual_friends
                 .iter()
@@ -304,6 +314,8 @@ pub struct ProfilePage {
     busy: bool,
     rows: Vec<Row>,
     texts: Texts,
+    /// The public playlists of `handle` on the share site (`CollabView::profile_playlists`).
+    shared: Arc<[PublicPlaylist]>,
     downloads: Arc<DownloadsView>,
     liked: Arc<HashSet<Uuid>>,
     now: Option<(Uuid, PlayState)>,
@@ -334,6 +346,7 @@ impl ProfilePage {
             busy: false,
             rows: Vec::new(),
             texts: Texts::default(),
+            shared: Arc::from([]),
             downloads: Arc::clone(&snapshot.downloads),
             liked: core.read(cx).liked(),
             now: now_playing(&snapshot.playback),
@@ -367,14 +380,19 @@ impl ProfilePage {
     /// Shows `handle`'s profile and asks the core for it (nothing happens if it is open and ready).
     pub fn show(&mut self, handle: &str, cx: &mut Context<Self>) {
         self.core.read(cx).social(SocialCmd::OpenProfile(handle.to_owned()));
+        // The playlists the person made public on the share site: always asked for again, they are quick and a
+        // playlist may have been made public since the page was last open.
+        self.core.read(cx).collab(CollabCmd::LoadPublicPlaylists { handle: handle.to_owned() });
         if handle == self.handle {
             return;
         }
         self.handle = handle.to_owned();
+        self.shared = Arc::from([]);
         self.menu.clear();
         to_top(&self.list);
         let view = self.core.read(cx).social_view();
         self.take(&view);
+        self.take_shared(&self.core.read(cx).snapshot().collab.clone());
         cx.notify();
     }
 
@@ -425,8 +443,8 @@ impl ProfilePage {
         if !same(&next, &self.shown) {
             match &next {
                 Shown::Ready(open) => {
-                    self.texts = Texts::of(open);
-                    self.rows = plan(&open.page, self.texts.recent.len());
+                    self.texts = Texts::of(open, &self.shared);
+                    self.rows = plan(&open.page, self.texts.recent.len(), self.texts.playlists.len());
                 }
                 _ => {
                     self.texts = Texts::default();
@@ -441,10 +459,34 @@ impl ProfilePage {
         true
     }
 
+    /// Takes the share site's list for this profile; `true` if the rows changed with it.
+    fn take_shared(&mut self, collab: &CollabView) -> bool {
+        let next: Arc<[PublicPlaylist]> = match &collab.profile_playlists {
+            Some(listed) if listed.handle.eq_ignore_ascii_case(&self.handle) => {
+                Arc::from(listed.playlists.clone())
+            }
+            _ => Arc::from([]),
+        };
+        if *next == *self.shared {
+            return false;
+        }
+        self.shared = next;
+        if let Shown::Ready(open) = &self.shown {
+            self.texts = Texts::of(open, &self.shared);
+            self.rows = plan(&open.page, self.texts.recent.len(), self.texts.playlists.len());
+            set_rows(&self.list, self.rows.len());
+            remeasure_header(&self.list);
+        }
+        true
+    }
+
     fn refresh(&mut self, core: &Entity<CoreModel>, changed: Changed, cx: &mut Context<Self>) {
         let mut dirty = false;
         if changed.social {
             dirty |= self.take(&core.read(cx).social_view());
+        }
+        if changed.collab {
+            dirty |= self.take_shared(&core.read(cx).snapshot().collab);
         }
         let snapshot = core.read(cx).snapshot();
         if changed.library {
@@ -492,21 +534,23 @@ impl ProfilePage {
         let relation = open.page.relation;
         match relation_action(relation) {
             None => {
-                header = header
-                    .action(
-                        Button::new("profile-edit", "Modifica profilo")
-                            .secondary()
-                            .icon(sprite::ICON_EDIT)
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(PageEvent::OpenAccountSettings)
-                            })),
-                    )
-                    .action(
+                header = header.action(
+                    Button::new("profile-edit", "Modifica profilo")
+                        .secondary()
+                        .icon(sprite::ICON_EDIT)
+                        .on_click(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)),
+                        ),
+                );
+                // Only while the Wrapped is open (28 November to 15 January).
+                if psytify_core::wrapped::wrapped_available() {
+                    header = header.action(
                         Button::new("profile-wrapped", "Il tuo Wrapped")
                             .primary()
                             .icon(sprite::ICON_SPARKLE)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_wrapped(cx))),
                     );
+                }
             }
             Some((label, icon, click)) => {
                 let handle = open.page.profile.handle.clone();
@@ -914,7 +958,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            plan(&user(Relation::Friend, Some(activity)), 2),
+            plan(&user(Relation::Friend, Some(activity)), 2, 1),
             vec![
                 Row::Presence,
                 Row::Heading(Section::TopArtists),
@@ -931,6 +975,33 @@ mod tests {
     }
 
     #[test]
+    fn the_share_sites_public_playlists_follow_the_accounts_and_are_never_shown_twice() {
+        let page = user(Relation::Friend, None);
+        let shared = |id: u128, title: &str, track_count: usize| PublicPlaylist {
+            id: Uuid::from_u128(id),
+            slug: Some("mix-abc123".into()),
+            title: title.to_owned(),
+            owner_handle: "luca".to_owned(),
+            owner_name: "Luca".to_owned(),
+            cover_url: None,
+            track_count,
+            updated_at: 1,
+        };
+        // `user()` lists the account's playlist under the nil id.
+        let rows =
+            public_playlists(&page, &[shared(0, "Sera", 1), shared(7, "Mix", 3), shared(8, "Solo uno", 1)]);
+        let names: Vec<&str> = rows.iter().map(|(_, name, _)| name.as_ref()).collect();
+        assert_eq!(names, ["Sera", "Mix", "Solo uno"]);
+        assert_eq!(rows[1].2.as_ref(), "Playlist pubblica · 3 brani");
+        assert_eq!(rows[2].2.as_ref(), "Playlist pubblica · 1 brano");
+        // Without any from the account the share site's alone make the section.
+        let none = UserPage { playlists: Vec::new(), ..page };
+        assert_eq!(public_playlists(&none, &[shared(7, "Mix", 3)]).len(), 1);
+        assert!(plan(&none, 0, 1).contains(&Row::Heading(Section::Playlists)));
+        assert!(!plan(&none, 0, 0).contains(&Row::Heading(Section::Playlists)));
+    }
+
+    #[test]
     fn texts_deduplicates_recent_tracks_by_id_preserving_order() {
         let t1 = fixtures::track(1);
         let t2 = fixtures::track(2);
@@ -938,7 +1009,7 @@ mod tests {
             page: user(Relation::Me, None),
             recent: Arc::from(vec![t1.clone(), t2.clone(), t1.clone(), t2.clone()]),
         };
-        let texts = Texts::of(&open);
+        let texts = Texts::of(&open, &[]);
         let ids: Vec<Uuid> = texts.recent_tracks.iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![t1.id, t2.id]);
         assert_eq!(texts.recent.len(), 2);
@@ -946,15 +1017,15 @@ mod tests {
 
     #[test]
     fn a_stranger_keeps_the_activity_private_and_an_empty_history_says_so() {
-        let rows = plan(&user(Relation::None, None), 0);
+        let rows = plan(&user(Relation::None, None), 0, 1);
         assert_eq!(rows[0], Row::Private);
         let quiet = Activity { now_playing: None, recent: Vec::new(), top_artists: Vec::new() };
         assert_eq!(
-            plan(&user(Relation::Me, Some(quiet)), 0)[..2],
+            plan(&user(Relation::Me, Some(quiet)), 0, 1)[..2],
             [Row::Heading(Section::Recent), Row::NoListens]
         );
         assert!(
-            !plan(&user(Relation::Me, None), 0).contains(&Row::Private),
+            !plan(&user(Relation::Me, None), 0, 1).contains(&Row::Private),
             "il proprio profilo non è privato"
         );
     }

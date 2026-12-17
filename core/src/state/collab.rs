@@ -12,8 +12,8 @@ use crate::api::Track;
 use crate::catalog::Load;
 use crate::collab::{
     CollabBinding, CollabBundle, CollabClient, CollabContributor, CollabError, CollabRole, CollabStore,
-    InvitePreview, PublishRequest, Published, RevokeOutcome, collab_invite_url, effective_handle,
-    is_valid_handle, share_host,
+    InvitePreview, PublicPlaylist, PublishRequest, Published, RevokeOutcome, collab_invite_url,
+    effective_handle, is_valid_handle, is_valid_slug, playlist_share_link, share_host,
 };
 use crate::config::{self, MAX_PLAYLISTS, Playlist};
 use crate::deep_link::valid_code;
@@ -43,9 +43,18 @@ pub enum CollabCmd {
     RevokeCollaborator { id: Uuid, handle: String },
     /// Opens a shared playlist (`psytify://playlist/<handle>/<id>`) from the Worker.
     OpenShared { handle: String, id: Uuid },
-    /// Publishes a playlist so its public link (`/p/<handle>/<id>`) resolves. Frontends copy the
-    /// link themselves right away; the failure (Worker down) comes back as an event.
+    /// Publishes a playlist so its public link (`/p/<handle>/<name>`) resolves. A frontend that already knows
+    /// the link ([`CollabView::share_url`] with a name in it) copies it right away; otherwise it waits for
+    /// [`CollabEvent::Shared`], which carries it. The failure (Worker down) comes back as an event.
     Share { id: Uuid },
+    /// Lists a playlist on the owner's profile (`public`) or takes it off. A playlist not yet on the share
+    /// site is published first.
+    SetPublic { id: Uuid, public: bool },
+    /// Asks for the playlists `handle` lists on their profile: [`CollabView::profile_playlists`].
+    LoadPublicPlaylists { handle: String },
+    /// Looks up the playlist a name link (`/p/<handle>/<slug>`) points at; [`CollabEvent::PlaylistResolved`]
+    /// says which one it is.
+    ResolveSlug { handle: String, slug: String },
 }
 
 /// Public summary of a collaborative playlist binding exposed in [`CollabView`].
@@ -56,6 +65,12 @@ pub struct CollabInfo {
     pub owner_handle: String,
     pub invite_code: Option<String>,
     pub invite_url: Option<String>,
+    /// The readable part of the public link; `None` for a playlist shared before names were in the link.
+    pub slug: Option<String>,
+    /// The public link: with the playlist's name in it when [`CollabInfo::slug`] is known.
+    pub share_url: String,
+    /// Listed on the owner's profile.
+    pub public: bool,
     pub role: CollabRole,
     pub contributors: Vec<CollabContributor>,
 }
@@ -78,8 +93,20 @@ pub enum CollabEvent {
     Synced {
         playlist_id: Uuid,
     },
+    /// The playlist is on the share site: `url` is its public link.
     Shared {
         playlist_id: Uuid,
+        url: String,
+    },
+    /// The playlist is now listed on the owner's profile, or no longer is.
+    VisibilityChanged {
+        playlist_id: Uuid,
+        public: bool,
+    },
+    /// A name link was looked up: the playlist it points at, to open.
+    PlaylistResolved {
+        handle: String,
+        id: Uuid,
     },
     Revoked {
         playlist_id: Uuid,
@@ -96,6 +123,11 @@ impl CollabEvent {
             Self::Accepted { title, .. } => format!("Ti sei unito alla playlist «{title}»"),
             Self::Synced { .. } => "Playlist collaborativa sincronizzata".to_owned(),
             Self::Shared { .. } => "Playlist pubblicata: il link è attivo".to_owned(),
+            Self::VisibilityChanged { public: true, .. } => {
+                "Playlist pubblica: si vede sul tuo profilo".to_owned()
+            }
+            Self::VisibilityChanged { public: false, .. } => "Playlist di nuovo privata".to_owned(),
+            Self::PlaylistResolved { .. } => "Apro la playlist…".to_owned(),
             Self::Revoked { handle, .. } => format!("Collaboratore @{handle} revocato"),
             Self::Failed(msg) => msg.clone(),
         }
@@ -113,6 +145,40 @@ pub struct CollabRaised {
     pub event: CollabEvent,
 }
 
+/// The public playlists of one person, as the share site lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilePlaylists {
+    /// As asked for.
+    pub handle: String,
+    pub playlists: Vec<PublicPlaylist>,
+}
+
+impl CollabView {
+    /// The public link of the playlist the share site knows as `remote_id`, with its name in it when this
+    /// install has seen the name (a playlist it published or joined, or the one open now), by id otherwise.
+    pub fn share_url(&self, handle: &str, remote_id: Uuid) -> String {
+        let slug = self
+            .playlists
+            .values()
+            .find(|info| info.remote_playlist_id == remote_id)
+            .and_then(|info| info.slug.as_deref())
+            .or_else(|| match &self.opened_shared {
+                Some(Load::Ready(bundle)) if bundle.playlist.id == remote_id => {
+                    bundle.playlist.slug.as_deref()
+                }
+                _ => None,
+            });
+        playlist_share_link(&self.share_base_url, handle, slug, remote_id)
+    }
+
+    /// Whether [`CollabView::share_url`] would carry the playlist's name.
+    pub fn has_share_name(&self, remote_id: Uuid) -> bool {
+        self.playlists.values().any(|info| info.remote_playlist_id == remote_id && info.slug.is_some())
+            || matches!(&self.opened_shared, Some(Load::Ready(bundle))
+                if bundle.playlist.id == remote_id && bundle.playlist.slug.is_some())
+    }
+}
+
 /// Frontend-visible snapshot of collaborative playlists.
 #[derive(Debug, Clone, Default)]
 pub struct CollabView {
@@ -122,6 +188,8 @@ pub struct CollabView {
     pub playlists: HashMap<Uuid, CollabInfo>,
     pub busy: HashSet<Uuid>,
     pub opened_shared: Option<Load<Arc<CollabBundle>>>,
+    /// The playlists the last profile asked for lists (see [`CollabCmd::LoadPublicPlaylists`]).
+    pub profile_playlists: Option<Arc<ProfilePlaylists>>,
     /// The invite just looked up, waiting for the person's answer.
     pub invite_preview: Option<Arc<InvitePreview>>,
     pub events: VecDeque<CollabRaised>,
@@ -141,6 +209,29 @@ pub(crate) enum Job {
         if_updated_at: Option<u64>,
         /// Only the public link was asked for: no invite is announced.
         share_only: bool,
+        /// Lists the playlist on the profile, or takes it off; `None` leaves it as it is.
+        public: Option<bool>,
+    },
+    SetPublic {
+        client: CollabClient,
+        share_base_url: String,
+        local_id: Uuid,
+        handle: String,
+        /// The slug, or the id when the playlist has none yet.
+        reference: String,
+        owner_token: String,
+        public: bool,
+    },
+    PublicPlaylists {
+        client: CollabClient,
+        share_base_url: String,
+        handle: String,
+    },
+    ResolveSlug {
+        client: CollabClient,
+        share_base_url: String,
+        handle: String,
+        slug: String,
     },
     RotateInvite {
         client: CollabClient,
@@ -211,6 +302,9 @@ impl Job {
             Self::RemoveTrack { .. } => "RemoveTrack",
             Self::Revoke { .. } => "Revoke",
             Self::OpenShared { .. } => "OpenShared",
+            Self::SetPublic { .. } => "SetPublic",
+            Self::PublicPlaylists { .. } => "PublicPlaylists",
+            Self::ResolveSlug { .. } => "ResolveSlug",
         }
     }
 }
@@ -224,14 +318,50 @@ impl fmt::Debug for Job {
 
 #[derive(Debug)]
 pub(crate) enum Done {
-    Published { local_id: Uuid, share_only: bool, result: Result<Published, CollabError> },
-    Rotated { local_id: Uuid, result: Result<String, CollabError> },
-    Previewed { code: String, result: Result<InvitePreview, CollabError> },
-    Accepted { result: Result<CollabBundle, CollabError> },
-    Refreshed { local_id: Uuid, result: Result<CollabBundle, CollabError> },
-    TrackSynced { local_id: Uuid, result: Result<CollabBundle, CollabError> },
-    Revoked { local_id: Uuid, handle: String, result: Result<RevokeOutcome, CollabError> },
-    OpenedShared { result: Result<CollabBundle, CollabError> },
+    Published {
+        local_id: Uuid,
+        share_only: bool,
+        public: Option<bool>,
+        result: Result<Published, CollabError>,
+    },
+    PublicSet {
+        local_id: Uuid,
+        result: Result<bool, CollabError>,
+    },
+    PublicPlaylists {
+        handle: String,
+        result: Result<Vec<PublicPlaylist>, CollabError>,
+    },
+    SlugResolved {
+        result: Result<CollabBundle, CollabError>,
+    },
+    Rotated {
+        local_id: Uuid,
+        result: Result<String, CollabError>,
+    },
+    Previewed {
+        code: String,
+        result: Result<InvitePreview, CollabError>,
+    },
+    Accepted {
+        result: Result<CollabBundle, CollabError>,
+    },
+    Refreshed {
+        local_id: Uuid,
+        result: Result<CollabBundle, CollabError>,
+    },
+    TrackSynced {
+        local_id: Uuid,
+        result: Result<CollabBundle, CollabError>,
+    },
+    Revoked {
+        local_id: Uuid,
+        handle: String,
+        result: Result<RevokeOutcome, CollabError>,
+    },
+    OpenedShared {
+        result: Result<CollabBundle, CollabError>,
+    },
 }
 
 impl Job {
@@ -248,6 +378,7 @@ impl Job {
                 existing_token,
                 if_updated_at,
                 share_only,
+                public,
             } => {
                 let result = client
                     .republish_playlist(PublishRequest {
@@ -259,9 +390,10 @@ impl Job {
                         tracks: &tracks,
                         existing_owner_token: existing_token.as_deref(),
                         if_updated_at,
+                        public,
                     })
                     .await;
-                Done::Published { local_id: playlist_id, share_only, result }
+                Done::Published { local_id: playlist_id, share_only, public, result }
             }
             Self::RotateInvite { client, share_base_url, local_id, remote_id, owner_token } => {
                 let result = client.rotate_invite(&share_base_url, remote_id, &owner_token).await;
@@ -297,16 +429,37 @@ impl Job {
                 let result = client.fetch_playlist(&share_base_url, id, None).await;
                 Done::OpenedShared { result }
             }
+            Self::SetPublic { client, share_base_url, local_id, handle, reference, owner_token, public } => {
+                let result =
+                    client.set_public(&share_base_url, &handle, &reference, &owner_token, public).await;
+                Done::PublicSet { local_id, result }
+            }
+            Self::PublicPlaylists { client, share_base_url, handle } => {
+                let result = client.fetch_public_playlists(&share_base_url, &handle).await;
+                Done::PublicPlaylists { handle, result }
+            }
+            Self::ResolveSlug { client, share_base_url, handle, slug } => {
+                let result = client.fetch_playlist_by_slug(&share_base_url, &handle, &slug).await;
+                Done::SlugResolved { result }
+            }
         }
     }
 
     pub(crate) fn lost(&self) -> Done {
         match self {
-            Self::Publish { playlist_id, share_only, .. } => Done::Published {
+            Self::Publish { playlist_id, share_only, public, .. } => Done::Published {
                 local_id: *playlist_id,
                 share_only: *share_only,
+                public: *public,
                 result: Err(CollabError::Unavailable),
             },
+            Self::SetPublic { local_id, .. } => {
+                Done::PublicSet { local_id: *local_id, result: Err(CollabError::Unavailable) }
+            }
+            Self::PublicPlaylists { handle, .. } => {
+                Done::PublicPlaylists { handle: handle.clone(), result: Err(CollabError::Unavailable) }
+            }
+            Self::ResolveSlug { .. } => Done::SlugResolved { result: Err(CollabError::Unavailable) },
             Self::RotateInvite { local_id, .. } => {
                 Done::Rotated { local_id: *local_id, result: Err(CollabError::Unavailable) }
             }
@@ -431,6 +584,49 @@ impl Collab {
 
     /// The binding of `local_id` and the base URL to talk to, if the share site in use is the one that
     /// issued the token: it is never sent to another host.
+    /// Puts the playlist on the share site and gives it a name for its link: the first publish, or for an owner's
+    /// playlist from before names an update that assigns one. A playlist that already has a name, and a joined
+    /// one, have nothing to do.
+    fn share(
+        &mut self,
+        id: Uuid,
+        public: Option<bool>,
+        ctx: &CollabContext<'_>,
+        handle: String,
+        display_name: String,
+        effects: &mut Vec<Effect>,
+    ) {
+        if self.view.busy.contains(&id) {
+            return;
+        }
+        let (existing_token, if_updated_at) = match self.store.get(id) {
+            Some(binding) if binding.role != CollabRole::Owner || binding.slug.is_some() => return,
+            Some(_) => {
+                let Some((binding, _)) = self.bound(id) else { return };
+                (Some(binding.auth_token), Some(binding.updated_at).filter(|at| *at > 0))
+            }
+            None => (None, None),
+        };
+        let Some(playlist) = ctx.playlists.iter().find(|p| p.id == id) else {
+            self.raise(CollabEvent::Failed("Playlist non trovata.".into()));
+            return;
+        };
+        Arc::make_mut(&mut self.view).busy.insert(id);
+        effects.push(Effect::Run(effect::Job::Collab(Job::Publish {
+            client: self.client.clone(),
+            share_base_url: self.share_base_url.clone(),
+            playlist_id: id,
+            title: playlist.name.clone(),
+            owner_handle: handle,
+            owner_name: display_name,
+            tracks: playlist.tracks.clone(),
+            existing_token,
+            if_updated_at,
+            share_only: true,
+            public,
+        })));
+    }
+
     fn bound(&mut self, local_id: Uuid) -> Option<(CollabBinding, String)> {
         let binding = self.store.get(local_id).cloned()?;
         if binding.share_host != share_host(&self.share_base_url) {
@@ -529,29 +725,66 @@ impl Collab {
                     existing_token,
                     if_updated_at,
                     share_only: false,
+                    public: None,
                 })));
             }
-            CollabCmd::Share { id } => {
-                // Bound playlists (owned or joined) are already on the Worker.
-                if self.store.get(id).is_some() || self.view.busy.contains(&id) {
+            CollabCmd::Share { id } => self.share(id, None, &ctx, handle, display_name, effects),
+            CollabCmd::SetPublic { id, public } => {
+                if let Some(binding) = self.store.get(id)
+                    && binding.role != CollabRole::Owner
+                {
+                    self.raise(CollabEvent::Failed(
+                        "Solo il proprietario può cambiare la visibilità della playlist.".into(),
+                    ));
                     return;
                 }
-                let Some(playlist) = ctx.playlists.iter().find(|p| p.id == id) else {
-                    self.raise(CollabEvent::Failed("Playlist non trovata.".into()));
+                let bound_with_name = self.store.get(id).is_some_and(|b| b.slug.is_some());
+                if self.store.get(id).is_some() && bound_with_name {
+                    if self.view.busy.contains(&id) {
+                        return;
+                    }
+                    let Some((binding, share_base_url)) = self.bound(id) else { return };
+                    Arc::make_mut(&mut self.view).busy.insert(id);
+                    effects.push(Effect::Run(effect::Job::Collab(Job::SetPublic {
+                        client: self.client.clone(),
+                        share_base_url,
+                        local_id: id,
+                        handle: binding.owner_handle.clone(),
+                        reference: binding
+                            .slug
+                            .clone()
+                            .unwrap_or_else(|| binding.remote_playlist_id.to_string()),
+                        owner_token: binding.auth_token,
+                        public,
+                    })));
+                } else {
+                    // Not on the share site yet, or from before names: a publish carries the flag and gives
+                    // the playlist its name.
+                    self.share(id, Some(public), &ctx, handle, display_name, effects);
+                }
+            }
+            CollabCmd::LoadPublicPlaylists { handle } => {
+                let handle = handle.trim().to_owned();
+                if !is_valid_handle(&handle) {
                     return;
-                };
-                Arc::make_mut(&mut self.view).busy.insert(id);
-                effects.push(Effect::Run(effect::Job::Collab(Job::Publish {
+                }
+                effects.push(Effect::Run(effect::Job::Collab(Job::PublicPlaylists {
                     client: self.client.clone(),
                     share_base_url: self.share_base_url.clone(),
-                    playlist_id: id,
-                    title: playlist.name.clone(),
-                    owner_handle: handle,
-                    owner_name: display_name,
-                    tracks: playlist.tracks.clone(),
-                    existing_token: None,
-                    if_updated_at: None,
-                    share_only: true,
+                    handle,
+                })));
+            }
+            CollabCmd::ResolveSlug { handle, slug } => {
+                let (handle, slug) = (handle.trim().to_owned(), slug.trim().to_owned());
+                if !is_valid_handle(&handle) || !is_valid_slug(&slug) {
+                    self.raise(CollabEvent::Failed("Link playlist non valido.".into()));
+                    return;
+                }
+                effects.push(Effect::Run(effect::Job::Collab(Job::ResolveSlug {
+                    client: self.client.clone(),
+                    share_base_url: self.share_base_url.clone(),
+                    handle,
+                    slug,
                 })));
             }
             CollabCmd::RotateInvite { id } => {
@@ -669,13 +902,42 @@ impl Collab {
         _effects: &mut Vec<Effect>,
     ) {
         match done {
-            Done::Published { local_id, share_only, result } => {
+            Done::Published { local_id, share_only, public, result } => {
                 Arc::make_mut(&mut self.view).busy.remove(&local_id);
                 match result {
-                    Ok(published) => self.published(local_id, share_only, published),
+                    Ok(published) => self.published(local_id, share_only, public, published),
                     Err(err) => self.raise(CollabEvent::Failed(err.to_string())),
                 }
             }
+            Done::PublicSet { local_id, result } => {
+                Arc::make_mut(&mut self.view).busy.remove(&local_id);
+                match result {
+                    Ok(public) => {
+                        if let Some(mut binding) = self.store.get(local_id).cloned() {
+                            binding.public = public;
+                            self.store.insert(binding);
+                            self.persist();
+                            self.sync_view_map();
+                        }
+                        self.raise(CollabEvent::VisibilityChanged { playlist_id: local_id, public });
+                    }
+                    Err(err) => self.raise(CollabEvent::Failed(err.to_string())),
+                }
+            }
+            // A profile whose list could not be read just shows none: the person did nothing to be told about.
+            Done::PublicPlaylists { handle, result } => {
+                if let Ok(playlists) = result {
+                    Arc::make_mut(&mut self.view).profile_playlists =
+                        Some(Arc::new(ProfilePlaylists { handle, playlists }));
+                }
+            }
+            Done::SlugResolved { result } => match result {
+                Ok(bundle) => self.raise(CollabEvent::PlaylistResolved {
+                    handle: bundle.playlist.owner_handle,
+                    id: bundle.playlist.id,
+                }),
+                Err(err) => self.raise(CollabEvent::Failed(err.to_string())),
+            },
             Done::Rotated { local_id, result } => {
                 Arc::make_mut(&mut self.view).busy.remove(&local_id);
                 match result {
@@ -759,7 +1021,7 @@ impl Collab {
     }
 
     /// A publish (first or republish) came back.
-    fn published(&mut self, local_id: Uuid, share_only: bool, published: Published) {
+    fn published(&mut self, local_id: Uuid, share_only: bool, public: Option<bool>, published: Published) {
         let Published { bundle, merged } = published;
         let existing = self.store.get(local_id).cloned();
         let Some(token) =
@@ -784,6 +1046,8 @@ impl Collab {
             contributors: bundle.contributors.clone(),
             share_host: share_host(&self.share_base_url),
             updated_at: bundle.playlist.updated_at,
+            slug: bundle.playlist.slug.clone().filter(|slug| is_valid_slug(slug)),
+            public: bundle.playlist.public,
         };
         // The binding is kept even when the invite is missing: the owner's token must not be lost.
         self.store.insert(binding);
@@ -794,7 +1058,15 @@ impl Collab {
             self.apply_copy(local_id, bundle.playlist.title.clone(), tracks, bundle.playlist.updated_at);
         }
         if share_only {
-            self.raise(CollabEvent::Shared { playlist_id: local_id });
+            if public.is_some() {
+                self.raise(CollabEvent::VisibilityChanged {
+                    playlist_id: local_id,
+                    public: bundle.playlist.public,
+                });
+            } else {
+                let url = self.share_url_of(local_id);
+                self.raise(CollabEvent::Shared { playlist_id: local_id, url });
+            }
             return;
         }
         match invite_code {
@@ -833,6 +1105,8 @@ impl Collab {
             contributors: bundle.contributors.clone(),
             share_host: share_host(&self.share_base_url),
             updated_at: bundle.playlist.updated_at,
+            slug: bundle.playlist.slug.clone().filter(|slug| is_valid_slug(slug)),
+            public: bundle.playlist.public,
         };
         self.store.insert(binding);
         self.persist();
@@ -863,6 +1137,11 @@ impl Collab {
                     }
                     if bundle.playlist.updated_at > 0 {
                         binding.updated_at = bundle.playlist.updated_at;
+                    }
+                    // A Worker from before names does not send them: what is known is kept.
+                    if let Some(slug) = bundle.playlist.slug.clone().filter(|slug| is_valid_slug(slug)) {
+                        binding.slug = Some(slug);
+                        binding.public = bundle.playlist.public;
                     }
                     self.store.insert(binding);
                     self.persist();
@@ -943,11 +1222,25 @@ impl Collab {
         }
     }
 
+    /// The public link of a playlist this install has bound (by id if there is no binding).
+    fn share_url_of(&self, local_id: Uuid) -> String {
+        self.view.playlists.get(&local_id).map_or_else(
+            || playlist_share_link(&self.share_base_url, &self.view.guest_handle, None, local_id),
+            |info| info.share_url.clone(),
+        )
+    }
+
     fn sync_view_map(&mut self) {
         let mut map = HashMap::new();
         for binding in self.store.values() {
             let invite_url =
                 binding.invite_code.as_deref().map(|code| collab_invite_url(&self.share_base_url, code));
+            let share_url = playlist_share_link(
+                &self.share_base_url,
+                &binding.owner_handle,
+                binding.slug.as_deref(),
+                binding.remote_playlist_id,
+            );
             map.insert(
                 binding.local_playlist_id,
                 CollabInfo {
@@ -956,6 +1249,9 @@ impl Collab {
                     owner_handle: binding.owner_handle.clone(),
                     invite_code: binding.invite_code.clone(),
                     invite_url,
+                    slug: binding.slug.clone(),
+                    share_url,
+                    public: binding.public,
                     role: binding.role,
                     contributors: binding.contributors.clone(),
                 },
@@ -1000,6 +1296,8 @@ mod tests {
                 owner_name: "Mario".into(),
                 cover_url: None,
                 invite_code: None,
+                slug: None,
+                public: false,
                 created_at: 1,
                 updated_at,
             },
@@ -1021,6 +1319,8 @@ mod tests {
             contributors: Vec::new(),
             share_host: share_host(config::DEFAULT_SHARE_BASE_URL),
             updated_at: 5,
+            slug: None,
+            public: false,
         }
     }
 
@@ -1188,7 +1488,12 @@ mod tests {
         let reply = || Ok(Published { bundle: bundle(1, 3, &[track(1)], Some("owner-token")), merged: None });
         done(
             &mut domain,
-            Done::Published { local_id: Uuid::from_u128(1), share_only: false, result: reply() },
+            Done::Published {
+                local_id: Uuid::from_u128(1),
+                share_only: false,
+                public: None,
+                result: reply(),
+            },
             &[],
         );
         assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(_))));
@@ -1198,7 +1503,7 @@ mod tests {
         let mut domain = Collab::default();
         done(
             &mut domain,
-            Done::Published { local_id: Uuid::from_u128(1), share_only: true, result: reply() },
+            Done::Published { local_id: Uuid::from_u128(1), share_only: true, public: None, result: reply() },
             &[],
         );
         assert!(matches!(last_event(&domain), Some(CollabEvent::Shared { .. })));
@@ -1210,6 +1515,7 @@ mod tests {
             Done::Published {
                 local_id: Uuid::from_u128(2),
                 share_only: false,
+                public: None,
                 result: Ok(Published { bundle: with_code, merged: None }),
             },
             &[],
@@ -1230,6 +1536,7 @@ mod tests {
             Done::Published {
                 local_id: Uuid::from_u128(1),
                 share_only: false,
+                public: None,
                 result: Ok(Published { bundle: reply, merged: Some(merged.clone()) }),
             },
             &[],
@@ -1486,5 +1793,219 @@ mod tests {
         assert_eq!(domain.view.events.len(), 1);
         assert!(path.with_extension("json.bak").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn named(local: u128, remote: u128, slug: Option<&str>, public: bool) -> CollabBinding {
+        CollabBinding {
+            slug: slug.map(str::to_owned),
+            public,
+            invite_code: Some("INVITE99".into()),
+            ..collaborator(local, remote, CollabRole::Owner)
+        }
+    }
+
+    #[test]
+    fn a_published_playlist_is_shared_by_its_name_and_the_link_is_told_with_the_event() {
+        let mut domain = Collab::default();
+        let mut reply = bundle(1, 3, &[], Some("owner-token"));
+        reply.playlist.slug = Some("notte-k7qxm3".into());
+        reply.playlist.invite_code = Some("ABCD1234".into());
+        done(
+            &mut domain,
+            Done::Published {
+                local_id: Uuid::from_u128(1),
+                share_only: true,
+                public: None,
+                result: Ok(Published { bundle: reply, merged: None }),
+            },
+            &[],
+        );
+        assert!(matches!(
+            last_event(&domain),
+            Some(CollabEvent::Shared { url, .. }) if url == "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3"
+        ));
+        let info = domain.view.playlists.get(&Uuid::from_u128(1)).unwrap();
+        assert_eq!(info.slug.as_deref(), Some("notte-k7qxm3"));
+        assert_eq!(info.share_url, "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3");
+        // The view gives the same link for the remote id; an unknown playlist falls back to the id.
+        assert_eq!(
+            domain.view.share_url("mario", Uuid::from_u128(1)),
+            "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3"
+        );
+        assert_eq!(
+            domain.view.share_url("mario", Uuid::from_u128(9)),
+            format!("https://sharemusic.psymariux.dev/p/mario/{}", Uuid::from_u128(9))
+        );
+        assert!(
+            domain.view.has_share_name(Uuid::from_u128(1)) && !domain.view.has_share_name(Uuid::from_u128(9))
+        );
+    }
+
+    #[test]
+    fn sharing_a_playlist_from_before_names_publishes_again_to_get_one() {
+        let mut domain = with_binding(named(1, 1, None, false));
+        let list = [playlist(1, vec![track(1)])];
+        let mut effects = Vec::new();
+        domain.apply(CollabCmd::Share { id: Uuid::from_u128(1) }, ctx(&list), Instant::now(), &mut effects);
+        let [Job::Publish { existing_token, share_only: true, public: None, .. }] = &jobs(&effects)[..]
+        else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(existing_token.as_deref(), Some("secret-token"));
+        // With a name there is nothing to do, and a joined playlist is never published by the joiner.
+        let mut domain = with_binding(named(1, 1, Some("notte-k7qxm3"), false));
+        let mut effects = Vec::new();
+        domain.apply(CollabCmd::Share { id: Uuid::from_u128(1) }, ctx(&list), Instant::now(), &mut effects);
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn making_a_named_playlist_public_patches_it_and_remembers_the_answer() {
+        let local = Uuid::from_u128(1);
+        let mut domain = with_binding(named(1, 1, Some("notte-k7qxm3"), false));
+        let list = [playlist(1, vec![])];
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: local, public: true },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        let [Job::SetPublic { handle, reference, owner_token, public: true, .. }] = &jobs(&effects)[..]
+        else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(
+            (handle.as_str(), reference.as_str(), owner_token.as_str()),
+            ("mario", "notte-k7qxm3", "secret-token")
+        );
+        assert!(domain.view.busy.contains(&local));
+        done(&mut domain, Done::PublicSet { local_id: local, result: Ok(true) }, &[]);
+        assert!(!domain.view.busy.contains(&local));
+        assert!(domain.store.get(local).unwrap().public && domain.view.playlists[&local].public);
+        assert!(matches!(last_event(&domain), Some(CollabEvent::VisibilityChanged { public: true, .. })));
+        // A refusal keeps the flag and says so.
+        done(
+            &mut domain,
+            Done::PublicSet { local_id: local, result: Err(CollabError::Rejected("No.".into())) },
+            &[],
+        );
+        assert!(domain.store.get(local).unwrap().public);
+        assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(m)) if m == "No."));
+    }
+
+    #[test]
+    fn a_playlist_not_yet_shared_is_published_public_and_a_joined_one_cannot_be_changed() {
+        let mut domain = Collab::default();
+        let list = [playlist(1, vec![track(1)])];
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: Uuid::from_u128(1), public: true },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        let [Job::Publish { existing_token: None, share_only: true, public: Some(true), .. }] =
+            &jobs(&effects)[..]
+        else {
+            panic!("{effects:?}")
+        };
+        let mut reply = bundle(1, 3, &[], Some("owner-token"));
+        reply.playlist.slug = Some("notte-k7qxm3".into());
+        reply.playlist.public = true;
+        done(
+            &mut domain,
+            Done::Published {
+                local_id: Uuid::from_u128(1),
+                share_only: true,
+                public: Some(true),
+                result: Ok(Published { bundle: reply, merged: None }),
+            },
+            &[],
+        );
+        assert!(matches!(last_event(&domain), Some(CollabEvent::VisibilityChanged { public: true, .. })));
+        assert!(domain.store.get(Uuid::from_u128(1)).unwrap().public);
+
+        let mut domain = with_binding(collaborator(2, 2, CollabRole::Collaborator));
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: Uuid::from_u128(2), public: true },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(effects.is_empty());
+        assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(_))));
+    }
+
+    #[test]
+    fn a_profiles_public_playlists_are_kept_and_a_name_link_is_resolved_to_its_playlist() {
+        let mut domain = Collab::default();
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::LoadPublicPlaylists { handle: "luca".into() },
+            ctx(&[]),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(matches!(&jobs(&effects)[..], [Job::PublicPlaylists { handle, .. }] if handle == "luca"));
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::LoadPublicPlaylists { handle: "a/b".into() },
+            ctx(&[]),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(effects.is_empty());
+
+        let listed = PublicPlaylist {
+            id: Uuid::from_u128(7),
+            slug: Some("mix-abc123".into()),
+            title: "Mix".into(),
+            owner_handle: "luca".into(),
+            owner_name: "Luca".into(),
+            cover_url: None,
+            track_count: 3,
+            updated_at: 1,
+        };
+        done(
+            &mut domain,
+            Done::PublicPlaylists { handle: "luca".into(), result: Ok(vec![listed.clone()]) },
+            &[],
+        );
+        let kept = domain.view.profile_playlists.as_ref().unwrap();
+        assert_eq!((kept.handle.as_str(), kept.playlists.len()), ("luca", 1));
+        // A failed read leaves what is shown as it is, and says nothing.
+        let events = domain.view.events.len();
+        done(
+            &mut domain,
+            Done::PublicPlaylists { handle: "luca".into(), result: Err(CollabError::Unavailable) },
+            &[],
+        );
+        assert_eq!(domain.view.events.len(), events);
+        assert_eq!(domain.view.profile_playlists.as_ref().unwrap().playlists, vec![listed]);
+
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::ResolveSlug { handle: "luca".into(), slug: "mix-abc123".into() },
+            ctx(&[]),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(matches!(&jobs(&effects)[..], [Job::ResolveSlug { slug, .. }] if slug == "mix-abc123"));
+        let mut found = bundle(7, 1, &[], None);
+        found.playlist.owner_handle = "luca".into();
+        done(&mut domain, Done::SlugResolved { result: Ok(found) }, &[]);
+        assert!(matches!(
+            last_event(&domain),
+            Some(CollabEvent::PlaylistResolved { handle, id }) if handle == "luca" && *id == Uuid::from_u128(7)
+        ));
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::ResolveSlug { handle: "luca".into(), slug: "Not Valid".into() },
+            ctx(&[]),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(effects.is_empty());
     }
 }

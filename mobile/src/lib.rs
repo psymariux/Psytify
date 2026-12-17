@@ -1200,6 +1200,14 @@ impl PsytifyCore {
                     self.inner.listener().open(Route::FriendPlaylist { handle, id: id.to_string() });
                 }
             }
+            psytify_core::deep_link::DeepLink::PlaylistSlug { .. } => {
+                // The playlist's name is in the link: the share site says which one it is, and the
+                // answer (`CollabEvent::PlaylistResolved`) opens it.
+                if let Some(command) = link.collab_command() {
+                    self.inner.send(Command::Collab(command));
+                    self.inner.listener().notice("Cerco la playlist…".to_owned(), false);
+                }
+            }
             psytify_core::deep_link::DeepLink::Collab { .. } => {
                 // Only a lookup (`collab_command` never joins): joining waits for the person's
                 // confirmation of the preview.
@@ -1243,7 +1251,7 @@ impl PsytifyCore {
         psytify_core::deep_link::parse_deep_link_with(&text, &share_base).is_some()
     }
 
-    /// Generates a share link for a local playlist (`https://sharemusic.psymariux.dev/p/<handle>/<id>`).
+    /// Generates a share link for a local playlist (`https://sharemusic.psymariux.dev/p/<handle>/<name>`, by id until the share site has given the playlist a name).
     pub fn playlist_share_url(&self, playlist_id: String) -> Option<String> {
         let id = playlist_id.parse::<Uuid>().ok()?;
         let snapshot = self.inner.snapshot()?;
@@ -1255,7 +1263,7 @@ impl PsytifyCore {
                 )
             });
         let remote_id = snapshot.collab.playlists.get(&id).map_or(id, |c| c.remote_playlist_id);
-        Some(psytify_core::collab::playlist_share_url(&snapshot.collab.share_base_url, &handle, remote_id))
+        Some(snapshot.collab.share_url(&handle, remote_id))
     }
 
     /// Generates or refreshes a collaborative invite link for `playlist_id`.

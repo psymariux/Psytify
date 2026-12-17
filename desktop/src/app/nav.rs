@@ -94,36 +94,39 @@ pub enum Nav {
     News,
     Downloads,
     Jam,
+    /// Kept for the enum's shape; no page lights it now (the DJ opens from the Libreria) and it is not in `ALL`.
+    #[expect(dead_code, reason = "the DJ lives under the Libreria; the entry is kept, not drawn")]
     Dj,
     Friends,
     Settings,
 }
 
 impl Nav {
-    /// The order: the Jam between Scaricati and Amici.
-    pub const ALL: [Self; 9] = [
+    /// The order: the Jam between Scaricati and Amici. `Dj` is not listed: the DJ opens from the Libreria and
+    /// lights it (`Page::nav`), so it has no entry of its own.
+    pub const ALL: [Self; 8] = [
         Self::Home,
         Self::Search,
         Self::Library,
         Self::News,
         Self::Downloads,
         Self::Jam,
-        Self::Dj,
         Self::Friends,
         Self::Settings,
     ];
 
     pub fn label(self) -> &'static str {
+        use psytify_core::locale::{S, t};
         match self {
-            Self::Home => "Home",
-            Self::Search => "Cerca",
-            Self::Library => "Libreria",
-            Self::News => "Novità",
-            Self::Downloads => "Scaricati",
-            Self::Jam => "Jam",
-            Self::Dj => "DJ",
-            Self::Friends => "Amici",
-            Self::Settings => "Impostazioni",
+            Self::Home => t(S::nav_home),
+            Self::Search => t(S::nav_search),
+            Self::Library => t(S::nav_library),
+            Self::News => t(S::nav_news),
+            Self::Downloads => t(S::nav_downloads),
+            Self::Jam => t(S::nav_jam),
+            Self::Dj => t(S::nav_dj),
+            Self::Friends => t(S::nav_friends),
+            Self::Settings => t(S::nav_settings),
         }
     }
 
@@ -168,14 +171,13 @@ impl Page {
         match self {
             Self::Home | Self::Wrapped | Self::Mix(_) => Nav::Home,
             Self::Search | Self::Source(_) => Nav::Search,
-            Self::Library | Self::Liked | Self::Playlist(_) | Self::Album(_) | Self::Artist(_) => {
+            Self::Library | Self::Liked | Self::Playlist(_) | Self::Album(_) | Self::Artist(_) | Self::Dj => {
                 Nav::Library
             }
             Self::Downloads => Nav::Downloads,
             Self::News => Nav::News,
             Self::Settings(_) => Nav::Settings,
             Self::Jam => Nav::Jam,
-            Self::Dj => Nav::Dj,
             Self::SignIn | Self::Friends | Self::Profile(_) | Self::FriendPlaylist(..) => Nav::Friends,
         }
     }
@@ -500,7 +502,7 @@ mod tests {
         assert_eq!(Page::from_arg("profile"), Some(PageArg::Profile));
         assert_eq!(Page::from_arg("disco"), None);
         assert_eq!(Page::Wrapped.nav(), Nav::Home);
-        assert_eq!(Page::Dj.nav(), Nav::Dj);
+        assert_eq!(Page::Dj.nav(), Nav::Library);
         assert_eq!(Page::Mix(2).nav(), Nav::Home);
     }
 }

@@ -279,6 +279,7 @@
     }
   ],
   "listened_ms": 123456,
+  "locale": "it",
   "news_seen": "2026-10-01T09:30:00Z",
   "autoplay": false,
   "video_instead_of_lyrics": false,

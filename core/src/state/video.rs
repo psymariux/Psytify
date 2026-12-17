@@ -30,7 +30,7 @@
 //! retries later.
 //!
 //! **In advance.** With the setting on (and unless a frontend turns it off with [`VideoCmd::PrepareAhead`]) the
-//! server prepares the music videos of the track that starts and of the next [`AHEAD`]
+//! server prepares the music videos of the track that starts and of the next [`AHEAD`] (four)
 //! (`POST /v1/tracks/{id}/video/prepare`, once per track, with a limited list of the tracks already asked for),
 //! whether or not a frontend shows the video yet: when it opens, the video is already there.
 //!
@@ -68,7 +68,12 @@ use crate::error::AppError;
 use crate::state::playback::PlaybackView;
 
 /// Tracks of the queue, after the current one, whose music video the server prepares.
-pub const AHEAD: usize = 2;
+///
+/// The more tracks are prepared in advance, the better the chance that a video is already stored when a
+/// track starts: finding and downloading one takes the server from a few seconds to over a minute, and
+/// tracks the catalogue has without a video need a search on top of that. Each track is asked only once
+/// (see `PREPARED`), so a longer horizon costs one request per track that enters it, not one per skip.
+pub const AHEAD: usize = 4;
 /// Height of the full version: below it, one waits for the server to prepare it.
 pub const FULL_HEIGHT: u32 = 720;
 /// How often it is asked whether the full version is ready (see [`upgrade_wait`]), and how many times at most:
@@ -1609,19 +1614,18 @@ mod tests {
     }
 
     #[test]
-    fn the_server_prepares_the_clips_of_the_track_and_the_next_two_once() {
+    fn the_server_prepares_the_clips_of_the_track_and_the_next_four_once() {
         let mut rig = Rig::new();
         rig.video(VideoCmd::PrepareAhead(true));
         rig.play(queue_of_clips());
-        // The current track and the two after: 3 is already ready, so 1 and 2.
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2)]);
+        // The current track and the four after: 3 is already ready, so 1, 2, 4 and 5 (the one without a video
+        // in the catalogue is searched for too).
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2), id(4), id(5)]);
         rig.next();
-        // Current 2 (already asked), then 3 (ready) and 4.
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(4)]);
-        rig.next();
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(5)], "3 pronto, 4 già chiesto, 5 da cercare");
-        rig.next();
+        // Current 2 (already asked), then 3 (ready), 4, 5 (asked) and 6.
         assert_eq!(std::mem::take(&mut rig.prepares), [id(6)]);
+        rig.next();
+        assert!(rig.prepares.is_empty(), "everything within reach was asked already");
         rig.next();
         assert!(rig.prepares.is_empty());
         assert!(rig.urls.is_empty(), "preparare non è mostrare");
@@ -1632,12 +1636,14 @@ mod tests {
     fn nothing_is_prepared_while_a_frontend_turns_it_off() {
         let mut rig = Rig::new();
         rig.video(VideoCmd::PrepareAhead(false));
-        rig.play(queue_of_clips());
+        let mut queue = queue_of_clips();
+        queue.extend([clip_track(7), clip_track(8)]);
+        rig.play(queue);
         rig.next();
         assert!(rig.prepares.is_empty());
         // Turned on with a track already started: the current one and the next ones are prepared at once.
         rig.video(VideoCmd::PrepareAhead(true));
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(2), id(4)]);
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(2), id(4), id(5), id(6)]);
         // Turned off again the same: nothing changes.
         rig.video(VideoCmd::PrepareAhead(true));
         assert!(rig.prepares.is_empty());
@@ -1647,7 +1653,7 @@ mod tests {
         rig.next();
         assert!(rig.prepares.is_empty());
         rig.video(VideoCmd::PrepareAhead(true));
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(5), id(6)]);
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(7), id(8)]);
     }
 
     #[test]
@@ -1655,7 +1661,7 @@ mod tests {
         // No frontend has shown a video yet: the clips are prepared anyway, so they are ready when it does.
         let mut rig = Rig::new();
         rig.play(queue_of_clips());
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2)]);
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2), id(4), id(5)]);
         assert!(rig.urls.is_empty());
     }
 
@@ -1900,13 +1906,13 @@ mod tests {
         // 429 on Prepare pauses further PrepareAhead calls until the cooldown passes.
         let mut rig = Rig::new();
         rig.video(VideoCmd::PrepareAhead(true));
-        rig.play(vec![clip_track(1), clip_track(2), clip_track(3), clip_track(4)]);
-        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2), id(3)]);
+        rig.play((1..=6).map(clip_track).collect());
+        assert_eq!(std::mem::take(&mut rig.prepares), [id(1), id(2), id(3), id(4), id(5)]);
         rig.prepared(id(1), Prepared::RateLimited);
         rig.next();
         assert!(rig.prepares.is_empty(), "suppressed during 429 cooldown");
         rig.now += PREPARE_RATE_LIMIT_COOLDOWN;
         rig.next();
-        assert_eq!(rig.prepares, [id(4)], "resumes after cooldown");
+        assert_eq!(rig.prepares, [id(6)], "resumes after cooldown");
     }
 }

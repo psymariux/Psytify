@@ -42,6 +42,10 @@ interface PlaylistRow {
   owner_token_hash: string;
   created_at: number;
   updated_at: number;
+  /** URL-friendly name of the playlist, unique per owner; `null` for rows older than the slug column. */
+  slug: string | null;
+  /** 1 when the playlist is listed on the owner's profile. */
+  public: number;
 }
 
 interface MemberRow {
@@ -95,6 +99,14 @@ const DEFAULT_ANDROID_CERT_SHA256 =
   "AA:B7:55:43:89:99:B1:39:6E:93:85:75:AB:68:1E:ED:98:14:F8:BD:A3:D6:09:95:F5:80:0E:57:95:6D:BF:77";
 const SHA256_FINGERPRINT_RE = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
+/** Longest readable part of a slug; the `-<suffix>` that follows keeps the whole under `MAX_SLUG_LEN`. */
+const SLUG_BASE_MAX = 50;
+const SLUG_SUFFIX_LEN = 6;
+const MAX_SLUG_LEN = 64;
+/** Public playlists listed on a profile. */
+const MAX_PUBLIC_PLAYLISTS = 100;
+
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HANDLE_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,38}[a-zA-Z0-9])$/;
 const CODE_RE = /^[a-zA-Z0-9_-]{4,32}$/;
@@ -150,6 +162,28 @@ export function sanitizeHttpsUrl(raw: string | null | undefined): string | null 
 
 export function isValidUuid(raw: string): boolean {
   return UUID_RE.test(raw.trim());
+}
+
+export function isValidSlug(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed.length <= MAX_SLUG_LEN && SLUG_RE.test(trimmed);
+}
+
+/**
+ * The readable part of a slug: lowercase ASCII words joined by hyphens, accents folded
+ * (`Città d'estate!` -> `citta-d-estate`), at most `SLUG_BASE_MAX` characters. `playlist` when
+ * nothing usable is left.
+ */
+export function slugifyTitle(raw: string): string {
+  const folded = raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, SLUG_BASE_MAX)
+    .replace(/-+$/g, "");
+  return folded || "playlist";
 }
 
 export function isValidHandle(raw: string): boolean {
@@ -509,6 +543,32 @@ function randomCode(len: number): string {
   return out;
 }
 
+function randomSlugSuffix(): string {
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+  const bytes = new Uint8Array(SLUG_SUFFIX_LEN);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const b of bytes) out += alphabet[b % alphabet.length];
+  return out;
+}
+
+/**
+ * A slug nobody else of this owner has: `<title-words>-<6 random characters>`. The suffix is what
+ * keeps a private playlist's link unguessable (the link is its only access) and unique.
+ */
+async function allocateSlug(db: D1DatabaseLike, ownerHandle: string, title: string): Promise<string> {
+  const base = slugifyTitle(title);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = `${base}-${randomSlugSuffix()}`;
+    const taken = await db
+      .prepare("SELECT 1 AS taken FROM collab_playlists WHERE lower(owner_handle) = lower(?) AND slug = ?")
+      .bind(ownerHandle, candidate)
+      .first();
+    if (!taken) return candidate;
+  }
+  return `${base}-${randomToken().slice(0, 12)}`;
+}
+
 function randomToken(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
@@ -624,6 +684,8 @@ function serializePlaylist(
       owner_handle: row.owner_handle,
       owner_name: row.owner_name,
       cover_url: row.cover_url,
+      slug: row.slug ?? null,
+      public: Boolean(row.public),
       invite_code: includeInvite ? row.invite_code : null,
       created_at: row.created_at,
       updated_at: row.updated_at,
@@ -670,6 +732,27 @@ async function loadBundle(db: D1DatabaseLike, playlistId: string) {
     .bind(playlistId)
     .all<TrackRow>();
   return { playlist, members: membersRes.results, tracks: tracksRes.results };
+}
+
+async function findPlaylistBySlug(db: D1DatabaseLike, handle: string, slug: string): Promise<PlaylistRow | null> {
+  return db
+    .prepare("SELECT * FROM collab_playlists WHERE lower(owner_handle) = lower(?) AND slug = ?")
+    .bind(handle, slug)
+    .first<PlaylistRow>();
+}
+
+/**
+ * The playlist a link points at: the slug first (the current links), then the UUID (the links
+ * published before slugs, which must keep working). `null` when nothing matches.
+ */
+async function findPlaylistByRef(db: D1DatabaseLike, handle: string, ref: string): Promise<PlaylistRow | null> {
+  const bySlug = await findPlaylistBySlug(db, handle, ref.toLowerCase());
+  if (bySlug) return bySlug;
+  if (!isValidUuid(ref)) return null;
+  return db
+    .prepare("SELECT * FROM collab_playlists WHERE id = ?")
+    .bind(ref)
+    .first<PlaylistRow>();
 }
 
 const TRACK_COLUMNS =
@@ -896,12 +979,12 @@ function renderJamPage(code: string, pageUrl: string, downloadUrl: string): Resp
 
 async function handlePlaylistPage(
   handle: string,
-  playlistId: string,
+  ref: string,
   pageUrl: string,
   env: Env,
   downloadUrl: string,
 ): Promise<Response> {
-  if (!isValidHandle(handle) || !isValidUuid(playlistId)) {
+  if (!isValidHandle(handle) || !(isValidUuid(ref) || isValidSlug(ref))) {
     return htmlResponse(
       400,
       renderPage({
@@ -924,13 +1007,18 @@ async function handlePlaylistPage(
   let subtitle = "Apri questa playlist condivisa in Psytify.";
   let ogTitle = "Playlist condivisa — Psytify";
   let deepHandle = handle;
+  // The app link names the playlist by UUID once the store has told us which one it is; until then
+  // (no database) it carries the slug and the app resolves it.
+  let deepRef = ref;
   let meta: string | undefined;
   let cover: string | null = null;
   let extraHtml = "";
 
   if (env.DB) {
-    const bundle = await loadBundle(env.DB, playlistId);
+    const row = await findPlaylistByRef(env.DB, handle, ref);
+    const bundle = row ? await loadBundle(env.DB, row.id) : null;
     if (bundle) {
+      deepRef = bundle.playlist.id;
       if (bundle.playlist.owner_handle.toLowerCase() !== handle.toLowerCase()) {
         return htmlResponse(
           404,
@@ -975,7 +1063,7 @@ async function handlePlaylistPage(
     }
   }
 
-  const deepLink = `psytify://playlist/${encodeURIComponent(deepHandle)}/${playlistId}`;
+  const deepLink = `psytify://playlist/${encodeURIComponent(deepHandle)}/${encodeURIComponent(deepRef)}`;
   return htmlResponse(
     200,
     renderPage({
@@ -997,6 +1085,125 @@ async function handlePlaylistPage(
       extraHtml,
     }),
   );
+}
+
+interface PublicPlaylistRow {
+  id: string;
+  slug: string | null;
+  title: string;
+  owner_handle: string;
+  owner_name: string;
+  cover_url: string | null;
+  updated_at: number;
+  track_count: number;
+}
+
+/** The playlists `handle` chose to show on their profile, most recently changed first. */
+async function listPublicPlaylists(db: D1DatabaseLike, handle: string): Promise<PublicPlaylistRow[]> {
+  const res = await db
+    .prepare(
+      "SELECT p.id, p.slug, p.title, p.owner_handle, p.owner_name, p.cover_url, p.updated_at, " +
+        "(SELECT COUNT(*) FROM collab_tracks t WHERE t.playlist_id = p.id) AS track_count " +
+        "FROM collab_playlists p WHERE lower(p.owner_handle) = lower(?) AND p.public = 1 " +
+        "ORDER BY p.updated_at DESC LIMIT ?",
+    )
+    .bind(handle, MAX_PUBLIC_PLAYLISTS)
+    .all<PublicPlaylistRow>();
+  return res.results;
+}
+
+/** `/p/<handle>` read by the app: the public playlists with the path of each link. */
+async function handleProfileJson(handle: string, env: Env): Promise<Response> {
+  if (!isValidHandle(handle)) return jsonResponse(400, { error: "Handle non valido." });
+  const rows = env.DB ? await listPublicPlaylists(env.DB, handle) : [];
+  return jsonResponse(200, {
+    handle,
+    playlists: rows.map((row) => ({
+      id: row.id,
+      slug: row.slug,
+      title: row.title,
+      owner_handle: row.owner_handle,
+      owner_name: row.owner_name,
+      cover_url: row.cover_url,
+      track_count: row.track_count,
+      updated_at: row.updated_at,
+      path: `/p/${encodeURIComponent(row.owner_handle)}/${row.slug ?? row.id}`,
+    })),
+  });
+}
+
+/** `/p/<handle>` in a browser: the same list as links. */
+async function handleProfilePage(handle: string, pageUrl: string, env: Env, downloadUrl: string): Promise<Response> {
+  if (!isValidHandle(handle)) {
+    return htmlResponse(
+      400,
+      renderPage({
+        pageTitle: "Profilo non valido — Psytify",
+        ogTitle: "Psytify",
+        ogDescription: "Link profilo non valido.",
+        ogType: "website",
+        ogUrl: pageUrl,
+        kicker: "Errore",
+        heading: "Profilo non valido",
+        subtitle: "Il link del profilo non è valido.",
+        downloadUrl,
+      }),
+    );
+  }
+  const rows = env.DB ? await listPublicPlaylists(env.DB, handle) : [];
+  let extraHtml = "";
+  if (rows.length > 0) {
+    const items = rows
+      .map((row) => {
+        const href = `/p/${encodeURIComponent(row.owner_handle)}/${encodeURIComponent(row.slug ?? row.id)}`;
+        return `<li class="track-row"><a class="track-name" href="${escapeHtml(href)}">${escapeHtml(row.title)}</a><span class="track-dur">${row.track_count} brani</span></li>`;
+      })
+      .join("");
+    extraHtml = `<div class="section"><p class="section-label">Playlist pubbliche</p><ul class="tracks">${items}</ul></div>`;
+  }
+  return htmlResponse(
+    200,
+    renderPage({
+      pageTitle: `@${handle} — Psytify`,
+      ogTitle: `@${handle} — Psytify`,
+      ogDescription: "Le playlist pubbliche su Psytify.",
+      ogType: "profile",
+      ogUrl: pageUrl,
+      kicker: "Profilo",
+      heading: `@${handle}`,
+      subtitle: rows.length > 0 ? undefined : "Nessuna playlist pubblica.",
+      downloadUrl,
+      extraHtml,
+    }),
+  );
+}
+
+/**
+ * `PATCH /p/<handle>/<slug>` with `{ "public": true | false }`: lists the playlist on the owner's
+ * profile or takes it off. Owner token only; it does not touch `updated_at`, so a republish in
+ * progress is not made stale by it.
+ */
+async function handlePlaylistVisibility(request: Request, handle: string, ref: string, env: Env): Promise<Response> {
+  const db = env.DB;
+  if (!db) return jsonResponse(503, { error: "Database D1 non configurato." });
+  if (!isValidHandle(handle) || !(isValidUuid(ref) || isValidSlug(ref))) {
+    return jsonResponse(400, { error: "Link playlist non valido." });
+  }
+  const parsedBody = await readJsonBody<Record<string, unknown>>(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  if (typeof parsedBody.value.public !== "boolean") {
+    return jsonResponse(400, { error: "Serve public: true o false." });
+  }
+  const row = await findPlaylistByRef(db, handle, ref);
+  if (!row || row.owner_handle.toLowerCase() !== handle.toLowerCase()) {
+    return jsonResponse(404, { error: "Playlist non trovata." });
+  }
+  const auth = await authorizeMember(db, row.id, bearerToken(request));
+  if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
+  if (!auth.isOwner) return jsonResponse(403, { error: "Solo il proprietario può cambiare la visibilità." });
+  const isPublic = parsedBody.value.public ? 1 : 0;
+  await db.prepare("UPDATE collab_playlists SET public = ? WHERE id = ?").bind(isPublic, row.id).run();
+  return jsonResponse(200, { id: row.id, slug: row.slug, public: Boolean(isPublic) });
 }
 
 async function handleCollabPage(
@@ -1134,11 +1341,17 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
       if (!auth.isOwner) return jsonResponse(403, { error: "Solo il proprietario può aggiornare i metadati." });
 
       const inviteCode = existing.invite_code ?? randomCode(8);
+      // A playlist published before slugs existed gets one now; an assigned slug never changes, so
+      // links already handed out keep working when the title does.
+      const slug = existing.slug ?? (await allocateSlug(db, existing.owner_handle, title));
+      const isPublic = typeof body.public === "boolean" ? (body.public ? 1 : 0) : existing.public;
       if (!Array.isArray(body.tracks)) {
         // Metadata only: nothing destructive, so no precondition.
         await db
-          .prepare("UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ?, updated_at = ? WHERE id = ?")
-          .bind(title, coverUrl, inviteCode, Math.max(now, existing.updated_at + 1), playlistId)
+          .prepare(
+            "UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ?, slug = ?, public = ?, updated_at = ? WHERE id = ?",
+          )
+          .bind(title, coverUrl, inviteCode, slug, isPublic, Math.max(now, existing.updated_at + 1), playlistId)
           .run();
       } else {
         // Republishing the track list replaces it, so the owner must prove they saw the latest
@@ -1186,8 +1399,10 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
         const priorById = new Map(prior.results.map((r) => [r.track_id, r]));
         const statements: D1PreparedStatementLike[] = [
           db
-            .prepare("UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ? WHERE id = ?")
-            .bind(title, coverUrl, inviteCode, playlistId),
+            .prepare(
+              "UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ?, slug = ?, public = ? WHERE id = ?",
+            )
+            .bind(title, coverUrl, inviteCode, slug, isPublic, playlistId),
           // Only tracks the owner could have seen: one a collaborator added after the check
           // above (added_at > expected) survives.
           db
@@ -1229,13 +1444,15 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const ownerToken = randomToken();
     const ownerTokenHash = await sha256Hex(ownerToken);
     const inviteCode = randomCode(8);
+    const slug = await allocateSlug(db, ownerHandle, title);
+    const isPublic = body.public === true ? 1 : 0;
 
     const createStatements: D1PreparedStatementLike[] = [
       db
         .prepare(
-          "INSERT INTO collab_playlists (id, owner_handle, owner_name, title, cover_url, invite_code, owner_token_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO collab_playlists (id, owner_handle, owner_name, title, cover_url, invite_code, owner_token_hash, created_at, updated_at, slug, public) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(playlistId, ownerHandle, ownerName, title, coverUrl, inviteCode, ownerTokenHash, now, now),
+        .bind(playlistId, ownerHandle, ownerName, title, coverUrl, inviteCode, ownerTokenHash, now, now, slug, isPublic),
       db
         .prepare(
           "INSERT INTO collab_members (playlist_id, handle, display_name, role, token_hash, joined_at, revoked_at) VALUES (?, ?, ?, 'owner', ?, ?, NULL)",
@@ -1359,6 +1576,24 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     const bundle = await loadBundle(db, id);
     if (!bundle) return jsonResponse(404, { error: "Playlist non trovata." });
     // Anonymous readers get the playlist without the invite code; the owner's token unlocks it.
+    const token = bearerToken(request);
+    const isOwner =
+      token !== null && constantTimeEqualHex(await sha256Hex(token), bundle.playlist.owner_token_hash);
+    return jsonResponse(200, serializePlaylist(bundle.playlist, bundle.members, bundle.tracks, undefined, isOwner));
+  }
+
+  // The same playlist the public link shows, found by the readable part of that link. Anonymous
+  // readers never get the invite code; the owner's token unlocks it.
+  const slugGetMatch = /^\/by-slug\/([^/]+)\/([^/]+)$/.exec(sub);
+  if (request.method === "GET" && slugGetMatch) {
+    const handle = decodeURIComponent(slugGetMatch[1]).trim();
+    const ref = decodeURIComponent(slugGetMatch[2]).trim().toLowerCase();
+    if (!isValidHandle(handle) || !isValidSlug(ref)) {
+      return jsonResponse(400, { error: "Link playlist non valido." });
+    }
+    const row = await findPlaylistBySlug(db, handle, ref);
+    const bundle = row ? await loadBundle(db, row.id) : null;
+    if (!bundle) return jsonResponse(404, { error: "Playlist non trovata." });
     const token = bearerToken(request);
     const isOwner =
       token !== null && constantTimeEqualHex(await sha256Hex(token), bundle.playlist.owner_token_hash);
@@ -1513,6 +1748,16 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     return handleCollabApi(request, url, env);
   }
 
+  const visibilityMatch = /^\/p\/([^/]+)\/([^/]+)\/?$/.exec(path);
+  if (request.method === "PATCH" && visibilityMatch) {
+    return handlePlaylistVisibility(
+      request,
+      decodeURIComponent(visibilityMatch[1]),
+      decodeURIComponent(visibilityMatch[2]),
+      env,
+    );
+  }
+
   if (request.method !== "GET" && request.method !== "HEAD") {
     return htmlResponse(
       405,
@@ -1574,6 +1819,14 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       );
     }
     return renderJamPage(code, url.toString(), downloadUrl);
+  }
+
+  const profileMatch = /^\/p\/([^/]+)\/?$/.exec(path);
+  if (profileMatch) {
+    const handle = decodeURIComponent(profileMatch[1]);
+    const wantsJson =
+      url.searchParams.get("format") === "json" || (request.headers.get("Accept") ?? "").includes("application/json");
+    return wantsJson ? handleProfileJson(handle, env) : handleProfilePage(handle, url.toString(), env, downloadUrl);
   }
 
   const playlistMatch = /^\/p\/([^/]+)\/([^/]+)\/?$/.exec(path);

@@ -2,8 +2,8 @@
 //! drawing; `popup` anchors it to the pointer, above everything, inside the window.
 
 use gpui::{
-    Anchor, AnyElement, App, ElementId, IntoElement, ParentElement, Point, RenderOnce, SharedString, Styled,
-    Window, anchored, deferred, div,
+    Anchor, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Point, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
 };
 use psytify_design::sprite;
 use psytify_design::tokens::motion::MOTION_FAST;
@@ -11,8 +11,11 @@ use psytify_design::tokens::size::MENU_W;
 
 use super::control::{OnClick, Preview, wire, with_click};
 use crate::motion::Appear;
-use crate::theme::dp;
 use crate::theme::md::{self, MdText};
+use crate::theme::{dp, to_dp};
+
+/// The most a menu panel takes of the window's height.
+const MENU_MAX_H_SHARE: f32 = 0.8;
 
 #[derive(IntoElement)]
 pub struct MenuItem {
@@ -175,11 +178,16 @@ impl Default for MenuPanel {
 impl RenderOnce for MenuPanel {
     /// Material 3 menu surface: `surfaceContainer`, 4 dp corners (the reference design's account menu: 16), 8 dp
     /// vertical padding, tonal elevation only (no shadow).
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
+        // At most `MENU_MAX_H_SHARE` of the window tall: a taller list scrolls instead of overflowing.
+        let max_h = to_dp(window.viewport_size().height) * MENU_MAX_H_SHARE;
         div()
+            .id("menu-panel")
             .relative()
             .w(dp(MENU_W))
+            .max_h(dp(max_h))
+            .overflow_y_scroll()
             .py(dp(8.0))
             .flex()
             .flex_col()

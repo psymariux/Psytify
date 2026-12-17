@@ -33,10 +33,37 @@ pub struct TrackMenu {
 pub enum MenuLevel {
     #[default]
     Main,
-    /// The list of playlists (in place of the entries, in the same spot).
+    /// The list of playlists, in a side panel next to the main one (which stays open).
     Playlists,
-    /// The qualities of «Scarica in…».
+    /// The qualities of «Scarica in…», in a side panel next to the main one.
     Qualities,
+}
+
+/// Height of a menu entry (`MenuItem`), in dp.
+const ENTRY_H: f32 = 48.0;
+/// Height of a separator (1 dp line with 8 dp above and below), in dp.
+const SEPARATOR_H: f32 = 17.0;
+/// Gap between the main panel and its side panel, in dp.
+pub const SIDE_GAP: f32 = 8.0;
+
+/// The vertical distance, from the top of the main panel, at which a side panel starts so that its first
+/// entry lines up with the entry that opens it («Aggiungi a una playlist» / «Scarica in…»). `None` for
+/// [`MenuLevel::Main`]. It mirrors the order of the entries in `Shell::track_menu_panel`: a panel and its
+/// side panel share the same 8 dp vertical padding, so the padding cancels out.
+pub fn side_panel_offset(level: MenuLevel, from_playlist: bool, has_album: bool) -> Option<f32> {
+    // Riproduci, subito dopo, coda, radio | like | «Aggiungi a una playlist»
+    let (mut entries, mut separators) = (5, 1);
+    match level {
+        MenuLevel::Main => return None,
+        MenuLevel::Playlists => {}
+        MenuLevel::Qualities => {
+            // «Aggiungi a una playlist», «Togli da questa playlist», | artist, album, follow, taste, copy |
+            // «Scarica · qualità»
+            entries += 1 + usize::from(from_playlist) + 1 + usize::from(has_album) + 3 + 1;
+            separators += 2;
+        }
+    }
+    Some(entries as f32 * ENTRY_H + separators as f32 * SEPARATOR_H)
 }
 
 /// A chosen entry.
@@ -47,7 +74,6 @@ pub enum MenuChoice {
     Enqueue,
     ToggleLike,
     ShowPlaylists,
-    Back,
     NewPlaylist,
     AddTo(Uuid),
     RemoveFromPlaylist,
@@ -110,28 +136,31 @@ pub fn copy_text(track: &Track) -> String {
 
 /// The entry to save or remove a track from liked songs: label and icon.
 pub fn like_item(liked: bool) -> (&'static str, &'static str) {
+    use psytify_core::locale::{S, t};
     if liked {
-        ("Rimuovi dai brani che ti piacciono", psytify_design::sprite::ICON_HEART_FILL)
+        (t(S::menu_unlike), psytify_design::sprite::ICON_HEART_FILL)
     } else {
-        ("Salva nei brani che ti piacciono", psytify_design::sprite::ICON_HEART)
+        (t(S::menu_like), psytify_design::sprite::ICON_HEART)
     }
 }
 
 /// The entry to follow the artist: label and icon according to whether you already follow them.
 pub fn follow_item(following: bool) -> (&'static str, &'static str) {
+    use psytify_core::locale::{S, t};
     if following {
-        ("Smetti di seguire", psytify_design::sprite::ICON_CHECK)
+        (t(S::menu_unfollow), psytify_design::sprite::ICON_CHECK)
     } else {
-        ("Segui l'artista", psytify_design::sprite::ICON_USER_PLUS)
+        (t(S::menu_follow), psytify_design::sprite::ICON_USER_PLUS)
     }
 }
 
 /// The entry to exclude or re-include a track or playlist in the taste profile: label and icon.
 pub fn exclude_taste_item(excluded: bool) -> (&'static str, &'static str) {
+    use psytify_core::locale::{S, t};
     if excluded {
-        ("Includi nel profilo dei gusti", psytify_design::sprite::ICON_CHECK)
+        (t(S::menu_include_taste), psytify_design::sprite::ICON_CHECK)
     } else {
-        ("Escludi dal profilo dei gusti", psytify_design::sprite::ICON_SPARKLE)
+        (t(S::menu_exclude_taste), psytify_design::sprite::ICON_SPARKLE)
     }
 }
 
@@ -157,7 +186,6 @@ pub fn choice_notice(choice: MenuChoice, track: &Track, playlists: &[Playlist]) 
         | MenuChoice::ShowQualities
         | MenuChoice::DownloadAs(_)
         | MenuChoice::RemoveDownload
-        | MenuChoice::Back
         | MenuChoice::NewPlaylist
         | MenuChoice::RemoveFromPlaylist
         | MenuChoice::Radio
@@ -178,6 +206,19 @@ mod tests {
     use psytify_core::api::models::fixtures;
 
     use super::*;
+
+    #[test]
+    fn the_side_panel_lines_up_with_the_entry_that_opens_it() {
+        assert_eq!(side_panel_offset(MenuLevel::Main, false, true), None);
+        // 5 entries and 1 separator above «Aggiungi a una playlist».
+        assert_eq!(side_panel_offset(MenuLevel::Playlists, false, true), Some(5.0 * 48.0 + 17.0));
+        // 6 + 1 + 1 + 3 + 1 = 12 entries and 3 separators above «Scarica in…» with an album...
+        let with_album = side_panel_offset(MenuLevel::Qualities, false, true);
+        assert_eq!(with_album, Some(12.0 * 48.0 + 3.0 * 17.0));
+        // ...one entry less without it, one more inside a playlist.
+        assert_eq!(side_panel_offset(MenuLevel::Qualities, false, false), Some(11.0 * 48.0 + 3.0 * 17.0));
+        assert_eq!(side_panel_offset(MenuLevel::Qualities, true, true), Some(13.0 * 48.0 + 3.0 * 17.0));
+    }
 
     #[test]
     fn adding_says_whether_the_track_was_already_there() {

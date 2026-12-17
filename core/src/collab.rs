@@ -31,6 +31,10 @@ pub mod wire {
     /// Body field of a republish: the last `playlist.updated_at` received.
     pub const FIELD_IF_UPDATED_AT: &str = "if_updated_at";
     pub const FIELD_HANDLE: &str = "handle";
+    /// Body field of a publish and of `PATCH /p/<handle>/<slug>`: the playlist is listed on the owner's profile.
+    pub const FIELD_PUBLIC: &str = "public";
+    /// `GET <BY_SLUG_PATH>/<handle>/<slug>`: a playlist found by the readable part of its link.
+    pub const BY_SLUG_PATH: &str = "/api/v1/collab/by-slug";
     /// `code` of the error JSON of a republish that lost a race (409) or sent no precondition (428).
     pub const CODE_PLAYLIST_CHANGED: &str = "playlist_changed";
     pub const CODE_PRECONDITION_REQUIRED: &str = "precondition_required";
@@ -149,10 +153,41 @@ pub struct CollabPlaylistMeta {
     pub cover_url: Option<String>,
     #[serde(default)]
     pub invite_code: Option<String>,
+    /// The readable part of the public link (`/p/<handle>/<slug>`); `None` for a playlist published before
+    /// slugs, whose link is still the id.
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// Listed on the owner's profile.
+    #[serde(default)]
+    pub public: bool,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,
+}
+
+/// A playlist an owner chose to show on their profile (`GET /p/<handle>` as JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicPlaylist {
+    pub id: Uuid,
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub title: String,
+    pub owner_handle: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub track_count: usize,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Deserialize)]
+struct ProfilePlaylistsBody {
+    #[serde(default)]
+    playlists: Vec<PublicPlaylist>,
 }
 
 /// Bundle returned by the Worker endpoints.
@@ -303,6 +338,12 @@ pub struct CollabBinding {
     /// The `playlist.updated_at` last received, sent back as `if_updated_at` by an owner's republish.
     #[serde(default)]
     pub updated_at: u64,
+    /// The readable part of the public link; empty for a binding made before slugs.
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// The playlist is listed on the owner's profile.
+    #[serde(default)]
+    pub public: bool,
 }
 
 impl fmt::Debug for CollabBinding {
@@ -318,6 +359,8 @@ impl fmt::Debug for CollabBinding {
             .field("contributors", &self.contributors.len())
             .field("share_host", &self.share_host)
             .field("updated_at", &self.updated_at)
+            .field("slug", &self.slug)
+            .field("public", &self.public)
             .finish()
     }
 }
@@ -350,11 +393,35 @@ pub fn is_valid_handle(raw: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Builds the public share URL `https://<share_base>/p/<handle>/<playlist_id>`.
+/// Whether `raw` is a slug the Worker gives: lowercase words joined by single hyphens, at most 64 characters.
+pub fn is_valid_slug(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw.split('-').all(|word| {
+            !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Builds the public share URL `https://<share_base>/p/<handle>/<playlist_id>`: the link as it was before
+/// playlist names. Use [`playlist_share_link`] when the slug may be known.
 pub fn playlist_share_url(share_base_url: &str, handle: &str, playlist_id: Uuid) -> String {
+    playlist_share_link(share_base_url, handle, None, playlist_id)
+}
+
+/// Builds the public share URL `https://<share_base>/p/<handle>/<slug>`, the playlist's name in the link, or
+/// `/p/<handle>/<playlist_id>` when there is no (valid) slug: both open the same page.
+pub fn playlist_share_link(
+    share_base_url: &str,
+    handle: &str,
+    slug: Option<&str>,
+    playlist_id: Uuid,
+) -> String {
     let base = config::share_base_url(share_base_url);
     let clean_handle = sanitize_handle(handle);
-    format!("{base}/p/{clean_handle}/{playlist_id}")
+    match slug.filter(|slug| is_valid_slug(slug)) {
+        Some(slug) => format!("{base}/p/{clean_handle}/{slug}"),
+        None => format!("{base}/p/{clean_handle}/{playlist_id}"),
+    }
 }
 
 /// Builds the collaborative invite URL `https://<share_base>/collab/<invite_code>`.
@@ -586,6 +653,8 @@ pub struct PublishRequest<'a> {
     pub existing_owner_token: Option<&'a str>,
     /// The last `playlist.updated_at` received; sent as `if_updated_at` on a republish.
     pub if_updated_at: Option<u64>,
+    /// Lists the playlist on the owner's profile (`Some(true)`) or takes it off; `None` leaves it as it is.
+    pub public: Option<bool>,
 }
 
 /// A republish and what it did.
@@ -624,6 +693,9 @@ impl CollabClient {
         if let (Some(updated_at), Some(object)) = (params.if_updated_at, body.as_object_mut()) {
             object.insert(wire::FIELD_IF_UPDATED_AT.to_owned(), updated_at.into());
         }
+        if let (Some(public), Some(object)) = (params.public, body.as_object_mut()) {
+            object.insert(wire::FIELD_PUBLIC.to_owned(), public.into());
+        }
         let mut req = json_post(self.http.post(url)).json(&body);
         if let Some(token) = params.existing_owner_token {
             req = req.bearer_auth(token);
@@ -645,6 +717,7 @@ impl CollabClient {
                 tracks: params.tracks,
                 existing_owner_token: params.existing_owner_token,
                 if_updated_at: params.if_updated_at,
+                public: params.public,
             })
             .await;
         let (Err(CollabError::Changed { current_updated_at }), Some(token)) =
@@ -671,6 +744,7 @@ impl CollabClient {
                 tracks: &merged,
                 existing_owner_token: Some(token),
                 if_updated_at: Some(at),
+                public: params.public,
             })
             .await?;
         Ok(Published { bundle, merged: Some(merged) })
@@ -718,6 +792,63 @@ impl CollabClient {
             req = req.bearer_auth(token);
         }
         send_json(req).await
+    }
+
+    /// Fetches a playlist by the readable part of its link (`/p/<handle>/<slug>`).
+    pub async fn fetch_playlist_by_slug(
+        &self,
+        share_base_url: &str,
+        handle: &str,
+        slug: &str,
+    ) -> Result<CollabBundle, CollabError> {
+        if !is_valid_handle(handle.trim()) || !is_valid_slug(slug.trim()) {
+            return Err(CollabError::Rejected("Link playlist non valido.".to_owned()));
+        }
+        let url =
+            Self::url(share_base_url, &format!("{}/{}/{}", wire::BY_SLUG_PATH, handle.trim(), slug.trim()));
+        send_json(self.http.get(url)).await
+    }
+
+    /// The playlists `handle` lists on their profile, most recently changed first.
+    pub async fn fetch_public_playlists(
+        &self,
+        share_base_url: &str,
+        handle: &str,
+    ) -> Result<Vec<PublicPlaylist>, CollabError> {
+        if !is_valid_handle(handle.trim()) {
+            return Err(CollabError::Rejected("Nome utente non valido.".to_owned()));
+        }
+        let url = Self::url(share_base_url, &format!("/p/{}", handle.trim()));
+        let req = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .query(&[("format", "json")]);
+        let body: ProfilePlaylistsBody = send_json(req).await?;
+        Ok(body.playlists)
+    }
+
+    /// Lists a playlist on the owner's profile or takes it off: `PATCH /p/<handle>/<slug-or-id>`, owner token.
+    /// Gives the flag the Worker now has.
+    pub async fn set_public(
+        &self,
+        share_base_url: &str,
+        handle: &str,
+        reference: &str,
+        owner_token: &str,
+        public: bool,
+    ) -> Result<bool, CollabError> {
+        #[derive(Deserialize)]
+        struct Visibility {
+            public: bool,
+        }
+        if !is_valid_handle(handle.trim()) {
+            return Err(CollabError::Rejected("Nome utente non valido.".to_owned()));
+        }
+        let url = Self::url(share_base_url, &format!("/p/{}/{}", handle.trim(), reference.trim()));
+        let body = serde_json::json!({ wire::FIELD_PUBLIC: public });
+        let req = json_post(self.http.patch(url)).bearer_auth(owner_token).json(&body);
+        send_json::<Visibility>(req).await.map(|v| v.public)
     }
 
     pub async fn add_track(
@@ -860,11 +991,30 @@ mod tests {
             }],
             share_host: "sharemusic.psymariux.dev".into(),
             updated_at: 7,
+            slug: None,
+            public: false,
         }
     }
 
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!("psytify-collab-test-{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn the_share_link_carries_the_playlist_name_when_it_is_known_and_the_id_otherwise() {
+        let id = Uuid::from_u128(42);
+        assert_eq!(
+            playlist_share_link("", "Mario", Some("notti-d-estate-k7qxm3"), id),
+            "https://sharemusic.psymariux.dev/p/Mario/notti-d-estate-k7qxm3"
+        );
+        for bad in [None, Some(""), Some("Bad Slug"), Some("a--b"), Some("-a"), Some("a/../b")] {
+            assert_eq!(
+                playlist_share_link("", "Mario", bad, id),
+                format!("https://sharemusic.psymariux.dev/p/Mario/{id}"),
+                "{bad:?}"
+            );
+        }
+        assert!(is_valid_slug("mix-2026-abc123") && !is_valid_slug("Mix") && !is_valid_slug(&"a".repeat(65)));
     }
 
     #[test]
@@ -1002,6 +1152,8 @@ mod tests {
                 owner_name: "Mario".into(),
                 cover_url: None,
                 invite_code: None,
+                slug: None,
+                public: false,
                 created_at: 0,
                 updated_at: 0,
             },
@@ -1166,6 +1318,7 @@ mod tests {
             tracks,
             existing_owner_token: Some("owner-token"),
             if_updated_at: at,
+            public: None,
         }
     }
 
@@ -1275,8 +1428,65 @@ mod tests {
                 tracks: &[],
                 existing_owner_token: None,
                 if_updated_at: None,
+                public: None,
             })
             .await;
         assert_eq!(res, Err(CollabError::Unavailable));
+    }
+    #[tokio::test]
+    async fn the_public_playlists_of_a_profile_are_read_as_json_and_a_playlist_is_made_public_with_a_patch() {
+        let list = serde_json::json!({
+            "handle": "mario",
+            "playlists": [{
+                "id": Uuid::from_u128(5), "slug": "notte-k7qxm3", "title": "Notte",
+                "owner_handle": "mario", "owner_name": "Mario", "cover_url": null,
+                "track_count": 4, "updated_at": 9, "path": "/p/mario/notte-k7qxm3"
+            }]
+        })
+        .to_string();
+        let (base, seen) = mock_worker(vec![
+            (200, list),
+            (
+                200,
+                serde_json::json!({ "id": Uuid::from_u128(5), "slug": "notte-k7qxm3", "public": true })
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let client = CollabClient::new();
+        let playlists = client.fetch_public_playlists(&base, "mario").await.unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!((playlists[0].slug.as_deref(), playlists[0].track_count), (Some("notte-k7qxm3"), 4));
+        assert!(client.fetch_public_playlists(&base, "a/b").await.is_err());
+
+        assert!(client.set_public(&base, "mario", "notte-k7qxm3", "owner-token", true).await.unwrap());
+        let requests = seen.lock().unwrap();
+        assert!(requests[0].starts_with("GET /p/mario?format=json "), "{}", requests[0]);
+        assert!(requests[0].to_lowercase().contains("accept: application/json"));
+        assert!(requests[1].starts_with("PATCH /p/mario/notte-k7qxm3 "), "{}", requests[1]);
+        assert!(requests[1].contains("\"public\":true"));
+        assert!(requests[1].to_lowercase().contains("authorization: bearer owner-token"));
+        assert!(requests[1].to_lowercase().contains("content-type: application/json"));
+    }
+
+    #[tokio::test]
+    async fn a_publish_says_whether_the_playlist_is_public_only_when_asked_and_a_name_link_is_fetched_by_slug()
+     {
+        let local = [track(1)];
+        let (base, seen) =
+            mock_worker(vec![(200, bundle_json(12, &local)), (200, bundle_json(12, &local))]).await;
+        let client = CollabClient::new();
+        client
+            .publish_playlist(PublishRequest { public: Some(true), ..publish(&base, &local, Some(10)) })
+            .await
+            .unwrap();
+        client.fetch_playlist_by_slug(&base, "mario", "notte-k7qxm3").await.unwrap();
+        assert!(client.fetch_playlist_by_slug(&base, "mario", "Not Valid").await.is_err());
+        let requests = seen.lock().unwrap().clone();
+        assert!(requests[0].contains("\"public\":true"), "{}", requests[0]);
+        assert!(requests[1].starts_with("GET /api/v1/collab/by-slug/mario/notte-k7qxm3 "), "{}", requests[1]);
+        let (base, seen) = mock_worker(vec![(200, bundle_json(12, &local))]).await;
+        client.publish_playlist(publish(&base, &local, Some(10))).await.unwrap();
+        assert!(!seen.lock().unwrap()[0].contains("\"public\""));
     }
 }

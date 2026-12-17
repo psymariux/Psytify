@@ -272,6 +272,9 @@ pub struct CoreConfig {
     /// Public base URL for share links, collaborative playlists, and Discord Rich Presence buttons.
     #[serde(default = "default_share_base_url", skip_serializing_if = "is_default_share_base_url")]
     pub share_base_url: String,
+    /// Interface language.
+    #[serde(default)]
+    pub locale: crate::locale::Locale,
 }
 
 fn default_share_base_url() -> String {
@@ -315,6 +318,7 @@ impl Default for CoreConfig {
             excluded_taste_playlists: Shared::default(),
             now_panel_width: None,
             share_base_url: default_share_base_url(),
+            locale: crate::locale::Locale::default(),
         }
     }
 }

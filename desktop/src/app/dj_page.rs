@@ -386,9 +386,10 @@ impl DjPage {
                     this.send_dj(DjCmd::Start, cx);
                 }),
             );
+        // The DJ has a face and a name: the turntable mark large, «Psytify DJ» and its tagline beside it.
         let mark = gpui::img(crate::md::brand::dj_icon())
             .flex_none()
-            .size(dp(88.0))
+            .size(dp(144.0))
             .rounded(r(identity::shape::TILE))
             .object_fit(gpui::ObjectFit::Cover);
         div()
@@ -398,15 +399,28 @@ impl DjPage {
             .items_start()
             .gap(dp(S4))
             .child(
-                div().flex().items_center().gap(dp(S5)).child(mark).child(
-                    div().flex().flex_col().gap(dp(S1)).child(mono("PSYTIFY · RADIO PERSONALE")).child(
-                        div()
-                            .id_type(identity::typography::DISPLAY)
-                            .text_size(dp(88.0))
-                            .line_height(dp(88.0))
-                            .text_color(md::c(scheme.on_surface))
-                            .child("DJ"),
-                    ),
+                div().flex().flex_wrap().items_center().gap(dp(S5)).child(mark).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(dp(S1))
+                        .child(mono("PSYTIFY · RADIO PERSONALE"))
+                        .child(
+                            div()
+                                .id_type(identity::typography::DISPLAY)
+                                .text_size(dp(64.0))
+                                .line_height(dp(68.0))
+                                .text_color(md::c(scheme.on_surface))
+                                .child("Psytify DJ"),
+                        )
+                        .child(
+                            div()
+                                .id_type(BODY)
+                                .text_size(dp(20.0))
+                                .line_height(dp(28.0))
+                                .text_color(md::c(scheme.primary))
+                                .child("Il tuo DJ personale"),
+                        ),
                 ),
             )
             .child(

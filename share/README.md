@@ -6,7 +6,10 @@ Cloudflare Worker serving dark Psytify share pages (`sharemusic.psymariux.dev`) 
 
 - `GET /listen?track=<id>&t=<epoch_ms>&title=...&artist=...&cover=...`: track listen-along landing page (`psytify://listen?...`)
 - `GET /jam?code=<code>`: Jam session invite landing page (`psytify://jam?code=...`)
-- `GET /p/<handle>/<playlist-id>`: public / shared playlist landing page (`psytify://playlist/<handle>/<id>`). If the playlist is stored here and the handle in the URL is not its owner, the page is a 404; the owner shown is always the stored one.
+- `GET /p/<handle>`: the playlists that person made public (`public: true`). A browser gets a page; a client that asks for `Accept: application/json` (or `?format=json`) gets `{ handle, playlists: [{ id, slug, title, owner_handle, owner_name, cover_url, track_count, updated_at, path }] }`, most recently changed first, at most 100.
+- `PATCH /p/<handle>/<slug>` with `{ "public": true | false }`: lists the playlist on the profile or takes it off. Owner token only (`Authorization: Bearer`); 401 without it, 403 for anyone else. It does not change `updated_at`, so it never makes an owner's republish stale.
+- `GET /p/<handle>/<slug-or-playlist-id>`: public / shared playlist landing page, by the playlist's name (`/p/mario/notti-d-estate-k7qxm3`) or, for the links published before names, by id. The slug is looked up first, then the id.
+- (Same route, details) public / shared playlist landing page (`psytify://playlist/<handle>/<id>`). If the playlist is stored here and the handle in the URL is not its owner, the page is a 404; the owner shown is always the stored one.
 - `GET /collab/<invite-code>`: collaborative playlist invite landing page (`psytify://collab/<invite-code>`). It never accepts anything: acceptance happens inside the app, after the user confirms.
 - `GET /.well-known/assetlinks.json`: Android App Links (see below)
 - `/api/v1/collab/...`: D1 collaborative playlists REST API (see below)
@@ -17,6 +20,13 @@ Share links must open Psytify, not stay in a browser.
 
 - **Android App Links.** `GET /.well-known/assetlinks.json` (`Content-Type: application/json`) declares `delegate_permission/common.handle_all_urls` for package `dev.psytify.app` and the SHA-256 fingerprint(s) of the signing certificate. The default is the release certificate (CN=Psytify, read from the v0.8.6 APK). Override or extend it with the `ANDROID_CERT_SHA256` variable in `wrangler.toml` `[vars]` (comma-separated, `AA:BB:...` form; malformed entries are ignored, an empty result falls back to the default), for example to add a Play App Signing key. The app manifest needs `android:autoVerify="true"` intent filters for `https://sharemusic.psymariux.dev` on `/listen`, `/jam`, `/p/` and `/collab/`; once verified, Android opens those links in the app without ever loading the page.
 - **Everywhere else (desktop, Discord, browsers without a verified link).** The link has to pass through the browser once, so each page bounces straight into the app with a script-free `<meta http-equiv="refresh" content="0;url=psytify://...">` (the CSP keeps `script-src 'none'`). The deep link is HTML-escaped in the attribute. The page still shows a short "Apertura di Psytify…" line with the "Apri in Psytify" button and "Scarica Psytify" for people without the app. Error pages (400/404) do not try to open the app.
+
+## Playlist slugs and public playlists
+
+- Every published playlist gets a **slug**: its title as lowercase ASCII words joined by hyphens (accents folded, symbols dropped, at most 50 characters) plus `-` and 6 random characters (`notti-d-estate-k7qxm3`). It is unique per owner (`lower(owner_handle)`, `slug`). The random tail is deliberate: a playlist that is not public is reachable only through its link, so the link must stay unguessable. The slug is assigned once (a republish or a rename keeps it) and a playlist published before slugs gets one on its next publish.
+- The UUID remains the internal id and keeps working in links, in `psytify://playlist/<handle>/<id>` and in every `/api/v1/collab/playlists/<id>` call. `GET /api/v1/collab/by-slug/<handle>/<slug>` returns the same bundle as `GET /playlists/<id>`; the app uses it to resolve a pasted or opened slug link.
+- Playlist objects carry `slug` and `public`. `POST /api/v1/collab/playlists` accepts an optional boolean `public` (create and republish); omitted on a republish it leaves the flag as it was. New playlists are private.
+- Migration `0002_slug_public.sql` adds `slug` and `public` to `collab_playlists`: `npx wrangler d1 migrations apply psytify-collab --remote` before deploying this version.
 
 ## Who can edit a playlist (auth model)
 

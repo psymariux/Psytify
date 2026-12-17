@@ -205,6 +205,7 @@ impl CoreState {
     /// starting: the reducer does not touch files). Without `path` nothing is written. `seed` keeps
     /// the Home's mixes fixed for the session (the host picks it: the reducer has no clock).
     pub(crate) fn new(config: Config, path: Option<PathBuf>, seed: u64) -> Self {
+        crate::locale::set(config.core.locale);
         let library = library::Library::new(config.core.library(), seed);
         let playback = playback::Playback::new(
             config.core.playback(),
@@ -1462,6 +1463,7 @@ mod tests {
             Input::Done(Done::Collab(collab::Done::Published {
                 local_id: pid,
                 share_only: false,
+                public: None,
                 result: Err(crate::collab::CollabError::Unavailable),
             })),
             Instant::now(),
@@ -1482,6 +1484,8 @@ mod tests {
                 owner_name: "Luca".into(),
                 cover_url: None,
                 invite_code: Some("ABCD1234".into()),
+                slug: None,
+                public: false,
                 created_at: 1,
                 updated_at: 2,
             },
@@ -1527,6 +1531,8 @@ mod tests {
                 owner_name: "Mario".into(),
                 cover_url: None,
                 invite_code: invite.map(str::to_owned),
+                slug: Some("notte-abc123".to_owned()),
+                public: false,
                 created_at: 1,
                 updated_at: 1,
             },
@@ -1539,6 +1545,7 @@ mod tests {
             Input::Done(Done::Collab(collab::Done::Published {
                 local_id: pid,
                 share_only: true,
+                public: None,
                 result: Ok(crate::collab::Published {
                     bundle: bundle(Some("ABCD1234"), Some("owner-token")),
                     merged: None,
@@ -1548,7 +1555,8 @@ mod tests {
         );
         assert!(matches!(
             state.collab.view.events.back().map(|r| &r.event),
-            Some(collab::CollabEvent::Shared { .. })
+            Some(collab::CollabEvent::Shared { url, .. })
+                if url == "https://sharemusic.psymariux.dev/p/mario/notte-abc123"
         ));
         // Already bound: Share is a no-op, and the stored invite link is handed out offline.
         let bound = command(&mut state, Command::Collab(crate::command::CollabCmd::Share { id: pid }));

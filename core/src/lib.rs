@@ -26,6 +26,7 @@ pub mod import_link;
 pub mod jam;
 #[cfg(target_os = "linux")]
 pub mod launch;
+pub mod locale;
 pub mod media;
 pub mod mixes;
 pub mod novelty;

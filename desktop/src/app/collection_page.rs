@@ -661,7 +661,6 @@ impl CollectionPage {
             let delete = found.name.clone();
             let change = found.name.clone();
             let collab_name = found.name.clone();
-            let share_base = self.collab.share_base_url.clone();
             let share_handle =
                 self.collab.playlists.get(&id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
                     psytify_core::collab::effective_handle(
@@ -683,16 +682,24 @@ impl CollectionPage {
                     hero_button("col-share", crate::md::icons::ICON_SHARE)
                         .tooltip("Condividi link playlist", None)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let url = psytify_core::collab::playlist_share_url(
-                                &share_base,
-                                &share_handle,
-                                remote_id,
-                            );
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                            cx.emit(PageEvent::Notice(Notice::info("Link della playlist copiato")));
-                            // Puts the playlist on the share site so the link opens; if the Worker
-                            // is down the core raises a notice.
-                            this.core.read(cx).collab(CollabCmd::Share { id });
+                            // The link carries the playlist's name, which only the share site gives: until
+                            // it has, the playlist is put there and the link is copied when it answers (the
+                            // window hears `CollabEvent::Shared`). A joined playlist cannot be renamed by the
+                            // person who joined, so its link is copied as it is. If the Worker is down the
+                            // core raises a notice.
+                            let owned = this
+                                .collab
+                                .playlists
+                                .get(&id)
+                                .is_none_or(|info| info.role == psytify_core::collab::CollabRole::Owner);
+                            if owned && !this.collab.has_share_name(remote_id) {
+                                this.core.read(cx).collab(CollabCmd::Share { id });
+                                cx.emit(PageEvent::Notice(Notice::info("Preparo il link della playlist…")));
+                            } else {
+                                let url = this.collab.share_url(&share_handle, remote_id);
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                                cx.emit(PageEvent::Notice(Notice::info("Link della playlist copiato")));
+                            }
                         })),
                 )
                 .action(
@@ -754,14 +761,13 @@ impl CollectionPage {
                         })),
                 );
         } else if let Collection::Public(id) = self.collection {
-            let share_base = self.collab.share_base_url.clone();
             let share_handle =
                 found.owner.as_ref().map_or_else(|| self.public_handle.clone(), |(h, _)| h.clone());
             title = title.action(
                 hero_button("col-share", crate::md::icons::ICON_SHARE)
                     .tooltip("Condividi link playlist", None)
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        let url = psytify_core::collab::playlist_share_url(&share_base, &share_handle, id);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let url = this.collab.share_url(&share_handle, id);
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
                         cx.emit(PageEvent::Notice(Notice::info("Link della playlist copiato")));
                     })),

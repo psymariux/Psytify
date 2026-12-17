@@ -558,6 +558,9 @@ fn deep_links_and_playlist_share_url_work_via_mobile_bridge() {
     assert!(core.open_deep_link("psytify://jam?code=K7QXM3".into()));
     let id = uuid::Uuid::from_u128(42);
     assert!(core.open_deep_link(format!("psytify://playlist/mario/{id}")));
+    // The playlist's name in the link (`/p/<handle>/<slug>`) is a link too: the share site says which one.
+    assert!(core.open_deep_link("https://sharemusic.psymariux.dev/p/mario/notti-d-estate-k7qxm3".into()));
+    assert!(core.is_share_link("https://sharemusic.psymariux.dev/p/mario/notti-d-estate-k7qxm3".into()));
     assert!(core.open_deep_link("psytify://collab/INVITE42".into()));
     let url = core.playlist_share_url(id.to_string()).expect("share url");
     // Signed out, the link carries this install's own guest handle, not a name every install shares.

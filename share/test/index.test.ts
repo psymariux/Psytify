@@ -1037,7 +1037,7 @@ test("slugifyTitle folds accents, drops symbols, caps the length and never comes
   assert.equal(slugifyTitle("日本語!!!"), "playlist");
   assert.equal(slugifyTitle(""), "playlist");
   const long = slugifyTitle("word ".repeat(40));
-  assert.ok(long.length <= 50 && !long.endsWith("-"), long);
+  assert.ok(long.length <= 47 && !long.endsWith("-"), long);
   assert.ok(isValidSlug("citta-d-estate-k7qxm3"));
   assert.ok(!isValidSlug("Bad_Slug"));
   assert.ok(!isValidSlug("-lead"));
@@ -1046,7 +1046,7 @@ test("slugifyTitle folds accents, drops symbols, caps the length and never comes
 test("a published playlist gets a slug made of its title and the link opens by slug or by UUID", async () => {
   const env: Env = { DB: createMockD1() };
   const owner = await publishNamed(env, SLUG_PL, "Notti d'estate");
-  assert.match(owner.playlist.slug, /^notti-d-estate-[a-z0-9]{6}$/);
+  assert.match(owner.playlist.slug, /^notti-d-estate-[a-z0-9]{16}$/);
   assert.equal(owner.playlist.public, false);
 
   const bySlug = await handleRequest(req(`/p/mario/${owner.playlist.slug}`), env);
@@ -1103,7 +1103,7 @@ test("a playlist from before slugs gets one on its next publish", async () => {
     }),
     env,
   );
-  assert.match(((await res.json()) as { playlist: { slug: string } }).playlist.slug, /^old-one-[a-z0-9]{6}$/);
+  assert.match(((await res.json()) as { playlist: { slug: string } }).playlist.slug, /^old-one-[a-z0-9]{16}$/);
 });
 
 test("the profile lists only public playlists, and PATCH /p/<handle>/<slug> flips the flag for the owner only", async () => {
@@ -1151,4 +1151,132 @@ test("the profile lists only public playlists, and PATCH /p/<handle>/<slug> flip
   assert.equal(await updatedAt(env, SLUG_PL), before);
 
   assert.equal((await handleRequest(req("/p/not%20valid", { headers: { Accept: "application/json" } }), env)).status, 400);
+  // Missing token is always 401 even for unknown slugs (no slug-existence oracle).
+  assert.equal((await patch("nonexistent-slug-aaaaaaaa", null, { public: true })).status, 401);
+  // `?format=json` works the same as `Accept: application/json`.
+  const byQuery = await handleRequest(req("/p/mario?format=json"), env);
+  assert.equal(byQuery.status, 200);
+  assert.deepEqual(((await byQuery.json()) as { playlists: unknown[] }).playlists, []);
+});
+
+test("audit fixes: cover preservation, public validation, monotonic updated_at, uppercase UUIDs, URL creds, whitespace paths", async () => {
+  const env: Env = { DB: createMockD1() };
+  const plId = "d0d0d0d0-d0d0-40d0-80d0-d0d0d0d0d0d0";
+
+  // Non-boolean `public` on publish is rejected.
+  const badPub = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ id: plId, title: "Bad", owner_handle: "mario", public: "yes", tracks: [] }),
+    }),
+    env,
+  );
+  assert.equal(badPub.status, 400);
+
+  // Create with an owner cover URL.
+  const create = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        id: plId,
+        title: "Cover Test",
+        owner_handle: "mario",
+        cover_url: "https://cdn.example.test/keep-me.jpg",
+        tracks: [TRACK_A],
+      }),
+    }),
+    env,
+  );
+  assert.equal(create.status, 201);
+  const created = (await create.json()) as {
+    auth_token: string;
+    playlist: { id: string; cover_url: string | null; updated_at: number; invite_code: string };
+  };
+  assert.equal(created.playlist.cover_url, "https://cdn.example.test/keep-me.jpg");
+
+  // Republish omitting cover_url preserves the existing cover; uppercase UUID matches the same row.
+  const republish = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: authed(created.auth_token),
+      body: JSON.stringify({
+        id: plId.toUpperCase(),
+        title: "Cover Test 2",
+        owner_handle: "mario",
+        if_updated_at: created.playlist.updated_at,
+        tracks: [TRACK_A],
+      }),
+    }),
+    env,
+  );
+  assert.equal(republish.status, 200);
+  const afterRepublish = (await republish.json()) as {
+    playlist: { id: string; cover_url: string | null; updated_at: number };
+  };
+  assert.equal(afterRepublish.playlist.id, plId);
+  assert.equal(afterRepublish.playlist.cover_url, "https://cdn.example.test/keep-me.jpg");
+
+  // Explicit cover_url: null clears it.
+  const cleared = await handleRequest(
+    req("/api/v1/collab/playlists", {
+      method: "POST",
+      headers: authed(created.auth_token),
+      body: JSON.stringify({
+        id: plId,
+        title: "Cover Test 3",
+        owner_handle: "mario",
+        cover_url: null,
+      }),
+    }),
+    env,
+  );
+  assert.equal(cleared.status, 200);
+  const afterClear = (await cleared.json()) as { playlist: { cover_url: string | null; updated_at: number } };
+  assert.equal(afterClear.playlist.cover_url, null);
+
+  // Track add advances updated_at monotonically even without sleeping.
+  const addRes = await handleRequest(
+    req(`/api/v1/collab/playlists/${plId.toUpperCase()}/tracks`, {
+      method: "POST",
+      headers: authed(created.auth_token),
+      body: JSON.stringify({ track: { ...TRACK_B, id: TRACK_B.id.toUpperCase() } }),
+    }),
+    env,
+  );
+  assert.equal(addRes.status, 200);
+  const afterAdd = (await addRes.json()) as { playlist: { updated_at: number }; tracks: Array<{ id: string }> };
+  assert.ok(afterAdd.playlist.updated_at > afterClear.playlist.updated_at);
+  assert.equal(afterAdd.tracks[1].id, TRACK_B.id);
+
+  // Deleting a nonexistent track does not bump updated_at.
+  const noopDel = await handleRequest(
+    req(`/api/v1/collab/playlists/${plId}/tracks/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${created.auth_token}` },
+    }),
+    env,
+  );
+  assert.equal(noopDel.status, 200);
+  assert.equal(((await noopDel.json()) as { playlist: { updated_at: number } }).playlist.updated_at, afterAdd.playlist.updated_at);
+
+  // Deleting an existing track advances updated_at monotonically.
+  const delRes = await handleRequest(
+    req(`/api/v1/collab/playlists/${plId}/tracks/${TRACK_B.id.toUpperCase()}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${created.auth_token}` },
+    }),
+    env,
+  );
+  assert.equal(delRes.status, 200);
+  assert.ok(((await delRes.json()) as { playlist: { updated_at: number } }).playlist.updated_at > afterAdd.playlist.updated_at);
+
+  // URLs with embedded credentials are rejected.
+  assert.equal(sanitizeHttpsUrl("https://user:pass@cdn.example.test/cover.jpg"), null);
+
+  // Whitespace-padded path segments are rejected with 400.
+  assert.equal((await handleRequest(req("/p/%20mario%20"), env)).status, 400);
+  assert.equal((await handleRequest(req("/p/%20mario%20", { headers: { Accept: "application/json" } }), env)).status, 400);
+  assert.equal((await handleRequest(req(`/p/%20mario%20/${plId}`), env)).status, 400);
 });

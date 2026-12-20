@@ -98,7 +98,6 @@ strings! {
     menu_copy           => ("Copia titolo e artista", "Copy Title and Artist"),
     menu_download_as    => ("Scarica in…", "Download As…"),
     menu_remove_download => ("Rimuovi dai download", "Remove Download"),
-    menu_back           => ("Indietro", "Back"),
 
     // ── Common ──────────────────────────────────────────────────────────
     copied              => ("Copiato negli appunti", "Copied to Clipboard"),
@@ -228,7 +227,6 @@ mod tests {
             S::menu_copy,
             S::menu_download_as,
             S::menu_remove_download,
-            S::menu_back,
             S::copied,
             S::retry,
             S::cancel,
@@ -295,14 +293,15 @@ mod tests {
     }
 
     #[test]
-    fn set_and_get_locale() {
-        set(Locale::En);
-        assert_eq!(get(), Locale::En);
-        assert_eq!(t(S::nav_home), "Home");
-        assert_eq!(t(S::nav_search), "Search");
-        set(Locale::It);
-        assert_eq!(get(), Locale::It);
-        assert_eq!(t(S::nav_search), "Cerca");
+    fn each_locale_has_its_own_text_and_index() {
+        // The active locale is process-global and `CoreState::new` sets it from other tests running in
+        // parallel, so this test reads texts per locale and never changes the global.
+        assert_eq!(S::nav_home.get(Locale::En), "Home");
+        assert_eq!(S::nav_search.get(Locale::En), "Search");
+        assert_eq!(S::nav_search.get(Locale::It), "Cerca");
+        for locale in Locale::ALL {
+            assert_eq!(Locale::from_index(locale.index()), locale);
+        }
     }
 
     #[test]

@@ -762,7 +762,7 @@ impl WrappedPage {
             let fill_t = segment_fill(ix, self.slide, progress);
             let active = ix == self.slide && fill_t > 0.0 && fill_t < 1.0;
             // The filled part is `text-primary` a little softened; the active one's leading edge is brighter,
-            // with a soft halo of the slide's bright just behind it.
+            // with a flat clipped band of the slide's accent just behind it (no outer glow, D-019).
             let mut fill = div()
                 .relative()
                 .h_full()
@@ -1682,7 +1682,7 @@ impl WrappedPage {
                     ),
             );
 
-        let button_w = self.s(300.0);
+        let button_w = self.s(300.0).max(240.0);
         let page = Ink::new(None);
         let actions = div()
             .w(dp(button_w))

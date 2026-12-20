@@ -646,7 +646,7 @@ fn a_playlist_row_knows_its_place_for_the_menu() {
     );
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Share),
-        Some((_, Target::SharePlaylist(url, shared))) if *shared == id && url.contains("/p/ospite-") && url.ends_with(&format!("/{id}"))
+        Some((_, Target::SharePlaylist(shared))) if *shared == id
     ));
     assert!(matches!(
         page.built.actions.iter().find(|(action, _)| *action == PageAction::Delete),
@@ -1240,4 +1240,60 @@ fn a_mix_that_is_gone_says_so_and_a_mix_route_has_no_server_to_ask() {
     assert!(page.header.is_none() && page.rows.is_empty());
     assert!(Page::of(&Route::mix("daily-1")).ensure(&core.snapshot()).is_empty());
     assert!(matches!(Page::of(&Route::mix("daily-1")), Page::Mix(id) if id == "daily-1"));
+}
+
+#[test]
+fn sharing_a_playlist_prepares_a_slug_for_unnamed_owned_playlists_only() {
+    use psytify_core::collab::CollabRole;
+    use psytify_core::snapshot::CollabInfo;
+
+    let id = Uuid::from_u128(10);
+    let remote_id = Uuid::from_u128(20);
+    // Without a snapshot yet, ask the core to prepare the link rather than copying a raw UUID.
+    assert_eq!(share_playlist_outcome(None, id), ShareOutcome::Prepare(id));
+
+    let mut snapshot = Snapshot::default();
+    let mut collab = (*snapshot.collab).clone();
+    collab.share_base_url = "https://sharemusic.psymariux.dev".into();
+    collab.guest_handle = "ospite-abc".into();
+    snapshot.collab = Arc::new(collab);
+
+    // Owned and unpublished: wait for CollabCmd::Share / CollabEvent::Shared.
+    assert_eq!(share_playlist_outcome(Some(&snapshot), id), ShareOutcome::Prepare(id));
+
+    // Owned and already named: copy the slug URL right away.
+    let mut collab = (*snapshot.collab).clone();
+    collab.playlists.insert(
+        id,
+        CollabInfo {
+            local_playlist_id: id,
+            remote_playlist_id: remote_id,
+            owner_handle: "mario".into(),
+            invite_code: None,
+            invite_url: None,
+            share_url: "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3".into(),
+            slug: Some("notte-k7qxm3".into()),
+            public: false,
+            role: CollabRole::Owner,
+            contributors: Vec::new(),
+        },
+    );
+    snapshot.collab = Arc::new(collab);
+    assert_eq!(
+        share_playlist_outcome(Some(&snapshot), id),
+        ShareOutcome::Copy("https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3".into())
+    );
+
+    // Collaborator playlist without a slug: cannot be renamed by the joiner, so copy as is.
+    let mut collab = (*snapshot.collab).clone();
+    if let Some(info) = collab.playlists.get_mut(&id) {
+        info.role = CollabRole::Collaborator;
+        info.slug = None;
+        info.share_url = format!("https://sharemusic.psymariux.dev/p/mario/{remote_id}");
+    }
+    snapshot.collab = Arc::new(collab);
+    assert_eq!(
+        share_playlist_outcome(Some(&snapshot), id),
+        ShareOutcome::Copy(format!("https://sharemusic.psymariux.dev/p/mario/{remote_id}"))
+    );
 }

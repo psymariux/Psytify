@@ -380,6 +380,7 @@ pub(crate) enum Job {
         api: Result<ApiClient, AppError>,
         session: Session,
         handle: String,
+        ticket: u64,
     },
     Users {
         api: Result<ApiClient, AppError>,
@@ -491,6 +492,8 @@ pub(crate) enum Done {
     },
     ProfileLoaded {
         handle: String,
+        /// Which request this answers: only the latest one for `handle` is used.
+        ticket: u64,
         result: Result<Box<OpenProfile>, AppError>,
     },
     FriendChanged {
@@ -596,6 +599,10 @@ pub(crate) struct Social {
     profiles: Vec<(String, Instant, Arc<OpenProfile>)>,
     /// The handles whose profile is being fetched, so a prefetch does not repeat a request.
     fetching: Vec<String>,
+    /// The ticket of the latest profile request per handle: an older answer that arrives late is dropped, so it
+    /// neither replaces a newer page nor goes into the cache.
+    profile_tickets: HashMap<String, u64>,
+    profile_ticket: u64,
 }
 
 impl Default for Social {
@@ -637,6 +644,8 @@ impl Social {
             friends_cooldown_until: None,
             profiles: Vec::new(),
             fetching: Vec::new(),
+            profile_tickets: HashMap::new(),
+            profile_ticket: 0,
         }
     }
 
@@ -685,6 +694,12 @@ impl Social {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn found_ticket(&self) -> u64 {
         self.found_ticket
+    }
+
+    /// The ticket of the latest profile request for `handle`, 0 when none is in flight.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn profile_ticket(&self, handle: &str) -> u64 {
+        self.profile_tickets.get(handle).copied().unwrap_or(0)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -964,6 +979,9 @@ impl Social {
             }
             Err(err) => {
                 self.session = None;
+                self.profiles.clear();
+                self.fetching.clear();
+                self.profile_tickets.clear();
                 let account = if self.clerk.is_some() { Account::SignedOut } else { Account::Unavailable };
                 if self.view.account != account {
                     self.view_mut().account = account;
@@ -1007,6 +1025,7 @@ impl Social {
         self.friends_cooldown_until = None;
         self.profiles.clear();
         self.fetching.clear();
+        self.profile_tickets.clear();
         Self::run(effects, Job::SignOut { api: self.api(), session });
     }
 
@@ -1341,7 +1360,10 @@ impl Social {
             return;
         }
         self.fetching.push(handle.clone());
-        Self::run(effects, Job::UserPage { api: self.api(), session, handle });
+        self.profile_ticket += 1;
+        let ticket = self.profile_ticket;
+        self.profile_tickets.insert(handle.clone(), ticket);
+        Self::run(effects, Job::UserPage { api: self.api(), session, handle, ticket });
     }
 
     /// Remembers a profile as the most recent, dropping the oldest beyond [`PROFILE_CACHE`].
@@ -1657,7 +1679,14 @@ impl Social {
                     }));
                 }
             }
-            Done::ProfileLoaded { handle, result } => {
+            Done::ProfileLoaded { handle, ticket, result } => {
+                // `load_profile` can start a new request while an older one is still out: only the latest
+                // answer counts.
+                if self.profile_tickets.get(&handle) != Some(&ticket) {
+                    self.keep_polling(effects);
+                    return;
+                }
+                self.profile_tickets.remove(&handle);
                 self.fetching.retain(|h| *h != handle);
                 let result = result.map(Arc::<OpenProfile>::from);
                 if let Ok(profile) = &result {
@@ -1841,14 +1870,14 @@ impl Job {
                     .await,
                 )
             }
-            Self::UserPage { api, session, handle } => {
+            Self::UserPage { api, session, handle, ticket } => {
                 let wanted = handle.clone();
                 let result = with_token(session, api, move |api, token| async move {
                     let page = api.user_page(&token, &wanted).await?;
                     Ok(Box::new(build_open_profile(page)))
                 })
                 .await;
-                Done::ProfileLoaded { handle, result }
+                Done::ProfileLoaded { handle, ticket, result }
             }
             Self::Users { api, session, ticket, query } => Done::Found {
                 ticket,
@@ -1963,7 +1992,9 @@ impl Job {
             Self::Friends { ticket, .. } => Done::Friends { ticket: *ticket, result: lost() },
             Self::Invites { .. } => Done::Invites(lost()),
             Self::PutProfile { .. } => Done::ProfileSaved(lost()),
-            Self::UserPage { handle, .. } => Done::ProfileLoaded { handle: handle.clone(), result: lost() },
+            Self::UserPage { handle, ticket, .. } => {
+                Done::ProfileLoaded { handle: handle.clone(), ticket: *ticket, result: lost() }
+            }
             Self::Users { ticket, .. } => Done::Found { ticket: *ticket, result: lost() },
             Self::UserPlaylist { ticket, .. } => Done::PlaylistLoaded { ticket: *ticket, result: lost() },
             Self::FriendAction { handle, .. } => {
@@ -2427,6 +2458,9 @@ mod tests {
         );
         assert_eq!(social.view.account, Account::SignedOut);
         assert!(social.view.events.is_empty(), "scaduta in silenzio, senza avvisi");
+        assert!(
+            social.profiles.is_empty() && social.fetching.is_empty() && social.profile_tickets.is_empty()
+        );
         assert_eq!(works(&effects), [SocialWork::Forget], "il file della sessione si toglie dal disco");
     }
 
@@ -2448,6 +2482,28 @@ mod tests {
             social.view.events.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
             [SocialEvent::Failed(AppError::Network)]
         );
+    }
+
+    #[test]
+    fn a_failed_restore_clears_cached_profiles_and_tickets() {
+        let mut social =
+            Social::new(Some(clerk()), None).with_session(Some(PathBuf::from("/dati/session.json")), true);
+        social.profiles.push((
+            "luca".into(),
+            Instant::now(),
+            Arc::new(OpenProfile { page: page("luca", Relation::None), recent: Arc::from(Vec::new()) }),
+        ));
+        social.fetching.push("luca".into());
+        social.profile_tickets.insert("luca".into(), 7);
+        let mut effects = Vec::new();
+        social.done(
+            Done::Entered { restored: true, result: Err(AppError::Network) },
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(social.profiles.is_empty());
+        assert!(social.fetching.is_empty());
+        assert!(social.profile_tickets.is_empty());
     }
 
     #[test]
@@ -2775,6 +2831,7 @@ mod tests {
         assert!(matches!(&rig.view().open, Some((handle, load)) if handle == "luca" && load.is_loading()));
         rig.done(Done::ProfileLoaded {
             handle: "luca".into(),
+            ticket: rig.social.profile_ticket("luca"),
             result: Ok(Box::new(OpenProfile {
                 page: page("luca", Relation::None),
                 recent: Arc::from(Vec::new()),
@@ -2784,7 +2841,11 @@ mod tests {
         assert!(works(&rig.cmd(SocialCmd::OpenProfile("luca".into()))).is_empty());
         // A reply for another profile does not touch the open one.
         let before = rig.view();
-        rig.done(Done::ProfileLoaded { handle: "sara".into(), result: Err(AppError::Network) });
+        rig.done(Done::ProfileLoaded {
+            handle: "sara".into(),
+            ticket: rig.social.profile_ticket("sara"),
+            result: Err(AppError::Network),
+        });
         assert!(Arc::ptr_eq(&before, &rig.view()));
 
         let effects = rig.cmd(SocialCmd::FriendAction { handle: "luca".into(), add: true });
@@ -2803,9 +2864,39 @@ mod tests {
         assert_eq!(works(&rig.cmd(SocialCmd::ReloadProfile)), [SocialWork::OpenProfile("luca".into())]);
     }
 
-    fn ready_profile(handle: &str) -> Done {
+    #[test]
+    fn a_late_answer_to_an_older_profile_request_is_dropped() {
+        let (mut rig, _) = Rig::signed_in(true);
+        rig.cmd(SocialCmd::OpenProfile("luca".into()));
+        let stale = rig.social.profile_ticket("luca");
+        rig.done(ready_profile(&rig, "luca"));
+        // A silent reread is out, then a friend action starts a newer request.
+        rig.cmd(SocialCmd::OpenProfile("sara".into()));
+        rig.cmd(SocialCmd::OpenProfile("luca".into()));
+        let silent = rig.social.profile_ticket("luca");
+        rig.cmd(SocialCmd::FriendAction { handle: "luca".into(), add: true });
+        rig.done(Done::FriendChanged { handle: "luca".into(), result: Ok(Relation::Outgoing) });
+        let latest = rig.social.profile_ticket("luca");
+        assert!(latest > silent && silent > stale);
+
+        let answer = |ticket: u64, relation: Relation| Done::ProfileLoaded {
+            handle: "luca".into(),
+            ticket,
+            result: Ok(Box::new(OpenProfile { page: page("luca", relation), recent: Arc::from(Vec::new()) })),
+        };
+        rig.done(answer(latest, Relation::Outgoing));
+        rig.done(answer(silent, Relation::None));
+        let Some((_, Load::Ready(open))) = &rig.view().open else { panic!("the profile should be ready") };
+        assert_eq!(open.page.relation, Relation::Outgoing);
+        let cached = rig.social.profiles.iter().find(|(h, ..)| h == "luca").map(|(.., p)| p.page.relation);
+        assert_eq!(cached, Some(Relation::Outgoing));
+    }
+
+    fn ready_profile(rig: &Rig, handle: &str) -> Done {
+        let ticket = rig.social.profile_ticket(handle);
         Done::ProfileLoaded {
             handle: handle.into(),
+            ticket,
             result: Ok(Box::new(OpenProfile {
                 page: page(handle, Relation::None),
                 recent: Arc::from(Vec::new()),
@@ -2817,7 +2908,7 @@ mod tests {
     fn a_recent_profile_opens_at_once_and_is_reread_silently() {
         let (mut rig, _) = Rig::signed_in(true);
         rig.cmd(SocialCmd::OpenProfile("luca".into()));
-        rig.done(ready_profile("luca"));
+        rig.done(ready_profile(&rig, "luca"));
         rig.cmd(SocialCmd::OpenProfile("sara".into()));
         assert!(matches!(&rig.view().open, Some((h, load)) if h == "sara" && load.is_loading()));
 
@@ -2826,7 +2917,11 @@ mod tests {
         assert!(matches!(&rig.view().open, Some((h, Load::Ready(_))) if h == "luca"));
         assert_eq!(works(&effects), [SocialWork::OpenProfile("luca".into())]);
         // A failed silent reread leaves what is showing.
-        rig.done(Done::ProfileLoaded { handle: "luca".into(), result: Err(AppError::Network) });
+        rig.done(Done::ProfileLoaded {
+            handle: "luca".into(),
+            ticket: rig.social.profile_ticket("luca"),
+            result: Err(AppError::Network),
+        });
         assert!(matches!(&rig.view().open, Some((h, Load::Ready(_))) if h == "luca"));
 
         // Beyond PROFILE_STALE it shows as loading again.
@@ -2846,7 +2941,7 @@ mod tests {
             works(&rig.cmd(SocialCmd::PrefetchProfile("luca".into()))).is_empty(),
             "one request at a time per person"
         );
-        rig.done(ready_profile("luca"));
+        rig.done(ready_profile(&rig, "luca"));
         assert!(rig.view().open.is_none());
         assert!(works(&rig.cmd(SocialCmd::PrefetchProfile("luca".into()))).is_empty(), "fresh: not repeated");
         rig.cmd(SocialCmd::OpenProfile("luca".into()));
@@ -2858,7 +2953,7 @@ mod tests {
         let (mut rig, _) = Rig::signed_in(true);
         for n in 0..=PROFILE_CACHE {
             rig.cmd(SocialCmd::PrefetchProfile(format!("p{n}")));
-            rig.done(ready_profile(&format!("p{n}")));
+            rig.done(ready_profile(&rig, &format!("p{n}")));
         }
         assert_eq!(rig.social.profiles.len(), PROFILE_CACHE);
         assert!(rig.social.profiles.iter().all(|(h, ..)| h != "p0"), "the oldest went out");
@@ -3418,7 +3513,11 @@ mod tests {
 
         let (mut rig, _) = Rig::signed_in(true);
         rig.cmd(SocialCmd::OpenProfile("bea".into()));
-        rig.done(Done::ProfileLoaded { handle: "bea".into(), result: Ok(Box::new(open)) });
+        rig.done(Done::ProfileLoaded {
+            handle: "bea".into(),
+            ticket: rig.social.profile_ticket("bea"),
+            result: Ok(Box::new(open)),
+        });
         let library = LibraryView {
             followed: vec![config::taste::FollowedArtist {
                 id: followed_id,

@@ -66,6 +66,13 @@ pub fn side_panel_offset(level: MenuLevel, from_playlist: bool, has_album: bool)
     Some(entries as f32 * ENTRY_H + separators as f32 * SEPARATOR_H)
 }
 
+/// Clamps a side panel's vertical offset so it stays within a main panel capped at `max_h` dp (never pushed
+/// below the main panel or off the bottom of a short window). Pure.
+pub fn clamp_side_offset(offset: f32, max_h: f32, side_items: usize) -> f32 {
+    let side_h = (side_items as f32 * ENTRY_H + 16.0).min(max_h);
+    offset.clamp(0.0, (max_h - side_h).max(0.0))
+}
+
 /// A chosen entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuChoice {
@@ -118,7 +125,8 @@ impl DownloadItems {
 
 /// «Scarica · Alta»: the entry that downloads at the quality of the settings.
 pub fn download_label(quality: DownloadQuality) -> String {
-    format!("Scarica · {}", quality.label())
+    use psytify_core::locale::{S, t};
+    format!("{} · {}", t(S::download_prefix), quality.label())
 }
 
 /// The «Scarica in…» entries: «Alta · AAC 256 kbps», one per quality, in the core's order.
@@ -166,18 +174,19 @@ pub fn exclude_taste_item(excluded: bool) -> (&'static str, &'static str) {
 
 /// The notice of an entry; `None` where none is given or the core gives it.
 pub fn choice_notice(choice: MenuChoice, track: &Track, playlists: &[Playlist]) -> Option<Notice> {
+    use psytify_core::locale::{S, t};
     match choice {
-        MenuChoice::PlayNext => Some(Notice::info(format!("«{}» suonerà subito dopo", track.title))),
-        MenuChoice::Enqueue => Some(Notice::info(format!("«{}» aggiunto alla coda", track.title))),
+        MenuChoice::PlayNext => Some(Notice::info(format!("«{}» {}", track.title, t(S::play_next_notice)))),
+        MenuChoice::Enqueue => Some(Notice::info(format!("«{}» {}", track.title, t(S::queue_added)))),
         MenuChoice::AddTo(id) => {
             let playlist = playlists.iter().find(|playlist| playlist.id == id)?;
             Some(Notice::info(if playlist.contains(track.id) {
-                format!("«{}» è già in «{}»", track.title, playlist.name)
+                format!("«{}» {} «{}»", track.title, t(S::notice_already_in), playlist.name)
             } else {
-                format!("«{}» aggiunto a «{}»", track.title, playlist.name)
+                format!("«{}» {} «{}»", track.title, t(S::notice_added_to), playlist.name)
             }))
         }
-        MenuChoice::Copy => Some(Notice::info("Copiato negli appunti")),
+        MenuChoice::Copy => Some(Notice::info(t(S::copied))),
         // The radio is announced by the core (`PlaybackEvent::RadioStarted`), like the downloads; follow `Shell`.
         MenuChoice::Play
         | MenuChoice::ToggleLike
@@ -218,6 +227,19 @@ mod tests {
         // ...one entry less without it, one more inside a playlist.
         assert_eq!(side_panel_offset(MenuLevel::Qualities, false, false), Some(11.0 * 48.0 + 3.0 * 17.0));
         assert_eq!(side_panel_offset(MenuLevel::Qualities, true, true), Some(13.0 * 48.0 + 3.0 * 17.0));
+    }
+
+    #[test]
+    fn side_panel_offset_clamps_within_short_viewport_max_height() {
+        // 1000x760 window: main panel max_h = 608 dp; Qualities in a playlist starts at 675 dp otherwise.
+        let raw = side_panel_offset(MenuLevel::Qualities, true, true).unwrap();
+        let clamped = clamp_side_offset(raw, 608.0, 4);
+        assert_eq!(clamped, 608.0 - (4.0 * 48.0 + 16.0));
+        assert!(clamped + 4.0 * 48.0 + 16.0 <= 608.0);
+        // When there is enough room, offset is unchanged.
+        assert_eq!(clamp_side_offset(257.0, 720.0, 4), 257.0);
+        // A taller-than-viewport side panel pins cleanly to 0.
+        assert_eq!(clamp_side_offset(257.0, 300.0, 10), 0.0);
     }
 
     #[test]

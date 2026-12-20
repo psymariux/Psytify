@@ -65,9 +65,9 @@ pub struct Heard {
     pub open_collab_playlist: Option<uuid::Uuid>,
     /// The playlist was put on the share site (`CollabEvent::Shared`): its link, with the name in it, to copy.
     pub copy_share_link: Option<String>,
-    /// A link with a playlist's name in it was looked up (`CollabEvent::PlaylistResolved`): the owner's handle
-    /// and the playlist to open.
-    pub open_shared_playlist: Option<(String, uuid::Uuid)>,
+    /// A link with a playlist's name in it was looked up (`CollabEvent::PlaylistResolved`): the owner's handle,
+    /// the playlist, and the person's own copy of it if they have one.
+    pub open_shared_playlist: Option<(String, uuid::Uuid, Option<uuid::Uuid>)>,
     /// An invite link was looked up (`CollabEvent::InvitePreviewed`): the window asks the person whether to
     /// join (the last one, if more than one).
     pub ask_collab_invite: Option<psytify_core::collab::InvitePreview>,
@@ -188,8 +188,8 @@ impl Seen {
                 }
                 match &raised.event {
                     CollabEvent::Shared { url, .. } => heard.copy_share_link = Some(url.clone()),
-                    CollabEvent::PlaylistResolved { handle, id } => {
-                        heard.open_shared_playlist = Some((handle.clone(), *id));
+                    CollabEvent::PlaylistResolved { handle, id, local } => {
+                        heard.open_shared_playlist = Some((handle.clone(), *id, *local));
                     }
                     CollabEvent::InvitePreviewed(preview) => heard.ask_collab_invite = Some(preview.clone()),
                     CollabEvent::InviteReady { url, .. } => heard.copy_collab_invite = Some(url.clone()),
@@ -722,9 +722,13 @@ mod tests {
         assert_eq!(heard.notices, vec![Notice::info("Link della playlist copiato")]);
 
         let mut seen = Seen::default();
-        let resolved = CollabEvent::PlaylistResolved { handle: "luca".into(), id: uuid::Uuid::from_u128(7) };
+        let resolved = CollabEvent::PlaylistResolved {
+            handle: "luca".into(),
+            id: uuid::Uuid::from_u128(7),
+            local: None,
+        };
         let heard = seen.collect(&with(vec![resolved]), all());
-        assert_eq!(heard.open_shared_playlist, Some(("luca".to_owned(), uuid::Uuid::from_u128(7))));
+        assert_eq!(heard.open_shared_playlist, Some(("luca".to_owned(), uuid::Uuid::from_u128(7), None)));
         assert!(heard.notices.is_empty(), "the page opening is the answer");
 
         let mut seen = Seen::default();

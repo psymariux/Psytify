@@ -444,7 +444,8 @@ pub fn compute_wrapped(
     );
 
     WrappedReport {
-        year: wrapped_year(),
+        // The server says which year its figures cover; the local season is only the fallback.
+        year: server.and_then(|s| s.year).unwrap_or_else(wrapped_year),
         total_plays,
         total_minutes,
         unique_tracks,
@@ -865,6 +866,15 @@ mod tests {
     use crate::config::taste::{FollowedArtist, PlayStat};
     use crate::offline::SavedTrack;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_report_carries_the_year_the_server_figures_cover() {
+        let server = ServerWrapped { year: Some(2031), ..ServerWrapped::default() };
+        let report = compute_wrapped(&LibraryView::default(), &DownloadsView::default(), Some(&server));
+        assert_eq!(report.year, 2031);
+        let local = compute_wrapped(&LibraryView::default(), &DownloadsView::default(), None);
+        assert_eq!(local.year, super::wrapped_year());
+    }
 
     #[test]
     fn empty_wrapped_renders_valid_png_poster() {

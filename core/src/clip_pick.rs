@@ -236,7 +236,6 @@ pub fn broaden_search(track: &Wanted<'_>) -> String {
     let first = lower
         .split([',', '&', '/', ';', '×'])
         .flat_map(|part| part.split(" feat. "))
-        .flat_map(|part| part.split(" and "))
         .map(str::trim)
         .find(|part| !part.is_empty());
     // The artist keeps its original letter case: cut it from the original string at the same place.
@@ -1075,6 +1074,6 @@ mod tests {
         assert_eq!(broaden_search(&track), "Despacito Luis Fonsi");
         assert_eq!(broaden_search(&creep()), "Creep Radiohead");
         let and = Wanted { title: "Song", artist: "Simon and Garfunkel", duration: secs(100) };
-        assert_eq!(broaden_search(&and), "Song Simon");
+        assert_eq!(broaden_search(&and), "Song Simon and Garfunkel");
     }
 }

@@ -8,7 +8,7 @@ Cloudflare Worker serving dark Psytify share pages (`sharemusic.psymariux.dev`) 
 - `GET /jam?code=<code>`: Jam session invite landing page (`psytify://jam?code=...`)
 - `GET /p/<handle>`: the playlists that person made public (`public: true`). A browser gets a page; a client that asks for `Accept: application/json` (or `?format=json`) gets `{ handle, playlists: [{ id, slug, title, owner_handle, owner_name, cover_url, track_count, updated_at, path }] }`, most recently changed first, at most 100.
 - `PATCH /p/<handle>/<slug>` with `{ "public": true | false }`: lists the playlist on the profile or takes it off. Owner token only (`Authorization: Bearer`); 401 without it, 403 for anyone else. It does not change `updated_at`, so it never makes an owner's republish stale.
-- `GET /p/<handle>/<slug-or-playlist-id>`: public / shared playlist landing page, by the playlist's name (`/p/mario/notti-d-estate-k7qxm3`) or, for the links published before names, by id. The slug is looked up first, then the id.
+- `GET /p/<handle>/<slug-or-playlist-id>`: public / shared playlist landing page, by the playlist's name (`/p/mario/notti-d-estate-k7qxm3wd9hf2ra4n`) or, for the links published before names, by id. The slug is looked up first, then the id.
 - (Same route, details) public / shared playlist landing page (`psytify://playlist/<handle>/<id>`). If the playlist is stored here and the handle in the URL is not its owner, the page is a 404; the owner shown is always the stored one.
 - `GET /collab/<invite-code>`: collaborative playlist invite landing page (`psytify://collab/<invite-code>`). It never accepts anything: acceptance happens inside the app, after the user confirms.
 - `GET /.well-known/assetlinks.json`: Android App Links (see below)
@@ -23,7 +23,7 @@ Share links must open Psytify, not stay in a browser.
 
 ## Playlist slugs and public playlists
 
-- Every published playlist gets a **slug**: its title as lowercase ASCII words joined by hyphens (accents folded, symbols dropped, at most 50 characters) plus `-` and 6 random characters (`notti-d-estate-k7qxm3`). It is unique per owner (`lower(owner_handle)`, `slug`). The random tail is deliberate: a playlist that is not public is reachable only through its link, so the link must stay unguessable. The slug is assigned once (a republish or a rename keeps it) and a playlist published before slugs gets one on its next publish.
+- Every published playlist gets a **slug**: its title as lowercase ASCII words joined by hyphens (accents folded, symbols dropped, at most 47 characters) plus `-` and 16 random characters, 80 bits (`notti-d-estate-k7qxm3wd9hf2ra4n`). It is unique per owner (`lower(owner_handle)`, `slug`). The random tail is deliberate: a playlist that is not public is reachable only through its link, so the link must stay unguessable. The slug is assigned once (a republish or a rename keeps it) and a playlist published before slugs gets one on its next publish.
 - The UUID remains the internal id and keeps working in links, in `psytify://playlist/<handle>/<id>` and in every `/api/v1/collab/playlists/<id>` call. `GET /api/v1/collab/by-slug/<handle>/<slug>` returns the same bundle as `GET /playlists/<id>`; the app uses it to resolve a pasted or opened slug link.
 - Playlist objects carry `slug` and `public`. `POST /api/v1/collab/playlists` accepts an optional boolean `public` (create and republish); omitted on a republish it leaves the flag as it was. New playlists are private.
 - Migration `0002_slug_public.sql` adds `slug` and `public` to `collab_playlists`: `npx wrangler d1 migrations apply psytify-collab --remote` before deploying this version.
@@ -98,10 +98,11 @@ The pages load the Geist fonts from Google Fonts (`fonts.googleapis.com`, `fonts
    npx wrangler d1 migrations apply psytify-collab --remote
    ```
 
-## DNS & Custom Route
+## Domain
 
-In Cloudflare Dashboard → `psymariux.dev` → DNS:
-- Ensure an `A` or `AAAA` proxied (orange cloud) DNS record exists for `sharemusic` (e.g., `AAAA sharemusic 100::` proxied) so the Worker route `sharemusic.psymariux.dev/*` in `wrangler.toml` receives traffic.
+`sharemusic.psymariux.dev` is a Workers **custom domain** (`custom_domain = true` in `wrangler.toml`): `wrangler deploy` creates its DNS record and certificate in the `psymariux.dev` zone, so there is no DNS record to add by hand.
+
+Live since 2026-12-16: D1 database `psytify-collab` (`f8b2a3a7-6382-45c0-a1c1-e59908fe1512`, region EEUR, migrations `0001` and `0002` applied).
 
 ## Local Development & Tests
 
@@ -123,12 +124,12 @@ npx wrangler dev
 From scratch:
 
 1. `cd share && npm install && npx wrangler login`
-2. `npx wrangler d1 create psytify-collab`, then put the printed `database_id` in `wrangler.toml`.
-3. `npx wrangler d1 migrations apply psytify-collab --remote` (applies every file in `migrations/`; never edit an applied one, add `0002_*.sql` instead).
-4. DNS: proxied `AAAA sharemusic 100::` in the `psymariux.dev` zone (see above).
+2. Only for a new account: `npx wrangler d1 create psytify-collab`, then put the printed `database_id` in `wrangler.toml` (the current one is already there).
+3. `npx wrangler d1 migrations apply psytify-collab --remote` (applies every file in `migrations/`; never edit an applied one, add `0003_*.sql` instead).
+4. Nothing to do for DNS: the custom domain is created by the deploy (see «Domain»).
 5. Optional: set `ANDROID_CERT_SHA256` (extra signing certificates) and `DOWNLOAD_URL` in `[vars]`.
 6. `npx wrangler deploy`
 7. Add the rate-limiting rule above.
 8. Check `curl -s https://sharemusic.psymariux.dev/.well-known/assetlinks.json` and, on a device, `adb shell pm get-app-links dev.psytify.app`.
 
-Updates: `npm test && npx tsc --noEmit`, apply any new migration with `--remote`, then `npx wrangler deploy`. This release needs no schema change.
+Updates: `npm test && npx tsc --noEmit`, apply any new migration with `--remote`, then `npx wrangler deploy`.

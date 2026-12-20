@@ -366,11 +366,18 @@ impl LibraryPage {
                 };
                 plain_heading_at(section.title().into(), count.to_string().into(), margin).into_any_element()
             }
-            Row::Dj => ListRow::new("lib-dj", RowArt::Accent(sprite::ICON_RADIO), "Psytify DJ")
-                .inset(SPACE_3)
-                .soft()
-                .detail("Il tuo DJ interattivo")
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
+            // Not in a flowing run, so it takes the same side padding a run's row gets (`Flow::row`): its
+            // art and text line up with «Brani che ti piacciono» below.
+            Row::Dj => div()
+                .w_full()
+                .px(dp(margin - SPACE_3))
+                .child(
+                    ListRow::new("lib-dj", RowArt::Accent(sprite::ICON_RADIO), "Psytify DJ")
+                        .inset(SPACE_3)
+                        .soft()
+                        .detail("Il tuo DJ interattivo")
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj)))),
+                )
                 .into_any_element(),
             Row::Liked => {
                 ListRow::new("lib-liked", RowArt::Sprite(sprite::ICON_HEART_FILL), "Brani che ti piacciono")

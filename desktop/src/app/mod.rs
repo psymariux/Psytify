@@ -1057,13 +1057,7 @@ impl Shell {
                 self.core.read(cx).jam(JamCmd::Join { code, name: String::new() });
                 self.show(Page::Jam, cx);
             }
-            DeepLink::Playlist { handle, id } => {
-                if self.core.read(cx).snapshot().library.playlists.iter().any(|p| p.id == id) {
-                    self.show(Page::Playlist(id), cx);
-                } else {
-                    self.open_person(&handle, Some(id), cx);
-                }
-            }
+            DeepLink::Playlist { handle, id } => self.open_linked_playlist(&handle, id, None, cx),
             DeepLink::PlaylistSlug { .. } => {
                 // The playlist's name is in the link: the share site says which one it is, and the answer
                 // (`CollabEvent::PlaylistResolved`) opens it.
@@ -1233,8 +1227,9 @@ impl Shell {
         if let Some(url) = heard.copy_collab_invite.or(heard.copy_share_link) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
         }
-        if let Some((handle, id)) = heard.open_shared_playlist {
-            self.open_person(&handle, Some(id), cx);
+        if let Some((handle, id, local)) = heard.open_shared_playlist {
+            // Same as the link with the id in it: one's own playlist opens editable.
+            self.open_linked_playlist(&handle, id, local, cx);
         }
         if let Some(id) = heard.open_collab_playlist {
             self.show(Page::Playlist(id), cx);
@@ -1321,6 +1316,26 @@ impl Shell {
             self.show(Page::Home, cx);
         }
         self.history.forget(|page| page == Page::SignIn);
+    }
+
+    /// Opens a playlist named by a link: the person's own copy (`local`, or the same id) when it is in the
+    /// library, the read-only view of `handle`'s playlist otherwise.
+    fn open_linked_playlist(
+        &mut self,
+        handle: &str,
+        id: uuid::Uuid,
+        local: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.core.read(cx).snapshot();
+        let own = local
+            .into_iter()
+            .chain([id])
+            .find(|candidate| snapshot.library.playlists.iter().any(|p| p.id == *candidate));
+        match own {
+            Some(own) => self.show(Page::Playlist(own), cx),
+            None => self.open_person(handle, Some(id), cx),
+        }
     }
 
     /// Opens the profile of `handle` (its name stays in `people` while the history names it).
@@ -2225,23 +2240,26 @@ impl Shell {
     }
 
     /// The side panel of the track menu, to the right of the main one: the playlists («Nuova playlist…» then
-    /// the list) or the qualities of «Scarica in…». Its point is the top-left corner; `None` while the menu
-    /// shows only the main panel.
+    /// the list) or the qualities of «Scarica in…», with its distance from the main panel's top (the entry that
+    /// opened it). `None` while the menu shows only the main panel.
     fn track_side_panel(
         &self,
         menu: &TrackMenu,
-        at: gpui::Point<gpui::Pixels>,
         state: TrackMenuState<'_>,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<(gpui::Point<gpui::Pixels>, MenuPanel)> {
+    ) -> Option<(f32, MenuPanel)> {
         let TrackMenuState { level, playlists, downloads, .. } = state;
-        let top = side_panel_offset(level, menu.from_playlist.is_some(), menu.track.album.is_some())?;
-        let panel = match level {
+        let raw_top = side_panel_offset(level, menu.from_playlist.is_some(), menu.track.album.is_some())?;
+        let max_h = to_dp(window.viewport_size().height) * crate::components::menu::MENU_MAX_H_SHARE;
+        let (side_items, panel) = match level {
             MenuLevel::Main => return None,
             MenuLevel::Qualities => {
                 let current = downloads.quality;
-                quality_items().into_iter().enumerate().fold(
-                    MenuPanel::new(),
+                let items = quality_items();
+                let count = items.len();
+                let panel = items.into_iter().enumerate().fold(
+                    MenuPanel::new().id("menu-side-qualities"),
                     |panel, (ix, (quality, label))| {
                         panel.item(
                             MenuItem::new(("menu-quality", ix), label).checked(quality == current).on_click(
@@ -2251,7 +2269,8 @@ impl Shell {
                             ),
                         )
                     },
-                )
+                );
+                (count, panel)
             }
             MenuLevel::Playlists => {
                 let lists = playlists.iter().enumerate().map(|(ix, (id, name))| {
@@ -2262,7 +2281,8 @@ impl Shell {
                         }),
                     )
                 });
-                MenuPanel::new()
+                let panel = MenuPanel::new()
+                    .id("menu-side-playlists")
                     .item(
                         MenuItem::new(
                             "menu-new",
@@ -2281,19 +2301,39 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .children(lists),
-                    )
+                    );
+                (1 + playlists.len(), panel)
             }
         };
-        let point = gpui::point(at.x + dp(psytify_design::tokens::size::MENU_W + SIDE_GAP), at.y + dp(top));
-        Some((point, panel))
+        let top = track_menu::clamp_side_offset(raw_top, max_h, side_items);
+        Some((top, panel))
+    }
+
+    /// The main panel with the side panel beside it, as one block: the window snaps them together, so the side
+    /// panel stays next to the entry that opened it and never lands on the main panel. `live`: they take
+    /// clicks (not while leaving).
+    fn menu_group(&self, open: &OpenMenu, live: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let main = div().id("track-menu-main").child(self.menu_panel(open, cx));
+        let side = self.menu_side_panel(open, window, cx).map(|(top, side)| {
+            let side = div().id("track-menu-side-box").mt(dp(top)).child(side);
+            crate::motion::Appear::new(
+                "track-menu-side",
+                psytify_design::tokens::motion::MOTION_FAST,
+                2,
+                if live { side.occlude() } else { side },
+            )
+        });
+        let main = if live { main.occlude() } else { main };
+        div().flex().items_start().gap(dp(SIDE_GAP)).child(main).children(side)
     }
 
     /// The side panel of the open menu, if its level asks for one.
     fn menu_side_panel(
         &self,
         open: &OpenMenu,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<(gpui::Point<gpui::Pixels>, MenuPanel)> {
+    ) -> Option<(f32, MenuPanel)> {
         let OpenMenuKind::Track { menu, level, playlists, liked, following, excluded_taste, downloads } =
             &open.kind
         else {
@@ -2301,7 +2341,6 @@ impl Shell {
         };
         self.track_side_panel(
             menu,
-            open.at,
             TrackMenuState {
                 level: *level,
                 playlists,
@@ -2310,6 +2349,7 @@ impl Shell {
                 excluded_taste: *excluded_taste,
                 downloads: *downloads,
             },
+            window,
             cx,
         )
     }
@@ -3559,32 +3599,20 @@ impl Render for Shell {
                     .on_mouse_down(MouseButton::Right, cx.listener(close)),
             ));
             // The panel covers the scrim: a click on an entry does not reach the scrim (which closes).
-            let panel = div().occlude().child(self.menu_panel(open, cx));
-            root = root.child(popup("track-menu", open.at, panel));
-            // The playlists and the qualities open beside the main panel, which stays.
-            if let Some((at, side)) = self.menu_side_panel(open, cx) {
-                root = root.child(popup("track-menu-side", at, div().occlude().child(side)));
-            }
+            let group = self.menu_group(open, true, window, cx);
+            root = root.child(popup("track-menu", open.at, group));
         } else {
             let exit =
                 self.menu_exit.progress(crate::motion::duration(MOTION_FAST, cx), std::time::Instant::now());
             crate::motion::keep_running(window, exit.is_some());
             if let (Some(progress), Some(open)) = (exit, self.menu_exit.value()) {
-                let panel = div().child(self.menu_panel(open, cx));
+                let group = self.menu_group(open, false, window, cx);
                 root = root.child(crate::components::menu::popup_leaving(
                     "track-menu",
                     open.at,
-                    panel,
+                    group,
                     Some(progress),
                 ));
-                if let Some((at, side)) = self.menu_side_panel(open, cx) {
-                    root = root.child(crate::components::menu::popup_leaving(
-                        "track-menu-side",
-                        at,
-                        div().child(side),
-                        Some(progress),
-                    ));
-                }
             }
         }
         let dialog_exit =

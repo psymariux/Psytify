@@ -21,6 +21,7 @@ use crate::effect::{self, Effect};
 use crate::state::library::LibraryCmd;
 
 const EVENTS: usize = 32;
+const BUSY_MESSAGE: &str = "La playlist si sta aggiornando sul sito di condivisione: riprova tra un attimo.";
 
 /// Commands for collaborative playlists and shared playlist links.
 #[derive(Debug, Clone)]
@@ -107,6 +108,9 @@ pub enum CollabEvent {
     PlaylistResolved {
         handle: String,
         id: Uuid,
+        /// The person's own copy of it (their playlist, or one they joined), which opens instead of the
+        /// read-only view.
+        local: Option<Uuid>,
     },
     Revoked {
         playlist_id: Uuid,
@@ -596,11 +600,20 @@ impl Collab {
         display_name: String,
         effects: &mut Vec<Effect>,
     ) {
+        // The page shows «Preparo il link…» and waits for an event: every way out of here raises one.
         if self.view.busy.contains(&id) {
+            self.raise(CollabEvent::Failed(BUSY_MESSAGE.into()));
             return;
         }
         let (existing_token, if_updated_at) = match self.store.get(id) {
-            Some(binding) if binding.role != CollabRole::Owner || binding.slug.is_some() => return,
+            Some(binding) if binding.role != CollabRole::Owner || binding.slug.is_some() => {
+                // Already named: a share asks only for the link, which is known.
+                if public.is_none() {
+                    let url = self.share_url_of(id);
+                    self.raise(CollabEvent::Shared { playlist_id: id, url });
+                }
+                return;
+            }
             Some(_) => {
                 let Some((binding, _)) = self.bound(id) else { return };
                 (Some(binding.auth_token), Some(binding.updated_at).filter(|at| *at > 0))
@@ -741,6 +754,7 @@ impl Collab {
                 let bound_with_name = self.store.get(id).is_some_and(|b| b.slug.is_some());
                 if self.store.get(id).is_some() && bound_with_name {
                     if self.view.busy.contains(&id) {
+                        self.raise(CollabEvent::Failed(BUSY_MESSAGE.into()));
                         return;
                     }
                     let Some((binding, share_base_url)) = self.bound(id) else { return };
@@ -932,10 +946,14 @@ impl Collab {
                 }
             }
             Done::SlugResolved { result } => match result {
-                Ok(bundle) => self.raise(CollabEvent::PlaylistResolved {
-                    handle: bundle.playlist.owner_handle,
-                    id: bundle.playlist.id,
-                }),
+                Ok(bundle) => {
+                    let local = self.store.find_by_remote(bundle.playlist.id).map(|b| b.local_playlist_id);
+                    self.raise(CollabEvent::PlaylistResolved {
+                        handle: bundle.playlist.owner_handle,
+                        id: bundle.playlist.id,
+                        local,
+                    });
+                }
                 Err(err) => self.raise(CollabEvent::Failed(err.to_string())),
             },
             Done::Rotated { local_id, result } => {
@@ -1804,6 +1822,20 @@ mod tests {
     }
 
     #[test]
+    fn a_name_link_to_ones_own_playlist_names_the_local_copy() {
+        // Local playlist 1 is bound to the share site's playlist 7.
+        let mut domain = with_binding(named(1, 7, Some("mix-abc123"), false));
+        let mut found = bundle(7, 1, &[], None);
+        found.playlist.owner_handle = "mario".into();
+        done(&mut domain, Done::SlugResolved { result: Ok(found) }, &[]);
+        assert!(matches!(
+            last_event(&domain),
+            Some(CollabEvent::PlaylistResolved { id, local: Some(local), .. })
+                if *id == Uuid::from_u128(7) && *local == Uuid::from_u128(1)
+        ));
+    }
+
+    #[test]
     fn a_published_playlist_is_shared_by_its_name_and_the_link_is_told_with_the_event() {
         let mut domain = Collab::default();
         let mut reply = bundle(1, 3, &[], Some("owner-token"));
@@ -1855,7 +1887,49 @@ mod tests {
         let mut domain = with_binding(named(1, 1, Some("notte-k7qxm3"), false));
         let mut effects = Vec::new();
         domain.apply(CollabCmd::Share { id: Uuid::from_u128(1) }, ctx(&list), Instant::now(), &mut effects);
-        assert!(effects.is_empty());
+        assert!(jobs(&effects).is_empty());
+        // ...but the link it already has is handed back, so the page waiting for it can copy it.
+        assert!(matches!(
+            last_event(&domain),
+            Some(CollabEvent::Shared { url, .. }) if url == "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3"
+        ));
+    }
+
+    #[test]
+    fn sharing_a_playlist_that_is_syncing_says_so_instead_of_staying_silent() {
+        let mut domain = with_binding(named(1, 1, None, false));
+        let list = [playlist(1, vec![track(1)])];
+        let mut effects = Vec::new();
+        domain.apply(CollabCmd::Share { id: Uuid::from_u128(1) }, ctx(&list), Instant::now(), &mut effects);
+        assert_eq!(jobs(&effects).len(), 1);
+        let mut effects = Vec::new();
+        domain.apply(CollabCmd::Share { id: Uuid::from_u128(1) }, ctx(&list), Instant::now(), &mut effects);
+        assert!(jobs(&effects).is_empty());
+        assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(_))));
+    }
+
+    #[test]
+    fn changing_visibility_while_busy_says_so_instead_of_staying_silent() {
+        let local = Uuid::from_u128(1);
+        let mut domain = with_binding(named(1, 1, Some("notte-k7qxm3"), false));
+        let list = [playlist(1, vec![track(1)])];
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: local, public: true },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        assert_eq!(jobs(&effects).len(), 1);
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: local, public: false },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(jobs(&effects).is_empty());
+        assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(msg)) if msg == BUSY_MESSAGE));
     }
 
     #[test]
@@ -1997,7 +2071,8 @@ mod tests {
         done(&mut domain, Done::SlugResolved { result: Ok(found) }, &[]);
         assert!(matches!(
             last_event(&domain),
-            Some(CollabEvent::PlaylistResolved { handle, id }) if handle == "luca" && *id == Uuid::from_u128(7)
+            Some(CollabEvent::PlaylistResolved { handle, id, local: None })
+                if handle == "luca" && *id == Uuid::from_u128(7)
         ));
         let mut effects = Vec::new();
         domain.apply(

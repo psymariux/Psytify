@@ -397,6 +397,12 @@ impl Pump {
                 CollabEvent::InviteReady { url, .. } => {
                     listener.notice(format!("Link invito pronto: {url}"), false);
                 }
+                // The share site returned the playlist's named link: show it in a dialog so the user
+                // can copy the slug URL to the clipboard with one tap (`Tap::Copy`).
+                CollabEvent::Shared { url, .. } => {
+                    let view = inner.open_dialog(crate::dialog::Request::ShareLink { url: url.clone() });
+                    listener.show_dialog(view);
+                }
                 // A link with the playlist's name in it was looked up: it opens like the one with its id.
                 // One's own playlist (or the copy of one joined) opens editable, as with the id link.
                 CollabEvent::PlaylistResolved { handle, id, local } => {

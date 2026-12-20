@@ -98,7 +98,6 @@ strings! {
     menu_copy           => ("Copia titolo e artista", "Copy Title and Artist"),
     menu_download_as    => ("Scarica in…", "Download As…"),
     menu_remove_download => ("Rimuovi dai download", "Remove Download"),
-    menu_back           => ("Indietro", "Back"),
 
     // ── Common ──────────────────────────────────────────────────────────
     copied              => ("Copiato negli appunti", "Copied to Clipboard"),
@@ -228,7 +227,6 @@ mod tests {
             S::menu_copy,
             S::menu_download_as,
             S::menu_remove_download,
-            S::menu_back,
             S::copied,
             S::retry,
             S::cancel,

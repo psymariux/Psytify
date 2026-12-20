@@ -2246,16 +2246,20 @@ impl Shell {
         &self,
         menu: &TrackMenu,
         state: TrackMenuState<'_>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(f32, MenuPanel)> {
         let TrackMenuState { level, playlists, downloads, .. } = state;
-        let top = side_panel_offset(level, menu.from_playlist.is_some(), menu.track.album.is_some())?;
-        let panel = match level {
+        let raw_top = side_panel_offset(level, menu.from_playlist.is_some(), menu.track.album.is_some())?;
+        let max_h = to_dp(window.viewport_size().height) * crate::components::menu::MENU_MAX_H_SHARE;
+        let (side_items, panel) = match level {
             MenuLevel::Main => return None,
             MenuLevel::Qualities => {
                 let current = downloads.quality;
-                quality_items().into_iter().enumerate().fold(
-                    MenuPanel::new(),
+                let items = quality_items();
+                let count = items.len();
+                let panel = items.into_iter().enumerate().fold(
+                    MenuPanel::new().id("menu-side-qualities"),
                     |panel, (ix, (quality, label))| {
                         panel.item(
                             MenuItem::new(("menu-quality", ix), label).checked(quality == current).on_click(
@@ -2265,7 +2269,8 @@ impl Shell {
                             ),
                         )
                     },
-                )
+                );
+                (count, panel)
             }
             MenuLevel::Playlists => {
                 let lists = playlists.iter().enumerate().map(|(ix, (id, name))| {
@@ -2276,7 +2281,8 @@ impl Shell {
                         }),
                     )
                 });
-                MenuPanel::new()
+                let panel = MenuPanel::new()
+                    .id("menu-side-playlists")
                     .item(
                         MenuItem::new(
                             "menu-new",
@@ -2295,19 +2301,21 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .children(lists),
-                    )
+                    );
+                (1 + playlists.len(), panel)
             }
         };
+        let top = track_menu::clamp_side_offset(raw_top, max_h, side_items);
         Some((top, panel))
     }
 
     /// The main panel with the side panel beside it, as one block: the window snaps them together, so the side
     /// panel stays next to the entry that opened it and never lands on the main panel. `live`: they take
     /// clicks (not while leaving).
-    fn menu_group(&self, open: &OpenMenu, live: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn menu_group(&self, open: &OpenMenu, live: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let main = div().id("track-menu-main").child(self.menu_panel(open, cx));
-        let side = self.menu_side_panel(open, cx).map(|(top, side)| {
-            let side = div().id("track-menu-side").mt(dp(top)).child(side);
+        let side = self.menu_side_panel(open, window, cx).map(|(top, side)| {
+            let side = div().id("track-menu-side-box").mt(dp(top)).child(side);
             crate::motion::Appear::new(
                 "track-menu-side",
                 psytify_design::tokens::motion::MOTION_FAST,
@@ -2320,7 +2328,12 @@ impl Shell {
     }
 
     /// The side panel of the open menu, if its level asks for one.
-    fn menu_side_panel(&self, open: &OpenMenu, cx: &mut Context<Self>) -> Option<(f32, MenuPanel)> {
+    fn menu_side_panel(
+        &self,
+        open: &OpenMenu,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(f32, MenuPanel)> {
         let OpenMenuKind::Track { menu, level, playlists, liked, following, excluded_taste, downloads } =
             &open.kind
         else {
@@ -2336,6 +2349,7 @@ impl Shell {
                 excluded_taste: *excluded_taste,
                 downloads: *downloads,
             },
+            window,
             cx,
         )
     }
@@ -3585,14 +3599,14 @@ impl Render for Shell {
                     .on_mouse_down(MouseButton::Right, cx.listener(close)),
             ));
             // The panel covers the scrim: a click on an entry does not reach the scrim (which closes).
-            let group = self.menu_group(open, true, cx);
+            let group = self.menu_group(open, true, window, cx);
             root = root.child(popup("track-menu", open.at, group));
         } else {
             let exit =
                 self.menu_exit.progress(crate::motion::duration(MOTION_FAST, cx), std::time::Instant::now());
             crate::motion::keep_running(window, exit.is_some());
             if let (Some(progress), Some(open)) = (exit, self.menu_exit.value()) {
-                let group = self.menu_group(open, false, cx);
+                let group = self.menu_group(open, false, window, cx);
                 root = root.child(crate::components::menu::popup_leaving(
                     "track-menu",
                     open.at,

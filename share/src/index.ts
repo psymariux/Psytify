@@ -157,7 +157,7 @@ export function sanitizeHttpsUrl(raw: string | null | undefined): string | null 
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return null;
-    if (!parsed.hostname) return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -557,7 +557,7 @@ function randomSlugSuffix(): string {
 }
 
 /**
- * A slug nobody else of this owner has: `<title-words>-<6 random characters>`. The suffix is what
+ * A slug nobody else of this owner has: `<title-words>-<16 random characters>`. The suffix is what
  * keeps a private playlist's link unguessable (the link is its only access) and unique.
  */
 async function allocateSlug(db: D1DatabaseLike, ownerHandle: string, title: string): Promise<string> {
@@ -570,7 +570,8 @@ async function allocateSlug(db: D1DatabaseLike, ownerHandle: string, title: stri
       .first();
     if (!taken) return candidate;
   }
-  return `${base}-${randomSlugSuffix()}${randomSlugSuffix()}`.slice(0, MAX_SLUG_LEN);
+  const shortBase = base.slice(0, MAX_SLUG_LEN - 1 - SLUG_SUFFIX_LEN).replace(/-+$/g, "") || "p";
+  return `${shortBase}-${randomSlugSuffix()}`;
 }
 
 function randomToken(): string {
@@ -641,12 +642,13 @@ async function readJsonBody<T>(request: Request): Promise<JsonBody<T>> {
 function sanitizeTrack(raw: unknown): CollabTrackInput | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const id = typeof obj.id === "string" ? obj.id.trim() : "";
+  const id = typeof obj.id === "string" ? obj.id.trim().toLowerCase() : "";
   const title = cleanText(typeof obj.title === "string" ? obj.title : "", MAX_TITLE_LEN);
-  const artistId = typeof obj.artist_id === "string" ? obj.artist_id.trim() : "";
+  const artistId = typeof obj.artist_id === "string" ? obj.artist_id.trim().toLowerCase() : "";
   const artistName = cleanText(typeof obj.artist_name === "string" ? obj.artist_name : "", MAX_ARTIST_LEN);
   if (!isValidUuid(id) || !title || !isValidUuid(artistId) || !artistName) return null;
-  const albumId = typeof obj.album_id === "string" && isValidUuid(obj.album_id) ? obj.album_id.trim() : null;
+  const albumId =
+    typeof obj.album_id === "string" && isValidUuid(obj.album_id) ? obj.album_id.trim().toLowerCase() : null;
   const albumTitle =
     typeof obj.album_title === "string" ? cleanText(obj.album_title, MAX_TITLE_LEN) || null : null;
   const durationRaw = typeof obj.duration_ms === "number" ? obj.duration_ms : 0;
@@ -755,7 +757,7 @@ async function findPlaylistByRef(db: D1DatabaseLike, handle: string, ref: string
   if (!isValidUuid(ref)) return null;
   return db
     .prepare("SELECT * FROM collab_playlists WHERE id = ?")
-    .bind(ref)
+    .bind(ref.toLowerCase())
     .first<PlaylistRow>();
 }
 
@@ -988,7 +990,12 @@ async function handlePlaylistPage(
   env: Env,
   downloadUrl: string,
 ): Promise<Response> {
-  if (!isValidHandle(handle) || !(isValidUuid(ref) || isValidSlug(ref))) {
+  if (
+    handle !== handle.trim() ||
+    ref !== ref.trim() ||
+    !isValidHandle(handle) ||
+    !(isValidUuid(ref) || isValidSlug(ref))
+  ) {
     return htmlResponse(
       400,
       renderPage({
@@ -1118,7 +1125,9 @@ async function listPublicPlaylists(db: D1DatabaseLike, handle: string): Promise<
 
 /** `/p/<handle>` read by the app: the public playlists with the path of each link. */
 async function handleProfileJson(handle: string, env: Env): Promise<Response> {
-  if (!isValidHandle(handle)) return jsonResponse(400, { error: "Handle non valido." });
+  if (handle !== handle.trim() || !isValidHandle(handle)) {
+    return jsonResponse(400, { error: "Handle non valido." });
+  }
   const rows = env.DB ? await listPublicPlaylists(env.DB, handle) : [];
   return jsonResponse(200, {
     handle,
@@ -1131,14 +1140,14 @@ async function handleProfileJson(handle: string, env: Env): Promise<Response> {
       cover_url: row.cover_url,
       track_count: row.track_count,
       updated_at: row.updated_at,
-      path: `/p/${encodeURIComponent(row.owner_handle)}/${row.slug ?? row.id}`,
+      path: `/p/${encodeURIComponent(row.owner_handle)}/${encodeURIComponent(row.slug ?? row.id)}`,
     })),
   });
 }
 
 /** `/p/<handle>` in a browser: the same list as links. */
 async function handleProfilePage(handle: string, pageUrl: string, env: Env, downloadUrl: string): Promise<Response> {
-  if (!isValidHandle(handle)) {
+  if (handle !== handle.trim() || !isValidHandle(handle)) {
     return htmlResponse(
       400,
       renderPage({
@@ -1190,9 +1199,18 @@ async function handleProfilePage(handle: string, pageUrl: string, env: Env, down
 async function handlePlaylistVisibility(request: Request, handle: string, ref: string, env: Env): Promise<Response> {
   const db = env.DB;
   if (!db) return jsonResponse(503, { error: "Database D1 non configurato." });
-  if (!isValidHandle(handle) || !(isValidUuid(ref) || isValidSlug(ref))) {
+  if (
+    handle !== handle.trim() ||
+    ref !== ref.trim() ||
+    !isValidHandle(handle) ||
+    !(isValidUuid(ref) || isValidSlug(ref))
+  ) {
     return jsonResponse(400, { error: "Link playlist non valido." });
   }
+  // Require a bearer token before looking up the playlist, so unauthenticated callers cannot
+  // distinguish private existing slugs (401) from missing ones (404).
+  const token = bearerToken(request);
+  if (!token) return jsonResponse(401, { error: "Token di autorizzazione mancante." });
   const parsedBody = await readJsonBody<Record<string, unknown>>(request);
   if (!parsedBody.ok) return parsedBody.response;
   if (typeof parsedBody.value.public !== "boolean") {
@@ -1202,7 +1220,7 @@ async function handlePlaylistVisibility(request: Request, handle: string, ref: s
   if (!row || row.owner_handle.toLowerCase() !== handle.toLowerCase()) {
     return jsonResponse(404, { error: "Playlist non trovata." });
   }
-  const auth = await authorizeMember(db, row.id, bearerToken(request));
+  const auth = await authorizeMember(db, row.id, token);
   if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
   if (!auth.isOwner) return jsonResponse(403, { error: "Solo il proprietario può cambiare la visibilità." });
   const isPublic = parsedBody.value.public ? 1 : 0;
@@ -1318,7 +1336,10 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     if (!title || !isValidHandle(ownerHandle)) {
       return jsonResponse(400, { error: "Titolo o handle proprietario non validi." });
     }
-    const requestedId = typeof body.id === "string" ? body.id.trim() : "";
+    if (body.public !== undefined && body.public !== null && typeof body.public !== "boolean") {
+      return jsonResponse(400, { error: "Serve public: true o false." });
+    }
+    const requestedId = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
     const playlistId = requestedId ? (isValidUuid(requestedId) ? requestedId : "") : crypto.randomUUID();
     if (!playlistId) return jsonResponse(400, { error: "ID playlist non valido." });
 
@@ -1349,13 +1370,16 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
       // links already handed out keep working when the title does.
       const slug = existing.slug ?? (await allocateSlug(db, existing.owner_handle, title));
       const isPublic = typeof body.public === "boolean" ? (body.public ? 1 : 0) : existing.public;
+      // Preserve the existing cover when the caller omits cover_url (e.g. title-only updates or
+      // clients that do not send covers); an explicit null/empty value clears it.
+      const nextCoverUrl = "cover_url" in body ? coverUrl : existing.cover_url;
       if (!Array.isArray(body.tracks)) {
         // Metadata only: nothing destructive, so no precondition.
         await db
           .prepare(
             "UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ?, slug = ?, public = ?, updated_at = ? WHERE id = ?",
           )
-          .bind(title, coverUrl, inviteCode, slug, isPublic, Math.max(now, existing.updated_at + 1), playlistId)
+          .bind(title, nextCoverUrl, inviteCode, slug, isPublic, Math.max(now, existing.updated_at + 1), playlistId)
           .run();
       } else {
         // Republishing the track list replaces it, so the owner must prove they saw the latest
@@ -1406,7 +1430,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
             .prepare(
               "UPDATE collab_playlists SET title = ?, cover_url = ?, invite_code = ?, slug = ?, public = ? WHERE id = ?",
             )
-            .bind(title, coverUrl, inviteCode, slug, isPublic, playlistId),
+            .bind(title, nextCoverUrl, inviteCode, slug, isPublic, playlistId),
           // Only tracks the owner could have seen: one a collaborator added after the check
           // above (added_at > expected) survives.
           db
@@ -1575,7 +1599,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
 
   const playlistGetMatch = /^\/playlists\/([^/]+)$/.exec(sub);
   if (request.method === "GET" && playlistGetMatch) {
-    const id = playlistGetMatch[1].trim();
+    const id = playlistGetMatch[1].trim().toLowerCase();
     if (!isValidUuid(id)) return jsonResponse(400, { error: "ID playlist non valido." });
     const bundle = await loadBundle(db, id);
     if (!bundle) return jsonResponse(404, { error: "Playlist non trovata." });
@@ -1606,7 +1630,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
 
   const tracksPostMatch = /^\/playlists\/([^/]+)\/tracks$/.exec(sub);
   if (request.method === "POST" && tracksPostMatch) {
-    const playlistId = tracksPostMatch[1].trim();
+    const playlistId = tracksPostMatch[1].trim().toLowerCase();
     if (!isValidUuid(playlistId)) return jsonResponse(400, { error: "ID playlist non valido." });
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
     if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
@@ -1620,18 +1644,21 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
       .prepare("SELECT * FROM collab_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC")
       .bind(playlistId)
       .all<TrackRow>();
-    if (existingTracks.results.length >= MAX_TRACKS) {
-      return jsonResponse(400, { error: "La playlist ha raggiunto il limite massimo di brani." });
-    }
     const already = existingTracks.results.some((t) => t.track_id === track.id);
-    const now = Date.now();
     if (!already) {
+      if (existingTracks.results.length >= MAX_TRACKS) {
+        return jsonResponse(400, { error: "La playlist ha raggiunto il limite massimo di brani." });
+      }
       const nextPos = existingTracks.results.reduce((max, t) => Math.max(max, t.position), -1) + 1;
+      const now = Date.now();
+      const addedAt = Math.max(now, auth.playlist.updated_at + 1);
       await runAll(db, [
         ...insertTrackStatements(db, playlistId, [
-          { position: nextPos, track, addedBy: auth.handle, addedAt: now },
+          { position: nextPos, track, addedBy: auth.handle, addedAt },
         ]),
-        db.prepare("UPDATE collab_playlists SET updated_at = ? WHERE id = ?").bind(now, playlistId),
+        db
+          .prepare("UPDATE collab_playlists SET updated_at = MAX(?, updated_at + 1) WHERE id = ?")
+          .bind(now, playlistId),
       ]);
     }
 
@@ -1642,8 +1669,8 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
 
   const trackDeleteMatch = /^\/playlists\/([^/]+)\/tracks\/([^/]+)$/.exec(sub);
   if (request.method === "DELETE" && trackDeleteMatch) {
-    const playlistId = trackDeleteMatch[1].trim();
-    const trackId = trackDeleteMatch[2].trim();
+    const playlistId = trackDeleteMatch[1].trim().toLowerCase();
+    const trackId = trackDeleteMatch[2].trim().toLowerCase();
     if (!isValidUuid(playlistId) || !isValidUuid(trackId)) {
       return jsonResponse(400, { error: "ID non valido." });
     }
@@ -1651,14 +1678,16 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
 
     const now = Date.now();
-    await db
+    const deleted = await db
       .prepare("DELETE FROM collab_tracks WHERE playlist_id = ? AND track_id = ?")
       .bind(playlistId, trackId)
       .run();
-    await db
-      .prepare("UPDATE collab_playlists SET updated_at = ? WHERE id = ?")
-      .bind(now, playlistId)
-      .run();
+    if ((deleted.meta?.changes ?? 0) > 0) {
+      await db
+        .prepare("UPDATE collab_playlists SET updated_at = MAX(?, updated_at + 1) WHERE id = ?")
+        .bind(now, playlistId)
+        .run();
+    }
 
     const bundle = await loadBundle(db, playlistId);
     if (!bundle) return jsonResponse(500, { error: "Errore interno." });
@@ -1671,7 +1700,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
     (request.method === "DELETE" && revokeDeleteMatch) ||
     (request.method === "POST" && revokePostMatch)
   ) {
-    const playlistId = (revokeDeleteMatch?.[1] ?? revokePostMatch?.[1] ?? "").trim();
+    const playlistId = (revokeDeleteMatch?.[1] ?? revokePostMatch?.[1] ?? "").trim().toLowerCase();
     if (!isValidUuid(playlistId)) return jsonResponse(400, { error: "ID playlist non valido." });
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
     if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });
@@ -1724,7 +1753,7 @@ async function handleCollabApi(request: Request, url: URL, env: Env): Promise<Re
 
   const inviteRotateMatch = /^\/playlists\/([^/]+)\/invite$/.exec(sub);
   if (request.method === "POST" && inviteRotateMatch) {
-    const playlistId = inviteRotateMatch[1].trim();
+    const playlistId = inviteRotateMatch[1].trim().toLowerCase();
     if (!isValidUuid(playlistId)) return jsonResponse(400, { error: "ID playlist non valido." });
     const auth = await authorizeMember(db, playlistId, bearerToken(request));
     if ("error" in auth) return jsonResponse(auth.status, { error: auth.error, code: auth.code });

@@ -2106,7 +2106,7 @@ impl SearchPage {
                         div()
                             .id_type(SECTION_TITLE)
                             .text_size(dp(SECTION_TITLE.min_size))
-                            .font_weight(geist_weight(700))
+                            .font_weight(geist_weight(600))
                             .text_color(md::c(scheme.on_surface))
                             .truncate()
                             .child(genre.title),
@@ -2172,16 +2172,22 @@ impl SearchPage {
             )
             .child(div().w_full().flex().flex_col().gap(dp(SPACE_3)).children(genre_rows));
 
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(dp(SPACE_2))
-            .child(div().id_type(PAGE_TITLE).text_color(md::c(scheme.on_surface)).child("Cerca nel catalogo"))
-            .child(
-                div().id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(
+        let header =
+            div()
+                .flex()
+                .flex_col()
+                .gap(dp(SPACE_2))
+                // Below «Esplora», so a section title like it: a page title here would outrank the section above.
+                .child(
+                    div()
+                        .id_type(SECTION_TITLE)
+                        .text_size(dp(SECTION_TITLE.max_size))
+                        .text_color(md::c(scheme.on_surface))
+                        .child("Cerca nel catalogo"),
+                )
+                .child(div().id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(
                     "Trova brani, artisti, album e playlist, oppure incolla un link YouTube o Spotify.",
-                ),
-            );
+                ));
 
         let mut column = div()
             .w_full()

@@ -49,6 +49,10 @@ pub(crate) enum Request {
     JoinCollab {
         preview: InvitePreview,
     },
+    /// A share link returned by the share site (`CollabEvent::Shared`), ready to copy to the clipboard.
+    ShareLink {
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -131,6 +135,14 @@ pub(crate) fn view(id: u64, request: &Request, snapshot: &Snapshot) -> DialogVie
             confirm: "Accetta".into(),
             destructive: false,
         },
+        Request::ShareLink { url } => DialogView {
+            id,
+            title: "Link della playlist pronto".into(),
+            hint: Some(url.clone()),
+            field: None,
+            confirm: "Copia link".into(),
+            destructive: false,
+        },
         Request::Collab { id: playlist_id, name } => {
             if let Some(info) = snapshot.collab.playlists.get(playlist_id) {
                 let members: Vec<String> =
@@ -209,6 +221,11 @@ pub(crate) fn confirm(request: Request, text: Option<String>, snapshot: &Snapsho
             Command::Collab(CollabCmd::AcceptInvite { code: preview.code }),
             Some("Mi unisco alla playlist…".to_owned()),
         ),
+        Request::ShareLink { url } => Outcome {
+            commands: Vec::new(),
+            notice: Some(("Link della playlist copiato".to_owned(), false)),
+            next: Next::Copy(url),
+        },
         Request::Collab { id, .. } => {
             if let Some(url) = snapshot.collab.playlists.get(&id).and_then(|c| c.invite_url.clone()) {
                 Outcome {
@@ -305,5 +322,23 @@ mod tests {
             &out.commands[..],
             [Command::Collab(CollabCmd::AcceptInvite { code })] if code == "INVITE42"
         ));
+    }
+
+    #[test]
+    fn a_ready_share_link_dialog_copies_the_url_when_confirmed() {
+        let core = LocalCore::new(Config::default(), 1);
+        let snapshot = core.snapshot();
+        let url = "https://sharemusic.psymariux.dev/p/mario/notte-k7qxm3".to_owned();
+        let request = Request::ShareLink { url: url.clone() };
+        let shown = view(6, &request, &snapshot);
+        assert_eq!(shown.title, "Link della playlist pronto");
+        assert_eq!(shown.hint.as_deref(), Some(url.as_str()));
+        assert_eq!(shown.confirm, "Copia link");
+        assert!(shown.field.is_none() && !shown.destructive);
+
+        let out = confirm(request, None, &snapshot);
+        assert!(out.commands.is_empty());
+        assert_eq!(out.notice, Some(("Link della playlist copiato".to_owned(), false)));
+        assert_eq!(out.next, Next::Copy(url));
     }
 }

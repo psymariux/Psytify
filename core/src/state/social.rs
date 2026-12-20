@@ -697,6 +697,7 @@ impl Social {
     }
 
     /// The ticket of the latest profile request for `handle`, 0 when none is in flight.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn profile_ticket(&self, handle: &str) -> u64 {
         self.profile_tickets.get(handle).copied().unwrap_or(0)
     }
@@ -978,6 +979,9 @@ impl Social {
             }
             Err(err) => {
                 self.session = None;
+                self.profiles.clear();
+                self.fetching.clear();
+                self.profile_tickets.clear();
                 let account = if self.clerk.is_some() { Account::SignedOut } else { Account::Unavailable };
                 if self.view.account != account {
                     self.view_mut().account = account;
@@ -2454,6 +2458,9 @@ mod tests {
         );
         assert_eq!(social.view.account, Account::SignedOut);
         assert!(social.view.events.is_empty(), "scaduta in silenzio, senza avvisi");
+        assert!(
+            social.profiles.is_empty() && social.fetching.is_empty() && social.profile_tickets.is_empty()
+        );
         assert_eq!(works(&effects), [SocialWork::Forget], "il file della sessione si toglie dal disco");
     }
 
@@ -2475,6 +2482,28 @@ mod tests {
             social.view.events.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
             [SocialEvent::Failed(AppError::Network)]
         );
+    }
+
+    #[test]
+    fn a_failed_restore_clears_cached_profiles_and_tickets() {
+        let mut social =
+            Social::new(Some(clerk()), None).with_session(Some(PathBuf::from("/dati/session.json")), true);
+        social.profiles.push((
+            "luca".into(),
+            Instant::now(),
+            Arc::new(OpenProfile { page: page("luca", Relation::None), recent: Arc::from(Vec::new()) }),
+        ));
+        social.fetching.push("luca".into());
+        social.profile_tickets.insert("luca".into(), 7);
+        let mut effects = Vec::new();
+        social.done(
+            Done::Entered { restored: true, result: Err(AppError::Network) },
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(social.profiles.is_empty());
+        assert!(social.fetching.is_empty());
+        assert!(social.profile_tickets.is_empty());
     }
 
     #[test]

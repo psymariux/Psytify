@@ -21,6 +21,7 @@ use crate::effect::{self, Effect};
 use crate::state::library::LibraryCmd;
 
 const EVENTS: usize = 32;
+const BUSY_MESSAGE: &str = "La playlist si sta aggiornando sul sito di condivisione: riprova tra un attimo.";
 
 /// Commands for collaborative playlists and shared playlist links.
 #[derive(Debug, Clone)]
@@ -601,9 +602,7 @@ impl Collab {
     ) {
         // The page shows «Preparo il link…» and waits for an event: every way out of here raises one.
         if self.view.busy.contains(&id) {
-            self.raise(CollabEvent::Failed(
-                "La playlist si sta aggiornando sul sito di condivisione: riprova tra un attimo.".into(),
-            ));
+            self.raise(CollabEvent::Failed(BUSY_MESSAGE.into()));
             return;
         }
         let (existing_token, if_updated_at) = match self.store.get(id) {
@@ -755,6 +754,7 @@ impl Collab {
                 let bound_with_name = self.store.get(id).is_some_and(|b| b.slug.is_some());
                 if self.store.get(id).is_some() && bound_with_name {
                     if self.view.busy.contains(&id) {
+                        self.raise(CollabEvent::Failed(BUSY_MESSAGE.into()));
                         return;
                     }
                     let Some((binding, share_base_url)) = self.bound(id) else { return };
@@ -1906,6 +1906,30 @@ mod tests {
         domain.apply(CollabCmd::Share { id: Uuid::from_u128(1) }, ctx(&list), Instant::now(), &mut effects);
         assert!(jobs(&effects).is_empty());
         assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(_))));
+    }
+
+    #[test]
+    fn changing_visibility_while_busy_says_so_instead_of_staying_silent() {
+        let local = Uuid::from_u128(1);
+        let mut domain = with_binding(named(1, 1, Some("notte-k7qxm3"), false));
+        let list = [playlist(1, vec![track(1)])];
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: local, public: true },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        assert_eq!(jobs(&effects).len(), 1);
+        let mut effects = Vec::new();
+        domain.apply(
+            CollabCmd::SetPublic { id: local, public: false },
+            ctx(&list),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(jobs(&effects).is_empty());
+        assert!(matches!(last_event(&domain), Some(CollabEvent::Failed(msg)) if msg == BUSY_MESSAGE));
     }
 
     #[test]

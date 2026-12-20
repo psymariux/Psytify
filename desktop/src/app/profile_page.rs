@@ -214,11 +214,24 @@ fn dedup_recent(recent: &[Track]) -> Arc<[Track]> {
 }
 
 /// The public playlists of a profile as rows (id, name, detail): the account's, then the share site's that the
-/// account does not list. Pure.
-fn public_playlists(page: &UserPage, shared: &[PublicPlaylist]) -> Vec<(Uuid, SharedString, SharedString)> {
-    let detail = |track_count: u64| -> SharedString {
-        let tracks = if track_count == 1 { "1 brano".to_owned() } else { format!("{track_count} brani") };
-        format!("Playlist pubblica · {tracks}").into()
+/// account does not list. The share site takes any handle as the owner's, so one of its playlists says
+/// «non verificata» unless `verified` holds it (this device has its owner token). Pure.
+fn public_playlists(
+    page: &UserPage,
+    shared: &[PublicPlaylist],
+    verified: &HashSet<Uuid>,
+) -> Vec<(Uuid, SharedString, SharedString)> {
+    let tracks = |track_count: u64| -> String {
+        if track_count == 1 { "1 brano".to_owned() } else { format!("{track_count} brani") }
+    };
+    let detail =
+        |track_count: u64| -> SharedString { format!("Playlist pubblica · {}", tracks(track_count)).into() };
+    let shared_detail = |id: Uuid, track_count: u64| -> SharedString {
+        if verified.contains(&id) {
+            detail(track_count)
+        } else {
+            format!("Link condiviso, non verificata · {}", tracks(track_count)).into()
+        }
     };
     let known: HashSet<Uuid> = page.playlists.iter().map(|playlist| playlist.id).collect();
     page.playlists
@@ -228,7 +241,7 @@ fn public_playlists(page: &UserPage, shared: &[PublicPlaylist]) -> Vec<(Uuid, Sh
             (
                 playlist.id,
                 playlist.title.clone().into(),
-                detail(u64::try_from(playlist.track_count).unwrap_or(0)),
+                shared_detail(playlist.id, u64::try_from(playlist.track_count).unwrap_or(0)),
             )
         }))
         .collect()
@@ -251,7 +264,7 @@ struct Texts {
 impl Texts {
     /// `shared`: the playlists the person put on the share site as public; those the account already lists are
     /// not shown twice.
-    fn of(open: &OpenProfile, shared: &[PublicPlaylist]) -> Self {
+    fn of(open: &OpenProfile, shared: &[PublicPlaylist], verified: &HashSet<Uuid>) -> Self {
         let page = &open.page;
         let activity = page.activity.as_ref();
         let recent_tracks = dedup_recent(&open.recent);
@@ -294,7 +307,7 @@ impl Texts {
                 .unwrap_or_default(),
             recent: recent_tracks.iter().map(RowText::of).collect(),
             recent_tracks,
-            playlists: public_playlists(page, shared),
+            playlists: public_playlists(page, shared, verified),
             mutual: page
                 .mutual_friends
                 .iter()
@@ -316,6 +329,9 @@ pub struct ProfilePage {
     texts: Texts,
     /// The public playlists of `handle` on the share site (`CollabView::profile_playlists`).
     shared: Arc<[PublicPlaylist]>,
+    /// The share site's playlists this device owns (it has their owner token): the only ones known to be this
+    /// person's.
+    verified: HashSet<Uuid>,
     downloads: Arc<DownloadsView>,
     liked: Arc<HashSet<Uuid>>,
     now: Option<(Uuid, PlayState)>,
@@ -347,6 +363,7 @@ impl ProfilePage {
             rows: Vec::new(),
             texts: Texts::default(),
             shared: Arc::from([]),
+            verified: HashSet::new(),
             downloads: Arc::clone(&snapshot.downloads),
             liked: core.read(cx).liked(),
             now: now_playing(&snapshot.playback),
@@ -443,7 +460,7 @@ impl ProfilePage {
         if !same(&next, &self.shown) {
             match &next {
                 Shown::Ready(open) => {
-                    self.texts = Texts::of(open, &self.shared);
+                    self.texts = Texts::of(open, &self.shared, &self.verified);
                     self.rows = plan(&open.page, self.texts.recent.len(), self.texts.playlists.len());
                 }
                 _ => {
@@ -467,12 +484,19 @@ impl ProfilePage {
             }
             _ => Arc::from([]),
         };
-        if *next == *self.shared {
+        let verified: HashSet<Uuid> = collab
+            .playlists
+            .values()
+            .filter(|info| info.role == psytify_core::collab::CollabRole::Owner)
+            .map(|info| info.remote_playlist_id)
+            .collect();
+        if *next == *self.shared && verified == self.verified {
             return false;
         }
         self.shared = next;
+        self.verified = verified;
         if let Shown::Ready(open) = &self.shown {
-            self.texts = Texts::of(open, &self.shared);
+            self.texts = Texts::of(open, &self.shared, &self.verified);
             self.rows = plan(&open.page, self.texts.recent.len(), self.texts.playlists.len());
             set_rows(&self.list, self.rows.len());
             remeasure_header(&self.list);
@@ -988,15 +1012,20 @@ mod tests {
             updated_at: 1,
         };
         // `user()` lists the account's playlist under the nil id.
-        let rows =
-            public_playlists(&page, &[shared(0, "Sera", 1), shared(7, "Mix", 3), shared(8, "Solo uno", 1)]);
+        // Playlist 7 is owned on this device; 8 could have been put there by anyone under this handle.
+        let verified = HashSet::from([Uuid::from_u128(7)]);
+        let rows = public_playlists(
+            &page,
+            &[shared(0, "Sera", 1), shared(7, "Mix", 3), shared(8, "Solo uno", 1)],
+            &verified,
+        );
         let names: Vec<&str> = rows.iter().map(|(_, name, _)| name.as_ref()).collect();
         assert_eq!(names, ["Sera", "Mix", "Solo uno"]);
         assert_eq!(rows[1].2.as_ref(), "Playlist pubblica · 3 brani");
-        assert_eq!(rows[2].2.as_ref(), "Playlist pubblica · 1 brano");
+        assert_eq!(rows[2].2.as_ref(), "Link condiviso, non verificata · 1 brano");
         // Without any from the account the share site's alone make the section.
         let none = UserPage { playlists: Vec::new(), ..page };
-        assert_eq!(public_playlists(&none, &[shared(7, "Mix", 3)]).len(), 1);
+        assert_eq!(public_playlists(&none, &[shared(7, "Mix", 3)], &verified).len(), 1);
         assert!(plan(&none, 0, 1).contains(&Row::Heading(Section::Playlists)));
         assert!(!plan(&none, 0, 0).contains(&Row::Heading(Section::Playlists)));
     }
@@ -1009,7 +1038,7 @@ mod tests {
             page: user(Relation::Me, None),
             recent: Arc::from(vec![t1.clone(), t2.clone(), t1.clone(), t2.clone()]),
         };
-        let texts = Texts::of(&open, &[]);
+        let texts = Texts::of(&open, &[], &HashSet::new());
         let ids: Vec<Uuid> = texts.recent_tracks.iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![t1.id, t2.id]);
         assert_eq!(texts.recent.len(), 2);

@@ -183,7 +183,7 @@ pub enum StageViewEvent {
     Close,
     /// The Cover / Video switch.
     Video(bool),
-    /// The full-screen clip on or off (no button asks for it any more; only a video build still leaves it).
+    /// The full-screen clip on or off.
     #[cfg_attr(not(feature = "video"), allow(dead_code))]
     Full(bool),
 }
@@ -820,11 +820,17 @@ impl StageView {
                 );
             }
         }
+        let lyrics_entity = entity.clone();
         let lyrics_btn = IconButton::new("stage-full-lyrics", sprite::ICON_LYRICS)
             .tooltip("Testo e copertina", None)
             .on_click(move |_, _, cx| {
                 // Turns the clip off (and keeps it off): the stage shows the cover and the lyrics.
-                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(false))).ok();
+                lyrics_entity.update(cx, |_, cx| cx.emit(StageViewEvent::Video(false))).ok();
+            });
+        let exit = IconButton::new("stage-full-exit", sprite::ICON_FULLSCREEN_EXIT)
+            .tooltip("Esci dallo schermo intero", Some("Esc"))
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |_, cx| cx.emit(StageViewEvent::Full(false))).ok();
             });
         let scrim = || md::window().opacity(0.72);
         Some(
@@ -846,7 +852,7 @@ impl StageView {
                         .flex()
                         .justify_end()
                         .bg(scrim())
-                        .child(Self::float([lyrics_btn.into_any_element()])),
+                        .child(Self::float([lyrics_btn.into_any_element(), exit.into_any_element()])),
                 )
                 .child(
                     div()

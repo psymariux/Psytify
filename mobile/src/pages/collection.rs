@@ -71,16 +71,7 @@ pub(super) fn playlist(id: Uuid, snapshot: &Snapshot) -> Built {
     // only says why it does not toggle.
     let can_publish = snapshot.social.account.me().is_some();
     let public = playlist.public && can_publish;
-    let handle =
-        snapshot.collab.playlists.get(&playlist.id).map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
-            psytify_core::collab::effective_handle(
-                profile.map(|p| p.handle.as_str()),
-                &snapshot.collab.guest_handle,
-            )
-        });
-    let remote_id = snapshot.collab.playlists.get(&playlist.id).map_or(playlist.id, |c| c.remote_playlist_id);
-    let share_url = snapshot.collab.share_url(&handle, remote_id);
-    page.action(PageAction::Share, Target::SharePlaylist(share_url, playlist.id));
+    page.action(PageAction::Share, Target::SharePlaylist(playlist.id));
     page.action(
         PageAction::Collaborate,
         Target::Dialog(Request::Collab { id: playlist.id, name: playlist.name.clone() }),

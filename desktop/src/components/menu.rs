@@ -15,7 +15,7 @@ use crate::theme::md::{self, MdText};
 use crate::theme::{dp, to_dp};
 
 /// The most a menu panel takes of the window's height.
-const MENU_MAX_H_SHARE: f32 = 0.8;
+pub const MENU_MAX_H_SHARE: f32 = 0.8;
 
 #[derive(IntoElement)]
 pub struct MenuItem {
@@ -111,6 +111,7 @@ impl RenderOnce for MenuItem {
         let mut row = wired
             .element
             .relative()
+            .flex_none()
             .h(dp(48.0))
             .w_full()
             .flex()
@@ -142,12 +143,19 @@ impl RenderOnce for MenuItem {
 /// Pannello del menu: fill `SURFACE_RAISED`, bordo `LINE_STRONG`, tacca 2, ombra dura di 2 AP.
 #[derive(IntoElement)]
 pub struct MenuPanel {
+    id: ElementId,
     children: Vec<AnyElement>,
 }
 
 impl MenuPanel {
     pub fn new() -> Self {
-        Self { children: Vec::new() }
+        Self { id: "menu-panel".into(), children: Vec::new() }
+    }
+
+    /// Sets the element id used for scroll/state tracking (must be unique when two panels render together).
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     pub fn item(mut self, item: MenuItem) -> Self {
@@ -164,7 +172,7 @@ impl MenuPanel {
     /// Separatore fra gruppi: 1 AP con `SPACE_2` sopra e sotto.
     pub fn separator(mut self) -> Self {
         let line = div().h(dp(1.0)).w_full().bg(md::c(md::scheme().outline_variant));
-        self.children.push(div().py(dp(8.0)).child(line).into_any_element());
+        self.children.push(div().flex_none().py(dp(8.0)).child(line).into_any_element());
         self
     }
 }
@@ -183,7 +191,7 @@ impl RenderOnce for MenuPanel {
         // At most `MENU_MAX_H_SHARE` of the window tall: a taller list scrolls instead of overflowing.
         let max_h = to_dp(window.viewport_size().height) * MENU_MAX_H_SHARE;
         div()
-            .id("menu-panel")
+            .id(self.id)
             .relative()
             .w(dp(MENU_W))
             .max_h(dp(max_h))

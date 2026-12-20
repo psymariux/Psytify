@@ -521,8 +521,8 @@ pub(crate) enum Target {
     Copy(String),
     /// Put this text on the clipboard and show a notice.
     CopyNotify(String, String),
-    /// Copy the public link of a library playlist and publish it on the share site.
-    SharePlaylist(String, Uuid),
+    /// Copy the public link of a library playlist, publishing it first when it has no share slug yet.
+    SharePlaylist(Uuid),
 }
 
 /// What a row watches to show its state: a track of the queue or an import.
@@ -973,15 +973,49 @@ impl PageHandle {
                 self.inner.listener().notice(notice, false);
                 Tap::Copy { text }
             }
-            Target::SharePlaylist(text, id) => {
-                self.inner.listener().notice("Link della playlist copiato".to_owned(), false);
-                // The share site must have the playlist for the link to open; a Worker that is
-                // down comes back as a collab notice.
-                self.inner.send(Command::Collab(CollabCmd::Share { id }));
-                Tap::Copy { text }
+            Target::SharePlaylist(id) => {
+                // Match desktop (`collection_page.rs`): until the share site gives an owned playlist
+                // its slug URL, ask the core to publish it so `CollabEvent::Shared` can hand back
+                // the real URL instead of copying a raw UUID link.
+                match share_playlist_outcome(self.inner.snapshot().as_deref(), id) {
+                    ShareOutcome::Prepare(id) => {
+                        self.inner.send(Command::Collab(CollabCmd::Share { id }));
+                        self.inner.listener().notice("Preparo il link della playlist…".to_owned(), false);
+                        Tap::Nothing
+                    }
+                    ShareOutcome::Copy(url) => {
+                        self.inner.listener().notice("Link della playlist copiato".to_owned(), false);
+                        Tap::Copy { text: url }
+                    }
+                }
             }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShareOutcome {
+    Prepare(Uuid),
+    Copy(String),
+}
+
+fn share_playlist_outcome(snapshot: Option<&Snapshot>, id: Uuid) -> ShareOutcome {
+    let Some(snapshot) = snapshot else {
+        return ShareOutcome::Prepare(id);
+    };
+    let info = snapshot.collab.playlists.get(&id);
+    let owned = info.is_none_or(|info| info.role == psytify_core::collab::CollabRole::Owner);
+    let remote_id = info.map_or(id, |info| info.remote_playlist_id);
+    if owned && !snapshot.collab.has_share_name(remote_id) {
+        return ShareOutcome::Prepare(id);
+    }
+    let handle = info.map(|c| c.owner_handle.clone()).unwrap_or_else(|| {
+        psytify_core::collab::effective_handle(
+            snapshot.social.account.profile().map(|p| p.handle.as_str()),
+            &snapshot.collab.guest_handle,
+        )
+    });
+    ShareOutcome::Copy(snapshot.collab.share_url(&handle, remote_id))
 }
 
 #[uniffi::export]

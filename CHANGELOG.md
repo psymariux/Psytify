@@ -6,6 +6,20 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-20
+
+### Fixed
+- **Desktop track menu**: laid out the main menu and Playlists/Qualities side panels as one popup so side panels snap cleanly without overlapping the main menu; assigned distinct panel IDs, fixed row scrolling on shorter viewports, added `clamp_side_offset` to keep side panels inside the window height, and wired menu download/choice notices through `locale::S`.
+- **Desktop UI**: restored the fullscreen video exit button (`stage-full-exit`), aligned the Library DJ row with «Brani che ti piacciono», refined Search Explore heading hierarchy and genre title weight, labelled external share-site playlists as unverified («Link condiviso, non verificata»), and clamped the Wrapped summary button width for clean padding on compact windows.
+- **Wrapped year**: report now uses `ServerWrapped.year` with fallback to the local season.
+- **Own-playlist deep links**: `/p/<handle>/<slug>` now resolves the bound local copy so desktop and Android open your own playlists editable instead of read-only.
+- **Share & visibility flows**: busy playlists now emit a notice on `Share` and `SetPublic`, already-named playlists immediately return their share link, and mobile prepares a slug for unnamed owned playlists instead of copying raw UUIDs.
+- **Profile freshness & restore cleanup**: `user_page` requests now carry tickets so stale slow responses cannot overwrite newer cached profiles, and session-restore errors clear profile caches and tickets.
+- **Search & tests**: stopped `broaden_search` from splitting band names on `" and "`, and fixed the flaky locale test by reading texts per locale without mutating the process-global locale.
+
+### Security
+- **Share links & Worker hardening**: extended playlist slug suffixes from 6 to 16 characters (~80 bits), moved the `psytify-share` Worker to custom domain `sharemusic.psymariux.dev`, enforced bearer auth before D1 lookup on `PATCH /p/<handle>/<slug>` to remove a slug-existence oracle, made `updated_at`/`addedAt` monotonically increasing (CAS-safe) with duplicate checks before `MAX_TRACKS`, preserved `cover_url` on republish, rejected non-boolean `public` flags, embedded URL credentials, and whitespace-padded path segments, normalized UUIDs to lowercase, URL-encoded profile JSON paths, and fixed `allocateSlug` collision fallback truncation.
+
 ## [0.8.8] - 2026-12-17
 
 ### Added

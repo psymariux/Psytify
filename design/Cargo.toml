@@ -20,7 +20,7 @@ serde_json = "1"
 # Rust port of Google's material-color-utilities: the same algorithms MaterialKolor runs in the reference design, so
 # the static schemes and the per-artwork schemes match it. 0.4 (not 0.5) keeps the workspace
 # `rust-version`; its `ahash` and `indexmap` are already in the graph.
-material-colors = "0.4.2"
+material-colors = "0.5.0"
 
 [lints]
 workspace = true

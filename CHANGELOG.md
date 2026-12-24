@@ -27,7 +27,7 @@ All notable changes are documented here. The format follows
 - **Autoplay** no longer brings your downloaded songs back whenever the server has nothing new to add: with a single download it was that one song, again and again. They stand in only when the server cannot be reached.
 - **Player bar** (desktop): the buttons beside the clip button no longer jump from one song to the next.
 - **Home** (desktop): «Pausa» no longer flips back to «Riproduci» while a song is loading.
-- **Less memory** (Linux): freed songs and covers go back to the system instead of piling up, and OpenGL is no longer loaded beside Vulkan on machines with an integrated GPU next to an NVIDIA one. After eight songs: about 210 MB of resident memory instead of 350. A full-screen video clip takes more processor (about 40% of a core instead of 28%).
+- **Less memory** (Linux): freed songs and covers go back to the system instead of piling up, and OpenGL is no longer loaded beside Vulkan on machines with an integrated GPU next to an NVIDIA one. After eight songs: about 210 MB of resident memory instead of 350. A full-screen video clip takes a little more processor (about 31% of a core instead of 27%).
 - **Chiedi al DJ**: a catalogue playlist that does not open no longer ends the request, a busy catalogue is asked once more, and songs of a decade are kept when the server only knows the date of a reissue.
 - **Playback**: a track that does not open or stops halfway is retried, then tried at another quality and looked up again in the catalogue; only if everything fails is it skipped, with a notice, and the queue goes on.
 - **DJ**: the time of day it speaks of is the local one, and a set no longer repeats the same artist in a row when it can avoid it.

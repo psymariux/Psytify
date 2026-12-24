@@ -13,7 +13,8 @@
 //!
 //! Measured again after eight songs played one after the other (PSS): 280 MB; 274 MB without OpenGL; 148–179 MB
 //! with `MALLOC_MMAP_THRESHOLD_` fixed too. Without it glibc raises the threshold as songs are freed, then keeps
-//! their memory for itself. The price: a full-screen video clip takes about 40% of a core instead of 28%.
+//! their memory for itself. The price falls on a full-screen video clip, whose frames are asked for again thirty
+//! times a second: 40% of a core instead of 27%. With huge pages for those blocks it is 31%, at the same memory.
 //! jemalloc as the Rust allocator was tried and kept 235–257 MB.
 
 /// Whoever finds it set has already been through here: this avoids re-launching forever.
@@ -23,6 +24,8 @@ const ADDED: &str = "PSYTIFY_ENV_ADDED";
 
 /// Blocks this large go back to the system as soon as they are freed (glibc's starting threshold, kept there).
 const MMAP_THRESHOLD: (&str, &str) = ("MALLOC_MMAP_THRESHOLD_", "131072");
+/// Those blocks ask the kernel for huge pages: far fewer page faults when one is taken and given back often.
+const HUGE_PAGES: (&str, &str) = ("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1");
 /// An empty list of EGL drivers: GPUI then finds no OpenGL, which it would otherwise load beside Vulkan.
 const NO_EGL: (&str, &str) = ("__EGL_VENDOR_LIBRARY_FILENAMES", "/dev/null");
 
@@ -62,6 +65,9 @@ fn lean_env(
     }
     if !is_set(MMAP_THRESHOLD.0) {
         changes.push(MMAP_THRESHOLD);
+    }
+    if !is_set(HUGE_PAGES.0) {
+        changes.push(HUGE_PAGES);
     }
     if leaves_nvidia_driver_unloaded(manifests, &is_set) {
         // Vulkan only: wgpu's OpenGL would load the NVIDIA and Mesa EGL libraries anyway.
@@ -191,6 +197,12 @@ mod tests {
     fn freed_songs_go_back_to_the_system() {
         assert!(on_amd(&[], nothing_set).contains(&MMAP_THRESHOLD));
         assert!(!on_amd(&[], |name| name == MMAP_THRESHOLD.0).contains(&MMAP_THRESHOLD));
+    }
+
+    #[test]
+    fn huge_pages_are_asked_for_unless_the_user_tuned_glibc() {
+        assert!(on_amd(&[], nothing_set).contains(&HUGE_PAGES));
+        assert!(!on_amd(&[], |name| name == HUGE_PAGES.0).contains(&HUGE_PAGES));
     }
 
     #[test]

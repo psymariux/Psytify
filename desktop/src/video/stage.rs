@@ -26,8 +26,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::md::shape::paint_dither_veil;
-use crate::theme::Ap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, Div, Entity, EventEmitter, Hsla, IntoElement, ParentElement,
@@ -685,7 +683,10 @@ impl Render for VideoStage {
                         let _ = window.paint_image(target, target, corners, image, 0, false);
                     }
                     // The dissolve covers the frame or the cover under it.
-                    paint_dither_veil(window, bounds, Ap::of(window), veil, ground, dp(radius));
+                    if veil > 0 {
+                        let veil = ground.opacity(f32::from(veil) / 4.0);
+                        window.paint_quad(gpui::fill(bounds, veil).corner_radii(dp(radius)));
+                    }
                 });
             },
         )

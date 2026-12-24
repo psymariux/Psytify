@@ -32,6 +32,8 @@ pub struct Card {
     soft: bool,
     /// A solid ground for the soft card instead of the wash, see [`Card::field`].
     field: Option<psytify_design::tokens::color::Rgba>,
+    /// No padding, see [`Card::flush`].
+    flush: bool,
 }
 
 impl Card {
@@ -46,6 +48,7 @@ impl Card {
             children: Vec::new(),
             soft: false,
             field: None,
+            flush: false,
         }
     }
 
@@ -61,6 +64,12 @@ impl Card {
     /// and selected), the focus ring at the same corners; no notch and no border.
     pub fn soft(mut self) -> Self {
         self.soft = true;
+        self
+    }
+
+    /// The soft card without its padding: a picture reaches the edge.
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
         self
     }
 
@@ -155,10 +164,11 @@ impl Card {
     fn render_soft(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let scheme = md::scheme();
         let radius = identity::shape::TILE;
+        let pad = if self.flush { 0.0 } else { SPACE_5 };
         let Some(id) = self.id else {
             return div()
                 .relative()
-                .p(dp(SPACE_5))
+                .p(dp(pad))
                 .rounded(crate::theme::r(radius))
                 .bg(self.field.map_or_else(|| md::alpha(scheme.on_surface, WASH), md::c))
                 .text_color(md::c(scheme.on_surface))
@@ -179,7 +189,7 @@ impl Card {
         let element = wired
             .element
             .relative()
-            .p(dp(SPACE_5))
+            .p(dp(pad))
             .rounded(crate::theme::r(radius))
             .bg(ground)
             .text_color(if self.disabled {

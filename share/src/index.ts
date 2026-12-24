@@ -321,7 +321,7 @@ function renderPage(opts: PageOptions): string {
       --border: #343438;
       --text: #EAE9E6;
       --muted: #929296;
-      --accent: #B5A08A;
+      --accent: #FF8552;
     }
     * { box-sizing: border-box; }
     body {

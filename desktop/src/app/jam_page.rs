@@ -26,8 +26,8 @@ use psytify_core::jam::{self, CODE_LEN, MAX_MEMBERS, MAX_NAME_CHARS};
 use psytify_core::snapshot::{Account, JamEvent, JamPhase, JamView, SocialEvent, SocialView};
 use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
 use psytify_design::tokens::size::cover::ART_ROW;
-use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5};
-use psytify_design::tokens::type_::{TYPE_BODY, TYPE_HEADING, TYPE_META};
+use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
+use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 use psytify_design::{identity, sprite};
 
 use super::PageEvent;
@@ -41,6 +41,7 @@ use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
 use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::person_row::{PersonRow, Status};
+use crate::components::poster::{Cast, Poster};
 use crate::components::search_field::SearchField;
 use crate::components::section::{PageTitle, note_at, title_meta_at};
 use crate::components::tile::Cover;
@@ -824,47 +825,44 @@ impl JamPage {
         )
     }
 
-    /// The card to start a jam: name, «Crea una jam», code and «Entra», the error and «Riprova».
+    /// To start a jam: the poster with «Crea una jam», then the quiet form with the name and a friend's code,
+    /// the error and «Riprova».
     fn start_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut body =
-            div()
-                .flex()
-                .flex_col()
-                .gap(dp(SPACE_4))
-                .child(div().type_role(TYPE_HEADING).text_color(col(TEXT_PRIMARY)).child("Ascolta insieme"))
-                .child(div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(format!(
-                    "Fino a {MAX_MEMBERS} persone ascoltano la stessa coda. Ognuno suona dal proprio \
-                 dispositivo: la jam condivide solo il brano e la posizione."
-                )))
-                .child(self.name.clone())
-                // The pill keeps its own width: a full-width bar would shout in a Quiet form.
-                .child(
-                    div().flex().child(Button::new("jam-create", "Crea una jam").primary().large().on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Create, cx)),
-                    )),
-                )
-                .child(
-                    div()
-                        .type_role(TYPE_META)
-                        .text_color(col(TEXT_TERTIARY))
-                        .child(format!("Per entrare serve il codice di {CODE_LEN} caratteri.")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(dp(SPACE_3))
-                        .child(div().flex_1().child(self.code.clone()))
-                        .child(
-                            Button::new("jam-join", "Entra")
-                                .secondary()
-                                .large()
-                                .disabled(!self.code_ok)
-                                .on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Join, cx)),
-                                ),
+        let margin = self.frame.margin();
+        let poster = Poster::new(
+            "jam-poster",
+            self.frame.frame.inner,
+            Cast::Crowd,
+            "Ascoltate insieme",
+            format!("Fino a {MAX_MEMBERS} persone sulla stessa coda, ognuna dal proprio dispositivo."),
+        )
+        .action(
+            Button::new("jam-create", "Crea una jam")
+                .primary()
+                .large()
+                .icon(sprite::ICON_PLUS)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Create, cx))),
+        );
+        let label = |text: SharedString| div().type_role(TYPE_BODY).text_color(col(TEXT_PRIMARY)).child(text);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(dp(SPACE_3))
+            .child(label("Hai un codice?".into()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(dp(SPACE_3))
+                    .child(div().flex_1().child(self.code.clone()))
+                    .child(
+                        Button::new("jam-join", "Entra").primary().large().disabled(!self.code_ok).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Join, cx)),
                         ),
-                );
+                    ),
+            )
+            .child(div().pt(dp(SPACE_4)).child(label("Come ti vedono gli altri".into())))
+            .child(self.name.clone());
         if let Some(failure) = &self.model.failure {
             let mut line = div().flex().items_center().gap(dp(SPACE_5)).child(
                 div().flex_1().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(failure.text.clone()),
@@ -878,7 +876,17 @@ impl JamPage {
             }
             body = body.child(line);
         }
-        padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
+        div()
+            .w_full()
+            .px(dp(margin))
+            .pt(dp(SPACE_5))
+            .pb(dp(SPACE_5))
+            .flex()
+            .flex_col()
+            .gap(dp(SPACE_6))
+            .child(poster)
+            .child(body)
+            .into_any_element()
     }
 
     /// The room card: «Codice» with the `LIVE` badge, the code in Geist Mono and «Copia», the line, the
@@ -962,7 +970,7 @@ impl Render for JamPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, Some(&self.list));
         let meta = match self.model.stage {
-            Stage::Idle => "Ascolta insieme ad altri",
+            Stage::Idle => "La stessa musica, nello stesso momento",
             Stage::Connecting => "Connessione in corso…",
             Stage::Open => "Collegato alla stanza",
         };

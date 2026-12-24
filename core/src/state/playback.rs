@@ -37,7 +37,7 @@ use crate::media;
 use crate::offline::{self, LocalFile, LostReason, SavedTrack};
 use crate::player::lyrics::Text;
 use crate::player::stream::StreamBuffer;
-use crate::player::{Advance, AudioOutput, Clock, PlaybackState, Queue, Repeat, WarmCache, eq, seek};
+use crate::player::{Advance, AudioOutput, Clock, PlaybackState, Queue, Repeat, WarmCache, eq, seek, solco};
 use crate::shared::Shared;
 use crate::state::library::LibraryCmd;
 use crate::state::system::{Artwork, System};
@@ -72,6 +72,16 @@ pub const STREAM_RATE_LIMIT_MIN: Duration = Duration::from_secs(5);
 pub const STREAM_RATE_LIMIT_MAX: Duration = Duration::from_secs(60);
 /// Maximum automatic retries on `429` before surfacing the rate-limit error.
 pub const MAX_LOAD_RATE_LIMIT_RETRIES: u32 = 2;
+/// How long to wait before each new attempt at a track that did not open for a passing reason (no answer, a
+/// timeout, a `5xx`): after the last one the next step of the recovery is tried.
+pub const LOAD_RETRY_WAITS: [Duration; 2] = [Duration::from_millis(800), Duration::from_millis(2_500)];
+/// Tracks in a row that may be skipped because they cannot play: past that the problem is not the track, and
+/// the player stops and says so instead of running through the whole queue.
+pub const MAX_SKIPS_IN_A_ROW: u32 = 4;
+/// A track that ends this long before its end with its download broken was cut off, not finished.
+const CUT_OFF_MARGIN: Duration = Duration::from_secs(6);
+/// How many times a track cut off by the network is picked up again where it was.
+const MAX_CUT_OFFS: u32 = 3;
 /// Cooldown applied to `Warm` / `warm_ahead` / `prefetch_next` after a `429`.
 pub const WARM_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(20);
 
@@ -285,6 +295,8 @@ pub enum PlaybackEvent {
     AlbumStarted,
     /// The album asked for did not arrive.
     PlayFailed(AppError),
+    /// This track cannot play in any way and the queue has gone on to the next one.
+    Skipped(Arc<Track>),
     /// The system asked to bring the window to the front (the desktop widget).
     Raise,
 }
@@ -579,6 +591,8 @@ pub(crate) struct Playback {
     /// The (ticket, last track) automatic playback was already asked for: a failed or empty answer is not asked
     /// again until the queue or its last track changes (the tick would otherwise repeat it).
     autoplay_tried: Option<(u64, Uuid)>,
+    /// The last automatic playback request did not reach the server: only then do the device's tracks stand in.
+    autoplay_offline: bool,
     /// The tracks started lately, newest last (bounded): automatic playback does not offer them again.
     recent: VecDeque<Uuid>,
     /// The tracks on the device: automatic playback falls back to them with no network.
@@ -630,6 +644,14 @@ pub(crate) struct Playback {
     /// What the system and Discord show.
     system: System,
     load_rate_limit_retries: u32,
+    /// Attempts already made at the current track after a passing failure ([`LOAD_RETRY_WAITS`]).
+    load_retries: u32,
+    /// The current track is asked for in this quality instead of the chosen one, which did not play.
+    other_quality: Option<Quality>,
+    /// Tracks skipped since the last one that played.
+    skipped: u32,
+    /// The track last cut off by the network and how many times it was picked up again.
+    cut_off: Option<(Uuid, u32)>,
     retry_load_armed: bool,
     warm_cooldown_until: Option<Instant>,
     last_now: Option<Instant>,
@@ -689,6 +711,7 @@ impl Playback {
             before_mute: None,
             autoplay_ask: None,
             autoplay_tried: None,
+            autoplay_offline: false,
             recent: VecDeque::new(),
             saved: Shared::default(),
             group: false,
@@ -716,6 +739,10 @@ impl Playback {
             auto_eq_cache: eq::AutoEqCache::default(),
             system: System::default(),
             load_rate_limit_retries: 0,
+            load_retries: 0,
+            other_quality: None,
+            skipped: 0,
+            cut_off: None,
             retry_load_armed: false,
             warm_cooldown_until: None,
             last_now: None,
@@ -1147,10 +1174,12 @@ impl Playback {
             }
             PlaybackCmd::HealFailed(old) => {
                 if self.view.queue.current().is_some_and(|t| t.id == old) {
-                    self.set_state(PlaybackState::Error(
+                    self.give_up(
                         "Questo brano non è più disponibile sul server e non l'ho ritrovato nel catalogo."
                             .into(),
-                    ));
+                        now,
+                        effects,
+                    );
                 }
             }
             PlaybackCmd::PatchCovers(fresh) => {
@@ -1212,7 +1241,7 @@ impl Playback {
                     effects.push(Effect::Run(effect::Job::Playback(Job::Load {
                         api: self.api.clone(),
                         track_id,
-                        quality: self.view.quality,
+                        quality: self.load_quality(),
                         generation: self.view.generation,
                         local: None,
                     })));
@@ -1232,7 +1261,7 @@ impl Playback {
                 {
                     self.lost_files.push((track.id, reason));
                 }
-                self.loaded(generation, result, effects);
+                self.loaded(generation, result, now, effects);
             }
             Done::Warmed { track_id, quality, result } => {
                 if result.as_ref().is_err_and(is_rate_limited) {
@@ -1448,11 +1477,11 @@ impl Playback {
                 && !stream.is_cancelled()
             {
                 let stream = stream.clone();
-                self.loaded(generation, Ok(stream), effects);
+                self.loaded(generation, Ok(stream), now, effects);
                 return;
             }
             if let Some(stream) = self.warm.take(track_id, quality) {
-                self.loaded(generation, Ok(stream), effects);
+                self.loaded(generation, Ok(stream), now, effects);
                 return;
             }
         }
@@ -1476,6 +1505,8 @@ impl Playback {
         self.stop_after = None;
         self.last_polled = Duration::ZERO;
         self.load_rate_limit_retries = 0;
+        self.load_retries = 0;
+        self.other_quality = None;
         if std::mem::take(&mut self.retry_load_armed) {
             effects.push(Effect::CancelTimer(TimerKey::Playback(Timer::RetryLoad)));
         }
@@ -1497,7 +1528,13 @@ impl Playback {
     }
 
     /// The open track of load `generation` has arrived, or did not open.
-    fn loaded(&mut self, generation: u64, result: Result<StreamBuffer, AppError>, effects: &mut Vec<Effect>) {
+    fn loaded(
+        &mut self,
+        generation: u64,
+        result: Result<StreamBuffer, AppError>,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
         if generation != self.view.generation {
             return;
         }
@@ -1514,7 +1551,7 @@ impl Playback {
                         self.view_mut().auto_eq_gains = next;
                     }
                 }
-                self.starting = Some((track_id, self.view.quality, stream.clone()));
+                self.starting = Some((track_id, self.load_quality(), stream.clone()));
                 effects.push(Effect::Audio(AudioOp::Play {
                     stream,
                     volume: self.view.volume,
@@ -1523,14 +1560,7 @@ impl Playback {
                     cached_auto_eq,
                 }));
             }
-            Err(err) if err.is_not_found() => {
-                // The server no longer has this track (database recreated): the frontend finds it again in the
-                // official catalog, once per track.
-                match self.view.queue.current().cloned().filter(|track| self.healing.insert(track.id)) {
-                    Some(track) => self.heal.push(Arc::new(track)),
-                    None => self.set_state(PlaybackState::Error(err.to_string())),
-                }
-            }
+            Err(err) if err.is_not_found() => self.find_again(err, now, effects),
             Err(err) if is_rate_limited(&err) => {
                 let retry_after = self.take_retry_after();
                 self.record_warm_cooldown(retry_after);
@@ -1543,8 +1573,112 @@ impl Playback {
                     self.set_state(PlaybackState::Error(err.to_string()));
                 }
             }
-            Err(err) => self.set_state(PlaybackState::Error(err.to_string())),
+            Err(err) => self.recover(err, now, effects),
         }
+    }
+
+    /// The quality the current track is asked for in: the chosen one, unless that version did not play.
+    fn load_quality(&self) -> Quality {
+        self.other_quality.unwrap_or(self.view.quality)
+    }
+
+    /// The current track did not open. Everything that can still make it play is tried, in order: the same
+    /// request again if the failure may pass, the other quality (a version may be missing or broken alone),
+    /// the same song found again in the official catalogue, and only then the next track of the queue.
+    fn recover(&mut self, err: AppError, now: Instant, effects: &mut Vec<Effect>) {
+        let passing = match &err {
+            AppError::Network | AppError::Timeout => true,
+            AppError::Api { status, .. } => *status >= 500,
+            _ => false,
+        };
+        if passing && let Some(wait) = LOAD_RETRY_WAITS.get(self.load_retries as usize) {
+            self.load_retries += 1;
+            self.retry_load_armed = true;
+            effects.push(Effect::Timer { key: TimerKey::Playback(Timer::RetryLoad), after: *wait });
+            return;
+        }
+        if matches!(err, AppError::Network | AppError::Timeout | AppError::AudioDevice) {
+            // The connection or the sound output, not the track: the next one would fail the same way.
+            self.set_state(PlaybackState::Error(err.to_string()));
+            return;
+        }
+        let Some(track_id) = self.view.queue.current().map(|t| t.id) else {
+            self.set_state(PlaybackState::Error(err.to_string()));
+            return;
+        };
+        if self.other_quality.is_none() {
+            let other = match self.view.quality {
+                Quality::Lossless => Quality::Standard,
+                Quality::Standard => Quality::Lossless,
+            };
+            self.other_quality = Some(other);
+            self.set_state(PlaybackState::Loading { track_id });
+            effects.push(Effect::Run(effect::Job::Playback(Job::Load {
+                api: self.api.clone(),
+                track_id,
+                quality: other,
+                generation: self.view.generation,
+                local: None,
+            })));
+            return;
+        }
+        self.find_again(err, now, effects);
+    }
+
+    /// The server does not have this track any more, or has no version of it that plays: the catalogue looks
+    /// for the same song again, once per track. A second time, the queue goes on.
+    fn find_again(&mut self, err: AppError, now: Instant, effects: &mut Vec<Effect>) {
+        match self.view.queue.current().cloned().filter(|track| self.healing.insert(track.id)) {
+            Some(track) => {
+                self.set_state(PlaybackState::Loading { track_id: track.id });
+                self.heal.push(Arc::new(track));
+            }
+            None => self.give_up(err.to_string(), now, effects),
+        }
+    }
+
+    /// Nothing made the current track play: the next one starts, with a notice, so one broken track never
+    /// stops the music. It stays in error when there is nothing after it, when the music is shared with a
+    /// group (the group decides the track) or after [`MAX_SKIPS_IN_A_ROW`].
+    fn give_up(&mut self, message: String, now: Instant, effects: &mut Vec<Effect>) {
+        let next = self.view.queue.upcoming().next().is_some();
+        let Some(track) = self.view.queue.current().cloned().filter(|_| next) else {
+            self.set_state(PlaybackState::Error(message));
+            return;
+        };
+        if self.group || self.skipped >= MAX_SKIPS_IN_A_ROW {
+            self.set_state(PlaybackState::Error(message));
+            return;
+        }
+        self.skipped += 1;
+        // A set of the DJ whose first track is broken still waits for the voice.
+        self.hold_next = self.held;
+        self.raise(PlaybackEvent::Skipped(Arc::new(track)));
+        if self.queue_mut().advance(Advance::Skip).is_some() {
+            self.start_current(now, effects);
+        } else {
+            self.set_state(PlaybackState::Error(message));
+        }
+    }
+
+    /// The audio has run out of samples because the download broke, well before the end of the track: it is
+    /// opened again and resumes where it was. `false` if the track had really finished.
+    fn resume_cut_off(&mut self, position: Duration, now: Instant, effects: &mut Vec<Effect>) -> bool {
+        let Some(track) = self.view.queue.current() else { return false };
+        let (track, length) = (track.id, track.duration());
+        let broken = self.cached.as_ref().is_some_and(|(id, _, stream)| *id == track && stream.is_failed());
+        if !broken || position + CUT_OFF_MARGIN >= length {
+            return false;
+        }
+        let times = self.cut_off.filter(|(id, _)| *id == track).map_or(0, |(_, times)| times);
+        if times >= MAX_CUT_OFFS {
+            return false;
+        }
+        self.cached = None;
+        self.start_current(now, effects);
+        self.cut_off = Some((track, times + 1));
+        self.target = Some(Target { track, position, playing: true, seek: None });
+        true
     }
 
     /// The audio output has answered the request to start the track.
@@ -1566,9 +1700,10 @@ impl Playback {
                 })));
                 return;
             }
-            self.set_state(PlaybackState::Error(err.to_string()));
+            self.recover(err, now, effects);
             return;
         }
+        self.skipped = 0;
         // The previous track's download, if it has not finished, is no longer needed.
         if let Some((previous_id, _, previous)) = self.cached.replace((track_id, quality, stream))
             && previous_id != track_id
@@ -1842,7 +1977,10 @@ impl Playback {
             return;
         }
         if finished {
-            self.track_ended(now, effects);
+            let reached = position.max(self.last_polled);
+            if !self.resume_cut_off(reached, now, effects) {
+                self.track_ended(now, effects);
+            }
             return;
         }
         // Listened time follows the audio's real position: a seek is a jump, not listening, and
@@ -1983,7 +2121,7 @@ impl Playback {
     }
 
     /// The tracks on the device that are not queued or recent: what automatic playback falls back to when the
-    /// server gives nothing (offline).
+    /// server cannot be reached.
     fn offline_tracks(&mut self, skip: &HashSet<Uuid>) -> Vec<Track> {
         let mut found: Vec<Track> = self
             .saved
@@ -2013,6 +2151,7 @@ impl Playback {
             return;
         };
         self.autoplay_ask = None;
+        self.autoplay_offline = matches!(result, Err(AppError::Network | AppError::Timeout));
         let fresh = match result {
             Ok(page) => self.autoplay_pick(page.tracks),
             Err(_) => Vec::new(),
@@ -2045,7 +2184,9 @@ impl Playback {
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
-        if fresh.is_empty() {
+        // Only without a server: a server that answered with nothing new must not bring back the same downloaded
+        // song every time (with one download, that song alone).
+        if fresh.is_empty() && self.autoplay_offline {
             let skip = self.autoplay_skip();
             fresh = self.offline_tracks(&skip);
         }
@@ -2156,6 +2297,9 @@ impl Job {
                     Ok(api) => api::warm_audio(api, track_id, quality).await,
                     Err(err) => Err(err),
                 };
+                if whole && let Ok(stream) = &result {
+                    solco::ahead(track_id, stream);
+                }
                 Done::Warmed { track_id, quality, result }
             }
             Self::Autoplay { api, artist, ticket } => {
@@ -2589,7 +2733,12 @@ mod tests {
         assert!(rig.loads().is_empty());
 
         // After an error, Play retries the same track with a new load.
-        rig.done(Done::Loaded { generation: 1, result: Err(AppError::Network), lost: None });
+        for _ in 0..LOAD_RETRY_WAITS.len() {
+            load_fails(&mut rig, AppError::Network);
+            fire_retry(&mut rig);
+        }
+        rig.jobs.clear();
+        load_fails(&mut rig, AppError::Network);
         assert_eq!(rig.state(), PlaybackState::Error(AppError::Network.to_string()));
         rig.cmd(PlaybackCmd::Toggle);
         assert_eq!((rig.state(), rig.view().generation), (PlaybackState::Loading { track_id: id(2) }, 2));
@@ -2712,6 +2861,137 @@ mod tests {
         assert_eq!(rig.state(), PlaybackState::Error(AppError::AudioDevice.to_string()));
         assert!(rig.library().is_empty(), "un brano che non suona non è un ascolto");
         assert!(!rig.armed, "in errore il battito non gira: niente tempo ascoltato");
+    }
+
+    /// The current load, answered with `err`.
+    fn load_fails(rig: &mut Rig, err: AppError) {
+        let generation = rig.view().generation;
+        rig.done(Done::Loaded { generation, result: Err(err), lost: None });
+    }
+
+    fn server_error() -> AppError {
+        AppError::Api { status: 503, code: "unavailable".into(), message: "giù".into() }
+    }
+
+    fn fire_retry(rig: &mut Rig) {
+        let mut effects = Vec::new();
+        rig.playback.fire(Timer::RetryLoad, rig.now, &mut effects);
+        rig.record(effects);
+    }
+
+    fn qualities(rig: &mut Rig) -> Vec<Quality> {
+        std::mem::take(&mut rig.jobs)
+            .iter()
+            .filter_map(|job| match job {
+                Job::Load { quality, .. } => Some(*quality),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_passing_failure_is_tried_again_before_anything_else() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(1, 200)].into(), start: 0 });
+        rig.jobs.clear();
+        rig.retry_loads.clear();
+        load_fails(&mut rig, AppError::Network);
+        assert_eq!(rig.retry_loads, [Some(LOAD_RETRY_WAITS[0])]);
+        assert!(matches!(rig.state(), PlaybackState::Loading { .. }), "still opening, no error shown");
+        fire_retry(&mut rig);
+        assert_eq!(qualities(&mut rig), [Quality::Lossless]);
+        load_fails(&mut rig, AppError::Timeout);
+        fire_retry(&mut rig);
+        rig.jobs.clear();
+        // With no network the queue does not run away: the player says why and waits.
+        load_fails(&mut rig, AppError::Network);
+        assert_eq!(rig.state(), PlaybackState::Error(AppError::Network.to_string()));
+        assert!(rig.jobs.is_empty() && rig.playback.take_heal().is_empty());
+    }
+
+    #[test]
+    fn a_track_that_does_not_open_tries_the_other_quality_then_the_catalogue_then_the_next_one() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(1, 200), track(2, 200)].into(), start: 0 });
+        rig.jobs.clear();
+        load_fails(&mut rig, AppError::AudioDecode);
+        assert_eq!(qualities(&mut rig), [Quality::Standard], "the other version of the same track");
+        load_fails(&mut rig, AppError::AudioDecode);
+        assert_eq!(rig.playback.take_heal().len(), 1, "then the same song in the catalogue");
+        assert!(matches!(rig.state(), PlaybackState::Loading { .. }));
+        rig.cmd(PlaybackCmd::HealFailed(id(1)));
+        assert_eq!(rig.current(), Some(id(2)), "one broken track does not stop the music");
+        assert_eq!(qualities(&mut rig), [Quality::Lossless], "the next one starts in the chosen quality");
+        let event = rig.view().event.clone().expect("announced").event;
+        assert!(matches!(event, PlaybackEvent::Skipped(track) if track.id == id(1)));
+    }
+
+    #[test]
+    fn audio_the_output_cannot_decode_takes_the_same_way() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(1, 200)].into(), start: 0 });
+        let (_, generation) = rig.loads().pop().unwrap();
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Err(AppError::AudioDecode)));
+        assert_eq!(qualities(&mut rig), [Quality::Standard]);
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert!(rig.view().is_playing());
+        // The sound output missing is not the track's fault.
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(1, 200), track(2, 200)].into(), start: 0 });
+        let (_, generation) = rig.loads().pop().unwrap();
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Err(AppError::AudioDevice)));
+        assert_eq!(rig.state(), PlaybackState::Error(AppError::AudioDevice.to_string()));
+        assert_eq!(rig.current(), Some(id(1)));
+    }
+
+    #[test]
+    fn a_server_with_nothing_that_plays_stops_the_queue_instead_of_running_through_it() {
+        let mut rig = Rig::new();
+        let tracks: Vec<Track> = (1..=12).map(|n| track(n, 200)).collect();
+        rig.cmd(PlaybackCmd::Play { tracks: tracks.into(), start: 0 });
+        for _ in 0..12 {
+            for _ in 0..LOAD_RETRY_WAITS.len() {
+                load_fails(&mut rig, server_error());
+                fire_retry(&mut rig);
+            }
+            load_fails(&mut rig, server_error());
+            load_fails(&mut rig, server_error());
+            let Some(lost) = rig.playback.take_heal().pop() else { break };
+            rig.cmd(PlaybackCmd::HealFailed(lost.id));
+            if matches!(rig.state(), PlaybackState::Error(_)) {
+                break;
+            }
+        }
+        assert!(matches!(rig.state(), PlaybackState::Error(_)));
+        assert_eq!(rig.current(), Some(id(1 + u128::from(MAX_SKIPS_IN_A_ROW))));
+    }
+
+    #[test]
+    fn a_track_cut_off_by_the_network_resumes_where_it_was() {
+        let mut rig = Rig::new();
+        rig.cmd(PlaybackCmd::Play { tracks: vec![track(1, 200), track(2, 200)].into(), start: 0 });
+        let (_, generation) = rig.loads().pop().unwrap();
+        let stream = StreamBuffer::new();
+        rig.done(Done::Loaded { generation, result: Ok(stream.clone()), lost: None });
+        rig.started();
+        stream.fail();
+        rig.elapse(secs(60));
+        rig.poll(secs(60), true);
+        assert_eq!(rig.current(), Some(id(1)), "not the next track");
+        let (again, generation) = rig.loads().pop().expect("opened again");
+        assert_eq!(again, id(1));
+        rig.load_arrives(generation);
+        rig.audio(AudioFact::Started(Ok(())));
+        assert!(rig.ops.iter().any(|op| matches!(op, AudioOp::Seek(at) if *at == secs(60))));
+
+        // At its real end it is over, whatever the download did.
+        rig.ops.clear();
+        rig.elapse(secs(138));
+        rig.poll(secs(198), true);
+        assert_eq!(rig.current(), Some(id(2)));
     }
 
     #[test]
@@ -3019,6 +3299,32 @@ mod tests {
         // 9 is in the index but not on disk (lost), and 1 is the track itself.
         assert_eq!(ids, vec![id(1), id(5), id(6)]);
         assert!(rig.view().is_playing());
+    }
+
+    /// A server that answers with nothing new, or with an error, does not bring the downloaded songs in.
+    #[test]
+    fn an_answering_server_never_gets_the_downloads_instead() {
+        let busy = AppError::Api { status: 429, code: "rate_limited".into(), message: "occupato".into() };
+        for result in [Ok(autoplay_page(Vec::new())), Err(busy)] {
+            let mut rig = Rig::new();
+            let file = local_file(8);
+            rig.playback.set_local(&local_map(&[(5, &file)]));
+            rig.playback.set_saved(
+                &vec![SavedTrack {
+                    track: track(5, 1),
+                    path: file.path.clone(),
+                    format: "flac".into(),
+                    quality: None,
+                    size: file.size,
+                    sha256: String::new(),
+                }]
+                .into(),
+            );
+            rig.play(vec![track(1, 1)], 0);
+            let ticket = autoplay_asks(&mut rig)[0].1;
+            rig.done(Done::Autoplay { ticket, result });
+            assert_eq!(queued(&rig), vec![id(1)]);
+        }
     }
 
     /// The artist has nothing else: other artists' recent releases fill in, and nothing is queued twice.
@@ -4128,12 +4434,13 @@ mod tests {
         rig.load_arrives(generation);
         rig.started();
         assert!(rig.view().is_playing());
-        // An error from a network source stays an error.
+        // A network source that does not decode is no lost file: its other quality is tried.
         rig.cmd(PlaybackCmd::Play { tracks: vec![track(2, 200)].into(), start: 0 });
         let (_, generation, _) = load_jobs(&mut rig).pop().expect("a load");
         rig.load_arrives(generation);
         rig.audio(AudioFact::Started(Err(AppError::AudioDecode)));
-        assert!(matches!(rig.state(), PlaybackState::Error(_)));
+        assert!(rig.playback.take_lost_files().is_empty());
+        assert_eq!(qualities(&mut rig), [Quality::Standard]);
     }
 
     #[test]

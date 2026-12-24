@@ -4625,6 +4625,7 @@ name = "psytify-core"
 version = "0.8.9"
 dependencies = [
  "bytes",
+ "chrono",
  "cpal",
  "dirs 7.0.0",
  "futures-util",

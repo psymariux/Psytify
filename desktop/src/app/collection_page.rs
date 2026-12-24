@@ -46,7 +46,7 @@ use super::track_list::{
     download_state, now_playing, plays, with_links,
 };
 use super::track_menu::TrackMenu;
-use super::{Page, PageEvent};
+use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::Frame;
 use crate::components::indicators::{DownloadState, PlayState};
@@ -222,11 +222,6 @@ pub struct CollectionPage {
 
 impl EventEmitter<PageEvent> for CollectionPage {}
 
-/// The glyph of «Cambia immagine…».
-fn sprite_image_add() -> &'static str {
-    crate::md::icons::ICON_IMAGE_ADD
-}
-
 impl CollectionPage {
     /// This view's equalizer spot, for `Shell`'s layer.
     pub fn spot(&self) -> PlayingSpot {
@@ -281,7 +276,7 @@ impl CollectionPage {
     /// «Cambia immagine…»: the system's file picker, then the preview dialog. Without an account there is
     /// nowhere to keep the image, so the person is told before they pick; a file that is not usable is told
     /// in a notice and no dialog opens.
-    fn pick_cover(&mut self, id: Uuid, name: String, cx: &mut Context<Self>) {
+    pub(super) fn pick_cover(&mut self, id: Uuid, name: String, cx: &mut Context<Self>) {
         if !self.core.read(cx).can_send_cover() {
             let notice = Notice::error(AppError::SignInRequired.to_string());
             cx.emit(PageEvent::Notice(notice));
@@ -568,7 +563,7 @@ impl CollectionPage {
         };
         let mut title = PageHeader::new(art, kicker, found.name.clone())
             .margin(self.frame.margin())
-            .hero()
+            .cover_head()
             .room(self.frame.frame.inner)
             .meta(self.meta.clone());
         match self.collection {
@@ -657,8 +652,7 @@ impl CollectionPage {
             }
         }
         if let Collection::Playlist(id) = self.collection {
-            let rename = found.name.clone();
-            let delete = found.name.clone();
+            let menu_name = found.name.clone();
             let change = found.name.clone();
             let collab_name = found.name.clone();
             let share_handle =
@@ -712,54 +706,15 @@ impl CollectionPage {
                             }));
                         })),
                 )
-                .action(
-                    hero_button("col-image", sprite_image_add()).tooltip("Cambia immagine…", None).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.pick_cover(id, change.clone(), cx)
-                        }),
-                    ),
-                );
-            if found.own_cover.is_some() {
-                let name = found.name.clone();
-                title = title.action(
-                    hero_button("col-image-off", crate::md::icons::ICON_IMAGE_OFF)
-                        .tooltip("Rimuovi immagine", None)
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(PageEvent::Dialog(DialogRequest::RemoveCover { id, name: name.clone() }))
-                        })),
-                );
-            }
-            let excluded = self.library.is_playlist_taste_excluded(id);
-            let taste_name = found.name.clone();
-            let (taste_label, taste_icon) = if excluded {
-                ("Includi nel profilo dei gusti", sprite::ICON_CHECK)
-            } else {
-                ("Escludi dal profilo dei gusti", sprite::ICON_SPARKLE)
-            };
-            title = title
-                .action(hero_button("col-taste", taste_icon).tooltip(taste_label, None).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.core.read(cx).library(LibraryCmd::ToggleExcludePlaylist(id));
-                        let notice = if excluded {
-                            format!("«{taste_name}» inclusa nel profilo dei gusti")
-                        } else {
-                            format!("«{taste_name}» esclusa dal profilo dei gusti")
-                        };
-                        cx.emit(PageEvent::Notice(Notice::info(notice)));
+                // The rest (image, name, tastes, delete) in one menu, the one the playlist has everywhere.
+                .action(hero_button("col-more", sprite::ICON_MORE).tooltip("Altro", None).on_click(
+                    cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::ContextMenu(Box::new(ContextMenu {
+                            kind: ContextMenuKind::LibraryPlaylist { id, name: menu_name.clone() },
+                            at: event.position(),
+                        })));
                     }),
-                ))
-                .action(hero_button("col-rename", sprite::ICON_EDIT).tooltip("Rinomina", None).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(PageEvent::Dialog(DialogRequest::Rename { id, name: rename.clone() }))
-                    }),
-                ))
-                .action(
-                    hero_button("col-delete", sprite::ICON_TRASH)
-                        .tooltip("Elimina la playlist", None)
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(PageEvent::Dialog(DialogRequest::Delete { id, name: delete.clone() }))
-                        })),
-                );
+                ));
         } else if let Collection::Public(id) = self.collection {
             let share_handle =
                 found.owner.as_ref().map_or_else(|| self.public_handle.clone(), |(h, _)| h.clone());
@@ -818,7 +773,8 @@ impl Render for CollectionPage {
                             this.core.read(cx).collab(CollabCmd::OpenShared { handle, id });
                         }),
                     )),
-                    _ => page.child(PageHeader::loading_hero(false, self.frame.margin())),
+                    _ => page
+                        .child(PageHeader::loading_cover_head(self.frame.frame.inner, self.frame.margin())),
                 };
             }
             return page.child(centered(

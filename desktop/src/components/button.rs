@@ -327,7 +327,7 @@ impl Button {
 
 impl RenderOnce for Button {
     /// The identity button (D-013): 36 dp (44 large), `S` corners, label in the track-title role.
-    /// Primary: `text-primary` fill, `background` label. Secondary: a hairline `border`, `text-primary`
+    /// Primary: the accent fill, `on-primary` label (D-053). Secondary: a hairline `border`, `text-primary`
     /// label; selected: `surface-elevated` fill and a check. Ghost: `text-secondary` label that rises to
     /// `text-primary` on a `surface` fill. Destructive (dialogs only): hairline and label in `error`.
     /// Hover adds an 8 % layer of the label colour, pressed 12 %; nothing moves. Keyboard focus is an outset
@@ -340,7 +340,7 @@ impl RenderOnce for Button {
         let t = v.hover_t;
         let selected = self.selected && self.kind == ButtonKind::Secondary;
         let (mut fill, mut text, mut border) = match self.kind {
-            ButtonKind::Primary => (Some(md::c(scheme.on_surface)), scheme.background, None),
+            ButtonKind::Primary => (Some(md::c(scheme.primary)), scheme.on_primary, None),
             ButtonKind::Destructive => (None, scheme.error, Some(md::c(scheme.error))),
             ButtonKind::Secondary if selected => {
                 (Some(md::c(scheme.surface_container_highest)), scheme.on_surface, None)
@@ -357,7 +357,11 @@ impl RenderOnce for Button {
                 }
                 _ => border = border.map(|_| md::alpha(scheme.outline_variant, 0.38)),
             }
-            label_color = md::alpha(text, 0.38);
+            // Primary's own label is near-black: on the dimmed fill it would vanish, so it takes the light one.
+            label_color = match self.kind {
+                ButtonKind::Primary => md::alpha(scheme.on_surface, 0.5),
+                _ => md::alpha(text, 0.38),
+            };
         } else {
             match self.kind {
                 ButtonKind::Secondary if !selected => {

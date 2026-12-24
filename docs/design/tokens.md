@@ -12,9 +12,20 @@ Canonical values come from the [Design Constitution](PSYTIFY_DESIGN_CONSTITUTION
 | text-primary | `#EAE9E6` | `identity::palette::TEXT_PRIMARY` | Wired (via `identity::scheme`) |
 | text-secondary | `#929296` | `identity::palette::TEXT_SECONDARY` | Wired (via `identity::scheme`) |
 | border | `#343438` | `identity::palette::BORDER` | Wired (via `identity::scheme`) |
-| accent-warm | `#B5A08A` | `identity::palette::ACCENT_WARM` | Wired (via `identity::scheme`) |
+| accent-warm | `#FF8552` | `identity::palette::ACCENT_WARM` | Wired (via `identity::scheme`) |
 
 Tests: text-primary and text-secondary reach 4.5:1 on background, surface and surface-elevated; accent-warm reaches 4.5:1 on all three; surfaces step up in luminance. `border` is a decorative hairline and is not claimed to meet 3:1.
+
+### Desktop planes (D-053)
+
+| Token | Hex | Rust | Status |
+|---|---|---|---|
+| room | `#0E0E10` (AMOLED `#000000`) | `identity::palette::ROOM` | Wired: the window behind the sheets, the title bar and the player bar (`theme::md::room`) |
+| sheet | `#18181B` | `identity::palette::SHEET` | Wired: the page (`theme::md::sheet`; D-055) |
+| raised | `#202024` | `identity::palette::RAISED` | Wired: a track row under the pointer (D-055) |
+| sheet-amoled | `#0A0A0B` | `identity::palette::SHEET_AMOLED` | Wired: the same planes in the AMOLED style |
+
+A cover's deep shade for a card or a page wash is computed by `md::swatches::card` (`text-primary` at 10:1 at least).
 
 ## Intensity
 
@@ -30,19 +41,21 @@ Tests: text-primary and text-secondary reach 4.5:1 on background, surface and su
 | track-title | Geist | 14-15 (14) | 500 | `typography::TRACK_TITLE` |
 | body | Geist | 14 | 400 | `typography::BODY` |
 | secondary-body | Geist | 12-13 (13) | 400 | `typography::SECONDARY_BODY` |
-| metadata | Geist Mono | 11-12 (11) | 400 | `typography::METADATA` |
-| numeric | Geist Mono | 11-13 (12) | 400 | `typography::NUMERIC` |
+| metadata | Geist (D-050; was Geist Mono) | 11-13 (12) | 400 | `typography::METADATA` |
+| numeric | Geist Mono; tabular Geist on desktop (D-053) | 11-13 (12) | 400 | `typography::NUMERIC` |
 | japanese-fallback | Noto Sans JP | role's size | role's weight | `typography::JAPANESE_FALLBACK` |
 
 Roles Defined, with a line height each (D-013). **Fonts Wired** (D-012): Geist 400/500/600 and Geist Mono 400 are bundled and every screen on desktop and Android draws with them, through the older `m3::type_` scale and `theme::TypeStyle` (checked in a desktop `--gallery` screenshot on 2026-12-08; Android not built here). The identity roles are read, with their line heights, by the migrated components through `theme::IdText::id_type` (Button, filter tag, track and list rows, album tile, status note); every other screen still uses the older scales. Noto Sans JP is not bundled: Japanese text uses the system fallback.
 
-Lyric sizes (older `tokens::type_` scale, drawn in Geist): `LYRIC_PANEL` 20 / 28 (the *Testo* tab), `LYRIC_FULL` 26 / 34 (the desktop full-screen stage, D-023) and `LYRIC_STAGE` 32 / 40 (the stage's «Testo più grande», D-023). Read by `LyricsView` on desktop; seen in Xvfb screenshots of the stage at 1440x900 and 1000x700 (2026-12-09). Android keeps its phone sizes (`TYPE_LYRIC` 22 / 30 for the full-screen lyrics, the page title 26 / 32 when enlarged).
+Lyric sizes (older `tokens::type_` scale, drawn in Geist): `LYRIC_PANEL` 20 / 28 (the *Testo* tab), `LYRIC_FULL` 28 / 36 (the desktop full-screen stage, D-055) and `LYRIC_STAGE` 40 / 48 (the stage's «Testo più grande», D-023). Read by `LyricsView` on desktop; seen in Xvfb screenshots of the stage at 1440x900 and 1000x700 (2026-12-09). Android keeps its phone sizes (`TYPE_LYRIC` 22 / 30 for the full-screen lyrics, the page title 26 / 32 when enlarged).
 
 Colour status: the palette reaches every screen through `identity::scheme::SCHEME`, the default accent `psytify` (D-011), seen in a desktop `--gallery` screenshot on 2026-12-08. Screens still read Material role names, not the palette constants directly.
 
 ## Motion
 
-`identity::motion`: micro 100-140 (120), hover 140-180 (160), component 180-240 (210), panel 240-320 (280), page 280-380 (330), artwork 350-500 (420) ms. `Timing::resolve` and `default_for` return 0 under reduced motion. Defined, tested. The running app still uses `m3::motion` constants.
+`identity::motion`: micro 100-140 (120), hover 140-180 (160), component 180-240 (210), panel 240-320 (280), page 280-380 (330), artwork 350-500 (420) ms. `Timing::resolve` and `default_for` return 0 under reduced motion. Defined, tested. The desktop reads `tokens::motion` instead.
+
+Desktop motion (D-054), `tokens::motion`: hover 110, fast 120, base 160, panel 200, lift 240, lyrics 280, glide 300, enter 360, track 420 ms, all ease-out; `ENTER_RISE_AP` 14, `COVER_ZOOM` 6 %. Every duration is 0 under reduced motion. **Wired** and seen in headless Weston frames (2026-12-24): lift in album tiles, glide in the sidebar, enter in pages and turned carousels, track in the player, the side panel and the DJ.
 
 Opening animation (D-025): `identity::intro::{DESKTOP, PHONE}` (`Timeline`: the spans of the band, fringe, eye and wordmark, the hold and wait, the glide and veil, the quick skip, the reduced-motion hold and fade). **Wired**: the desktop's `app/intro.rs` reads `DESKTOP` and the generated `PsytifyIntro` (phone values) is read by `ui/Intro.kt`; seen in desktop Xvfb frames and Android Robolectric renders (2026-12-10), not on a device.
 

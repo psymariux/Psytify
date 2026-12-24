@@ -4,15 +4,15 @@
 //! proportions, centred (a 16:9 clip in a square slot has bars of the ground above and below, so nothing is cut
 //! and nothing moves when the clip comes or goes). Until the first frame, and when the clip fails or is switched
 //! off, the slot shows the cover. A small Cover / Video switch sits on the slot when the track has an offered
-//! clip. Swapping faces is a 4-frame ordered-dither dissolve in `MOTION_BASE` (160 ms): the new face appears
-//! through a veil that loses a quarter of its cells per frame; reduced motion cuts.
+//! clip. Swapping faces fades the new face in, a quarter at a time, in `MOTION_BASE` (160 ms); reduced
+//! motion cuts.
 
 use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use psytify_design::tokens::motion::MOTION_BASE;
 use psytify_design::tokens::space::SPACE_2;
 
-use crate::components::now_playing::{MediaSwitch, OnToggle, veil};
-use crate::components::tile::Cover;
+use crate::components::now_playing::{MediaSwitch, OnToggle};
+use crate::components::tile::LiveCover;
 use crate::theme::dp;
 
 #[cfg(feature = "video")]
@@ -99,9 +99,14 @@ pub fn media_slot(
             stage.read(cx).well(surface, shape, covered).into_any_element()
         }
         () => {
-            let cover =
-                Cover::new(slot.width.min(slot.height)).url(slot.cover_url.clone()).radius(slot.radius);
-            div().relative().child(cover).child(veil(covered, slot.radius)).into_any_element()
+            let cover = LiveCover::new(
+                gpui::ElementId::Name(format!("{}-cover", slot.id).into()),
+                slot.width.min(slot.height),
+                slot.cover_url.clone(),
+            )
+            .radius(slot.radius);
+            // Back from the clip: the cover fades in.
+            div().relative().opacity(1.0 - f32::from(covered) / 4.0).child(cover).into_any_element()
         }
     };
     let mut root = div().relative().flex_none().w(dp(slot.width)).h(dp(slot.height)).child(face);

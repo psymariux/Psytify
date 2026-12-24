@@ -627,14 +627,14 @@ mod tests {
         let first = &snapshot.mixes[0];
         assert_eq!(first.title, "Daily Mix 1");
         assert_eq!(tiles[0].title, "Daily Mix 1");
-        assert_eq!(tiles[0].badge.as_deref(), Some("01 · DAILY MIX"));
+        assert_eq!(tiles[0].badge.as_deref(), Some("01 · Daily Mix"));
         assert_eq!(tiles[0].subtitle, first.subtitle);
         assert_eq!(tiles[0].cover_url, first.covers.first().cloned());
         assert!(tiles.iter().all(|tile| tile.badge.is_some() && tile.cover_url.is_some()));
         let keys: std::collections::HashSet<&str> = tiles.iter().map(|tile| tile.key.as_str()).collect();
         assert_eq!(keys.len(), tiles.len());
         let kinds: Vec<&str> = tiles.iter().filter_map(|tile| tile.badge.as_deref()).collect();
-        assert!(kinds.iter().any(|kicker| kicker.ends_with("SCOPERTA")), "{kinds:?}");
+        assert!(kinds.iter().any(|kicker| kicker.ends_with("Scoperta")), "{kinds:?}");
         for (tile, mix) in tiles.iter().zip(snapshot.mixes.iter()) {
             // A tap opens the page and plays nothing: Riproduci is on the page.
             match model.activate(

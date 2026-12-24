@@ -1,10 +1,11 @@
-//! IconButton (D-013, D-017, D-020): a 32 dp round target with an 18 dp Lucide glyph and a tooltip (name and
+//! IconButton (D-013, D-017, D-020): a 32 dp round target with an 18 dp glyph and a tooltip (name and
 //! shortcut). The "primary" look is the filled disc of the Home and page heroes; `pill()` is the transport's
 //! dark pill (D-020); `soft()` gives the circle a faint fill at rest (the Home hero and the stage heart).
 
 use gpui::{App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 use psytify_design::identity;
+use psytify_design::tokens::motion::{MOTION_FAST, MOTION_LIFT, ease_out};
 
 use super::control::{OnClick, Preview, Visual, wire, with_click};
 use super::tooltip::with_tooltip;
@@ -34,6 +35,7 @@ pub struct IconButton {
     disabled: bool,
     loading: bool,
     primary: bool,
+    white: bool,
     size: f32,
     /// A faint `text-primary` fill at rest (D-017).
     soft: bool,
@@ -59,6 +61,7 @@ impl IconButton {
             disabled: false,
             loading: false,
             primary: false,
+            white: false,
             size: ICON_BUTTON,
             soft: false,
             bright: false,
@@ -101,6 +104,12 @@ impl IconButton {
     /// Aspetto primario (fill `WARM_WHITE`, ledge, icona scura).
     pub fn primary(mut self) -> Self {
         self.primary = true;
+        self
+    }
+
+    /// The filled disc in white: the player's own play (D-053).
+    pub fn white(mut self) -> Self {
+        (self.primary, self.white) = (true, true);
         self
     }
 
@@ -153,7 +162,7 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    /// The identity icon button (D-013, D-017): a 32 dp circle (36 for the player), an 18 dp Lucide glyph
+    /// The identity icon button (D-013, D-017): a 32 dp circle (36 for the player), an 18 dp glyph
     /// in `text-secondary` that rises to `text-primary` on hover over a `surface` fill; pressed is
     /// `surface-elevated`. Lit (shuffle, repeat) is an accent glyph with a 4 dp dot under it, so the state
     /// is not colour alone; the heart stays `text-primary`. `primary()` is the filled transport disc, the
@@ -185,7 +194,9 @@ impl RenderOnce for IconButton {
             };
             (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) })
         } else if self.primary {
-            let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(scheme.on_surface) };
+            // The player's own play is white, every other one the accent (D-053).
+            let ground = if self.white { scheme.on_surface } else { scheme.primary };
+            let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(ground) };
             let layer = if inert {
                 None
             } else if v.pressed {
@@ -217,17 +228,38 @@ impl RenderOnce for IconButton {
             } else if self.selected || self.bright {
                 md::c(scheme.on_surface)
             } else {
-                md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, if v.pressed { 1.0 } else { t }))
+                let lift = if v.pressed { 1.0 } else { t };
+                md::alpha(scheme.on_surface, md::SOFT + (1.0 - md::SOFT) * lift)
             };
             (fill, tint)
         };
         let side = dp(self.size);
         let width = dp(self.pill.map_or(self.size, |(width, _)| width));
+        // The disc gives way under the press and comes back; the play discs also come forward a little under the
+        // pointer. Only the drawing changes: the button keeps its room and its target.
+        let press = crate::motion::follow(
+            ElementId::from((self.id.clone(), "press")),
+            if v.pressed && !inert { 1.0 } else { 0.0 },
+            MOTION_FAST,
+            window,
+            cx,
+        );
+        let scale =
+            (1.0 + if self.primary && !inert { PRIMARY_LIFT * t } else { 0.0 }) * (1.0 - PRESS_GIVE * press);
+        // Play to pause, a heart filling: the new glyph grows into place, past its size when it says yes.
+        let changed = crate::motion::since_change(
+            ElementId::from((self.id.clone(), "glyph")),
+            icon_name,
+            MOTION_LIFT.ms,
+            window,
+            cx,
+        );
+        let pop = changed.map_or(1.0, |ms| glyph_pop(ms as f32 / MOTION_LIFT.ms as f32, self.selected));
         let mut content = div()
             .relative()
             .flex_none()
-            .w(width)
-            .h(side)
+            .w(width * scale)
+            .h(side * scale)
             .rounded(r(radius))
             .flex()
             .items_center()
@@ -240,7 +272,8 @@ impl RenderOnce for IconButton {
         } else {
             let glyph = crate::md::icons::for_sprite(icon_name).unwrap_or(crate::md::icons::MUSIC_NOTE);
             content.child(
-                crate::md::icons::Icon::new(glyph, tint).size(self.glyph.unwrap_or(identity::space::ICON)),
+                crate::md::icons::Icon::new(glyph, tint)
+                    .size(self.glyph.unwrap_or(identity::space::ICON) * scale * pop),
             )
         };
         if lit_accent && !self.disabled {
@@ -254,7 +287,16 @@ impl RenderOnce for IconButton {
         }
         let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
-        let element = wired.element.relative().flex_none().w(width).h(side).rounded(r(radius));
+        let element = wired
+            .element
+            .relative()
+            .flex_none()
+            .w(width)
+            .h(side)
+            .rounded(r(radius))
+            .flex()
+            .items_center()
+            .justify_center();
         let element = element.child(content).child(ring);
         let element = with_click(element, on_click);
         match self.tooltip {
@@ -264,7 +306,33 @@ impl RenderOnce for IconButton {
     }
 }
 
+/// How much a play disc grows under the pointer, and how much any icon button gives under the press.
+const PRIMARY_LIFT: f32 = 0.05;
+const PRESS_GIVE: f32 = 0.09;
+
+/// The size of a glyph that has just changed, `t` (0 to 1) into the change: it grows from 0.6 and, when it says yes,
+/// passes its size by a sixth before it settles. Pure.
+fn glyph_pop(t: f32, yes: bool) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let over = if yes { 0.17 * (t * std::f32::consts::PI).sin() } else { 0.0 };
+    0.6 + 0.4 * ease_out(t) + over
+}
+
 /// `layer` painted over an opaque `fill`.
 fn layer_over(fill: gpui::Hsla, layer: gpui::Hsla) -> gpui::Hsla {
     fill.blend(layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glyph_pop;
+
+    #[test]
+    fn a_changed_glyph_ends_at_its_size_and_only_a_yes_passes_it() {
+        assert!((glyph_pop(0.0, true) - 0.6).abs() < 1e-4);
+        for yes in [false, true] {
+            assert!((glyph_pop(1.0, yes) - 1.0).abs() < 1e-4);
+        }
+        assert!(glyph_pop(0.6, true) > 1.05 && glyph_pop(0.6, false) <= 1.0);
+    }
 }

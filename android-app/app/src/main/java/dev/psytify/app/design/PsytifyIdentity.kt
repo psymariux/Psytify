@@ -18,17 +18,17 @@ object PsytifyPalette {
     val TEXT_PRIMARY = Color(0xFFEAE9E6)
     val TEXT_SECONDARY = Color(0xFF929296)
     val BORDER = Color(0xFF343438)
-    val ACCENT_WARM = Color(0xFFB5A08A)
+    val ACCENT_WARM = Color(0xFFFF8552)
 }
 
 /** The fixed dark Psytify scheme (`identity::scheme`), the default accent's: no call into the core. */
 object PsytifyIdentity {
     val SCHEME: ColorScheme = ColorScheme(
-        primary = Color(0xFFB5A08A),
+        primary = Color(0xFFFF8552),
         onPrimary = Color(0xFF0B0B0C),
-        primaryContainer = Color(0xFF383430),
+        primaryContainer = Color(0xFF4A281B),
         onPrimaryContainer = Color(0xFFEAE9E6),
-        inversePrimary = Color(0xFF64584C),
+        inversePrimary = Color(0xFFA33F16),
         secondary = Color(0xFF929296),
         onSecondary = Color(0xFF0B0B0C),
         secondaryContainer = Color(0xFF252528),
@@ -43,13 +43,13 @@ object PsytifyIdentity {
         onSurface = Color(0xFFEAE9E6),
         surfaceVariant = Color(0xFF252528),
         onSurfaceVariant = Color(0xFF929296),
-        surfaceTint = Color(0xFFB5A08A),
+        surfaceTint = Color(0xFFFF8552),
         inverseSurface = Color(0xFFEAE9E6),
         inverseOnSurface = Color(0xFF0B0B0C),
-        error = Color(0xFFD98A80),
+        error = Color(0xFFF2789A),
         onError = Color(0xFF0B0B0C),
-        errorContainer = Color(0xFF4A1F1B),
-        onErrorContainer = Color(0xFFF5C6BF),
+        errorContainer = Color(0xFF4C1B2A),
+        onErrorContainer = Color(0xFFFFCEDA),
         outline = Color(0xFF929296),
         outlineVariant = Color(0xFF343438),
         scrim = Color(0xFF000000),
@@ -60,10 +60,10 @@ object PsytifyIdentity {
         surfaceContainerHighest = Color(0xFF252528),
         surfaceContainerLow = Color(0xFF101012),
         surfaceContainerLowest = Color(0xFF070708),
-        primaryFixed = Color(0xFFD0C4B8),
-        primaryFixedDim = Color(0xFFB5A08A),
+        primaryFixed = Color(0xFFFFD3C2),
+        primaryFixedDim = Color(0xFFFF8552),
         onPrimaryFixed = Color(0xFF0B0B0C),
-        onPrimaryFixedVariant = Color(0xFF302C28),
+        onPrimaryFixedVariant = Color(0xFF5C2612),
         secondaryFixed = Color(0xFFBEBEBE),
         secondaryFixedDim = Color(0xFF929296),
         onSecondaryFixed = Color(0xFF0B0B0C),
@@ -120,7 +120,7 @@ object PsytifyText {
     val TRACK_TITLE = TextStyle(fontSize = 14.0f.sp, lineHeight = 20.0f.sp, fontWeight = FontWeight(500), fontFamily = PsytifyM3Fonts.geist)
     val BODY = TextStyle(fontSize = 14.0f.sp, lineHeight = 20.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist)
     val SECONDARY_BODY = TextStyle(fontSize = 13.0f.sp, lineHeight = 18.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist)
-    val METADATA = TextStyle(fontSize = 11.0f.sp, lineHeight = 14.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geistMono)
+    val METADATA = TextStyle(fontSize = 12.0f.sp, lineHeight = 16.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist)
     val NUMERIC = TextStyle(fontSize = 12.0f.sp, lineHeight = 16.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geistMono)
 }
 

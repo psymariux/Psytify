@@ -1,14 +1,11 @@
 # Third-party notices
 
-## Lucide (icons)
+## Phosphor (icons)
 
-The icons in `design/assets/icons/lucide/` and the Android `ui/icon/` ImageVectors are drawn from
-[Lucide](https://lucide.dev) 1.89.0, ISC licence. The licence text is in `design/assets/icons/lucide/LICENSE`:
+The icons in `design/assets/icons/phosphor/` and the Android `ui/icon/` ImageVectors are drawn from
+[Phosphor](https://phosphoricons.com) 2.1.1, MIT licence. The licence text is in `design/assets/icons/phosphor/LICENSE`:
 
-> Copyright (c) 2026 Lucide Icons and Contributors
-
-Some Lucide icons derive from Feather (MIT, Copyright (c) 2013-present Cole Bemis); that notice is kept in the same
-`LICENSE` file.
+> Copyright (c) 2023 Phosphor Icons
 
 ## Simple Icons (brand marks)
 
@@ -21,4 +18,4 @@ under CC0 1.0 Universal (public domain). All trademarks remain the property of t
 
 Parts of the Android Compose interface under `android-app/` are derived from
 [SimpMusic](https://github.com/maxrave-dev/SimpMusic) (GPL-3.0); each such file says so in its header. Its icon
-drawings (Material Symbols paths) are no longer shipped: the icon set was replaced with Lucide.
+drawings (Material Symbols paths) are no longer shipped: the icon set was replaced (Phosphor today).

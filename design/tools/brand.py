@@ -39,7 +39,7 @@ BRAND = ASSETS / "brand"
 # Palette (Constitution section 3). The mark is one colour; the warm accent only dots the "i" of the wordmark on dark.
 BACKGROUND = "#0B0B0C"  # app icon tile and Android adaptive background
 TEXT = "#EAE9E6"  # the mark on dark
-ACCENT = "#B5A08A"  # the record tittle of the wordmark on dark
+ACCENT = "#FF8552"  # the record tittle of the wordmark on dark
 
 # The 128 canvas: the full mark and the small mark are centred on this point and scaled by these factors in the tiles.
 CENTRE = (64.0, 65.0)  # one unit below the middle: the headphones' cups hang low, this sits the mass at the optical centre

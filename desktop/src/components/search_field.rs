@@ -158,7 +158,7 @@ pub struct SearchField {
     large: bool,
     sanitize: Option<fn(&str) -> String>,
     max_chars: Option<usize>,
-    /// A form field's Lucide icon at the start.
+    /// A form field's icon at the start.
     leading_glyph: Option<crate::md::icons::Glyph>,
 }
 
@@ -207,7 +207,7 @@ impl SearchField {
         }
     }
 
-    /// A Lucide icon at the start of a `plain` or `masked` field (the sign-in form's mail, lock…).
+    /// A icon at the start of a `plain` or `masked` field (the sign-in form's mail, lock…).
     pub fn leading(mut self, glyph: crate::md::icons::Glyph) -> Self {
         self.leading_glyph = Some(glyph);
         self

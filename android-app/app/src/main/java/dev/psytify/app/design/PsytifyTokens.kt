@@ -96,8 +96,8 @@ object PsytifySpace {
     const val SHEET_HANDLE_W_AP = 16
     const val SHEET_HANDLE_H_AP = 2
     // Durations in ms.
-    const val MOTION_HOVER_MS = 70
-    const val MOTION_FAST_MS = 100
+    const val MOTION_HOVER_MS = 110
+    const val MOTION_FAST_MS = 120
     const val MOTION_BASE_MS = 160
     const val MOTION_PANEL_MS = 200
     const val MOTION_LYRICS_MS = 280
@@ -138,7 +138,7 @@ object PsytifyType {
     val TYPE_LYRIC_PANEL = TypeRole(TypeFamily.UI, 18.0f, 26.0f, 600, -0.18f, false, false, TypeCase.AS_WRITTEN)
     val TYPE_WORDMARK = TypeRole(TypeFamily.PIXEL, 22.0f, 28.0f, 400, 0.0f, false, false, TypeCase.AS_WRITTEN)
     val TYPE_NUMERIC_PIXEL = TypeRole(TypeFamily.PIXEL, 22.0f, 28.0f, 400, 0.0f, true, true, TypeCase.AS_WRITTEN)
-    val TYPE_LYRIC_FULL = TypeRole(TypeFamily.UI, 26.0f, 34.0f, 600, -0.26f, false, false, TypeCase.AS_WRITTEN)
+    val TYPE_LYRIC_FULL = TypeRole(TypeFamily.UI, 28.0f, 36.0f, 600, -0.28f, false, false, TypeCase.AS_WRITTEN)
 }
 
 /**

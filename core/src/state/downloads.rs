@@ -38,6 +38,8 @@ use crate::config::{self, DownloadsFields};
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::offline::{self, LocalFile, Lost, LostReason, SavedTrack};
+use crate::player::solco;
+use crate::player::stream::StreamBuffer;
 use crate::shared::Shared;
 
 /// How many "Scarica tutto" tracks download together: enough to keep the network busy, few
@@ -1084,6 +1086,9 @@ impl Downloads {
                 self.view_mut().items.make_mut().retain(|item| item.track.id != id);
                 if let Some(track) = track {
                     self.add_saved(&track, &saved);
+                }
+                if let Ok(file) = StreamBuffer::open_file(&saved.path, saved.size) {
+                    solco::ahead(id, &file);
                 }
                 if batched {
                     if let Some(batch) = self.view_mut().batch.as_mut() {

@@ -7,10 +7,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, ElementId, IntoElement, ParentElement, RenderImage, RenderOnce,
-    SharedString, Styled, Window, canvas, div, point, px, size,
+    AnyElement, App, Bounds, Corners, ElementId, InteractiveElement, IntoElement, ParentElement, RenderImage,
+    RenderOnce, SharedString, Styled, Window, canvas, div, point, px, size,
 };
 use psytify_design::identity;
+use psytify_design::tokens::motion::{COVER_ZOOM, MOTION_LIFT, MOTION_TRACK};
 
 use super::badge::{Badge, BadgeKind};
 use super::collage::Collage;
@@ -33,6 +34,8 @@ pub struct Cover {
     image: Option<Arc<RenderImage>>,
     /// The corner radii in dp (top left, top right, bottom right, bottom left): `XS` unless set.
     corners: [f32; 4],
+    /// How much larger than its frame the picture is drawn (0: exactly the frame).
+    zoom: f32,
 }
 
 impl Cover {
@@ -44,6 +47,7 @@ impl Cover {
             url: None,
             image: None,
             corners: [identity::shape::XS; 4],
+            zoom: 0.0,
         }
     }
 
@@ -64,6 +68,12 @@ impl Cover {
     /// corners.
     pub fn corners(mut self, corners: [f32; 4]) -> Self {
         self.corners = corners;
+        self
+    }
+
+    /// The picture comes closer inside its frame, which keeps its size and corners (`COVER_ZOOM` under the pointer).
+    pub fn zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom.max(0.0);
         self
     }
 
@@ -101,7 +111,14 @@ enum Art {
 
 /// Draws the cover in its box, with the origin and the side rounded to physical pixels (the
 /// sampler stays near 1:1) and the smallest version that covers those pixels.
-fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>, corners: [f32; 4]) {
+fn paint_cover(
+    window: &mut Window,
+    cx: &mut App,
+    art: &Art,
+    slot: Bounds<gpui::Pixels>,
+    corners: [f32; 4],
+    zoom: f32,
+) {
     Covers::drain_retired(window, cx);
     let scale = window.scale_factor();
     let (x, y) = ((f32::from(slot.origin.x) * scale).round(), (f32::from(slot.origin.y) * scale).round());
@@ -115,7 +132,9 @@ fn paint_cover(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::
     let half = side / scale / 2.0;
     let [tl, tr, br, bl] = corners.map(|radius| px(radius.min(half)));
     let corners = Corners { top_left: tl, top_right: tr, bottom_right: br, bottom_left: bl };
-    let _ = window.paint_image(bounds, bounds, corners, image, 0, false);
+    let grow = px(side / scale * zoom / 2.0);
+    let picture = if zoom > 0.0 { bounds.dilate(grow) } else { bounds };
+    let _ = window.paint_image(bounds, picture, corners, image, 0, false);
 }
 
 /// A cover that fills a box of any shape (a genre card): the square image is scaled until it covers the
@@ -201,11 +220,12 @@ impl RenderOnce for Cover {
         let half = self.side / 2.0;
         let corners = if self.round { [half; 4] } else { self.corners.map(|radius| radius.min(half)) };
         let scheme = md::scheme();
+        let zoom = self.zoom;
         let content: AnyElement = match art {
             Some(art) => canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
-                    paint_cover(window, cx, &art, bounds, corners.map(|radius| f32::from(dp(radius))))
+                    paint_cover(window, cx, &art, bounds, corners.map(|radius| f32::from(dp(radius))), zoom)
                 },
             )
             .absolute()
@@ -238,11 +258,9 @@ impl RenderOnce for Cover {
     }
 }
 
-/// Album or artist tile: cover, title, subtitle. Hover: the cover rises 1 AP over a 2 AP hard ledge, the
-/// 40 dp play button steps in at the bottom right (only with [`AlbumTile::on_play`]) and the title brightens;
-/// pressed: down 1 AP without the ledge; selected: `WARM_WHITE` frame;
-/// in playback: `eq` before the subtitle. ArtistTile ([`AlbumTile::round`]): photo in the pixel circle
-/// and centred text.
+/// Album or artist tile: cover, title, subtitle. Hover: the picture comes closer inside its frame and the play disc
+/// rises at the bottom right (only with [`AlbumTile::on_play`]); in playback the disc stays, as a pause, with the
+/// bars before the subtitle. ArtistTile ([`AlbumTile::round`]): a round photo and centred text.
 #[derive(IntoElement)]
 pub struct AlbumTile {
     id: ElementId,
@@ -260,8 +278,10 @@ pub struct AlbumTile {
     badge: Option<SharedString>,
     /// The covers of a set (liked songs, a mix): a [`Collage`] in place of one cover.
     mosaic: Vec<SharedString>,
+    /// A drawn picture in place of a cover (the liked songs' heart, the DJ).
+    art: Option<super::list_row::RowArt>,
     meta: Option<SharedString>,
-    /// The subtitle in the mono metadata role, upper case («PLAYLIST · 4 DI 11»).
+    /// The subtitle in the metadata role («Playlist · 4 di 11»).
     mono_subtitle: bool,
     /// A thin line under the text, filled to this fraction (*Riprendi*: how much of the set was heard).
     progress: Option<f32>,
@@ -290,6 +310,7 @@ impl AlbumTile {
             spot: None,
             badge: None,
             mosaic: Vec::new(),
+            art: None,
             meta: None,
             mono_subtitle: false,
             progress: None,
@@ -317,8 +338,8 @@ impl AlbumTile {
         self
     }
 
-    /// Play, on Enter or Space with the tile focused (a mouse click opens it). There is no play disc on the
-    /// cover; the context menu is the other way to play.
+    /// Play: the disc that rises on the cover, and Enter or Space with the tile focused (a click opens it). With
+    /// [`AlbumTile::playing`] the handler must also pause.
     pub fn on_play(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_play = Some(std::rc::Rc::new(handler));
         self
@@ -376,6 +397,12 @@ impl AlbumTile {
         self
     }
 
+    /// A drawn picture in place of the cover (the liked songs' heart, the DJ).
+    pub fn art(mut self, art: super::list_row::RowArt) -> Self {
+        self.art = Some(art);
+        self
+    }
+
     pub fn preview(mut self, preview: Preview) -> Self {
         self.preview = preview;
         self
@@ -393,49 +420,167 @@ impl AlbumTile {
     }
 }
 
+/// The cover of what plays, which changes under the eye: the new one dissolves in over the old while it settles from a
+/// little closer (`MOTION_TRACK`, D-054). The first cover, and reduced motion, are a cut.
+#[derive(IntoElement)]
+pub struct LiveCover {
+    id: ElementId,
+    side: f32,
+    radius: f32,
+    url: Option<SharedString>,
+}
+
+/// How long the old cover waits for a new one that is not here yet, before the placeholder takes over.
+const TURN_WAIT_MS: u64 = 900;
+
+/// The cover shown, the one before it, and how far the change is.
+struct Turn {
+    url: Option<SharedString>,
+    /// Since when another cover is wanted and not here.
+    waiting: Option<std::time::Instant>,
+    before: Option<SharedString>,
+    t: crate::motion::Tween,
+}
+
+impl LiveCover {
+    pub fn new(id: impl Into<ElementId>, side: f32, url: Option<SharedString>) -> Self {
+        Self { id: id.into(), side, radius: identity::shape::XS, url }
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+}
+
+impl RenderOnce for LiveCover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ms = crate::motion::duration(MOTION_TRACK, cx);
+        let first = self.url.clone();
+        let state = window.use_keyed_state(self.id, cx, |_, _: &mut gpui::Context<Turn>| Turn {
+            url: first,
+            waiting: None,
+            before: None,
+            t: crate::motion::Tween::at(1.0),
+        });
+        let now = std::time::Instant::now();
+        let here = self.url.as_deref().is_some_and(|url| Covers::art(url, cx).is_some());
+        let (url, before, t, waiting) = state.update(cx, |turn, _| {
+            if turn.url == self.url {
+                turn.waiting = None;
+            } else if !here
+                && turn.url.is_some()
+                && now.saturating_duration_since(*turn.waiting.get_or_insert(now)).as_millis()
+                    < u128::from(TURN_WAIT_MS)
+            {
+                // Never a hole between two covers: the old one stays until the new one can take its place.
+            } else {
+                turn.waiting = None;
+                turn.before = std::mem::replace(&mut turn.url, self.url.clone());
+                turn.t = crate::motion::Tween::at(0.0);
+                turn.t.set(1.0, ms, now);
+            }
+            if !turn.t.running(now) {
+                turn.before = None;
+            }
+            (turn.url.clone(), turn.before.clone(), turn.t, turn.waiting.is_some())
+        });
+        if waiting {
+            crate::md::anim::request_refresh(window, cx, TURN_WAIT_MS);
+        }
+        crate::motion::keep_running(window, t.running(now));
+        let t = t.value(now);
+        let cover = |url| Cover::new(self.side).url(url).radius(self.radius);
+        let mut stack = div().relative().flex_none().size(dp(self.side));
+        if t < 1.0 {
+            stack = stack.child(div().absolute().top_0().left_0().child(cover(before)));
+        }
+        stack.child(
+            div().absolute().top_0().left_0().opacity(t).child(cover(url).zoom(2.0 * COVER_ZOOM * (1.0 - t))),
+        )
+    }
+}
+
 /// The room an [`AlbumTile`] keeps around its cover (for the outset focus ring): a row that wants the
 /// covers on the margin starts this much before it and closes the gap by twice this.
 pub const TILE_PAD: f32 = 10.0;
 
+/// The play disc on a cover: its side, its distance from the corner, and how far below it starts (D-054).
+pub const DISC: f32 = 44.0;
+const DISC_INSET: f32 = 8.0;
+const DISC_RISE: f32 = 10.0;
+
+/// The play disc over the bottom right corner of a picture, `t` (0 to 1) of the way in: it rises and grows. A press
+/// on it does not open what is under it.
+pub fn play_disc(id: impl Into<ElementId>, t: f32, playing: bool, on_play: OnClick) -> AnyElement {
+    let side = DISC * (0.8 + 0.2 * t);
+    div()
+        .absolute()
+        .right(dp(DISC_INSET + (DISC - side) / 2.0))
+        .bottom(dp(DISC_INSET + (DISC - side) / 2.0 - DISC_RISE * (1.0 - t)))
+        .opacity(t)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            super::icon_button::IconButton::new(
+                id,
+                if playing { psytify_design::sprite::ICON_PAUSE } else { psytify_design::sprite::ICON_PLAY },
+            )
+            .primary()
+            .size(side)
+            .glyph_size(20.0 * side / DISC)
+            .tooltip(if playing { "Pausa" } else { "Riproduci" }, None)
+            .on_click(move |event, window, cx| on_play(event, window, cx)),
+        )
+        .into_any_element()
+}
+
 impl RenderOnce for AlbumTile {
     /// The identity tile (D-013): the cover (`XS` corners, or a circle for an artist) with no card fill; the
     /// title in the track-title role on one line over the artist in secondary body, and in a discography a
-    /// mono line (year, kind). Hover: a 6 % `text-primary` layer over the cover and an underlined title;
-    /// pressed 10 %. There is no floating play disc: the tile opens, and Enter or Space plays.
+    /// mono line (year, kind). Hover: the picture comes closer in its frame, the play disc rises and the title is
+    /// underlined; pressed, a 10 % layer.
     /// Focus: an outset ring around the cover. Selected: a hairline in the accent around the cover.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
-        let art = if !self.mosaic.is_empty() {
+        // The picture and its disc take their time (`MOTION_LIFT`); the title answers at once.
+        let near = v.hovered && !self.disabled;
+        let lift = crate::motion::follow(
+            ElementId::from((self.id.clone(), "lift")),
+            if near { 1.0 } else { 0.0 },
+            MOTION_LIFT,
+            window,
+            cx,
+        );
+        let art = if let Some(art) = self.art.clone() {
+            super::list_row::row_art_rounded(art, self.side, identity::shape::TILE)
+        } else if !self.mosaic.is_empty() {
             Collage::new(self.side, self.mosaic.clone())
                 .radius(identity::shape::TILE)
+                .zoom(COVER_ZOOM * lift)
                 .disabled(self.disabled)
                 .into_any_element()
         } else {
             let url = self.cover_url.clone();
-            let mut art =
-                Cover::new(self.side).url(url).unavailable(self.disabled).radius(identity::shape::TILE);
+            let mut art = Cover::new(self.side)
+                .url(url)
+                .unavailable(self.disabled)
+                .radius(identity::shape::TILE)
+                .zoom(COVER_ZOOM * lift);
             if self.round {
                 art = art.circle();
             }
             art.into_any_element()
         };
-        let t = if self.disabled { 0.0 } else { v.hover_t };
         let cover_radius = if self.round { identity::shape::ROUND } else { identity::shape::TILE };
         let mut cover = div().relative().flex_none().size(dp(self.side)).child(art);
         if let Some(text) = self.badge.clone() {
             cover = cover
                 .child(div().absolute().left(dp(8.0)).top(dp(8.0)).child(Badge::new(text, BadgeKind::Count)));
         }
-        // The hover and press layers sit over the artwork.
-        let layer = if v.pressed && !self.disabled {
-            Some(md::alpha(scheme.on_surface, 0.10))
-        } else if t > 0.0 {
-            Some(md::alpha(scheme.on_surface, 0.06 * t))
-        } else {
-            None
-        };
+        // The press layer sits over the artwork.
+        let layer = if v.pressed && !self.disabled { Some(md::alpha(scheme.on_surface, 0.10)) } else { None };
         if let Some(layer) = layer {
             cover =
                 cover.child(div().absolute().top_0().left_0().size_full().rounded(r(cover_radius)).bg(layer));
@@ -454,6 +599,14 @@ impl RenderOnce for AlbumTile {
         } else {
             focus_ring(cover_radius, wired.focus.clone())
         });
+        if let Some(play) = self.on_play.clone().filter(|_| !self.disabled) {
+            let playing = self.playing.is_some_and(|state| state != PlayState::Paused);
+            let shown = if self.playing.is_some() { 1.0 } else { lift };
+            if shown > 0.0 {
+                cover =
+                    cover.child(play_disc(ElementId::from((self.id.clone(), "play")), shown, playing, play));
+            }
+        }
         let muted =
             if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface_variant) };
         let mut subtitle = div().flex().items_center().gap(dp(4.0)).min_w_0().text_color(muted);
@@ -471,8 +624,7 @@ impl RenderOnce for AlbumTile {
                 None => Equalizer::new(state).into_any_element(),
             });
         }
-        let subtitle_text =
-            if self.mono_subtitle { SharedString::from(self.subtitle.to_uppercase()) } else { self.subtitle };
+        let subtitle_text = self.subtitle;
         let subtitle = subtitle.child(div().truncate().child(subtitle_text));
         let title_color =
             if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };

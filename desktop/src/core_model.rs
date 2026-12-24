@@ -151,6 +151,8 @@ impl CoreModel {
             downloads_dir: Some(config::downloads_dir()),
             covers_dir: config::cache_dir().map(|dir| dir.join("covers")),
         };
+        // The songs' shapes are drawn here, so they are carved here (D-055).
+        psytify_core::player::solco::open(config::cache_dir().map(|dir| dir.join("solchi.bin")));
         let started = Core::start(options);
         cx.new(|cx: &mut Context<Self>| match started {
             Ok(core) => {

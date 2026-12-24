@@ -155,7 +155,7 @@ impl EmptyState {
         Self::new(sprite::EMPTY_CRATE, title, body)
     }
 
-    /// Explicit Lucide glyph for this empty state.
+    /// Explicit glyph for this empty state.
     pub fn glyph(mut self, glyph: crate::md::icons::Glyph) -> Self {
         self.glyph = Some(glyph);
         self

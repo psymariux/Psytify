@@ -21,17 +21,19 @@ use gpui::{
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
     Window, div, uniform_list,
 };
-use psytify_core::snapshot::{JamPhase, JamView, LibraryView};
+use psytify_core::snapshot::{DjView, JamPhase, JamView, LibraryView, PlaybackView};
 use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::motion::MOTION_BASE;
 use psytify_design::tokens::size::{BP_RAIL, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use super::Shell;
 use super::nav::{Nav, Page};
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
+use crate::components::indicators::{Equalizer, PlayState};
 use crate::components::list_row::{RowArt, row_art_rounded};
 use crate::components::navigation::{NavigationItem, SOFT_HOVER, SOFT_PRESSED, SOFT_SELECTED};
 use crate::components::search_field::SearchField;
@@ -46,7 +48,7 @@ use crate::theme::{IdText, dp, r};
 
 pub const MODE_KEY: &str = "sidebar";
 /// The reference design's sidebar widths (`DesktopSidebar.kt`).
-pub const EXPANDED_W: f32 = psytify_design::m3::space::SIDEBAR_W;
+pub const EXPANDED_W: f32 = psytify_design::m3::space::SIDEBAR_W + 2.0 * psytify_design::identity::space::S2;
 pub const RAIL_W: f32 = psytify_design::m3::space::SIDEBAR_COLLAPSED_W;
 pub const WIDTH_KEY: &str = "sidebar_width";
 
@@ -191,7 +193,7 @@ impl Art {
         match self {
             Self::Cover(url) => RowArt::Cover(url.clone()),
             Self::Round(url) => RowArt::Round(url.clone()),
-            Self::Liked => RowArt::Sprite(sprite::ICON_HEART_FILL),
+            Self::Liked => RowArt::Accent(sprite::ICON_HEART_FILL),
             Self::Downloads => RowArt::Sprite(sprite::ICON_DOWNLOADED),
         }
     }
@@ -299,6 +301,8 @@ pub struct Sidebar {
     entries: [Arc<[Entry]>; 4],
     shown: Arc<[usize]>,
     jam: Option<JamCard>,
+    /// What plays: the album and the artist of the track, its state, and whether the DJ put it on.
+    pub on_air: Option<OnAir>,
     library: Arc<LibraryView>,
     /// A drag of the right edge: the pointer x and the width when it started, in dp.
     pub drag: Option<(f32, f32)>,
@@ -309,7 +313,50 @@ pub struct Sidebar {
     pub rev: u64,
 }
 
+/// What the sidebar marks with the live bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnAir {
+    pub state: PlayState,
+    album: Option<Uuid>,
+    artist: Uuid,
+    pub dj: bool,
+}
+
+impl OnAir {
+    /// From the core's playback and DJ.
+    pub fn of(playback: &PlaybackView, dj: &DjView) -> Option<Self> {
+        let track = playback.queue.current()?;
+        let (id, state) = super::track_list::now_playing(playback)?;
+        Some(Self {
+            state,
+            album: track.album.as_ref().map(|album| album.id),
+            artist: track.artist.id,
+            dj: dj.is_active() && dj.set_tracks.iter().any(|track| track.id == id),
+        })
+    }
+
+    /// The one row to mark among `pages`: the album when it is there, else the artist. One at the most, so that
+    /// the list keeps a single animation. Pure.
+    fn row(&self, pages: impl Iterator<Item = Page> + Clone) -> Option<Page> {
+        let album = self.album.map(Page::Album);
+        let artist = Page::Artist(self.artist);
+        album
+            .filter(|page| pages.clone().any(|p| p == *page))
+            .or_else(|| pages.clone().find(|p| *p == artist))
+    }
+}
+
 impl Sidebar {
+    /// Takes what plays; `true` if a mark changed.
+    pub fn set_on_air(&mut self, on_air: Option<OnAir>) -> bool {
+        let changed = on_air != self.on_air;
+        if changed {
+            self.on_air = on_air;
+            self.rev += 1;
+        }
+        changed
+    }
+
     pub fn new(prefs: Prefs, filter: Entity<SearchField>, library: Arc<LibraryView>, jam: &JamView) -> Self {
         let mut sidebar = Self {
             prefs,
@@ -321,6 +368,7 @@ impl Sidebar {
             entries: Default::default(),
             shown: Arc::from([]),
             jam: jam_card(jam),
+            on_air: None,
             library: Arc::default(),
             drag: None,
             width: None,
@@ -416,6 +464,7 @@ pub struct LibraryItem {
     meta: SharedString,
     selected: bool,
     pinned: bool,
+    live: Option<PlayState>,
     rail: bool,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -430,6 +479,7 @@ impl LibraryItem {
             meta,
             selected: false,
             pinned: false,
+            live: None,
             rail: false,
             preview: Preview::Live,
             on_click: None,
@@ -443,6 +493,12 @@ impl LibraryItem {
 
     pub fn pinned(mut self, pinned: bool) -> Self {
         self.pinned = pinned;
+        self
+    }
+
+    /// It is what plays: the live bars at its right end (D-055).
+    pub fn live(mut self, live: Option<PlayState>) -> Self {
+        self.live = live;
         self
     }
 
@@ -474,7 +530,7 @@ impl RenderOnce for LibraryItem {
         let fill = if v.pressed {
             Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
         } else if self.selected {
-            Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
+            Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.3 * v.hover_t))
         } else if v.hover_t > 0.0 {
             Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
         } else {
@@ -502,7 +558,7 @@ impl RenderOnce for LibraryItem {
             let meta = div()
                 .min_w_0()
                 .id_type(identity::typography::SECONDARY_BODY)
-                .text_color(md::c(scheme.on_surface_variant))
+                .text_color(md::soft())
                 .truncate()
                 .child(self.meta.clone());
             row = row
@@ -512,9 +568,12 @@ impl RenderOnce for LibraryItem {
                 .gap(dp(identity::space::S3))
                 .child(art)
                 .child(div().flex_1().min_w_0().flex().flex_col().child(title).child(meta));
+            if let Some(state) = self.live {
+                row = row.child(div().flex_none().child(Equalizer::new(state)));
+            }
             // The pin shows on hover: at rest the list is covers, names and kinds only.
             if self.pinned && v.hover_t > 0.5 {
-                row = row.child(Icon::new(icons::PUSH_PIN, md::c(scheme.on_surface_variant)).size(14.0));
+                row = row.child(Icon::new(icons::PUSH_PIN, md::soft()).size(14.0));
             }
         }
         row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
@@ -581,7 +640,7 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
                                 .text_color(md::title_color())
                                 .child("Jam"),
                         )
-                        .child(Badge::new("LIVE", BadgeKind::Live)),
+                        .child(Badge::new("Live", BadgeKind::Live)),
                 )
                 .child(
                     div()
@@ -639,7 +698,7 @@ fn side_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Div {
     let scheme = md::scheme();
-    let tap = Tap::new(id, glyph, md::c(if on { scheme.on_surface } else { scheme.on_surface_variant }))
+    let tap = Tap::new(id, glyph, if on { md::c(scheme.on_surface) } else { md::soft() })
         .sized(20.0, TARGET)
         .tip(tip)
         .on_click(on_click);
@@ -659,7 +718,8 @@ impl Shell {
         let mut item = NavigationItem::new(("nav", ix), nav.label(), idle)
             .icon_selected(filled)
             .height(if rail { RAIL_ROW } else { identity::space::CONTROL_LARGE })
-            .soft();
+            .soft()
+            .bare();
         let count = match nav {
             Nav::Downloads => self.busy_downloads,
             Nav::News => self.unread_news,
@@ -670,15 +730,17 @@ impl Shell {
         if count > 0 {
             item = item.count(u32::try_from(count).unwrap_or(u32::MAX));
         }
-        item.selected(self.history.current().nav() == nav).rail(rail).on_click(cx.listener(
-            move |this, _: &ClickEvent, window, cx| {
+        let on_air = self.sidebar.on_air.filter(|on_air| on_air.dj && nav == Nav::Dj);
+        item.live(on_air.map(|on_air| on_air.state))
+            .selected(self.history.current().nav() == nav)
+            .rail(rail)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if nav == Nav::Search {
                     this.focus_search(window, cx);
                 } else {
                     this.show(nav.page(), cx);
                 }
-            },
-        ))
+            }))
     }
 
     /// The library header (D-021): «La tua libreria» in the section type (a click opens the Library), the
@@ -760,7 +822,7 @@ impl Shell {
     }
 
     /// The desktop sidebar (D-017, reworked by D-021), one left edge for every glyph, cover and heading:
-    /// the navigation (Home, Cerca, Jam, Amici) as soft rows, the selected one filled; the Jam card while a
+    /// the navigation (Home, Cerca, DJ, Jam, Amici) as soft rows, the selected one filled; the Jam card while a
     /// jam is live; *La tua libreria* with its search and the collapse toggle, the kind pills, then the
     /// library rows (covers with the title over the kind), filling the column and scrolling, and *Tutta la
     /// libreria*. The rail (72 dp): the nav squares, the expand toggle, and the covers.
@@ -768,7 +830,24 @@ impl Shell {
     pub(super) fn sidebar(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
         let current = self.history.current();
-        let items: Vec<AnyElement> = [Nav::Home, Nav::Search, Nav::Jam, Nav::Friends]
+        const SECTIONS: [Nav; 5] = [Nav::Home, Nav::Search, Nav::Dj, Nav::Jam, Nav::Friends];
+        let row = if rail { RAIL_ROW } else { identity::space::CONTROL_LARGE };
+        let pill = crate::components::navigation::gliding_pill(
+            if rail { "nav-pill-rail" } else { "nav-pill" },
+            SECTIONS.iter().position(|nav| *nav == current.nav()),
+            (rail.then_some(RAIL_ROW), row, row + identity::space::S1),
+            window,
+            cx,
+        );
+        let pill = div()
+            .absolute()
+            .top(dp(identity::space::S2))
+            .left(dp(if rail { 0.0 } else { EDGE }))
+            .right(dp(if rail { 0.0 } else { EDGE }))
+            .flex()
+            .justify_center()
+            .child(pill);
+        let items: Vec<AnyElement> = SECTIONS
             .into_iter()
             .map(|nav| {
                 let item = self.nav_item(nav, rail, cx);
@@ -788,6 +867,8 @@ impl Shell {
                 .gap(dp(identity::space::S1))
                 .pt(dp(identity::space::S2))
                 .pb(dp(identity::space::S5))
+                .relative()
+                .child(pill)
                 .children(items),
         );
         if let Some(card) = side.jam.as_ref().filter(|_| !rail) {
@@ -872,6 +953,10 @@ impl Shell {
         } else {
             let shell = cx.entity().downgrade();
             let count = shown.len();
+            let on_air = side.on_air.filter(|on_air| !on_air.dj);
+            let live = on_air.and_then(|on_air| {
+                on_air.row(entries.iter().map(|entry| entry.page)).map(|page| (page, on_air.state))
+            });
             uniform_list(
                 "sidebar-library",
                 count,
@@ -896,6 +981,7 @@ impl Shell {
                             )
                             .selected(page == current)
                             .pinned(pinned)
+                            .live(live.filter(|(playing, _)| *playing == page).map(|(_, state)| state))
                             .rail(rail)
                             .on_click(move |_, _, cx| {
                                 shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
@@ -927,7 +1013,7 @@ impl Shell {
             // The whole library, one link away, under the list: a quiet control with the inset focus ring.
             let wired = wire(&ElementId::from("sidebar-all-library"), false, Preview::Live, window, cx);
             let v = wired.visual;
-            let tone = md::c(if v.hover_t > 0.5 { scheme.on_surface } else { scheme.on_surface_variant });
+            let tone = if v.hover_t > 0.5 { md::c(scheme.on_surface) } else { md::soft() };
             let link = wired
                 .element
                 .relative()
@@ -969,6 +1055,18 @@ mod tests {
     use psytify_core::api::models::fixtures;
 
     use super::*;
+
+    #[test]
+    fn one_row_at_most_is_on_air_and_the_album_comes_first() {
+        let (album, artist) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let on_air = OnAir { state: PlayState::Playing, album: Some(album), artist, dj: false };
+        let both = [Page::Artist(artist), Page::Album(album)];
+        assert_eq!(on_air.row(both.iter().cloned()), Some(Page::Album(album)));
+        assert_eq!(on_air.row(both[..1].iter().cloned()), Some(Page::Artist(artist)));
+        assert_eq!(on_air.row([Page::Album(Uuid::from_u128(3))].into_iter()), None);
+        let single = OnAir { album: None, ..on_air };
+        assert_eq!(single.row(both.iter().cloned()), Some(Page::Artist(artist)));
+    }
 
     #[test]
     fn the_preference_round_trips_and_widths_stay_in_range() {

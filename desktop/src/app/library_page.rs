@@ -12,19 +12,22 @@ use gpui::{
     AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
 };
+use psytify_core::api::Track;
+use psytify_core::command::PlaybackCmd;
 use psytify_core::snapshot::LibraryView;
 use psytify_design::sprite;
+use psytify_design::tokens::size::{GRID_GAP, tile_grid};
 use psytify_design::tokens::space::SPACE_3;
 
 use super::page_frame::PageFrame;
 use super::playlist_dialog::DialogRequest;
 use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
 use crate::components::button::Button;
-use crate::components::frame::{Flow, Frame, Line, TileGrid, flow_lines};
+use crate::components::frame::{Frame, Line, TileGrid, flow_lines, grid_lines};
 use crate::components::icon_button::IconButton;
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::section::{Note, PageTitle, note_at, plain_heading_at};
-use crate::components::tile::AlbumTile;
+use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons;
@@ -105,11 +108,10 @@ fn summary(playlists: usize, liked: usize, albums: usize, artists: usize) -> Str
 /// The section a row's run flows in (headings and notes stay across the width).
 fn run(row: &Row) -> Option<Section> {
     match row {
-        Row::Liked | Row::Playlist(_) => Some(Section::Playlists),
+        Row::Dj | Row::Liked | Row::Playlist(_) => Some(Section::Playlists),
         Row::Album(_) => Some(Section::Albums),
         Row::Artist(_) => Some(Section::Artists),
-        // The DJ stays a full-width line above the playlists, in the list and in the grid.
-        Row::Heading(_) | Row::Dj | Row::NoPlaylists => None,
+        Row::Heading(_) | Row::NoPlaylists => None,
     }
 }
 /// The texts of an entry, ready.
@@ -121,6 +123,7 @@ struct Entry {
 }
 
 pub struct LibraryPage {
+    core: Entity<CoreModel>,
     view: Arc<LibraryView>,
     rows: Vec<Row>,
     /// `rows` flowed into the page's columns.
@@ -151,6 +154,7 @@ impl LibraryPage {
             }
         });
         let mut page = Self {
+            core,
             view: Arc::default(),
             rows: Vec::new(),
             lines: Vec::new(),
@@ -161,11 +165,12 @@ impl LibraryPage {
             artists: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             frame: PageFrame::default(),
-            grid: false,
+            // Covers first (D-050); the list is one click away.
+            grid: true,
             grid_list: gpui::ListState::new(0, gpui::ListAlignment::Top, dp(400.0)),
             _changes: changes,
         };
-        page.rebuild(Arc::clone(&core.read(cx).snapshot().library));
+        page.rebuild(Arc::clone(&page.core.read(cx).snapshot().library));
         page
     }
 
@@ -179,21 +184,25 @@ impl LibraryPage {
         if frame == self.frame.frame {
             return;
         }
-        let reflow = frame.flow != self.frame.frame.flow;
+        // The two views break their lines differently: the list by `flow`, the covers by the grid's columns.
+        let old = &self.frame.frame;
+        let reflow = frame.flow != old.flow || covers(&frame).columns != covers(old).columns;
         self.frame.frame = frame;
         if reflow {
             self.flow();
+        } else {
+            self.grid_list.remeasure();
         }
         cx.notify();
     }
 
     fn flow(&mut self) {
-        let flow = if self.grid {
-            Flow { columns: self.frame.frame.grid.columns.max(1) }
+        let frame = &self.frame.frame;
+        self.lines = if self.grid {
+            grid_lines(self.rows.iter().copied(), covers(frame).columns, run)
         } else {
-            self.frame.frame.flow
+            flow_lines(self.rows.iter().copied(), frame.flow, run)
         };
-        self.lines = flow_lines(self.rows.iter().copied(), flow, run);
         if self.grid {
             self.grid_list.reset(self.lines.len());
         }
@@ -201,7 +210,16 @@ impl LibraryPage {
 
     /// A row as a card of the grid view (headings and notes stay rows).
     fn tile(&self, row: Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let side = self.frame.frame.grid.tile;
+        let side = covers(&self.frame.frame).tile;
+        if row == Row::Dj {
+            return Some(
+                AlbumTile::new("lib-tile-dj", "Psytify DJ", "Chiedigli cosa mettere")
+                    .side(side)
+                    .art(RowArt::Dj)
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
+                    .into_any_element(),
+            );
+        }
         let (id, entry, round, page, menu_kind): (ElementId, Option<&Entry>, bool, Page, ContextMenuKind) =
             match row {
                 Row::Liked => {
@@ -260,6 +278,21 @@ impl LibraryPage {
         if round {
             tile = tile.round();
         }
+        let plays: Option<PlaybackCmd> = match row {
+            Row::Liked => play_all(&self.view.liked),
+            Row::Playlist(ix) => self.view.playlists.get(ix).and_then(|playlist| play_all(&playlist.tracks)),
+            Row::Album(ix) => self.view.saved_albums.get(ix).map(|album| PlaybackCmd::PlayAlbum(album.id)),
+            _ => None,
+        };
+        if let Some(command) = plays {
+            tile =
+                tile.on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.core.read(cx).playback(command.clone())
+                }));
+        }
+        if row == Row::Liked {
+            tile = tile.art(RowArt::Accent(sprite::ICON_HEART_FILL));
+        }
         Some(tile.into_any_element())
     }
 
@@ -271,7 +304,13 @@ impl LibraryPage {
                 div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(row).into_any_element()
             }),
             Some(Line::Cells(cells)) => Some(
-                TileGrid::row(margin - 10.0, cells.iter().filter_map(|row| self.tile(*row, cx)))
+                // The covers on the margin and the grid's gap: the tiles keep `TILE_PAD` around them.
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(dp(GRID_GAP - 2.0 * TILE_PAD))
+                    .px(dp(margin - TILE_PAD))
+                    .children(cells.iter().filter_map(|row| self.tile(*row, cx)))
                     .pb(dp(8.0))
                     .into_any_element(),
             ),
@@ -366,21 +405,14 @@ impl LibraryPage {
                 };
                 plain_heading_at(section.title().into(), count.to_string().into(), margin).into_any_element()
             }
-            // Not in a flowing run, so it takes the same side padding a run's row gets (`Flow::row`): its
-            // art and text line up with «Brani che ti piacciono» below.
-            Row::Dj => div()
-                .w_full()
-                .px(dp(margin - SPACE_3))
-                .child(
-                    ListRow::new("lib-dj", RowArt::Accent(sprite::ICON_RADIO), "Psytify DJ")
-                        .inset(SPACE_3)
-                        .soft()
-                        .detail("Il tuo DJ interattivo")
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj)))),
-                )
+            Row::Dj => ListRow::new("lib-dj", RowArt::Dj, "Psytify DJ")
+                .inset(SPACE_3)
+                .soft()
+                .detail("Chiedigli cosa mettere")
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
                 .into_any_element(),
             Row::Liked => {
-                ListRow::new("lib-liked", RowArt::Sprite(sprite::ICON_HEART_FILL), "Brani che ti piacciono")
+                ListRow::new("lib-liked", RowArt::Accent(sprite::ICON_HEART_FILL), "Brani che ti piacciono")
                     .inset(SPACE_3)
                     .soft()
                     .detail(self.liked.clone())
@@ -497,6 +529,7 @@ impl Render for LibraryPage {
         self.frame.begin(window, None);
         let title = PageTitle::screen("Libreria")
             .plain()
+            .beside()
             .margin(self.frame.margin())
             .meta(self.summary.clone())
             .action(Button::new("lib-new", "Nuova playlist").secondary().icon(sprite::ICON_PLUS).on_click(
@@ -504,13 +537,9 @@ impl Render for LibraryPage {
                     cx.emit(PageEvent::Dialog(DialogRequest::NewPlaylist { seed: Vec::new() }))
                 }),
             ))
-            .action(
-                Button::new("lib-import", "Importa playlist").secondary().icon(sprite::ICON_LIST).on_click(
-                    cx.listener(|_, _: &ClickEvent, _, cx| {
-                        cx.emit(PageEvent::Dialog(DialogRequest::ImportLink))
-                    }),
-                ),
-            );
+            .action(Button::new("lib-import", "Importa").secondary().icon(sprite::ICON_LIST).on_click(
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Dialog(DialogRequest::ImportLink))),
+            ));
         let toggle = Tap::new(
             "lib-view",
             if self.grid { icons::FORMAT_LIST_BULLETED } else { icons::GRID_VIEW },
@@ -553,6 +582,18 @@ impl Render for LibraryPage {
             .child(title)
             .child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list))
     }
+}
+
+/// The library's own grid (D-055): covers of at least `COVER_MIN` dp, closer than the shelves'. Pure.
+fn covers(frame: &Frame) -> TileGrid {
+    const COVER_MIN: f32 = 168.0;
+    let (columns, tile) = tile_grid(frame.inner, COVER_MIN, GRID_GAP);
+    TileGrid { columns, tile }
+}
+
+/// Plays `tracks` from the first, if there is one.
+fn play_all(tracks: &[Track]) -> Option<PlaybackCmd> {
+    (!tracks.is_empty()).then(|| PlaybackCmd::Play { tracks: Arc::from(tracks), start: 0 })
 }
 
 #[cfg(test)]

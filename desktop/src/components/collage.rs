@@ -66,17 +66,24 @@ pub struct Collage {
     radius: f32,
     urls: Vec<SharedString>,
     disabled: bool,
+    zoom: f32,
 }
 
 impl Collage {
     /// A collage `side` dp wide of `urls` (the tracks' covers in order, repeats allowed).
     pub fn new(side: f32, urls: Vec<SharedString>) -> Self {
-        Self { side, radius: psytify_design::identity::shape::XS, urls, disabled: false }
+        Self { side, radius: psytify_design::identity::shape::XS, urls, disabled: false, zoom: 0.0 }
     }
 
     /// The radius in dp of the outer corners (`identity::shape::TILE`, `HERO`...).
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// The pictures come closer inside their frames, as [`Cover::zoom`].
+    pub fn zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
         self
     }
 
@@ -89,16 +96,19 @@ impl Collage {
 
 impl RenderOnce for Collage {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (side, radius, disabled) = (self.side, self.radius, self.disabled);
+        let (side, radius, disabled, zoom_in) = (self.side, self.radius, self.disabled, self.zoom);
         match CollageCells::of(&self.urls) {
             CollageCells::Empty => Cover::new(side).radius(radius).unavailable(disabled).into_any_element(),
-            CollageCells::Single(url) => {
-                Cover::new(side).url(Some(url)).radius(radius).unavailable(disabled).into_any_element()
-            }
+            CollageCells::Single(url) => Cover::new(side)
+                .url(Some(url))
+                .radius(radius)
+                .unavailable(disabled)
+                .zoom(zoom_in)
+                .into_any_element(),
             CollageCells::Grid([top_left, top_right, bottom_left, bottom_right]) => {
                 let cell = cell_side(side, zoom(), window.scale_factor());
                 let cover = |url: SharedString, corners: [f32; 4]| {
-                    Cover::new(cell).url(Some(url)).corners(corners).unavailable(disabled)
+                    Cover::new(cell).url(Some(url)).corners(corners).unavailable(disabled).zoom(zoom_in)
                 };
                 div()
                     .relative()

@@ -261,8 +261,8 @@ fn type_scale_matches_the_doc() {
         assert_eq!((role.family, role.size, role.line_height), (family, size, line), "{name}");
     }
     assert_eq!((LYRIC_PANEL.size, LYRIC_PANEL.line_height), (20.0, 28.0));
-    assert_eq!((LYRIC_STAGE.size, LYRIC_STAGE.line_height), (32.0, 40.0));
-    assert_eq!((LYRIC_FULL.size, LYRIC_FULL.line_height, LYRIC_FULL.weight), (26.0, 34.0, 600));
+    assert_eq!((LYRIC_STAGE.size, LYRIC_STAGE.line_height), (40.0, 48.0));
+    assert_eq!((LYRIC_FULL.size, LYRIC_FULL.line_height, LYRIC_FULL.weight), (28.0, 36.0, 600));
     assert_eq!((TITLE.weight, BODY.weight, META.weight), (600, 500, 400));
     // Every role is one size of the ramp (or of the lyric pair): nothing else is visible.
     let sizes: Vec<(f32, f32)> = RAMP
@@ -329,7 +329,7 @@ fn phone_overrides_only_differ_where_the_doc_says() {
 #[test]
 fn motion_tokens_match_the_doc() {
     use motion::*;
-    let doc = [0, 70, 100, 160, 200, 220, 280];
+    let doc = [0, 110, 120, 160, 200, 240, 280, 300, 360, 420];
     for ((name, m), ms) in motion::ALL.iter().zip(doc) {
         assert_eq!(m.ms, ms, "{name}");
     }
@@ -344,7 +344,7 @@ fn motion_tokens_match_the_doc() {
         (500, 4000, 530, 530, 250)
     );
     assert_eq!(SPRITE_FRAME_MIN_MS, 80);
-    assert_eq!((STAGGER_MS, STAGGER_MAX_STEPS, ENTER_RISE_AP, STEP_FRAMES), (40, 6, 4, 3));
+    assert_eq!((STAGGER_MS, STAGGER_MAX_STEPS, ENTER_RISE_AP, STEP_FRAMES), (40, 6, 14, 3));
     // reduce_motion: UI durations at 0, the progress tick is not.
     assert_eq!(MOTION_BASE.effective_ms(true), 0);
     assert_eq!(MOTION_BASE.effective_ms(false), 160);

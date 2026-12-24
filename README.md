@@ -6,8 +6,8 @@
   <a href="https://github.com/psymariux/Psytify/actions/workflows/ci.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/psymariux/Psytify/actions/workflows/security.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/security.yml/badge.svg" alt="Security"></a>
   <a href="https://github.com/psymariux/Psytify/actions/workflows/codeql.yml"><img src="https://github.com/psymariux/Psytify/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-B5A08A?labelColor=0B0B0C" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20Android-B5A08A?labelColor=0B0B0C" alt="Platforms">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-FF8552?labelColor=0B0B0C" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20Android-FF8552?labelColor=0B0B0C" alt="Platforms">
 </p>
 
 **Psytify** is a native music player for the desktop and Android, written in Rust. It is built to
@@ -64,9 +64,9 @@ setting by default. The full rules are in the
 [`docs/design`](docs/design).
 
 - **Three intensity levels.** Quiet (settings, search, library), Balanced (home, albums, standard player) and Expressive (full-screen player, Companion): one language at three volumes.
-- **A canonical palette.** Near-black `#0B0B0C` surfaces with warm off-white text and a single restrained warm accent, `#B5A08A`, for selection and progress.
-- **Geist typography.** Geist Sans for the interface, Geist Mono only for metadata, numbers and times, Noto Sans JP for Japanese glyphs.
-- **Artwork never recolours the interface.** Cover colours stay inside artwork-presenting regions; the rest of the UI keeps its palette.
+- **A familiar layout, drawn with care (desktop).** Library at the left, page in the middle, player at the foot: covers that light a black window, and a seek line drawn from each song's own sound.
+- **One accent, and the covers.** Kaki orange for play, selection and progress; a cover lends a deep shade to the top of its own page, never to settings or forms.
+- **Typography.** Geist, with Noto Sans JP for Japanese glyphs.
 
 Keyboard: <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek ±5 s · <kbd>Ctrl</kbd>+<kbd>F</kbd> search.
 
@@ -289,9 +289,9 @@ Handy switches:
 | `PSYTIFY_DEFAULT_CLERK_ISSUER` | *Compile time:* Clerk Frontend API baked into a distribution build |
 | `PSYTIFY_DEFAULT_DISCORD_APP_ID` | *Compile time:* Discord Application ID for Rich Presence (set `discord_app_id` at run time instead) |
 
-The interface is documented in [docs/STYLE.md](docs/STYLE.md): a Material 3 dark-first
-interface where colour comes from the artwork, and gradients, blur and artwork tint are part of the design. Colors and sizes come only from
-the design tokens (`design/`, read by `desktop/src/theme.rs` and the generated `PsytifyTokens.kt`).
+The interface is documented in the [Design Constitution](docs/design/PSYTIFY_DESIGN_CONSTITUTION.md). Colours
+and sizes come only from the design tokens (`design/`, read by `desktop/src/theme.rs` and the generated
+`PsytifyTokens.kt`).
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request — including the performance
 rules, which are part of the review.

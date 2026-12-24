@@ -191,14 +191,14 @@ mod tests {
         assert!(swift.contains("    static let hero: CGFloat = 20.0"));
         assert!(swift.contains("    static let pill: CGFloat = 1000.0"));
         assert!(swift.contains("    static let background = Color(argb: 0xFF0B0B0C)"));
-        assert!(swift.contains("    static let accentWarm = Color(argb: 0xFFB5A08A)"));
+        assert!(swift.contains("    static let accentWarm = Color(argb: 0xFFFF8552)"));
         assert!(swift.contains("    static let surfaceElevated = Color(argb: 0xFF252528)"));
     }
 
     #[test]
     fn the_scheme_is_the_identity_scheme() {
         let swift = swift_identity();
-        assert!(swift.contains("    static let primary = Color(argb: 0xFFB5A08A)"));
+        assert!(swift.contains("    static let primary = Color(argb: 0xFFFF8552)"));
         assert!(swift.contains("    static let surfaceContainerHigh = Color(argb: 0xFF1D1D20)"));
         assert_eq!(swift.matches("Color(argb: 0x").count(), 7 + scheme::SCHEME.roles().len());
     }
@@ -217,7 +217,7 @@ mod tests {
             "    static let display = PsytifyTextRole(size: 36.0, line: 42.0, weight: 600, mono: false)"
         ));
         assert!(swift.contains(
-            "    static let metadata = PsytifyTextRole(size: 11.0, line: 14.0, weight: 400, mono: true)"
+            "    static let metadata = PsytifyTextRole(size: 12.0, line: 16.0, weight: 400, mono: false)"
         ));
         assert!(swift.contains("    static let componentMs: Double = 210"));
     }

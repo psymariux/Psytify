@@ -29,8 +29,9 @@ use psytify_core::player::{Clock, PlaybackState, Queue};
 use psytify_core::playlist_cover::PlaylistCover;
 use psytify_core::shared::Shared;
 use psytify_core::snapshot::{
-    ArtistExtras, CatalogView, DjPhase, DjVibe, DjView, DownloadsView, ExternalView, Item, ItemState,
-    LibraryView, LyricsState, LyricsView, OpenPlaylist, PlaybackView, SavedTrack, SearchView, WrappedReport,
+    ArtistExtras, CatalogView, DjAsk, DjAskState, DjPhase, DjVibe, DjView, DownloadsView, ExternalView, Item,
+    ItemState, LibraryView, LyricsState, LyricsView, OpenPlaylist, PlaybackView, SavedTrack, SearchView,
+    WrappedReport,
 };
 use uuid::Uuid;
 
@@ -484,6 +485,26 @@ fn search_view(data: &Data, query: &str) -> SearchView {
     }
 }
 
+/// Most of the test songs were heard before, so they have their groove (D-055): a made-up shape each, with an intro,
+/// verses, choruses and an ending. Every fifth one was never heard.
+fn carve(tracks: &[Track]) {
+    use psytify_core::player::solco::{self, Solco};
+    solco::open(None);
+    for (ix, track) in tracks.iter().enumerate().filter(|(ix, _)| ix % 5 != 4) {
+        let seed = ix as f32;
+        let turn = 0.08 + 0.05 * (seed * 1.7).sin().abs();
+        let groove = Solco::sample(move |at| {
+            let section = ((at / turn) as usize + ix) % 4;
+            let body = [0.42, 0.62, 0.95, 0.80][section];
+            let edge = (at / 0.07).min((1.0 - at) / 0.09).clamp(0.12, 1.0);
+            let beat = 0.80 + 0.20 * (at * (310.0 + 17.0 * seed)).sin();
+            let grain = 0.86 + 0.14 * (at * 1931.0 + seed).sin();
+            body * edge * beat * grain
+        });
+        solco::put(track.id, groove);
+    }
+}
+
 impl Stage {
     pub fn new() -> Self {
         Self::build(false)
@@ -504,6 +525,7 @@ impl Stage {
 
     fn build(clips: bool) -> Self {
         let data = Data::new();
+        carve(&data.tracks);
         let now = Instant::now();
         let home_recent: Vec<Track> = data.tracks.iter().take(18).cloned().collect();
         let new_releases = data.new_releases();
@@ -703,8 +725,14 @@ impl Stage {
         };
         match command {
             DjCmd::Start => start(&mut view, &self.playback.queue),
+            // No search here: every request is answered by the queue, as if found.
+            DjCmd::Ask(text) => {
+                start(&mut view, &self.playback.queue);
+                view.ask = Some(DjAsk { text, state: DjAskState::Playing });
+            }
             DjCmd::Stop => {
                 view.phase = DjPhase::Idle;
+                view.ask = None;
                 view.caption = None;
                 view.tracks_played_in_set = 0;
             }

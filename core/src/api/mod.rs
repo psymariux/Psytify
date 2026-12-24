@@ -496,10 +496,16 @@ mod tests {
         let api = live_api();
         let mut formats = std::collections::BTreeSet::new();
         for track in live_tracks(&api).await {
+            // One track for each format: the whole catalogue would be gigabytes.
+            if formats.contains(&track.audio_format) {
+                continue;
+            }
             for quality in [Quality::Lossless, Quality::Standard] {
                 let bytes = load_audio(api.clone(), track.id, quality).await.unwrap();
-                let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes));
-                assert!(decoder.is_ok(), "{} ({quality:?}) does not decode", track.title);
+                let source =
+                    crate::player::decoder::SymphoniaSource::open(Box::new(std::io::Cursor::new(bytes)));
+                let plays = source.is_ok_and(|mut source| source.next().is_some());
+                assert!(plays, "{} ({quality:?}) does not decode", track.title);
             }
             formats.insert(track.audio_format);
         }
@@ -575,10 +581,16 @@ mod tests {
                 let api = api.clone();
                 let n = requests.fetch_add(1, Ordering::SeqCst);
                 async move {
-                    let mut url = api.stream_url(track.id, Quality::Lossless).await?;
+                    // The compressed copy: the server signs its link, the original's has no signature.
+                    let mut url = api.stream_url(track.id, Quality::Standard).await?;
                     if n == 0 {
-                        // Altered signature: the storage answers 403 as for an expired URL.
-                        url.url = url.url.replace("X-Amz-Signature=", "X-Amz-Signature=00");
+                        // Altered signature (the storage's, or the token of the server's own link): 403, as for
+                        // an expired URL.
+                        url.url = if url.url.contains("X-Amz-Signature=") {
+                            url.url.replace("X-Amz-Signature=", "X-Amz-Signature=00")
+                        } else {
+                            url.url.replace("?t=", "?t=00")
+                        };
                     }
                     Ok(url)
                 }

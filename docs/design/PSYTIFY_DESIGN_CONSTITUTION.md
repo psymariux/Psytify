@@ -2,7 +2,7 @@
 
 **Authority.** This is the single source of truth for the visual identity of Psytify. If another document, a component library or a past conversation disagrees with it, this file wins, unless the owner has taken a later explicit decision (recorded in [`design-decisions.md`](design-decisions.md), after which this file is updated).
 
-Creative brief that produced it: [`restyle-directive.md`](restyle-directive.md). Delivery plan: [`restyle-master-plan.md`](restyle-master-plan.md). Operational reminder for the coding agent: [`.claude/skills/psytify-design/SKILL.md`](../../.claude/skills/psytify-design/SKILL.md).
+Creative brief that produced it: [`restyle-directive.md`](restyle-directive.md). Delivery plan: [`restyle-master-plan.md`](restyle-master-plan.md).
 
 ## 1. Identity
 
@@ -14,9 +14,11 @@ Philosophy: **Quiet interface. Expressive music. Original identity.**
 
 Psytify must feel like a premium independent music product made by a real multidisciplinary studio. It is recognisable without the logo and without decorative effects.
 
-It must not resemble Spotify, a generic SaaS dashboard, a generic AI-generated interface, a cyberpunk interface, a generic anime application, a glassmorphism showcase or a developer dashboard.
+**The desktop is laid out the way people already know from Spotify, and drawn better** (owner, D-053): library at the left, page in the middle, player at the foot. Nothing about the controls has to be learnt. It must not resemble a generic SaaS dashboard, a generic AI-generated interface, a cyberpunk interface, a generic anime application, a glassmorphism showcase or a developer dashboard.
 
-**Usable and wow, together.** Every main screen passes two tests: the *3-second test* (a person knows what is playing and what to do next) and the *no-logo test* (it has a gesture no other player has). Wow lives in artwork, the expanded player, transitions, the visualiser and the Companion; it never delays a control action and never enters forms or settings.
+**Usable and wow, together.** Every main screen passes two tests: the *3-second test* (a person knows what is playing and what to do next) and the *no-logo test* (the kaki accent, the persimmon DJ and the care in the details are its own). Wow lives in artwork, the expanded player, transitions, the visualiser and the Companion; it never delays a control action and never enters forms or settings.
+
+**Restraint wins (D-053).** The shelf of coloured spines (D-051) and its playful black version (D-052) were built and rejected by the owner as exaggerated. When a screen could be louder or calmer, it is calmer.
 
 ## 2. The three intensity levels (permanent)
 
@@ -32,7 +34,9 @@ Rules: context may lower a level (a Companion is Quiet inside Settings), a Quiet
 
 ## 3. Colour
 
-Canonical tokens (approved starting palette; contrast tested in `identity::palette`):
+**Desktop (D-053, D-055).** The window is a soft graphite (`palette::ROOM`; black only in the AMOLED style, D-056) and the page is the one dark sheet on it (`palette::SHEET`; darker in the AMOLED style), with `TILE` corners. The library, the side panel, the title bar and the player bar lie on the window itself. Kaki is the one accent: *Riproduci*, the open section, progress on tiles. The player's own play is white, and so is a chosen filter. A cover's colour is allowed only here: the light beside a cover head and beside the full-screen cover, which stays faint; the Home's Wrapped card; the genre tiles of Search; the Wrapped story. Text on it is always at AA.
+
+**Canonical tokens**, on desktop and phones (approved starting palette; contrast tested in `identity::palette`):
 
 | Token | Hex |
 |---|---|
@@ -42,33 +46,33 @@ Canonical tokens (approved starting palette; contrast tested in `identity::palet
 | text-primary | `#EAE9E6` |
 | text-secondary | `#929296` |
 | border | `#343438` |
-| accent-warm | `#B5A08A` |
+| accent-warm (kaki) | `#FF8552` |
 
 - Black is structural, not an effect. Surfaces differ subtly and intentionally.
 - The warm accent is restrained: selection, focus, quiet emphasis. Not everywhere.
 - Status colours (error, success, warning) are independent of the palette.
-- Album artwork colours never recolour the whole interface. Artwork-derived colour is allowed only inside artwork-presenting regions (expanded player, album and artist headers). Since D-017 the playing cover may also cast a soft, low-opacity light around the desktop player stage that spills faintly behind the Home; never behind Settings, forms or dialogs, and text keeps AA contrast. Since D-042 the same holds for listening surfaces that present a mix or the year's listening: the Home's mix cards and Wrapped card, a personal mix's header and the Wrapped story take a flat field from a cover (`md::swatches`, `text-primary` at 6.5:1 or more on it); the text roles stay the palette's.
+- Artwork-derived colour is allowed only in regions that present artwork (player, album and artist heads, cards), never behind settings, forms or dialogs, and text keeps AA contrast.
 - Gradients need a purpose. No excessive glow. No unnecessary glass.
 - Code uses semantic tokens, never scattered hex values. New colours are documented with purpose and relation to the palette.
-- Dark first. A light theme and user-configurable accents are supported through tokens later; the default accent is `accent-warm`.
+- Dark first; the default accent is `accent-warm`.
 
 ## 4. Typography
 
-Direction: **Geist Sans + Geist Mono**, with **Noto Sans JP** for Japanese glyphs and fallback. Candidates if Geist fails the checks: Manrope, Plus Jakarta Sans.
+**Geist Sans + Geist Mono**, with **Noto Sans JP** for Japanese glyphs and fallback. Candidates if Geist fails the checks: Manrope, Plus Jakarta Sans.
 
 Before changing fonts: inspect the current implementation, check GPUI rendering, licence (Geist is SIL OFL), glyph coverage, real rendering, Japanese fallback, and compare visually.
 
-Geist Mono is only for metadata, technical details, numbers, timestamps and small editorial labels. Never monospace everywhere.
+Figures are Geist Sans with tabular digits on the desktop (D-053) and Geist Mono on the phones; track numbers have no leading zero. Captions and labels are sentence-case Geist Sans, never capitals (D-050).
 
-Roles (`identity::typography`): display 32-40/600, page title 25-28/600, section title 18-20/600, track title 14-15/500, body 14/400, secondary body, metadata 11-12/400, numeric, Japanese fallback. Values are confirmed against real GPUI rendering.
+Roles (`identity::typography`): display 32-40/600, page title 25-28/600, section title 18-20/600, track title 14-15/500, body 14/400, secondary body, metadata 11-13/400, numeric, Japanese fallback. Values are confirmed against real GPUI rendering.
 
 ## 5. Iconography
 
-One coherent family: **Lucide** (alternatives Iconoir, Phosphor). Consistent stroke and size, correct alignment, consistent hover, accessible tooltips, no mixing of families. Custom icons only for genuinely proprietary concepts.
+One coherent family: **Phosphor** (D-049; it was Lucide). Regular weight for controls, fill for what is active or selected, duotone only for the DJ's moods. The files are generated by `design/tools/icons.py`, never drawn by hand. Consistent stroke and size, correct alignment, consistent hover, accessible tooltips, no mixing of families. Custom icons only for genuinely proprietary concepts.
 
 ## 6. Motion
 
-Precise, smooth, responsive, controlled, intentional, never playful. Code: `identity::motion`.
+Alive but controlled (D-054): what you touch answers, what changes is seen changing, and music moves only what belongs to it. Desktop code: `tokens::motion`; the ranges below are `identity::motion`.
 
 | Token | Range (ms) | Default |
 |---|---|---|
@@ -79,7 +83,7 @@ Precise, smooth, responsive, controlled, intentional, never playful. Code: `iden
 | page | 280-380 | 330 |
 | artwork | 350-500 | 420 |
 
-Reduced-motion preferences are always respected. No unnecessary bounce. Prefer interruptible transitions. Audio-reactive visuals use real audio data, never random loops. Implement natively in Rust and GPUI; web libraries are references, not dependencies.
+Reduced-motion preferences are always respected. No bounce for its own sake. Nothing moves at rest unless music is playing. Prefer interruptible transitions. Audio-reactive visuals use real audio data, never random loops. Implement natively in Rust and GPUI; web libraries are references, not dependencies.
 
 ## 7. Components
 
@@ -87,7 +91,9 @@ Reuse existing Psytify components before writing new ones. A new component defin
 
 ## 8. Artwork presentation
 
-Artwork has room to breathe. Cards and headers present it at consistent aspect ratios with intentional, not default, crops. Transitions between artworks are an Expressive moment in the player and a plain fade in compact lists. Artwork never forces the page palette.
+**Cover heads (D-055).** On the desktop a page about music opens with its cover whole, flush to the top right corner, with its light falling beside it. **The solco** is the seek line: the song's own loudness, from the decoded audio, kaki where played. Never draw an invented shape; without a measure the line is plain.
+
+Artwork has room to breathe. Cards and headers present it at consistent aspect ratios with intentional, not default, crops. Transitions between artworks are an Expressive moment in the player and a plain fade in compact lists. The persimmon appears where the DJ, a jam or friends are the subject, never on the player (D-053).
 
 ## 9. Companion
 
@@ -95,7 +101,7 @@ An original character, never a copy of a commercial one, never a generic anime m
 
 ## 10. Anti-patterns
 
-Spotify-like layouts; identical card grids everywhere; purple-blue gradients; heavy glow; glassmorphism for its own sake; random Japanese characters as decoration; emoji as finished characters; monospace everywhere; accent colour on everything; palette changes per task; new visual styles imported because a library suggests them; effects that delay a control.
+A familiar control moved or reinvented for effect; mascots on everyday controls; identical card grids everywhere; purple-blue gradients; heavy glow; glassmorphism for its own sake; random Japanese characters as decoration; emoji as finished characters; monospace everywhere; accent colour on everything; palette changes per task; new visual styles imported because a library suggests them; effects that delay a control.
 
 ## 11. Accessibility
 
@@ -110,9 +116,9 @@ Japanese minimalism: [Kenya Hara](https://designcommittee.jp/en/member/hara_keny
 1. State the conflict or the need and the evidence.
 2. Get an explicit owner decision.
 3. Record it in `design-decisions.md` (date, decision, reason, alternatives).
-4. Update this file, `tokens.md`, `design/src/identity` and the skill in the same change.
+4. Update this file, `tokens.md` and `design/src/identity` in the same change.
 
-Do not replace Geist, change the canonical palette or add a new visual style without a documented decision. If a request conflicts with this Constitution, explain the conflict and follow the latest explicit owner decision.
+Do not replace the faces, change the canonical palette or add a new visual style without a documented decision. If a request conflicts with this Constitution, explain the conflict and follow the latest explicit owner decision.
 
 ## 14. Superseded documents
 

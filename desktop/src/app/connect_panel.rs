@@ -173,7 +173,7 @@ impl Render for ConnectPanel {
                         .child(
                             div()
                                 .id_type(identity::typography::SECONDARY_BODY)
-                                .text_color(md::c(scheme.on_surface_variant))
+                                .text_color(md::soft())
                                 .truncate()
                                 .child(sub),
                         ),
@@ -228,7 +228,7 @@ impl Render for ConnectPanel {
                 .child(
                     div()
                         .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
+                        .text_color(md::soft())
                         .truncate()
                         .child(subtitle),
                 )
@@ -264,7 +264,7 @@ impl Render for ConnectPanel {
                 .border_1()
                 .border_color(md::c(scheme.outline_variant))
                 .id_type(identity::typography::METADATA)
-                .text_color(md::c(scheme.on_surface_variant))
+                .text_color(md::soft())
                 .child(format!("Controllato da {controller}"))
         });
 
@@ -289,7 +289,7 @@ impl Render for ConnectPanel {
                         .child(
                             div()
                                 .id_type(identity::typography::METADATA)
-                                .text_color(md::c(scheme.on_surface_variant))
+                                .text_color(md::soft())
                                 .child("PIN di abbinamento (senza account)"),
                         )
                         .child(
@@ -309,7 +309,7 @@ impl Render for ConnectPanel {
                 .child(
                     div()
                         .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
+                        .text_color(md::soft())
                         .child("Inserisci questo codice monouso sull'altro dispositivo per collegarlo su questa rete Wi-Fi."),
                 )
         });
@@ -339,7 +339,7 @@ impl Render for ConnectPanel {
                 .child(
                     div()
                         .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
+                        .text_color(md::soft())
                         .child("Inserisci il PIN a 6 cifre mostrato sull'altro dispositivo."),
                 )
                 .child(self.pin_field.clone())
@@ -405,7 +405,7 @@ impl Render for ConnectPanel {
                 div().flex().flex_col().gap(dp(identity::space::S2)).pt(dp(identity::space::S2)).child(
                     div()
                         .id_type(identity::typography::METADATA)
-                        .text_color(md::c(scheme.on_surface_variant))
+                        .text_color(md::soft())
                         .child("Dispositivi sulla rete"),
                 );
             for (ix, device) in view.devices.iter().enumerate() {
@@ -503,7 +503,7 @@ fn device_row(
                 .child(
                     div()
                         .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
+                        .text_color(md::soft())
                         .truncate()
                         .child(status),
                 ),
@@ -518,12 +518,7 @@ fn help_row(glyph: Glyph, title: &'static str, body: &'static str) -> gpui::Div 
         .flex()
         .items_start()
         .gap(dp(identity::space::S3))
-        .child(
-            div()
-                .flex_none()
-                .pt(dp(2.0))
-                .child(Icon::new(glyph, md::c(scheme.on_surface_variant)).size(20.0)),
-        )
+        .child(div().flex_none().pt(dp(2.0)).child(Icon::new(glyph, md::soft()).size(20.0)))
         .child(
             div()
                 .flex_1()
@@ -538,10 +533,7 @@ fn help_row(glyph: Glyph, title: &'static str, body: &'static str) -> gpui::Div 
                         .child(title),
                 )
                 .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
-                        .child(body),
+                    div().id_type(identity::typography::SECONDARY_BODY).text_color(md::soft()).child(body),
                 ),
         )
 }

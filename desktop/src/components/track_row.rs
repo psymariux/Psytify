@@ -51,6 +51,8 @@ pub struct TrackRow {
     on_panel: bool,
     /// The Moonlit row (D-017): no hairline, a rounded hover fill and softer cover corners.
     soft: bool,
+    /// The song's shape in place of the cover, this wide ([`TrackRow::groove`]).
+    groove: Option<(uuid::Uuid, f32)>,
     on_click: Option<OnClick>,
     on_like: Option<OnClick>,
     on_download: Option<OnClick>,
@@ -95,6 +97,7 @@ impl TrackRow {
             cover: true,
             on_panel: false,
             soft: false,
+            groove: None,
             on_click: None,
             on_like: None,
             on_download: None,
@@ -149,6 +152,14 @@ impl TrackRow {
         self
     }
 
+    /// An album's row (D-055): no cover, which is the album's, and the shape of the song `width` dp wide before
+    /// the actions, at the full row height.
+    pub fn groove(mut self, track: uuid::Uuid, width: f32) -> Self {
+        self.cover = false;
+        self.groove = Some((track, width));
+        self
+    }
+
     /// The row sits on a `surface` panel (queue, side panel): its hover fill is one step lighter.
     pub fn on_panel(mut self) -> Self {
         self.on_panel = true;
@@ -199,11 +210,10 @@ impl TrackRow {
     }
 }
 
-/// The row's hover fill: `surface` over the `background` page, one step up on a `surface` backing (a side
-/// panel), where the plain `surface` would not show.
+/// The row's hover fill: one step above the page (D-055), one more on a `surface` backing (a menu), where it would
+/// not show.
 pub fn row_hover_fill(on_panel: bool) -> psytify_design::tokens::color::Rgba {
-    let scheme = md::scheme();
-    if on_panel { scheme.surface_container_high } else { scheme.surface }
+    if on_panel { md::scheme().surface_container_high } else { identity::palette::RAISED }
 }
 
 /// The hairline under a row, across its content (from the index to the duration), not the hover fill.
@@ -242,7 +252,11 @@ impl RenderOnce for TrackRow {
         let dim = |token| if available { md::c(token) } else { md::alpha(scheme.on_surface, 0.38) };
         let title_color = dim(scheme.on_surface);
         let body_color = dim(scheme.on_surface_variant);
-        let row_h = if self.cover { identity::space::ROW } else { identity::space::ROW_COMPACT };
+        let row_h = if self.cover || self.groove.is_some() {
+            identity::space::ROW
+        } else {
+            identity::space::ROW_COMPACT
+        };
         let slot = identity::space::ICON_SMALL;
 
         let index: gpui::AnyElement = if self.selected {
@@ -258,7 +272,7 @@ impl RenderOnce for TrackRow {
             div()
                 .id_type(identity::typography::NUMERIC)
                 .text_color(body_color)
-                .child(SharedString::from(format!("{:02}", self.data.index)))
+                .child(SharedString::from(self.data.index.to_string()))
                 .into_any_element()
         };
 
@@ -383,6 +397,9 @@ impl RenderOnce for TrackRow {
                     self.on_album.filter(|_| available),
                 )),
             );
+        }
+        if let Some((track, width)) = self.groove {
+            row = row.child(super::groove::Groove::new(track, width));
         }
         row = row
             .child(div().flex().items_center().flex_none().child(heart).child(download).child(more))

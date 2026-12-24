@@ -408,11 +408,11 @@ mod tests {
         assert_eq!(enter.section(0, start), (ENTER_RISE_AP, 0.0));
         let (rise, opacity) = enter.section(1, start + MS(40));
         assert_eq!((rise, opacity), (ENTER_RISE_AP, 0.0), "the second section starts 40 ms later");
-        assert_eq!(enter.section(0, start + MS(220)), (0, 1.0));
+        assert_eq!(enter.section(0, start + MS(360)), (0, 1.0));
         // The seventh and later sections share the sixth step.
-        assert_eq!(enter.section(9, start + MS(240)), enter.section(6, start + MS(240)));
-        assert!(enter.running(start + MS(400)));
-        assert!(!enter.running(start + MS(461)));
+        assert_eq!(enter.section(9, start + MS(400)), enter.section(6, start + MS(400)));
+        assert!(enter.running(start + MS(599)));
+        assert!(!enter.running(start + MS(601)));
         let back = Enter { start, rise: false };
         assert_eq!(back.section(0, start).0, 0, "back and forward do not rise");
     }

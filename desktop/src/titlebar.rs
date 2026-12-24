@@ -324,14 +324,12 @@ fn account_pill(
                 .items_center()
                 .gap(dp(identity::space::S2))
                 .child(
-                    crate::md::progress::Spinner::new()
-                        .side(identity::space::ICON_SMALL)
-                        .color(md::c(scheme.on_surface_variant)),
+                    crate::md::progress::Spinner::new().side(identity::space::ICON_SMALL).color(md::soft()),
                 )
                 .child(
                     div()
                         .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.on_surface_variant))
+                        .text_color(md::soft())
                         .child("Accesso…"),
                 );
             Some(with_tooltip(pill, "Accesso in corso…", None).into_any_element())
@@ -510,7 +508,6 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .w_full()
         .h(dp(TITLE_H))
         .flex_none()
-        .bg(md::window())
         .flex()
         .items_center()
         .gap(dp(4.0))

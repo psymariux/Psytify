@@ -1,20 +1,17 @@
 //! The Home (Balanced; the Moonlit direction of D-017): airy, organic, open on the background. No boxes, no
 //! hairlines, no numbered headings: plain section titles and space.
 //!
-//! 1. The top row: a soft search pill and a quiet mono line of counts.
-//! 2. The hero: the feed's feature (`Feed::feature`): the new release that matters most to the listener, or,
-//!    when nothing is new, the release chosen for them under a neutral kicker. A big cover with round corners;
-//!    beside it, on one left edge, the mono kicker, the display title (smaller steps for a long title, at most
-//!    three lines), the artist and the mono meta, the pill «Riproduci» and round buttons (save or like, open
-//!    the album or the track's menu).
-//! 3. *Riprendi*: liked tracks, the first playlists and the last listens as large tiles, each with a mono meta
-//!    line and, for a set, a thin line of how much of it you have heard.
-//! 4. *Creati per te*: the personal mixes (`MixCard`: the lead picture full bleed under an editorial label
-//!    band; D-037), then the DJ and Wrapped spotlight.
+//! 1. The head (D-055): the feed's feature (`Feed::feature`), the new release that matters most to the listener
+//!    or, when nothing is new, the release chosen for them under a neutral kicker, in the cover head every
+//!    collection has. Its side follows the height too, so that *Riprendi* is always in view. The greeting sits in
+//!    its corner; without a feature the greeting is the head.
+//! 2. *Riprendi*: liked tracks, the first playlists and the last listens as one row of tiles.
+//! 3. *Creati per te*: the personal mixes (`MixCard`: the name over a whole cover).
+//! 4. The DJ and, in its season, Wrapped.
 //! 5. The shelves below the fold: *Uscite recenti*, news of your artists, the artists, your most played
 //!    (rows), recent listens, the catalogue's albums, *Il tuo ascolto* (three figures) and *Dalla A alla Z*.
 //!
-//! When the three catalogue loads fail for the same reason, one error block under the top row says it once.
+//! When the three catalogue loads fail for the same reason, one error block under the head says it once.
 //!
 //! The data: the three sections of the catalogue's Home (`CatalogView::home`, loaded by `CatalogCmd::Ensure`,
 //! which on a Home already ready makes the feed be rebuilt if the listens changed) and the feed that the library
@@ -28,9 +25,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, canvas, div, list,
+    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ListState,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, canvas, div, list,
 };
 use psytify_core::api::{AlbumSummary, Track};
 use psytify_core::catalog::Load;
@@ -40,8 +36,8 @@ use psytify_core::feed::{Opens, Release};
 use psytify_core::mixes::PersonalMix;
 use psytify_core::snapshot::{CatalogView, DjView, DownloadsView, LibraryView, PlaybackView, WrappedReport};
 use psytify_design::identity;
-use psytify_design::identity::space::{S1, S2, S3, S4, S5, S6, S7};
-use psytify_design::identity::typography::{BODY, DISPLAY, METADATA, PAGE_TITLE, SECTION_TITLE, TRACK_TITLE};
+use psytify_design::identity::space::{S1, S3, S4, S5, S6, S7};
+use psytify_design::identity::typography::{BODY, METADATA, PAGE_TITLE, SECTION_TITLE};
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
 use uuid::Uuid;
@@ -52,19 +48,18 @@ use super::page_list::{new_list, remeasure_header, set_rows};
 use super::track_list::{RowText, download_command, download_state, now_playing, plays, with_links};
 use super::track_menu::TrackMenu;
 use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
-use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
 use crate::components::frame::{Frame, TileGrid};
-use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::mix_card::MixCard;
-use crate::components::page_header::mosaic_urls;
+use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
 use crate::components::playing_spot::PlayingSpot;
+use crate::components::poster::{Cast, Poster, PosterChip};
+use crate::components::quick_tile::{QUICK_ART, QuickTile};
 use crate::components::section::{Note as StatusNote, note_at, title_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::tile::{AlbumTile, Cover, TILE_PAD};
-use crate::components::tooltip::with_tooltip;
 use crate::components::track_row::{ROW_PAD, TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
@@ -81,14 +76,23 @@ const SHORTCUT_PLAYLISTS: usize = 3;
 const NEWS: usize = 12;
 /// Rows of «Più ascoltati da te».
 const TOP: usize = 10;
-/// The hero's cover: at most this side.
-const FEATURE_COVER_MAX: f32 = 300.0;
-const FEATURE_SPLIT_MIN: f32 = 640.0;
-/// The gap between the hero's cover and its text, whose every line starts on this one edge.
-const FEATURE_INDENT: f32 = 32.0;
-/// The gap between the *Riprendi* tiles and their largest side.
-const RESUME_GAP: f32 = 32.0;
-const RESUME_MAX: f32 = 176.0;
+/// The head's cover leaves this much of the page's height to what follows it, within these sides and this share
+/// of the page's width.
+const HEAD_BELOW: f32 = 352.0;
+const HEAD_MIN: f32 = 240.0;
+const HEAD_MAX: f32 = 400.0;
+const HEAD_SHARE: f32 = 0.42;
+/// The head's cover from which the greeting has room over the text.
+const GREETING_FROM: f32 = 300.0;
+/// The gap between the *Riprendi* tiles, the page widths for two and for three of them, and the tile that has
+/// room for a groove.
+const RESUME_GAP: f32 = 12.0;
+const RESUME_TWO_FROM: f32 = 480.0;
+const RESUME_THREE_FROM: f32 = 880.0;
+const RESUME_GROOVE_FROM: f32 = 300.0;
+/// The mixes' own columns: the narrowest cover, and the gap.
+const MIX_MIN: f32 = 160.0;
+const MIX_GAP: f32 = 16.0;
 
 /// The page's shelves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -133,7 +137,6 @@ impl Status {
 /// The headers that are not a whole shelf.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Head {
-    Resume,
     Top,
     Listening,
     /// The shelf open as a grid, or loading, failed, empty.
@@ -143,7 +146,7 @@ enum Head {
 /// A status row under a header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
-    /// The three catalogue loads failed for the same reason: said once, under the top row.
+    /// The three catalogue loads failed for the same reason: said once, under the head.
     CatalogueFailed,
     RecentFailed,
     RecentEmpty,
@@ -153,11 +156,9 @@ enum Note {
     AlphabeticalEmpty,
 }
 
-/// A row after the top row.
+/// A row after the head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
-    /// The newest release, as the hero.
-    Feature,
     /// Prominent Moonlit cards for Interactive DJ (`Page::Dj`) and Wrapped (`Page::Wrapped`).
     Spotlight,
     Heading(Head),
@@ -175,7 +176,6 @@ enum Row {
 /// What there is to show, already counted. Pure, so that `plan` can be tested.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Shape {
-    feature: bool,
     shortcuts: usize,
     recent: Status,
     releases: usize,
@@ -192,6 +192,8 @@ struct Shape {
     catalogue_failed: bool,
     listening: bool,
     columns: usize,
+    /// The mixes have their own columns.
+    mix_columns: usize,
     open: [bool; Kind::COUNT],
 }
 
@@ -215,15 +217,13 @@ fn plan(shape: Shape) -> Vec<Row> {
     if shape.catalogue_failed {
         rows.push(Row::Note(Note::CatalogueFailed));
     }
-    if shape.feature {
-        rows.push(Row::Feature);
-    }
+    // What one was listening to comes straight under the head (D-050): the day's quickest click.
     if shape.shortcuts > 0 {
-        rows.extend([Row::Heading(Head::Resume), Row::Resume]);
+        rows.push(Row::Resume);
     }
     let shelf = |rows: &mut Vec<Row>, kind: Kind| {
         let count = shape.count(kind);
-        let columns = shape.columns.max(1);
+        let columns = if kind == Kind::Mixes { shape.mix_columns } else { shape.columns }.max(1);
         if count == 0 {
             return;
         }
@@ -269,18 +269,6 @@ fn plan(shape: Shape) -> Vec<Row> {
     rows
 }
 
-/// The mono line of the top row: the releases in the catalogue and those still to hear.
-fn masthead_meta(ready: bool, releases: usize, unread: usize) -> String {
-    if !ready {
-        return String::new();
-    }
-    let mut meta = format!("{releases:02} {}", if releases == 1 { "uscita" } else { "uscite" });
-    if unread > 0 {
-        meta.push_str(&format!(" · {unread:02} da ascoltare"));
-    }
-    meta
-}
-
 /// «12.4 h» or «35 min»: the listening time, with the same format as the other pages.
 fn listened_label(ms: u64) -> String {
     // Milliseconds to hours: the precision of an `f64` is enough and it moves on.
@@ -296,41 +284,38 @@ fn listened_label(ms: u64) -> String {
     }
 }
 
-/// The hero's cover side and whether the text sits beside it: about two fifths of the content, at most
-/// `FEATURE_COVER_MAX`; under `FEATURE_SPLIT_MIN` of content the cover stacks above at 200.
-fn feature_cover(inner: f32) -> (f32, bool) {
-    if inner < FEATURE_SPLIT_MIN {
-        return (200.0, false);
+/// The Home's greeting at a local hour. Pure.
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=12 => "Buongiorno",
+        13..=17 => "Buon pomeriggio",
+        18..=22 => "Buonasera",
+        _ => "Buonanotte",
     }
-    ((inner * 0.42).clamp(220.0, FEATURE_COVER_MAX), true)
 }
 
-/// The hero title's size and line height (D-017): the largest step of `moonlit::TITLE_STEPS` at which the
-/// whole title fits in the text's width in two lines (else three): the concept's large display
-/// (`moonlit::HERO_TITLE`) only on a wide page, the `display` role's top size on a narrow one, smaller steps
-/// for a long title. The width is beside the cover, or the whole content when the cover stacks above. Pure.
-fn feature_title_size(inner: f32, side: f32, split: bool, title: &str) -> (f32, f32) {
-    use crate::md::moonlit::{HERO_TITLE_FROM, TITLE_STEPS, title_step};
-    let room = if split { inner - side - FEATURE_INDENT } else { inner };
-    let steps = if split && inner >= HERO_TITLE_FROM { &TITLE_STEPS[..] } else { &TITLE_STEPS[2..] };
-    title_step(title, room, steps)
+/// The side of the head's cover on a page `w` by `h` dp: what the height leaves after *Riprendi* and the first
+/// mixes, never more than `HEAD_SHARE` of the width. Pure.
+fn head_side(w: f32, h: f32) -> f32 {
+    (h - HEAD_BELOW).clamp(HEAD_MIN, HEAD_MAX).min(HEAD_SHARE * w)
 }
 
-/// How many *Riprendi* tiles fit across `inner` dp: tiles of at least 120 dp with `RESUME_GAP` between,
-/// two to four, never more than `items`. Pure.
-fn resume_count(inner: f32, items: usize) -> usize {
-    let fits = ((inner + RESUME_GAP) / (120.0 + RESUME_GAP)).floor();
+/// The tiles of *Riprendi* across a page `w` dp wide: one row, three at the most. Pure.
+fn resume_columns(w: f32) -> usize {
+    match w {
+        w if w >= RESUME_THREE_FROM => 3,
+        w if w >= RESUME_TWO_FROM => 2,
+        _ => 1,
+    }
+}
+
+/// The mixes' columns across `inner` dp and the side of their covers. Pure.
+fn mix_grid(inner: f32) -> (usize, f32) {
+    // A small positive count: the truncation is intended.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let fits = if fits.is_finite() { (fits.max(0.0) as usize).clamp(2, 4) } else { 2 };
-    fits.min(items)
-}
-
-/// The side of the *Riprendi* tiles: `count` across the content with `RESUME_GAP` between, at most
-/// `RESUME_MAX`. Pure.
-fn resume_side(inner: f32, count: usize) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let n = count.max(1) as f32;
-    ((inner - (n - 1.0) * RESUME_GAP) / n).clamp(96.0, RESUME_MAX)
+    let columns = (((inner + MIX_GAP) / (MIX_MIN + MIX_GAP)).floor().max(1.0)) as usize;
+    let gaps = MIX_GAP * columns.saturating_sub(1) as f32;
+    (columns, ((inner - gaps) / columns as f32).max(0.0))
 }
 
 /// How much of a set was heard: the tracks with a play over all of them, `None` for an empty set. Pure.
@@ -339,7 +324,7 @@ fn heard(tracks: &[Track], played: &HashSet<Uuid>) -> Option<(usize, usize)> {
         .then(|| (tracks.iter().filter(|track| played.contains(&track.id)).count(), tracks.len()))
 }
 
-/// The mono meta of a set in *Riprendi*: «PLAYLIST · 4 DI 11» once some of it was heard, else the count.
+/// The meta of a set in *Riprendi*: «Playlist · 4 di 11» once some of it was heard, else the count.
 fn set_meta(kind: &str, heard: Option<(usize, usize)>, len: usize) -> String {
     match heard {
         Some((some, all)) if some > 0 => format!("{kind} · {some} di {all}"),
@@ -357,13 +342,9 @@ enum ShortcutTarget {
 
 struct ShortcutItem {
     cover: Option<SharedString>,
-    /// The liked songs: up to four covers as a mosaic.
-    mosaic: Vec<SharedString>,
     title: SharedString,
-    /// The mono meta line.
+    /// The meta line.
     detail: SharedString,
-    /// How much of the set was heard (0..=1), for a set.
-    progress: Option<f32>,
     target: ShortcutTarget,
 }
 
@@ -402,9 +383,9 @@ impl Feature {
         // «Nuova uscita» only for a release the core calls new, with its original release date; the day it
         // entered the catalogue says nothing about when the music came out.
         let kicker = match release.new_on() {
-            Some(date) => format!("NUOVA USCITA · {}", date.dotted()),
+            Some(date) => format!("Nuova uscita · {}", date.dotted()),
             // Not new (nothing passed the gate): the release chosen for the listener, never called new.
-            None => "SCELTO PER TE".to_owned(),
+            None => "Scelto per te".to_owned(),
         };
         let ms: u64 = release.tracks.iter().map(|track| track.duration_ms).sum();
         let count = release.track_count();
@@ -421,16 +402,15 @@ impl Feature {
             kicker: kicker.into(),
             title: release.title.trim().to_owned().into(),
             artist: release.artist.name.clone().into(),
-            meta: meta.to_uppercase().into(),
+            meta: meta.into(),
             cover: release.cover_url.clone().map(SharedString::from),
         }
     }
 }
 
-/// A mix, ready: the lead picture, badge, the name and who is in it.
+/// A mix, ready: its pictures, the name and who is in it.
 struct MixText {
     covers: Vec<SharedString>,
-    badge: &'static str,
     title: SharedString,
     subtitle: SharedString,
 }
@@ -465,13 +445,12 @@ pub struct HomePage {
     now: Option<(Uuid, PlayState)>,
     /// The album of the track playing: its cover shows the equaliser.
     now_album: Option<Uuid>,
-    meta: SharedString,
     feature: Option<Feature>,
     shortcuts: Vec<ShortcutItem>,
     releases: Vec<ReleaseText>,
     news: Vec<ReleaseText>,
     mixes: Vec<MixText>,
-    /// The colours of the mixes' lead pictures and of the Wrapped card's (D-042).
+    /// The colour of the Wrapped card's picture (D-042).
     swatches: Swatches,
     top: Arc<[Track]>,
     top_texts: Vec<RowText>,
@@ -482,10 +461,12 @@ pub struct HomePage {
     shelves: [ShelfState; Kind::COUNT],
     /// The layout for the page width (margins, tile grid, flowing columns).
     frame: Frame,
+    /// The page's height, in dp: the head's cover follows it.
+    height: f32,
     /// The zoom of the last draw: a new one makes the list measure its rows again.
     zoom: f32,
     rows: Vec<Row>,
-    /// The section of each row (for the staggered enter): 0 is the top row.
+    /// The section of each row (for the staggered enter): 0 is the head.
     sections: Vec<usize>,
     /// The page enter in progress, if any.
     enter: Option<Enter>,
@@ -496,6 +477,16 @@ pub struct HomePage {
 }
 
 impl EventEmitter<PageEvent> for HomePage {}
+
+/// Puts `new` in the place of `old`, unless it is only the wait for a fresher answer; `true` if it did. Pure.
+fn replace_section<T: ?Sized>(old: &mut Load<Arc<T>>, new: &Load<Arc<T>>) -> bool {
+    let waiting = matches!(new, Load::Idle | Load::Loading) && matches!(old, Load::Ready(_));
+    if waiting || same(new, old) {
+        return false;
+    }
+    *old = new.clone();
+    true
+}
 
 /// The same data: the two `Arc`s are the same allocation (or the state has none, and they are equal).
 fn same<T: ?Sized>(a: &Load<Arc<T>>, b: &Load<Arc<T>>) -> bool {
@@ -542,7 +533,6 @@ impl HomePage {
             liked: core.read(cx).liked(),
             now: now_playing(&snapshot.playback),
             now_album: now_album(&snapshot.playback),
-            meta: SharedString::default(),
             feature: None,
             shortcuts: Vec::new(),
             releases: Vec::new(),
@@ -557,6 +547,7 @@ impl HomePage {
             listening: None,
             shelves: [ShelfState::default(); Kind::COUNT],
             frame: Frame::default(),
+            height: 0.0,
             zoom: crate::theme::zoom(),
             rows: Vec::new(),
             sections: Vec::new(),
@@ -665,34 +656,27 @@ impl HomePage {
         }
     }
 
-    /// Asks for the colour of each mix's lead picture and of the Wrapped card's (each once).
+    /// Asks for the colour of the Wrapped card's picture.
     fn follow_colours(&mut self, cx: &mut Context<Self>) {
         let core = self.core.clone();
-        let mut urls: Vec<String> =
-            self.mixes.iter().filter_map(|mix| mix.covers.first()).map(ToString::to_string).collect();
-        urls.extend(
-            self.wrapped
-                .top_artists
-                .first()
-                .and_then(|artist| artist.cover_url.clone())
-                .or_else(|| self.wrapped.top_tracks.first().and_then(|t| t.track.cover_url.clone())),
-        );
-        for url in urls {
+        let lead = self
+            .wrapped
+            .top_artists
+            .first()
+            .and_then(|artist| artist.cover_url.clone())
+            .or_else(|| self.wrapped.top_tracks.first().and_then(|t| t.track.cover_url.clone()));
+        if let Some(url) = lead {
             self.swatches.follow(&url, &core, |this: &mut Self| &mut this.swatches, cx);
         }
     }
 
-    /// Takes the three sections of the Home from the catalogue; `true` if one has changed.
+    /// Takes the three sections of the Home from the catalogue; `true` if one has changed. A section asked again (a
+    /// play may bring new songs into the catalogue) stays on the page until its answer: only the first load is a skeleton.
     fn take(&mut self, catalog: &CatalogView) -> bool {
         let home = &catalog.home;
-        let changed = !same(&home.recent, &self.recent)
-            || !same(&home.alphabetical, &self.alphabetical)
-            || !same(&home.albums, &self.albums);
-        if changed {
-            self.recent = home.recent.clone();
-            self.alphabetical = home.alphabetical.clone();
-            self.albums = home.albums.clone();
-        }
+        let mut changed = replace_section(&mut self.recent, &home.recent);
+        changed |= replace_section(&mut self.alphabetical, &home.alphabetical);
+        changed |= replace_section(&mut self.albums, &home.albums);
         changed
     }
 
@@ -701,7 +685,6 @@ impl HomePage {
         let library = Arc::clone(&self.library);
         let feed = Arc::clone(&library.feed);
         let ready = matches!(self.recent, Load::Ready(_));
-        self.meta = masthead_meta(ready, feed.releases.len(), library.unread_news).into();
         self.feature = feed.feature.as_ref().filter(|_| ready).map(Feature::of);
         self.shortcuts = self.shortcut_items(&library);
         let seen = library.news_seen.as_str();
@@ -725,7 +708,6 @@ impl HomePage {
             .iter()
             .map(|mix| MixText {
                 covers: mix_covers(mix),
-                badge: mix.kind.badge(),
                 title: mix.title.clone().into(),
                 subtitle: mix.subtitle.clone().into(),
             })
@@ -754,7 +736,6 @@ impl HomePage {
         }
         let releases = if Status::of(&self.recent) == Status::Ready { self.releases.len() } else { 0 };
         self.rows = plan(Shape {
-            feature: self.feature.is_some(),
             shortcuts: self.shortcuts.len(),
             recent: Status::of(&self.recent),
             releases,
@@ -770,6 +751,7 @@ impl HomePage {
             catalogue_failed: one_failure(&self.recent, &self.albums, &self.alphabetical),
             listening: self.listening.is_some(),
             columns: self.frame.grid.columns,
+            mix_columns: mix_grid(self.frame.inner).0,
             open,
         });
         self.sections = sections(&self.rows);
@@ -782,19 +764,13 @@ impl HomePage {
     fn shortcut_items(&self, library: &LibraryView) -> Vec<ShortcutItem> {
         let played: HashSet<Uuid> =
             library.stats.iter().filter(|stat| stat.plays > 0).map(|stat| stat.track.id).collect();
-        let progress = |heard: Option<(usize, usize)>| {
-            #[allow(clippy::cast_precision_loss)]
-            heard.filter(|(some, _)| *some > 0).map(|(some, all)| some as f32 / all as f32)
-        };
         let mut items = Vec::new();
         if !library.liked.is_empty() {
             let heard = heard(&library.liked, &played);
             items.push(ShortcutItem {
                 cover: None,
-                mosaic: mosaic_urls(library.liked.iter().map(|t| t.cover_url.as_deref())),
                 title: "Brani che ti piacciono".into(),
                 detail: set_meta("Playlist", heard, library.liked.len()).into(),
-                progress: progress(heard),
                 target: ShortcutTarget::Liked,
             });
         }
@@ -802,10 +778,8 @@ impl HomePage {
             let heard = heard(&playlist.tracks, &played);
             items.push(ShortcutItem {
                 cover: playlist.art_url().map(SharedString::from),
-                mosaic: Vec::new(),
                 title: playlist.name.clone().into(),
                 detail: set_meta("Playlist", heard, playlist.tracks.len()).into(),
-                progress: progress(heard),
                 target: ShortcutTarget::Playlist(playlist.id),
             });
         }
@@ -815,10 +789,8 @@ impl HomePage {
             }
             items.push(ShortcutItem {
                 cover: track.cover_url.clone().map(SharedString::from),
-                mosaic: Vec::new(),
                 title: track.title.clone().into(),
                 detail: format!("Brano · {}", track.artist.name).into(),
-                progress: None,
                 target: ShortcutTarget::Track(Box::new(track.clone())),
             });
         }
@@ -853,23 +825,43 @@ impl HomePage {
     }
 
     fn shelf_page(&self, kind: Kind) -> ShelfPage {
-        ShelfPage::new(self.shelves[kind.ix()].start, self.frame.grid.columns, self.kind_count(kind))
+        ShelfPage::new(self.shelves[kind.ix()].start, self.grid_of(kind).0, self.kind_count(kind))
     }
 
-    /// The page width changed: new column counts rebuild the rows, a new tile size only redraws.
-    fn set_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
-        if frame == self.frame {
+    /// The columns of a shelf and the side of its covers.
+    fn grid_of(&self, kind: Kind) -> (usize, f32) {
+        match kind {
+            Kind::Mixes => mix_grid(self.frame.inner),
+            _ => (self.frame.grid.columns, self.frame.grid.tile),
+        }
+    }
+
+    /// The gap between the covers of a shelf.
+    fn gap_of(kind: Kind) -> f32 {
+        if kind == Kind::Mixes { MIX_GAP } else { TILE_GAP }
+    }
+
+    /// The page's width, in dp.
+    fn width(&self) -> f32 {
+        self.frame.inner + 2.0 * self.frame.margin
+    }
+
+    /// The page's size changed: new column counts rebuild the rows, a new tile size only redraws.
+    fn set_frame(&mut self, frame: Frame, height: f32, cx: &mut Context<Self>) {
+        if frame == self.frame && (height - self.height).abs() < 0.5 {
             return;
         }
-        let rebuild = frame.columns() != self.frame.columns();
+        let rebuild = frame.columns() != self.frame.columns()
+            || mix_grid(frame.inner).0 != mix_grid(self.frame.inner).0;
         self.frame = frame;
+        self.height = height;
         if rebuild {
             for state in &mut self.shelves {
                 state.wheel.reset();
             }
             self.rebuild();
         } else {
-            // The feature's height follows the width: the list measures it again.
+            // The head's height follows the page's size: the list measures it again.
             self.list.remeasure();
         }
         cx.notify();
@@ -885,7 +877,7 @@ impl HomePage {
 
     fn wheel_shelf(&mut self, kind: Kind, dx: f32, cx: &mut Context<Self>) {
         let page = self.shelf_page(kind);
-        let steps = self.shelves[kind.ix()].wheel.step(dx, self.frame.grid.tile + TILE_GAP);
+        let steps = self.shelves[kind.ix()].wheel.step(dx, self.grid_of(kind).1 + Self::gap_of(kind));
         if steps != 0 {
             self.move_shelf(kind, page.moved(steps), cx);
         }
@@ -967,7 +959,7 @@ impl HomePage {
 
     fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let element = match ix.checked_sub(1) {
-            None => Some(self.top_row(cx)),
+            None => Some(self.head(cx)),
             Some(row) => self.row(row, cx),
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
@@ -980,59 +972,30 @@ impl HomePage {
         }
     }
 
-    /// The top row: a soft search pill (it opens Cerca; Ctrl+K anywhere) and the mono counts at the right.
-    fn top_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let pill = div()
-            .id("home-search")
-            .flex_none()
-            .w(dp(320.0))
-            .max_w_full()
-            .h(dp(identity::space::CONTROL_LARGE))
-            .px(dp(S4 + 2.0))
-            .rounded(r(identity::shape::PILL))
-            .bg(md::alpha(scheme.on_surface, 0.08))
-            .hover(|style| style.bg(md::alpha(scheme.on_surface, 0.12)))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(dp(S3))
-            .child(
-                crate::md::icons::Icon::new(crate::md::icons::SEARCH, md::c(scheme.on_surface_variant))
-                    .size(identity::space::ICON),
-            )
-            .child(
-                div()
-                    .id_type(BODY)
-                    .text_color(md::c(scheme.on_surface_variant))
-                    .truncate()
-                    .child("Cerca brani, album, artisti"),
-            )
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Search))));
-        let pill = with_tooltip(pill, "Cerca", Some("Ctrl+K".into()));
+    /// The head: the feature in the cover head, or the greeting alone when there is none.
+    fn head(&self, cx: &mut Context<Self>) -> AnyElement {
+        let side = head_side(self.width(), self.height);
+        if let Some(header) = self.feature(side, cx) {
+            return header.into_any_element();
+        }
+        if matches!(self.recent, Load::Idle | Load::Loading) {
+            return PageHeader::loading_cover_head_at(side, self.frame.margin).into_any_element();
+        }
         div()
             .w_full()
             .px(dp(self.frame.margin))
             .pt(dp(S6))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(dp(S4))
-            .child(pill)
-            .child(
-                div()
-                    .min_w_0()
-                    .id_type(METADATA)
-                    .text_color(md::c(scheme.on_surface_variant))
-                    .truncate()
-                    .child(SharedString::from(self.meta.to_uppercase())),
-            )
+            .pb(dp(S4))
+            .id_type(PAGE_TITLE)
+            .font_weight(FontWeight::BOLD)
+            .text_color(md::c(md::scheme().on_surface))
+            .truncate()
+            .child(greeting(psytify_core::config::taste::local_hour()))
             .into_any_element()
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match *self.rows.get(ix)? {
-            Row::Feature => self.feature(cx)?,
             Row::Spotlight => self.spotlight(cx),
             Row::Heading(head) => self.heading(head, cx),
             Row::Resume => self.resume(cx),
@@ -1040,12 +1003,12 @@ impl HomePage {
             Row::Shelf(kind) => self.shelf(kind, cx),
             Row::SkeletonShelf(kind) => self.skeleton_shelf(kind),
             Row::Grid(kind, start) => {
-                let end = (start + self.frame.grid.columns.max(1)).min(self.kind_count(kind));
+                let end = (start + self.grid_of(kind).0.max(1)).min(self.kind_count(kind));
                 // The covers on the margin and the grid's gap: the tiles keep `TILE_PAD` around them.
                 div()
                     .w_full()
                     .flex()
-                    .gap(dp(TILE_GAP - 2.0 * TILE_PAD))
+                    .gap(dp(Self::gap_of(kind) - 2.0 * TILE_PAD))
                     .px(dp(self.frame.margin - TILE_PAD))
                     .pb(dp(S6))
                     .children((start..end).filter_map(|position| self.tile(kind, position, cx)))
@@ -1063,31 +1026,53 @@ impl HomePage {
         })
     }
 
-    /// The hero (D-017): the feed's feature. The cover with `HERO` corners; beside it, every line on one left
-    /// edge `FEATURE_INDENT` from the cover: the mono kicker, the display title (wrapped, a smaller step when
-    /// long, three lines at most), the artist and the mono meta; the pill «Riproduci» and round buttons.
-    /// Stacked when narrow.
-    fn feature(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The feed's feature in the cover head (D-055): the kicker, the title, the artist, the meta and its actions.
+    /// A click on the cover opens it.
+    fn feature(&self, side: f32, cx: &mut Context<Self>) -> Option<PageHeader> {
         let feature = self.feature.as_ref()?;
-        let scheme = md::scheme();
-        let (side, split) = feature_cover(self.frame.inner);
         let release = &feature.release;
         let playing = self.release_playing(release);
-        let (play_label, play_icon) = match playing {
-            Some(PlayState::Playing) => ("Pausa", sprite::ICON_PAUSE),
-            _ => ("Riproduci", sprite::ICON_PLAY),
-        };
-        let round = |id: &'static str, icon: &'static str| {
-            IconButton::new(id, icon).soft().size(identity::space::CONTROL_LARGE + 4.0).glyph_size(20.0)
-        };
-        let mut buttons = div().flex().flex_wrap().items_center().gap(dp(S3)).child({
-            let play = release.clone();
-            Button::new("home-feature-play", play_label)
-                .primary()
-                .large()
-                .icon(play_icon)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_release(&play, cx)))
-        });
+        let (artist, official_artist) = (release.artist.id, release.official_artist());
+        let (play, open) = (release.clone(), release.clone());
+        let mut header = PageHeader::new(
+            HeaderArt::Cover(feature.cover.clone()),
+            feature.kicker.clone(),
+            feature.title.clone(),
+        )
+        .cover_head()
+        .side(side)
+        .room(self.frame.inner)
+        .margin(self.frame.margin)
+        .meta(feature.meta.clone())
+        .playing(is_on(playing))
+        .art_click(
+            "home-feature-cover",
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)),
+        )
+        .link(
+            "home-feature-artist",
+            feature.artist.clone(),
+            cx.listener(move |this, _: &ClickEvent, _, cx| match official_artist {
+                // An artist of the official catalogue: the server brings them in and the page opens.
+                Some(id) => this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(id)),
+                None => cx.emit(PageEvent::Open(Page::Artist(artist))),
+            }),
+        )
+        .play(
+            "home-feature-play",
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.play_release(&play, cx)),
+        );
+        if side >= GREETING_FROM {
+            header = header.over(
+                div()
+                    .id_type(SECTION_TITLE)
+                    .text_size(dp(18.0))
+                    .line_height(dp(24.0))
+                    .text_color(md::c(md::scheme().on_surface))
+                    .truncate()
+                    .child(greeting(psytify_core::config::taste::local_hour())),
+            );
+        }
         if release.is_album {
             let saved = self.library.saved_albums.iter().any(|album| album.id == release.id);
             let album = SavedAlbum {
@@ -1097,9 +1082,9 @@ impl HomePage {
                 cover_url: release.cover_url.clone(),
             };
             let id = release.id;
-            buttons = buttons
-                .child(
-                    round("home-feature-save", sprite::ICON_HEART)
+            header = header
+                .action(
+                    hero_button("home-feature-save", sprite::ICON_HEART)
                         .icon_on(sprite::ICON_HEART_FILL)
                         .selected(saved)
                         .on_style(crate::components::icon_button::OnStyle::Active)
@@ -1108,27 +1093,27 @@ impl HomePage {
                             cx.emit(PageEvent::ToggleSaveAlbum(Box::new(album.clone())));
                         })),
                 )
-                .child(
-                    round("home-feature-open", sprite::ICON_CHEVRON_RIGHT)
+                .action(
+                    hero_button("home-feature-open", sprite::ICON_CHEVRON_RIGHT)
                         .tooltip("Apri album", None)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.emit(PageEvent::Open(Page::Album(id)))
                         })),
                 );
         } else if let Some(Opens::Official(playlist)) = release.opens() {
-            buttons = buttons.child(
-                round("home-feature-open", sprite::ICON_CHEVRON_RIGHT).tooltip("Apri album", None).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| {
+            header = header.action(
+                hero_button("home-feature-open", sprite::ICON_CHEVRON_RIGHT)
+                    .tooltip("Apri album", None)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::OpenSource(Box::new(playlist.clone())));
-                    }),
-                ),
+                    })),
             );
         } else if let Some(track) = release.tracks.first() {
             let liked = self.liked.contains(&track.id);
             let (like, menu) = (track.clone(), track.clone());
-            buttons = buttons
-                .child(
-                    round("home-feature-like", sprite::ICON_HEART)
+            header = header
+                .action(
+                    hero_button("home-feature-like", sprite::ICON_HEART)
                         .icon_on(sprite::ICON_HEART_FILL)
                         .selected(liked)
                         .on_style(crate::components::icon_button::OnStyle::Active)
@@ -1137,7 +1122,7 @@ impl HomePage {
                             this.core.read(cx).library(LibraryCmd::ToggleLike(like.clone()));
                         })),
                 )
-                .child(round("home-feature-more", sprite::ICON_MORE).tooltip("Altro", None).on_click(
+                .action(hero_button("home-feature-more", sprite::ICON_MORE).tooltip("Altro", None).on_click(
                     cx.listener(move |_, event: &ClickEvent, _, cx| {
                         cx.emit(PageEvent::TrackMenu(Box::new(TrackMenu {
                             track: menu.clone(),
@@ -1147,69 +1132,11 @@ impl HomePage {
                     }),
                 ));
         }
-        let (artist, official_artist) = (release.artist.id, release.official_artist());
-        let mono = |text: SharedString, color: gpui::Hsla| {
-            div().id_type(METADATA).text_color(color).whitespace_nowrap().truncate().child(text)
-        };
-        let (title_size, title_line_h) = feature_title_size(self.frame.inner, side, split, &feature.title);
-        // The title wraps on the text's own edge: it never reaches over the cover.
-        let title = div()
-            .w_full()
-            .pt(dp(S3))
-            .id_type(DISPLAY)
-            .text_size(dp(title_size))
-            .line_height(dp(title_line_h))
-            .text_color(md::c(scheme.on_surface))
-            .line_clamp(crate::md::moonlit::TITLE_MAX_LINES)
-            .text_ellipsis()
-            .child(feature.title.clone());
-        let text = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(mono(feature.kicker.clone(), md::c(scheme.primary)))
-            .child(title)
-            .child(
-                div().flex().pt(dp(S4)).child(
-                    div()
-                        .id("home-feature-artist")
-                        .id_type(TRACK_TITLE)
-                        .text_size(dp(SECTION_TITLE.min_size))
-                        .text_color(md::c(scheme.on_surface))
-                        .cursor_pointer()
-                        .hover(|style| style.underline())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match official_artist {
-                            // An artist of the official catalogue: the server brings them in and the page opens.
-                            Some(id) => this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(id)),
-                            None => cx.emit(PageEvent::Open(Page::Artist(artist))),
-                        }))
-                        .child(feature.artist.clone()),
-                ),
-            )
-            .child(div().pt(dp(S2)).child(mono(feature.meta.clone(), md::c(scheme.on_surface_variant))))
-            .child(div().pt(dp(S5 + 4.0)).child(buttons));
-        let cover = {
-            let open = release.clone();
-            div()
-                .id("home-feature-cover")
-                .flex_none()
-                .rounded(r(identity::shape::HERO))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_release(&open, cx)))
-                .child(Cover::new(side).url(feature.cover.clone()).radius(identity::shape::HERO))
-        };
-        let body = if split {
-            div().flex().items_start().child(cover).child(text.ml(dp(FEATURE_INDENT)).pt(dp(S5)))
-        } else {
-            div().flex().flex_col().gap(dp(S5)).child(cover).child(text)
-        };
-        Some(div().px(dp(self.frame.margin)).pt(dp(S7)).pb(dp(S7)).child(body).into_any_element())
+        Some(header)
     }
 
     fn head_title(&self, head: Head) -> SharedString {
         match head {
-            Head::Resume => "Riprendi".into(),
             Head::Top => "Più ascoltati da te".into(),
             Head::Listening => "Il tuo ascolto".into(),
             Head::Kind(kind) => self.kind_title(kind),
@@ -1235,7 +1162,7 @@ impl HomePage {
         let heading = title_at(self.head_title(head), self.frame.margin);
         match head {
             Head::Kind(kind)
-                if self.shelves[kind.ix()].open && self.kind_count(kind) > self.frame.grid.columns =>
+                if self.shelves[kind.ix()].open && self.kind_count(kind) > self.grid_of(kind).0 =>
             {
                 heading
                     .child(div().flex_1())
@@ -1248,24 +1175,68 @@ impl HomePage {
         }
     }
 
-    /// *Riprendi*: the items that fit as large tiles (`TILE` corners), each with its mono meta and, for a set,
-    /// a thin line of how much of it was heard. A click opens the set or plays the track; Enter plays.
+    /// *Riprendi*: one row of tiles, a song already heard with its groove. A click opens the set or plays the
+    /// track; Enter plays.
     fn resume(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = resume_count(self.frame.inner, self.shortcuts.len());
-        let side = resume_side(self.frame.inner, count);
-        let tiles = self.shortcuts.iter().take(count).enumerate().map(|(position, item)| {
-            let (open, play) = (item.target.clone(), item.target.clone());
-            let menu_target = item.target.clone();
-            let menu_title = item.title.to_string();
-            let mut tile = AlbumTile::new(("home-resume", position), item.title.clone(), item.detail.clone())
-                .mono_subtitle()
-                .side(side)
-                .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_shortcut(&play, cx)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &open {
-                    ShortcutTarget::Liked => cx.emit(PageEvent::Open(Page::Liked)),
-                    ShortcutTarget::Playlist(id) => cx.emit(PageEvent::Open(Page::Playlist(*id))),
-                    ShortcutTarget::Track(track) => this.play_tracks(&Arc::from([(**track).clone()]), 0, cx),
-                }))
+        let columns = resume_columns(self.width());
+        let tile = (self.frame.inner - RESUME_GAP * (columns - 1) as f32) / columns as f32;
+        let tiles: Vec<AnyElement> = self
+            .shortcuts
+            .iter()
+            .take(columns)
+            .enumerate()
+            .map(|(position, item)| {
+                let (open, play) = (item.target.clone(), item.target.clone());
+                let menu_target = item.target.clone();
+                let menu_title = item.title.to_string();
+                let liked = matches!(item.target, ShortcutTarget::Liked);
+                let art = if liked {
+                    div()
+                        .flex_none()
+                        .size(dp(QUICK_ART))
+                        .rounded_l(dp(identity::shape::TILE))
+                        .bg(md::c(md::scheme().primary))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::md::icons::Icon::new(
+                                crate::md::icons::FAVORITE,
+                                md::c(md::scheme().on_primary),
+                            )
+                            .size(28.0),
+                        )
+                        .into_any_element()
+                } else {
+                    Cover::new(QUICK_ART)
+                        .url(item.cover.clone())
+                        .corners([identity::shape::TILE, 0.0, 0.0, identity::shape::TILE])
+                        .into_any_element()
+                };
+                let groove = match &item.target {
+                    ShortcutTarget::Track(track) if tile >= RESUME_GROOVE_FROM => Some(track.id),
+                    _ => None,
+                };
+                let playing = match &item.target {
+                    ShortcutTarget::Track(track) => is_on(self.track_playing(track)),
+                    _ => false,
+                };
+                QuickTile::new(
+                    ("home-resume", position),
+                    art,
+                    item.title.clone(),
+                    item.detail.clone(),
+                    cx.listener(move |this, _: &ClickEvent, _, cx| match &open {
+                        ShortcutTarget::Liked => cx.emit(PageEvent::Open(Page::Liked)),
+                        ShortcutTarget::Playlist(id) => cx.emit(PageEvent::Open(Page::Playlist(*id))),
+                        ShortcutTarget::Track(track) => {
+                            this.play_tracks(&Arc::from([(**track).clone()]), 0, cx)
+                        }
+                    }),
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.play_shortcut(&play, cx)),
+                )
+                .groove(groove)
+                .playing(playing)
                 .on_menu(cx.listener(move |_, event: &ClickEvent, _, cx| {
                     let at = event.position();
                     match &menu_target {
@@ -1285,29 +1256,19 @@ impl HomePage {
                             from_playlist: None,
                         }))),
                     }
-                }));
-            tile = if item.mosaic.is_empty() {
-                tile.cover_url(item.cover.clone())
-            } else {
-                tile.mosaic(item.mosaic.clone())
-            };
-            if let Some(progress) = item.progress {
-                tile = tile.progress(progress);
-            }
-            if let ShortcutTarget::Track(track) = &item.target
-                && let Some(state) = self.track_playing(track)
-            {
-                tile = tile.playing_at(state, &self.spot);
-            }
-            tile.into_any_element()
-        });
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let blanks = columns - tiles.len();
         div()
             .w_full()
             .flex()
-            .gap(dp(RESUME_GAP - 2.0 * TILE_PAD))
-            .px(dp(self.frame.margin - TILE_PAD))
-            .pb(dp(S7))
+            .gap(dp(RESUME_GAP))
+            .px(dp(self.frame.margin))
+            .pb(dp(S1))
             .children(tiles)
+            .children((0..blanks).map(|_| div().flex_1()))
             .into_any_element()
     }
 
@@ -1340,7 +1301,8 @@ impl HomePage {
         };
         let row = note_at(note, self.frame.margin);
         if which == Note::CatalogueFailed {
-            row.mt(dp(S4)).into_any_element()
+            // Padding, not a margin: the list measures a row without its margins, and the cards would touch it.
+            div().w_full().flex_none().pt(dp(S4)).pb(dp(S5)).child(row).into_any_element()
         } else {
             row.into_any_element()
         }
@@ -1353,7 +1315,7 @@ impl HomePage {
         let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
         let mut shelf = Shelf::new(("home-shelf", kind.ix()), 0, self.kind_title(kind), page)
             .plain()
-            .frame(self.frame.margin, TILE_GAP)
+            .frame(self.frame.margin, Self::gap_of(kind))
             .bleed(TILE_PAD)
             .tiles(tiles)
             .on_page(move |start, _, cx| {
@@ -1446,10 +1408,9 @@ impl HomePage {
             Kind::Mixes => {
                 let mix = self.mixes.get(position)?;
                 let tracks = Arc::clone(&self.personal_mixes.get(position)?.tracks);
-                let card = MixCard::new(id, position + 1, mix.badge, mix.title.clone(), mix.subtitle.clone())
-                    .side(self.frame.grid.tile)
+                let card = MixCard::new(id, mix.title.clone(), mix.subtitle.clone())
+                    .side(self.grid_of(kind).1)
                     .covers(&mix.covers)
-                    .swatch(mix.covers.first().and_then(|lead| self.swatches.get(lead)))
                     .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.play_tracks(&tracks, 0, cx);
                     }))
@@ -1638,25 +1599,13 @@ impl HomePage {
 
     /// Prominent Moonlit editorial cards for Interactive DJ (`Page::Dj`) and «Il tuo Wrapped» (`Page::Wrapped`).
     fn spotlight(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dj_card = self.dj_card(cx);
-        // The Wrapped's card is there only in its season (28 November to 15 January); the DJ's holds the row alone.
-        if !psytify_core::wrapped::wrapped_available() {
-            let container = div().w_full().flex().flex_col().gap(dp(S4)).child(dj_card);
-            return div().px(dp(self.frame.margin)).pb(dp(S7)).child(container).into_any_element();
+        let dj_card = self.dj_card(self.frame.inner, cx);
+        let mut column = div().w_full().flex().flex_col().gap(dp(S4)).child(dj_card);
+        // The Wrapped's card is there only in its season (28 November to 15 January).
+        if psytify_core::wrapped::wrapped_available() {
+            column = column.child(self.wrapped_card(cx));
         }
-        let wrapped_card = self.wrapped_card(cx);
-        let container = if self.frame.inner >= SPOTLIGHT_SIDE_BY_SIDE {
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(dp(S5))
-                .child(div().flex_1().min_w_0().child(dj_card))
-                .child(div().flex_1().min_w_0().child(wrapped_card))
-        } else {
-            div().w_full().flex().flex_col().gap(dp(S4)).child(dj_card).child(wrapped_card)
-        };
-        div().px(dp(self.frame.margin)).pb(dp(S7)).child(container).into_any_element()
+        div().px(dp(self.frame.margin)).pb(dp(S7)).child(column).into_any_element()
     }
 
     /// The layout both promo cards share (D-042): the art on the left, and beside it the kicker, a bold title,
@@ -1687,63 +1636,55 @@ impl HomePage {
                         .text_color(md::c(scheme.on_surface))
                         .child(title),
                 )
-                .child(div().id_type(BODY).text_color(md::c(scheme.on_surface_variant)).child(body))
-                .child(div().id_type(METADATA).text_color(md::c(scheme.on_surface_variant)).child(meta))
+                .child(div().id_type(BODY).text_color(md::alpha(scheme.on_surface, 0.82)).child(body))
+                .child(div().id_type(METADATA).text_color(md::alpha(scheme.on_surface, 0.78)).child(meta))
                 .child(div().pt(dp(S3)).flex().child(cta)),
         )
     }
 
-    fn dj_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
+    /// The DJ's poster (D-050): what it does, the button, and three things to ask it for in one click.
+    fn dj_card(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let active = self.dj.is_active();
-        let kicker = if active {
-            live_kicker("DJ IN ONDA", true).into_any_element()
-        } else {
-            div()
-                .id_type(METADATA)
-                .text_color(md::c(scheme.primary))
-                .child("RADIO AI INTERATTIVA")
-                .into_any_element()
-        };
-        let body: SharedString = match self.dj.caption.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(caption) => caption.to_owned().into(),
-            None => "Il tuo host musicale personale: commenti dal vivo e cambi di vibe.".into(),
-        };
-        let meta: SharedString = if active {
-            format!(
-                "VIBE {} · SET #{}",
-                self.dj.effective_vibe.label().to_uppercase(),
-                self.dj.set_number.max(1)
+        let speaking = self.dj.phase == psytify_core::snapshot::DjPhase::Speaking;
+        let caption = self.dj.caption.as_deref().filter(|text| active && !text.trim().is_empty());
+        let (title, body): (&'static str, SharedString) = if active {
+            (
+                "Il DJ è in onda",
+                caption.map_or_else(
+                    || "Il set va avanti da solo: aprilo per cambiarlo.".into(),
+                    |text| text.to_owned().into(),
+                ),
             )
         } else {
-            "SCEGLI VIBE E VOCE PER INIZIARE UN SET".to_owned()
+            ("Metti su il DJ", "Digli cosa vuoi ascoltare: sceglie i brani e te li presenta a voce.".into())
+        };
+        let mut poster = Poster::new("home-dj-card", width, Cast::Dj { speaking }, title, body)
+            .action(
+                Button::new("home-dj-start", if active { "Apri DJ" } else { "Avvia DJ" })
+                    .primary()
+                    .large()
+                    .icon(if active { sprite::ICON_RADIO } else { sprite::ICON_PLAY })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !active {
+                            this.core.read(cx).send(Command::Dj(DjCmd::Start));
+                        }
+                        cx.emit(PageEvent::Open(Page::Dj));
+                    })),
+            )
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))));
+        if !active {
+            for (ix, ask) in super::dj_page::SUGGESTIONS.iter().take(3).enumerate() {
+                poster = poster.foot(PosterChip::new(
+                    ("home-dj-ask", ix),
+                    *ask,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).send(Command::Dj(DjCmd::Ask((*ask).to_owned())));
+                        cx.emit(PageEvent::Open(Page::Dj));
+                    }),
+                ));
+            }
         }
-        .into();
-        // Dedicated Psytify DJ app icon.
-        let art = gpui::img(crate::md::brand::dj_icon())
-            .flex_none()
-            .size(dp(PROMO_ART))
-            .rounded(r(identity::shape::TILE))
-            .object_fit(gpui::ObjectFit::Cover)
-            .into_any_element();
-        let cta_label = if active { "Apri DJ" } else { "Avvia DJ" };
-        let cta = Button::new("home-dj-start", cta_label)
-            .primary()
-            .large()
-            .icon(if active { sprite::ICON_RADIO } else { sprite::ICON_PLAY })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !active {
-                    this.core.read(cx).send(Command::Dj(DjCmd::Start));
-                }
-                cx.emit(PageEvent::Open(Page::Dj));
-            }));
-        Card::new()
-            .soft()
-            .field(scheme.surface_container_high)
-            .interactive("home-dj-card")
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
-            .child(self.promo(art, kicker, "DJ interattivo", body, meta, cta))
-            .into_any_element()
+        poster.into_any_element()
     }
 
     fn wrapped_card(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1791,14 +1732,14 @@ impl HomePage {
             format!("{mins} · {plays} · Aura: {}", self.wrapped.aura.label()).into()
         };
         let meta: SharedString = match self.wrapped.top_artists.first() {
-            Some(artist) => format!("ARTISTA N.1 · {}", artist.name.to_uppercase()).into(),
-            None => format!("RIEPILOGO MUSICALE {}", self.wrapped.year).into(),
+            Some(artist) => format!("Artista n. 1 · {}", artist.name).into(),
+            None => format!("Riepilogo musicale {}", self.wrapped.year).into(),
         };
         let kicker_colour = swatch.map_or(md::c(scheme.tertiary), |swatch| md::c(swatch.bright));
         let kicker = div()
             .id_type(METADATA)
             .text_color(kicker_colour)
-            .child(format!("PSYTIFY WRAPPED {}", self.wrapped.year))
+            .child(format!("Psytify Wrapped {}", self.wrapped.year))
             .into_any_element();
         let cta = Button::new("home-wrapped-open", "Scopri il tuo anno")
             .primary()
@@ -1807,7 +1748,10 @@ impl HomePage {
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Wrapped))));
         Card::new()
             .soft()
-            .field(swatch.map_or(scheme.surface_container_high, |swatch| swatch.field))
+            .field(
+                swatch
+                    .map_or(scheme.surface_container_high, |swatch| crate::md::swatches::card(swatch.field)),
+            )
             .interactive("home-wrapped-card")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Wrapped))))
             .child(self.promo(art, kicker, "Il tuo Wrapped", body, meta, cta))
@@ -1816,20 +1760,17 @@ impl HomePage {
 }
 
 /// The art of a promo card.
-const PROMO_ART: f32 = 128.0;
-/// From this content width the two promo cards sit side by side (each keeps ample room for its unwrapped
-/// text beside the art at 1280/1440/1920); under it they stack.
-const SPOTLIGHT_SIDE_BY_SIDE: f32 = 1080.0;
+const PROMO_ART: f32 = 152.0;
 
-/// The section of each row, for the staggered enter: the hero, a heading, a shelf, a skeleton shelf
-/// and a note at the top each start one (0 is the top row).
+/// The section of each row, for the staggered enter: a heading, a shelf, a skeleton shelf
+/// and a note at the top each start one (0 is the head).
 fn sections(rows: &[Row]) -> Vec<usize> {
     let mut section = 0;
     rows.iter()
         .enumerate()
         .map(|(ix, row)| {
             let starts = match row {
-                Row::Feature | Row::Spotlight | Row::Heading(_) | Row::Shelf(_) | Row::SkeletonShelf(_) => {
+                Row::Resume | Row::Spotlight | Row::Heading(_) | Row::Shelf(_) | Row::SkeletonShelf(_) => {
                     true
                 }
                 Row::Note(_) => ix == 0,
@@ -1860,13 +1801,14 @@ impl Render for HomePage {
             self.list.remeasure();
         }
         let entity = cx.entity().downgrade();
-        let current = self.frame;
+        let (current, current_height) = (self.frame, self.height);
         let measure = canvas(
             move |bounds, window, cx| {
                 let frame = Frame::of(to_dp(bounds.size.width), to_dp(window.viewport_size().width));
-                if frame != current {
+                let height = to_dp(bounds.size.height);
+                if frame != current || (height - current_height).abs() >= 0.5 {
                     cx.defer(move |cx| {
-                        entity.update(cx, |this, cx| this.set_frame(frame, cx)).ok();
+                        entity.update(cx, |this, cx| this.set_frame(frame, height, cx)).ok();
                     });
                 }
             },
@@ -1874,9 +1816,7 @@ impl Render for HomePage {
         )
         .absolute()
         .size_full();
-        // Open on the background (D-017): no plane of its own, so the light the shell draws behind the stage
-        // reaches faintly into the Home.
-        div().relative().size_full().child(measure).child(
+        div().relative().size_full().overflow_hidden().child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
@@ -1884,6 +1824,11 @@ impl Render for HomePage {
             .size_full(),
         )
     }
+}
+
+/// Whether a play button shows «Pausa»: also while the song is still loading, so it does not flip back for a moment.
+fn is_on(state: Option<PlayState>) -> bool {
+    matches!(state, Some(PlayState::Playing | PlayState::Buffering))
 }
 
 #[cfg(test)]
@@ -1903,7 +1848,6 @@ mod tests {
     #[test]
     fn the_sections_follow_the_moonlit_order() {
         let rows = plan(Shape {
-            feature: true,
             shortcuts: 3,
             releases: 6,
             news: 1,
@@ -1919,8 +1863,6 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                Row::Feature,
-                Row::Heading(Head::Resume),
                 Row::Resume,
                 Row::Shelf(Kind::Mixes),
                 Row::Spotlight,
@@ -1942,7 +1884,6 @@ mod tests {
     #[test]
     fn while_the_home_loads_there_are_skeletons_and_local_sections() {
         let rows = plan(Shape { top: 1, listened: 2, columns: 4, ..Shape::default() });
-        assert!(!rows.contains(&Row::Feature));
         assert!(rows.contains(&Row::SkeletonShelf(Kind::Releases)));
         assert!(rows.contains(&Row::SkeletonShelf(Kind::Albums)));
         assert!(rows.contains(&Row::SkeletonShelf(Kind::Alphabetical)));
@@ -2008,17 +1949,41 @@ mod tests {
     }
 
     #[test]
-    fn resume_is_one_row_of_two_to_four_tiles() {
+    fn resume_is_one_row_under_the_head() {
         let rows = plan(Shape { shortcuts: 5, ..ready() });
-        assert_eq!(rows.iter().filter(|row| **row == Row::Resume).count(), 1);
-        assert_eq!(resume_count(700.0, 6), 4);
-        assert_eq!(resume_count(380.0, 6), 2);
-        assert_eq!(resume_count(1400.0, 6), 4);
-        assert_eq!(resume_count(1400.0, 3), 3);
-        assert_eq!(resume_count(700.0, 0), 0);
-        let side = resume_side(700.0, 4);
-        assert!((side * 4.0 + 3.0 * RESUME_GAP - 700.0).abs() < 0.01);
-        assert!((resume_side(2000.0, 4) - RESUME_MAX).abs() < f32::EPSILON);
+        assert_eq!(rows.first(), Some(&Row::Resume));
+        assert_eq!(resume_columns(1080.0), 3);
+        assert_eq!(resume_columns(820.0), 2);
+        assert_eq!(resume_columns(400.0), 1);
+    }
+
+    #[test]
+    fn a_section_asked_again_stays_until_its_answer() {
+        let mut section = Load::Loading;
+        let first = Load::Ready(Arc::new(1));
+        assert!(replace_section(&mut section, &first));
+        assert!(!replace_section(&mut section, &Load::Loading), "no skeleton over what is there");
+        assert!(matches!(&section, Load::Ready(n) if **n == 1));
+        assert!(replace_section(&mut section, &Load::Ready(Arc::new(2))));
+    }
+
+    #[test]
+    fn the_head_leaves_room_for_what_follows() {
+        assert!((head_side(1080.0, 752.0) - 400.0).abs() < 0.01);
+        assert!((head_side(700.0, 452.0) - HEAD_MIN).abs() < 0.01, "a low window");
+        assert!((head_side(500.0, 900.0) - 210.0).abs() < 0.01, "a narrow page");
+        // Head, Riprendi and a mix's name fit in the smallest window.
+        const { assert!(HEAD_MIN + S4 + QUICK_ART + S1 + S6 + 20.0 < 452.0) };
+    }
+
+    #[test]
+    fn the_mixes_fill_the_row_with_whole_covers() {
+        for inner in [320.0, 496.0, 756.0, 1016.0] {
+            let (columns, side) = mix_grid(inner);
+            assert!(side >= MIX_MIN, "{inner}: {side}");
+            assert!((side * columns as f32 + MIX_GAP * (columns - 1) as f32 - inner).abs() < 0.01);
+        }
+        assert_eq!(mix_grid(100.0).0, 1);
     }
 
     #[test]
@@ -2029,51 +1994,34 @@ mod tests {
         let played: HashSet<Uuid> = [first.id].into_iter().collect();
         assert_eq!(heard(&[first.clone(), second], &played), Some((1, 2)));
         assert_eq!(heard(&[], &played), None);
-        assert_eq!(set_meta("PLAYLIST", Some((4, 11)), 11), "PLAYLIST · 4 di 11");
-        assert_eq!(set_meta("PLAYLIST", Some((0, 11)), 11), format!("PLAYLIST · {}", format::tracks(11)));
+        assert_eq!(set_meta("Playlist", Some((4, 11)), 11), "Playlist · 4 di 11");
+        assert_eq!(set_meta("Playlist", Some((0, 11)), 11), format!("Playlist · {}", format::tracks(11)));
     }
 
     #[test]
     fn each_section_enters_on_its_own_step() {
-        let rows = [
-            Row::Feature,
-            Row::Heading(Head::Resume),
-            Row::Resume,
-            Row::Shelf(Kind::News),
-            Row::Heading(Head::Listening),
-            Row::Listening,
-        ];
-        assert_eq!(sections(&rows), vec![1, 2, 2, 3, 4, 4]);
+        let rows = [Row::Resume, Row::Shelf(Kind::News), Row::Heading(Head::Listening), Row::Listening];
+        assert_eq!(sections(&rows), vec![1, 2, 3, 3]);
     }
 
     #[test]
-    fn the_hero_title_is_large_only_when_wide_and_steps_down_when_long() {
-        use crate::md::moonlit::{HERO_TITLE, title_lines};
-        let (side, split) = feature_cover(1000.0);
-        assert_eq!(feature_title_size(1000.0, side, split, "Mizu").0, HERO_TITLE);
-        let long = "Yoru no Naviglio (Notte Lunga)";
-        let (size, _) = feature_title_size(696.0, feature_cover(696.0).0, true, long);
-        assert!(size < HERO_TITLE, "{size}");
-        assert!(title_lines(long, size, 696.0 - feature_cover(696.0).0 - FEATURE_INDENT) <= 2);
-        let (side, split) = feature_cover(560.0);
-        assert_eq!(feature_title_size(560.0, side, split, "Mizu").0, DISPLAY.max_size, "narrow: at most 40");
+    fn the_greeting_follows_the_hour() {
+        assert_eq!(greeting(8), "Buongiorno");
+        assert_eq!(greeting(15), "Buon pomeriggio");
+        assert_eq!(greeting(21), "Buonasera");
+        assert_eq!(greeting(23), "Buonanotte");
+        assert_eq!(greeting(3), "Buonanotte");
     }
 
     #[test]
-    fn the_feature_cover_takes_two_fifths_up_to_its_cap_and_stacks_when_narrow() {
-        let (side, split) = feature_cover(1093.0);
-        assert!(split && (side - FEATURE_COVER_MAX).abs() < f32::EPSILON);
-        let (side, split) = feature_cover(640.0);
-        assert!(split && (220.0..FEATURE_COVER_MAX).contains(&side));
-        assert_eq!(feature_cover(500.0), (200.0, false));
-    }
-
-    #[test]
-    fn texts_for_the_top_row_and_the_time_listened() {
-        assert_eq!(masthead_meta(true, 8, 2), "08 uscite · 02 da ascoltare");
-        assert_eq!(masthead_meta(true, 1, 0), "01 uscita");
-        assert_eq!(masthead_meta(false, 8, 2), "");
+    fn the_time_listened_reads_as_hours_or_minutes() {
         assert_eq!(listened_label(35 * 60_000), "35 min");
         assert_eq!(listened_label(3 * 3_600_000 + 1_440_000), "3.4 h");
+    }
+
+    #[test]
+    fn a_loading_song_keeps_the_pause_on_its_button() {
+        assert!(is_on(Some(PlayState::Playing)) && is_on(Some(PlayState::Buffering)));
+        assert!(!is_on(Some(PlayState::Paused)) && !is_on(None));
     }
 }

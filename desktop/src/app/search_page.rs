@@ -32,7 +32,7 @@ use psytify_design::brand;
 use psytify_design::contrast::contrast_ratio;
 use psytify_design::identity;
 use psytify_design::identity::palette::{self, ACCENT_WARM};
-use psytify_design::identity::typography::{BODY, METADATA, PAGE_TITLE, SECONDARY_BODY, SECTION_TITLE};
+use psytify_design::identity::typography::{BODY, DISPLAY, METADATA, SECONDARY_BODY, SECTION_TITLE};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
     CONTROL_BORDER_HOVER, LINE_SUBTLE, Rgba, SURFACE_RAISED, SURFACE_SELECTED, TEXT_ERROR, TEXT_PRIMARY,
@@ -80,9 +80,12 @@ const CARDS: usize = 18;
 /// Top tracks shown alongside «Risultato migliore» in the hero split.
 const HERO_TRACKS: usize = 5;
 /// Inner width threshold (dp) where «Risultato migliore» and «Brani» sit side-by-side.
-const HERO_SPLIT_MIN: f32 = 720.0;
+const HERO_SPLIT_MIN: f32 = 880.0;
 /// Cover side (dp) inside the hero card.
-const HERO_COVER_SIDE: f32 = 100.0;
+const HERO_COVER_SIDE: f32 = 200.0;
+/// The best result's card beside the songs: its share of the row and the least it takes.
+const HERO_CARD_SHARE: f32 = 0.42;
+const HERO_CARD_MIN: f32 = 440.0;
 /// Tile side bounds (dp) for Search artist, album, and playlist shelves/grids.
 const TILE_MIN_SIDE: f32 = 152.0;
 const TILE_MAX_SIDE: f32 = 164.0;
@@ -245,7 +248,7 @@ pub fn is_lossless_track(track: &Track) -> bool {
 /// Quality badge label and kind for a catalogue track (`LOSSLESS` or lossy format tag).
 fn track_quality_badge(track: &Track) -> Option<(SharedString, BadgeKind)> {
     if is_lossless_track(track) {
-        return Some((SharedString::from("LOSSLESS"), BadgeKind::Quality));
+        return Some((SharedString::from("Lossless"), BadgeKind::Quality));
     }
     let fmt = track.audio_format.trim();
     if fmt.is_empty() {
@@ -765,6 +768,27 @@ impl SearchPage {
         }
     }
 
+    /// The best result's picture.
+    fn best_cover(&self, best: BestMatch) -> Option<SharedString> {
+        match best {
+            BestMatch::OfficialArtist(pos) => self.official_artists.get(pos)?.cover_url.clone(),
+            BestMatch::ServerArtist(pos) => self.server_artists.get(pos)?.cover_url.clone(),
+            BestMatch::Track(pos) => self.tracks.get(pos)?.cover_url.clone(),
+            BestMatch::Source(pos) => self.sources.get(pos)?.cover_url.clone(),
+            BestMatch::ServerAlbum(pos) => self.server_albums.get(pos)?.cover_url.clone(),
+            BestMatch::OfficialAlbum(pos) => self.official_album_cards.get(pos)?.cover_url.clone(),
+            BestMatch::OfficialPlaylist(pos) => self.official_playlist_cards.get(pos)?.cover_url.clone(),
+        }
+    }
+
+    /// Asks for the colour of the best result's picture.
+    fn follow_best_swatch(&mut self, cx: &mut Context<Self>) {
+        let url = self.best.and_then(|best| self.best_cover(best));
+        if let Some(url) = url {
+            self.swatches.follow(&url, &self.core, |this| &mut this.swatches, cx);
+        }
+    }
+
     /// The page comes into view (`Shell::page_shown`).
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
         self.core.read(cx).catalog(CatalogCmd::EnsureGenres);
@@ -869,11 +893,18 @@ impl SearchPage {
         }
     }
 
-    /// With `--play-first-official`, the first result of the official catalogue starts as soon as it arrives.
+    /// With `--play-first-official`, the first song found starts as soon as it arrives: the official catalogue's,
+    /// or the server's when that has none.
     fn autoplay(&mut self, cx: &gpui::App) {
-        if self.autoplay_first && !self.sources.is_empty() {
+        if !self.autoplay_first {
+            return;
+        }
+        if !self.sources.is_empty() {
             self.autoplay_first = false;
             self.play_source(0, cx);
+        } else if !self.tracks.is_empty() {
+            self.autoplay_first = false;
+            self.play(0, cx);
         }
     }
 
@@ -1482,7 +1513,7 @@ impl SearchPage {
             Source(SourceItem),
         }
 
-        let (title, meta, quality_badge, cover_url, round, open_action, play_action, menu_kind) = match best {
+        let (title, meta, quality_badge, cover_url, open_action, play_action, menu_kind) = match best {
             BestMatch::OfficialArtist(pos) => {
                 let artist = self.catalog.search.artists.get(pos)?;
                 let card = self.official_artists.get(pos)?;
@@ -1492,7 +1523,6 @@ impl SearchPage {
                     card.detail.clone(),
                     None,
                     card.cover_url.clone(),
-                    true,
                     HeroAction::OpenMetaArtist(artist.id),
                     HeroPlay::OpenMetaArtist(artist.id),
                     HeroMenu::Context(menu),
@@ -1514,7 +1544,6 @@ impl SearchPage {
                     card.detail.clone(),
                     None,
                     card.cover_url.clone(),
-                    true,
                     HeroAction::OpenPage(Page::Artist(artist.id)),
                     play,
                     HeroMenu::Context(menu),
@@ -1529,7 +1558,6 @@ impl SearchPage {
                     SharedString::from(detail),
                     track_quality_badge(track),
                     text.cover_url.clone(),
-                    false,
                     HeroAction::PlayTrack(pos),
                     HeroPlay::PlayTrack(pos),
                     HeroMenu::Track(track.clone()),
@@ -1544,7 +1572,6 @@ impl SearchPage {
                     SharedString::from(detail),
                     None,
                     data.cover_url.clone(),
-                    false,
                     HeroAction::PlaySource(pos),
                     HeroPlay::PlaySource(pos),
                     HeroMenu::Source(item.clone()),
@@ -1572,13 +1599,12 @@ impl SearchPage {
                     any && all
                 });
                 let badge =
-                    album_tracks_lossless.then(|| (SharedString::from("LOSSLESS"), BadgeKind::Quality));
+                    album_tracks_lossless.then(|| (SharedString::from("Lossless"), BadgeKind::Quality));
                 (
                     card.title.clone(),
                     SharedString::from(detail),
                     badge,
                     card.cover_url.clone(),
-                    false,
                     HeroAction::OpenPage(Page::Album(album.id)),
                     HeroPlay::PlayAlbum(album.id),
                     HeroMenu::Context(ContextMenuKind::ServerAlbum { album: saved }),
@@ -1592,7 +1618,6 @@ impl SearchPage {
                     card.detail.clone(),
                     None,
                     card.cover_url.clone(),
-                    false,
                     HeroAction::OpenSource(release.clone()),
                     HeroPlay::PlayRelease(release.clone()),
                     HeroMenu::Context(ContextMenuKind::OfficialRelease { playlist: release.clone() }),
@@ -1606,7 +1631,6 @@ impl SearchPage {
                     card.detail.clone(),
                     None,
                     card.cover_url.clone(),
-                    false,
                     HeroAction::OpenSource(release.clone()),
                     HeroPlay::PlayRelease(release.clone()),
                     HeroMenu::Context(ContextMenuKind::OfficialRelease { playlist: release.clone() }),
@@ -1614,17 +1638,23 @@ impl SearchPage {
             }
         };
 
-        let mut cover = Cover::new(HERO_COVER_SIDE).url(cover_url);
-        cover = if round { cover.circle() } else { cover.radius(identity::shape::TILE) };
+        // Whole, at the card's right edge, on the card's own corners.
+        let corner = identity::shape::TILE;
+        let cover = Cover::new(HERO_COVER_SIDE).url(cover_url).corners([0.0, corner, corner, 0.0]);
 
-        let group: SharedString = "search-hero-group".into();
+        // An artist with nothing to play here opens: the button says so.
+        let play_button = match play_action {
+            HeroPlay::OpenMetaArtist(_) | HeroPlay::OpenPage(_) => Button::new("search-hero-play", "Apri"),
+            _ => Button::new("search-hero-play", "Riproduci").icon(sprite::ICON_PLAY),
+        }
+        .primary()
+        .large();
         let play_btn = div()
-            .flex_none()
-            .opacity(0.0)
-            .group_hover(group.clone(), |style| style.opacity(1.0))
+            .flex()
+            .pt(dp(SPACE_4))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Button::new("search-hero-play", "Riproduci").primary().icon(sprite::ICON_PLAY).on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| match &play_action {
+            .child(play_button.on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| match &play_action {
                     HeroPlay::OpenMetaArtist(id) => {
                         this.core.read(cx).catalog(CatalogCmd::OpenMetaArtist(*id));
                     }
@@ -1639,24 +1669,24 @@ impl SearchPage {
                     HeroPlay::PlayTrack(ix) => this.play(*ix, cx),
                     HeroPlay::PlaySource(ix) => this.play_source(*ix, cx),
                     HeroPlay::OpenPage(page) => cx.emit(PageEvent::Open(*page)),
-                }),
-            ));
+                },
+            )));
 
         let scheme = md::scheme();
-        let mut meta_row = div().flex().items_center().gap(dp(SPACE_2)).min_w_0().child(
-            div()
-                .min_w_0()
-                .id_type(METADATA)
-                .text_color(md::c(scheme.on_surface_variant))
-                .truncate()
-                .child(SharedString::from(meta.to_uppercase())),
-        );
+        let mut meta_row = div()
+            .flex()
+            .items_center()
+            .gap(dp(SPACE_2))
+            .min_w_0()
+            .child(div().min_w_0().id_type(METADATA).text_color(md::soft()).truncate().child(meta));
         if let Some((badge_label, badge_kind)) = quality_badge {
             meta_row = meta_row.child(div().flex_none().child(Badge::new(badge_label, badge_kind)));
         }
 
         let card = Card::new()
             .soft()
+            .flush()
+            .field(identity::palette::RAISED)
             .interactive("search-hero-card")
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &open_action {
                 HeroAction::OpenMetaArtist(id) => {
@@ -1690,36 +1720,32 @@ impl SearchPage {
             }))
             .child(
                 div()
-                    .group(group)
+                    .h(dp(HERO_COVER_SIDE))
                     .flex()
-                    .flex_col()
-                    .gap(dp(SPACE_5))
+                    .items_center()
                     .child(
                         div()
-                            .flex()
-                            .items_end()
-                            .justify_between()
-                            .gap(dp(SPACE_4))
-                            .child(cover)
-                            .child(play_btn),
-                    )
-                    .child(
-                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(dp(SPACE_5))
                             .flex()
                             .flex_col()
                             .gap(dp(SPACE_2))
-                            .min_w_0()
                             .child(
                                 div()
-                                    .id_type(PAGE_TITLE)
-                                    .text_size(dp(PAGE_TITLE.min_size))
+                                    .id_type(DISPLAY)
+                                    .text_size(dp(32.0))
+                                    .line_height(dp(36.0))
+                                    .font_weight(geist_weight(700))
                                     .text_color(md::c(scheme.on_surface))
                                     .line_clamp(2)
                                     .text_ellipsis()
                                     .child(title),
                             )
-                            .child(meta_row),
-                    ),
+                            .child(meta_row)
+                            .child(play_btn),
+                    )
+                    .child(cover),
             );
         Some(card.into_any_element())
     }
@@ -1729,6 +1755,7 @@ impl SearchPage {
         let best = self.best?;
         let margin = self.frame.margin();
         let split = self.frame.frame.inner >= HERO_SPLIT_MIN;
+        let card_w = (self.frame.frame.inner * HERO_CARD_SHARE).max(HERO_CARD_MIN);
         let hero_card = self.hero_card(best, cx)?;
         let left_heading = div()
             .pb(dp(SPACE_3))
@@ -1754,7 +1781,7 @@ impl SearchPage {
                     .px(dp(margin))
                     .pt(dp(SPACE_3))
                     .pb(dp(SPACE_6))
-                    .child(if split { left.w(gpui::relative(0.45)) } else { left.w_full() })
+                    .child(if split { left.w(dp(card_w)) } else { left.w_full() })
                     .into_any_element(),
             );
         }
@@ -1789,7 +1816,7 @@ impl SearchPage {
                 .flex()
                 .items_start()
                 .gap(dp(SPACE_6))
-                .child(left.w(gpui::relative(0.40)))
+                .child(left.flex_none().w(dp(card_w)))
                 .child(right.flex_1())
         } else {
             div().w_full().flex().flex_col().gap(dp(SPACE_6)).child(left).child(right)
@@ -1798,6 +1825,9 @@ impl SearchPage {
     }
 
     fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if ix == 0 {
+            self.follow_best_swatch(cx);
+        }
         let element = self.row_at(ix, cx).unwrap_or_else(|| div().into_any_element());
         let section = self.sections.get(ix).copied().unwrap_or(0);
         let wrapped = self.frame.wrap(element, section, window);
@@ -1890,7 +1920,7 @@ impl SearchPage {
     }
 }
 
-/// Filter chip styled with `SURFACE_RAISED` / `SURFACE_SELECTED` and `ACCENT_WARM` active cue.
+/// Filter chip (D-053): the chosen one is white with dark text.
 fn filter_chip(
     kind: Kind,
     selected: bool,
@@ -1901,9 +1931,8 @@ fn filter_chip(
     let id = gpui::ElementId::from(("search-kind", kind as usize));
     let wired = wire(&id, false, Preview::Live, window, cx);
     let v = wired.visual;
-    let accent = raw(ACCENT_WARM);
     let (fill, text, border) = if selected {
-        (col(SURFACE_SELECTED), col(TEXT_PRIMARY), accent.opacity(0.65))
+        (col(TEXT_PRIMARY), md::window(), col(TEXT_PRIMARY))
     } else if v.pressed {
         (col(SURFACE_SELECTED), col(TEXT_PRIMARY), col(CONTROL_BORDER_HOVER))
     } else {
@@ -1927,9 +1956,7 @@ fn filter_chip(
         .whitespace_nowrap()
         .id_type(SECONDARY_BODY);
     if selected {
-        chip = chip
-            .font_weight(geist_weight(500))
-            .child(div().flex_none().size(dp(6.0)).rounded(r(identity::shape::ROUND)).bg(accent));
+        chip = chip.font_weight(geist_weight(500));
     }
     chip = hairline_border(chip, hairline(window)).border_color(border);
     let ring = if v.force_ring {

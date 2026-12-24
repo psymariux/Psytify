@@ -18,7 +18,7 @@ use crate::theme::{IdText, dp};
 /// A mono label of the identity (D-013): `"02 — RECENTI"`, metadata role, upper case, `text-secondary`. The
 /// number is the page's own count: the page header is 01 and its sections continue from 02.
 pub fn numbered(number: u32, title: &str) -> SharedString {
-    SharedString::from(format!("{number:02} — {}", title.to_uppercase()))
+    SharedString::from(format!("{number:02} — {}", title))
 }
 
 /// Section header: one mono line, `"02 — RECENTI"`, as tall as a row so the list stays uniform. The label
@@ -46,7 +46,7 @@ pub fn section_heading_at(number: u32, title: SharedString, meta: SharedString, 
         .text_color(md::c(scheme.on_surface_variant))
         .child(label_box(div().min_w_0().whitespace_nowrap().truncate().child(numbered(number, &title))));
     if !meta.is_empty() {
-        heading = heading.child(label_box(div().flex_none().child(SharedString::from(meta.to_uppercase()))));
+        heading = heading.child(label_box(div().flex_none().child(meta)));
     }
     heading
 }
@@ -71,7 +71,8 @@ pub fn title_at(title: SharedString, margin: f32) -> gpui::Div {
                 .whitespace_nowrap()
                 .truncate()
                 .id_type(identity::typography::SECTION_TITLE)
-                .text_size(dp(identity::typography::SECTION_TITLE.max_size))
+                .text_size(dp(22.0))
+                .font_weight(gpui::FontWeight::BOLD)
                 .text_color(md::c(scheme.on_surface))
                 .child(title),
         ))
@@ -89,7 +90,7 @@ pub fn title_meta_at(title: SharedString, meta: SharedString, margin: f32) -> gp
             .flex_none()
             .id_type(identity::typography::METADATA)
             .text_color(md::c(md::scheme().on_surface_variant))
-            .child(SharedString::from(meta.to_uppercase())),
+            .child(meta),
     ))
 }
 
@@ -123,7 +124,7 @@ pub fn plain_heading_at(title: SharedString, meta: SharedString, margin: f32) ->
                 .flex_none()
                 .id_type(identity::typography::METADATA)
                 .text_color(md::c(scheme.on_surface_variant))
-                .child(SharedString::from(meta.to_uppercase())),
+                .child(meta),
         ));
     }
     heading
@@ -192,7 +193,7 @@ impl RenderOnce for Note {
                 .id_type(identity::typography::METADATA)
                 .text_color(md::c(scheme.on_surface_variant))
                 .whitespace_nowrap()
-                .child(SharedString::from(self.kicker.to_uppercase())),
+                .child(self.kicker),
         );
         div()
             .w_full()
@@ -227,6 +228,7 @@ pub struct PageTitle {
     margin: f32,
     /// The Moonlit title (D-017): no number, no hairline.
     plain: bool,
+    beside: bool,
 }
 
 impl PageTitle {
@@ -239,6 +241,7 @@ impl PageTitle {
             actions: Vec::new(),
             margin: SPACE_6,
             plain: false,
+            beside: false,
         }
     }
 
@@ -246,6 +249,12 @@ impl PageTitle {
     /// it, and space instead of the hairline.
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// The buttons at the right end of the title's own row, instead of under it.
+    pub fn beside(mut self) -> Self {
+        self.beside = true;
         self
     }
 
@@ -295,7 +304,7 @@ impl RenderOnce for PageTitle {
         }
         text = text.child(title.text_color(md::c(scheme.on_surface)).truncate().child(self.title));
         if !self.meta.is_empty() {
-            text = text.child(mono(SharedString::from(self.meta.to_uppercase())));
+            text = text.child(mono(self.meta));
         }
         if !self.detail.is_empty() {
             text = text.child(
@@ -306,6 +315,19 @@ impl RenderOnce for PageTitle {
                     .truncate()
                     .child(self.detail),
             );
+        }
+        if self.beside {
+            return div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(dp(identity::space::S3))
+                .px(dp(self.margin))
+                .pt(dp(identity::space::S6))
+                .pb(dp(identity::space::S3))
+                .child(text.flex_1())
+                .children(self.actions.into_iter().map(|action| div().flex_none().child(action)));
         }
         let mut column = div()
             .flex_none()

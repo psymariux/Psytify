@@ -6,6 +6,34 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Chiedi al DJ**: ask the DJ for a genre, an artist, a period or a mood in your own words («Rock anni 80», «Jazz per la sera»); it looks in your library, on the server and in the official catalogue, and plays the set it finds. On desktop and Android.
+- **The DJ has a face**: a persimmon with headphones that opens its mouth only while the voice is really speaking, and its own page in the sidebar.
+- **Il solco** (desktop): the seek line takes the shape of the song, measured from its own sound while it plays or downloads, and kept for next time. Album pages show it beside the songs you have heard.
+
+### Changed
+- **A cleaner interface** (desktop): one dark page on a graphite window (black in AMOLED), one kaki accent. The Home, album, artist, playlist, mix and DJ pages open with the whole cover in the corner and its light falling on the page.
+- **Full screen** (desktop): the cover fills the height beside large lyrics, and its light follows the bass.
+- **Motion** (desktop): covers zoom and offer play under the pointer, the sidebar pill glides, pages and carousels slide in, a new track dissolves its cover, and the playing bars and the DJ follow the real sound. All of it stops with reduced motion.
+- **Home**: a greeting for the time of day, a feature with its whole cover, and what you were listening to as quick tiles, and three requests to the DJ one click away.
+- **Library**: opens as a grid of covers, with the list one click away.
+- **Search**: the best result is a large card with its action always visible.
+- **DJ**, **Jam** and **Friends** have a card with the persimmon instead of an empty page.
+- **Icons**: Phosphor on desktop and Android. The default accent is kaki `#FF8552`.
+- **Captions** are in sentence case instead of small capitals, on desktop and phones; track numbers have no leading zero.
+- **Playlist page**: image, name, tastes and delete moved into «Altro», so the actions stay on one line.
+
+### Fixed
+- **Autoplay** no longer brings your downloaded songs back whenever the server has nothing new to add: with a single download it was that one song, again and again. They stand in only when the server cannot be reached.
+- **Player bar** (desktop): the buttons beside the clip button no longer jump from one song to the next.
+- **Home** (desktop): «Pausa» no longer flips back to «Riproduci» while a song is loading.
+- **Less memory** (Linux): freed songs and covers go back to the system instead of piling up, and OpenGL is no longer loaded beside Vulkan on machines with an integrated GPU next to an NVIDIA one. After eight songs: about 210 MB of resident memory instead of 350. A full-screen video clip takes more processor (about 40% of a core instead of 28%).
+- **Chiedi al DJ**: a catalogue playlist that does not open no longer ends the request, a busy catalogue is asked once more, and songs of a decade are kept when the server only knows the date of a reissue.
+- **Playback**: a track that does not open or stops halfway is retried, then tried at another quality and looked up again in the catalogue; only if everything fails is it skipped, with a notice, and the queue goes on.
+- **DJ**: the time of day it speaks of is the local one, and a set no longer repeats the same artist in a row when it can avoid it.
+- **Sign-in**: the label of a disabled button was invisible.
+- **Home without network**: the error line no longer touches the cards under it.
+
 ## [0.8.9] - 2026-12-20
 
 ### Fixed

@@ -99,7 +99,7 @@ impl RenderOnce for Chip {
         } else {
             (
                 (t > 0.0).then(|| md::alpha(scheme.surface_container_high, t)),
-                md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, t)),
+                md::alpha(scheme.on_surface, md::SOFT + (1.0 - md::SOFT) * t),
                 Some(md::c(scheme.outline_variant)),
             )
         };
@@ -151,7 +151,7 @@ impl Chip {
         } else {
             (
                 md::alpha(scheme.on_surface, 0.06 + 0.06 * t),
-                md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, t)),
+                md::alpha(scheme.on_surface, md::SOFT + (1.0 - md::SOFT) * t),
             )
         };
         let mut chip = wired

@@ -28,7 +28,7 @@ pub(crate) fn lead(mix: &PersonalMix) -> Option<String> {
 
 /// The mono line of a mix: its number as listed and its kind in capitals, «01 · DAILY MIX». Pure.
 pub(crate) fn kicker(number: usize, kind: &str) -> String {
-    format!("{number:02} · {}", kind.to_uppercase())
+    format!("{number:02} · {kind}")
 }
 
 pub(super) fn build(id: &str, snapshot: &Snapshot) -> Built {

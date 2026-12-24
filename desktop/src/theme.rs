@@ -238,8 +238,10 @@ impl<T: Styled + Sized> TypeStyle for T {}
 pub trait IdText: Styled + Sized {
     fn id_type(self, role: identity::typography::Role) -> Self {
         use identity::typography::Family;
+        // Figures are Geist Sans with tabular digits (D-053): the mono face read as code.
+        let family = if role.family == Family::GeistMono { Family::GeistSans } else { role.family };
         let styled = self
-            .font_family(SharedString::new_static(role.family.name()))
+            .font_family(SharedString::new_static(family.name()))
             .text_size(dp(role.size))
             .line_height(dp(role.line))
             .font_weight(geist_weight(role.weight));
@@ -322,17 +324,41 @@ pub mod md {
         col(scheme().primary)
     }
 
-    /// The black desktop window behind the panels.
+    /// How much of `text-primary` the secondary text of a coloured ground keeps.
+    pub const SOFT: f32 = 0.74;
+
+    /// Secondary text and idle glyphs on the room and on any coloured ground (D-050): `text-primary` let down, so
+    /// it takes the ground's hue instead of a grey that looks dirty on it.
+    pub fn soft() -> Hsla {
+        alpha(scheme().on_surface, SOFT)
+    }
+
+    /// The black window behind the panels (D-053): the title bar, the gutters and the player lie on it.
+    pub fn room() -> Hsla {
+        use psytify_design::identity::palette;
+        col(match current() {
+            Style::Moonlit => palette::ROOM,
+            Style::Amoled => palette::ROOM_AMOLED,
+        })
+    }
+
+    /// The plane a page paints: one of the panels in the room (D-053).
     pub fn window() -> Hsla {
-        col(m3::color::DESKTOP_WINDOW_DARK)
+        col(sheet())
+    }
+
+    /// The colour of a panel, after the style.
+    pub fn sheet() -> Rgba {
+        use psytify_design::identity::palette;
+        match current() {
+            Style::Moonlit => palette::SHEET,
+            Style::Amoled => palette::SHEET_AMOLED,
+        }
     }
 
     /// The background a page paints (sidebar, content, Now Playing): the panel colour, black in AMOLED.
     pub fn panel() -> Hsla {
-        match current() {
-            Style::Moonlit => col(m3::color::DESKTOP_PANEL_DARK),
-            Style::Amoled => col(m3::color::DESKTOP_WINDOW_DARK),
-        }
+        window()
     }
 
     /// The hover state layer over `content` (the reference design softens Material's ripples).

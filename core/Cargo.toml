@@ -48,6 +48,9 @@ serde = { version = "1", features = ["derive", "rc"] }
 # Backend responses, `config.json`, jam messages and Discord (IPC) messages are JSON.
 serde_json = "1"
 thiserror = "2"
+# The listener's time zone (the DJ greets by the hour of their day, not of UTC). Only `clock`; the crate was
+# already in Cargo.lock through GPUI.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # User configuration and download directories on Windows and Linux.
 dirs = "7"
 # Catalog identifiers: an invalid id never ends up in a URL path.

@@ -78,6 +78,7 @@ impl WarmCache {
     pub fn release(&self, id: Uuid, quality: Quality) -> bool {
         self.entries.iter().find(|e| e.id == id && e.quality == quality && e.is_usable()).is_some_and(|e| {
             e.stream.release();
+            super::solco::ahead(id, &e.stream);
             true
         })
     }

@@ -186,7 +186,7 @@ mod tests {
         assert!(kotlin.contains("    val HERO = Dp(20.0f)"));
         assert!(kotlin.contains("    val PILL = Dp(1000.0f)"));
         assert!(kotlin.contains("    val BACKGROUND = Color(0xFF0B0B0C)"));
-        assert!(kotlin.contains("    val ACCENT_WARM = Color(0xFFB5A08A)"));
+        assert!(kotlin.contains("    val ACCENT_WARM = Color(0xFFFF8552)"));
         assert!(kotlin.contains("    val SURFACE_ELEVATED = Color(0xFF252528)"));
     }
 
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn the_scheme_is_the_identity_scheme() {
         let kotlin = kotlin_identity();
-        assert!(kotlin.contains("        primary = Color(0xFFB5A08A),"));
+        assert!(kotlin.contains("        primary = Color(0xFFFF8552),"));
         assert!(kotlin.contains("        background = Color(0xFF0B0B0C),"));
         assert_eq!(kotlin.matches(" = Color(").count(), 7 + scheme::SCHEME.roles().len());
     }
@@ -213,7 +213,7 @@ mod tests {
         assert!(kotlin.contains(
             "    val DISPLAY = TextStyle(fontSize = 36.0f.sp, lineHeight = 42.0f.sp, fontWeight = FontWeight(600), fontFamily = PsytifyM3Fonts.geist)"
         ));
-        assert!(kotlin.contains("    val METADATA = TextStyle(fontSize = 11.0f.sp, lineHeight = 14.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geistMono)"));
+        assert!(kotlin.contains("    val METADATA = TextStyle(fontSize = 12.0f.sp, lineHeight = 16.0f.sp, fontWeight = FontWeight(400), fontFamily = PsytifyM3Fonts.geist)"));
         assert!(kotlin.contains("    const val COMPONENT_MS = 210"));
     }
 

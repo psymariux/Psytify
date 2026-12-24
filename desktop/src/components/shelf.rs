@@ -1,6 +1,6 @@
 //! Shelf: a section of covers in a single row (Home, «Novità»), as in `PSYTIFY_ART_DIRECTION.md`
 //! (Home): the header with the title, the arrows and «Mostra tutto», then as many whole covers as fit
-//! in the width. No carousel that scrolls sideways: the arrows (and the horizontal wheel,
+//! in the width. The arrows (and the horizontal wheel,
 //! or with Shift) move the row of whole covers, and «Mostra tutto» opens it in a grid (what
 //! decides whoever uses the shelf). Only the visible covers are built: whoever uses the shelf asks
 //! [`ShelfPage::range`] which ones and passes only those.
@@ -9,12 +9,14 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollEvent,
     SharedString, Styled, Window, div, px,
 };
 use psytify_design::sprite;
+use psytify_design::tokens::motion::{MOTION_ENTER, ease_out};
 use psytify_design::tokens::size::GRID_GAP;
 use psytify_design::tokens::space::{SPACE_1, SPACE_6};
 
@@ -22,6 +24,7 @@ use super::button::Button;
 use super::control::OnClick;
 use super::icon_button::IconButton;
 use super::section::section_heading_at;
+use crate::motion;
 use crate::theme::dp;
 
 /// How many whole tiles `side` dp wide fit a row `width` dp wide, with the page margins (`SPACE_6` each side)
@@ -233,8 +236,9 @@ impl Shelf {
 }
 
 impl RenderOnce for Shelf {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let page = self.page;
+        let turn = Turned::of(ElementId::from((self.id.clone(), "turn")), page, window, cx);
         let heading = if self.plain {
             super::section::title_at(self.title, self.margin)
         } else {
@@ -286,7 +290,13 @@ impl RenderOnce for Shelf {
             .gap(dp(self.gap - 2.0 * self.bleed))
             .px(dp(self.margin - self.bleed))
             .pb(dp(if self.plain { 2.0 * SPACE_6 - 16.0 } else { SPACE_6 }))
-            .children(self.tiles);
+            .children(self.tiles.into_iter().enumerate().map(|(ix, tile)| match &turn {
+                Some(turn) => {
+                    let (dx, opacity) = turn.tile(ix, page.columns);
+                    div().relative().flex_none().left(dp(dx)).opacity(opacity).child(tile).into_any_element()
+                }
+                None => tile,
+            }));
         if let Some(on_wheel) = self.on_wheel.filter(|_| page.overflows()) {
             row = row.on_scroll(move |event, window, cx| {
                 if let Some(dx) = horizontal(event) {
@@ -300,9 +310,68 @@ impl RenderOnce for Shelf {
     }
 }
 
+/// How far a cover travels when the page turns, and the wait between two covers, in ms.
+const TURN_DX: f32 = 72.0;
+const TURN_STAGGER: f32 = 28.0;
+
+/// A page being turned: the covers come from the side they were on, the nearest first (D-054).
+#[derive(Clone, Copy)]
+struct Turned {
+    start: usize,
+    forward: bool,
+    at: Option<Instant>,
+    elapsed: f32,
+}
+
+impl Turned {
+    /// The turn in progress of the shelf `id`, or `None` at rest and with reduced motion.
+    fn of(id: ElementId, page: ShelfPage, window: &mut Window, cx: &mut App) -> Option<Self> {
+        let reduced = motion::reduced(cx);
+        let state = window.use_keyed_state(id, cx, |_, _: &mut gpui::Context<Self>| Self {
+            start: page.start,
+            forward: true,
+            at: None,
+            elapsed: 0.0,
+        });
+        let now = Instant::now();
+        let turn = state.update(cx, |turn, _| {
+            if turn.start != page.start {
+                turn.forward = page.start > turn.start;
+                turn.start = page.start;
+                turn.at = (!reduced).then_some(now);
+            }
+            *turn
+        });
+        let elapsed = now.saturating_duration_since(turn.at?).as_secs_f32() * 1000.0;
+        let running = elapsed < MOTION_ENTER.ms as f32 + TURN_STAGGER * page.columns as f32;
+        motion::keep_running(window, running);
+        running.then_some(Self { elapsed, ..turn })
+    }
+
+    /// How far tile `ix` of `columns` still is from its place, in dp, and its opacity.
+    fn tile(&self, ix: usize, columns: usize) -> (f32, f32) {
+        let order = if self.forward { ix } else { columns.saturating_sub(ix + 1) };
+        let t =
+            ease_out(((self.elapsed - TURN_STAGGER * order as f32) / MOTION_ENTER.ms as f32).clamp(0.0, 1.0));
+        let side = if self.forward { 1.0 } else { -1.0 };
+        (side * TURN_DX * (1.0 - t), t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_page_comes_from_its_side_the_nearest_cover_first() {
+        let turn = |forward, elapsed| Turned { start: 4, forward, at: None, elapsed };
+        assert_eq!(turn(true, 0.0).tile(0, 4), (TURN_DX, 0.0));
+        assert_eq!(turn(false, 0.0).tile(3, 4), (-TURN_DX, 0.0));
+        assert!(turn(true, 60.0).tile(0, 4).1 > turn(true, 60.0).tile(3, 4).1);
+        assert!(turn(false, 60.0).tile(3, 4).1 > turn(false, 60.0).tile(0, 4).1);
+        let end = MOTION_ENTER.ms as f32 + TURN_STAGGER * 4.0;
+        assert!((0..4).all(|ix| turn(true, end).tile(ix, 4) == (0.0, 1.0)));
+    }
 
     #[test]
     fn only_whole_tiles_fit() {

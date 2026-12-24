@@ -626,7 +626,7 @@ impl ArtistPage {
         let mut header =
             PageHeader::new(HeaderArt::Round(self.portrait.clone()), "Artista", artist.name.clone())
                 .margin(self.frame.margin())
-                .hero()
+                .cover_head()
                 .room(self.frame.frame.inner)
                 .meta(self.meta.clone());
         let can_play =
@@ -934,7 +934,7 @@ impl Render for ArtistPage {
             .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
-            Shown::Loading => page.child(skeleton_page(true, self.frame.margin())),
+            Shown::Loading => page.child(skeleton_page(self.frame.frame)),
             Shown::Failed(error) => page.child(failure(
                 "artist-retry",
                 error.clone(),

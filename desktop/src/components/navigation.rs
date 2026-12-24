@@ -6,11 +6,12 @@
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::identity;
-use psytify_design::tokens::motion::Motion;
+use psytify_design::tokens::motion::{MOTION_BASE, MOTION_GLIDE, Motion};
 use psytify_design::tokens::space::SPACE_4;
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click};
+use super::indicators::{Equalizer, PlayState};
 use super::tooltip::with_tooltip;
 use crate::md::shape::inset_ring;
 use crate::theme::md;
@@ -25,10 +26,13 @@ pub struct NavigationItem {
     selected: bool,
     disabled: bool,
     count: Option<u32>,
+    live: Option<PlayState>,
     rail: bool,
     height: f32,
     /// The Moonlit look (D-017, D-021): a soft filled row for the selected item, no bar or dot.
     soft: bool,
+    /// The list draws the selected fill itself ([`gliding_pill`]).
+    bare: bool,
     preview: Preview,
     on_click: Option<OnClick>,
 }
@@ -43,9 +47,11 @@ impl NavigationItem {
             selected: false,
             disabled: false,
             count: None,
+            live: None,
             rail: false,
             height: identity::space::CONTROL,
             soft: false,
+            bare: false,
             preview: Preview::Live,
             on_click: None,
         }
@@ -57,6 +63,12 @@ impl NavigationItem {
     /// 20 dp glyph and a 15 dp label. Selection is the fill, the filled glyph and the colour together.
     pub fn soft(mut self) -> Self {
         self.soft = true;
+        self
+    }
+
+    /// The selected fill is the list's own pill, which glides between its rows ([`gliding_pill`]).
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -78,6 +90,12 @@ impl NavigationItem {
 
     pub fn count(mut self, count: u32) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    /// What this destination plays is on air: the live bars at its right end (D-055).
+    pub fn live(mut self, live: Option<PlayState>) -> Self {
+        self.live = live;
         self
     }
 
@@ -104,10 +122,11 @@ impl NavigationItem {
     }
 }
 
-/// The soft item's washes of `text-primary` (D-021): the selected row, the extra under the pointer, pressed.
-pub const SOFT_SELECTED: f32 = 0.075;
-pub const SOFT_HOVER: f32 = 0.05;
-pub const SOFT_PRESSED: f32 = 0.11;
+/// The soft item's washes of `text-primary` on the black room (D-021, D-055): the selected row comes out as
+/// `surface-elevated`, then the row under the pointer, and pressed.
+pub const SOFT_SELECTED: f32 = 0.16;
+pub const SOFT_HOVER: f32 = 0.105;
+pub const SOFT_PRESSED: f32 = 0.21;
 
 /// The selected bar grows in the component timing (`identity::motion::COMPONENT`); reduced motion cuts it.
 const BAR_MOTION: Motion = Motion {
@@ -130,13 +149,13 @@ impl RenderOnce for NavigationItem {
         } else if lit {
             md::c(scheme.on_surface)
         } else {
-            md::c(scheme.on_surface_variant)
+            md::soft()
         };
         let fill = if self.soft {
             if v.pressed {
                 Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
-            } else if self.selected {
-                Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
+            } else if self.selected && !self.bare {
+                Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.3 * v.hover_t))
             } else if v.hover_t > 0.0 {
                 Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
             } else {
@@ -151,6 +170,9 @@ impl RenderOnce for NavigationItem {
         } else {
             None
         };
+        // The current destination: filled glyph in the accent beside a `text-primary` label (D-049).
+        let icon_color =
+            if self.soft && self.selected && !self.disabled { md::c(scheme.primary) } else { color };
         let icon = if self.selected { self.icon_selected.unwrap_or(self.icon) } else { self.icon };
         let glyph = crate::md::icons::for_sprite(icon).unwrap_or(crate::md::icons::HOME);
         let bar_t = crate::motion::follow(
@@ -162,7 +184,7 @@ impl RenderOnce for NavigationItem {
         );
         let weight = if self.selected || self.soft { 500 } else { 400 };
         let radius = if self.soft { identity::shape::TILE } else { identity::shape::S };
-        let glyph_side = if self.soft { 20.0 } else { identity::space::ICON_SMALL };
+        let glyph_side = if self.soft { 22.0 } else { identity::space::ICON_SMALL };
         let mut row = wired
             .element
             .relative()
@@ -173,7 +195,7 @@ impl RenderOnce for NavigationItem {
             .text_color(color)
             .id_type(identity::typography::BODY)
             .font_weight(crate::theme::geist_weight(weight))
-            .child(crate::md::icons::Icon::new(glyph, color).size(glyph_side));
+            .child(crate::md::icons::Icon::new(glyph, icon_color).size(glyph_side));
         if self.soft {
             row = row.text_size(dp(identity::typography::TRACK_TITLE.max_size));
         }
@@ -182,6 +204,9 @@ impl RenderOnce for NavigationItem {
             row = row.w(dp(self.height)).justify_center();
         } else {
             row = row.w_full().px(dp(12.0)).gap(dp(12.0)).child(div().flex_1().truncate().child(self.label));
+            if let Some(state) = self.live {
+                row = row.child(div().flex_none().child(Equalizer::new(state)));
+            }
             if let Some(count) = self.count {
                 row = row.child(Badge::new(count.to_string(), BadgeKind::Count));
             }
@@ -206,6 +231,46 @@ impl RenderOnce for NavigationItem {
             if self.disabled { None } else { self.on_click },
         );
         if self.rail { with_tooltip(row, label, None) } else { row }
+    }
+}
+
+/// The selected row's fill as one pill that glides between the rows of a list (D-054). `selected` is the row chosen,
+/// if it is in the list: when it is not, the pill fades where it was. Rows are `height` tall, `pitch` apart; the
+/// caller places the pill's column over the first row.
+pub fn gliding_pill(
+    id: &'static str,
+    selected: Option<usize>,
+    (width, height, pitch): (Option<f32>, f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let last = window.use_keyed_state((id, 0usize), cx, |_, _: &mut gpui::Context<Option<usize>>| selected);
+    let (row, was_shown) = last.update(cx, |last, _| {
+        let before = *last;
+        if selected.is_some() {
+            *last = selected;
+        }
+        (last.unwrap_or(0), before.is_some())
+    });
+    let shown = crate::motion::follow(
+        (id, 1usize),
+        if selected.is_some() { 1.0 } else { 0.0 },
+        MOTION_BASE,
+        window,
+        cx,
+    );
+    // It appears where it is chosen, it does not fly in from the first row.
+    let glide = if was_shown && shown > 0.0 { MOTION_GLIDE } else { Motion { ms: 0, ..MOTION_GLIDE } };
+    let at = crate::motion::follow((id, 2usize), row as f32, glide, window, cx);
+    let pill = div()
+        .absolute()
+        .top(dp(at * pitch))
+        .h(dp(height))
+        .rounded(r(identity::shape::TILE))
+        .bg(md::alpha(md::scheme().on_surface, SOFT_SELECTED * shown));
+    match width {
+        Some(width) => pill.w(dp(width)),
+        None => pill.left_0().right_0(),
     }
 }
 

@@ -24,7 +24,7 @@ use psytify_core::catalog::Load;
 use psytify_core::command::SocialCmd;
 use psytify_core::snapshot::{Account, SocialView};
 use psytify_design::sprite;
-use psytify_design::tokens::space::{SPACE_3, SPACE_9};
+use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_9};
 
 use super::page_frame::PageFrame;
 use super::people::{QuickMenu, at, attach_menu, copy_handle, status};
@@ -34,6 +34,7 @@ use crate::components::frame::Frame;
 use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::overlay::EmptyState;
 use crate::components::person_row::{PersonRow, Status};
+use crate::components::poster::{Cast, Poster};
 use crate::components::search_field::SearchField;
 use crate::components::section::{Note, PageTitle, note_at, plain_heading_at};
 use crate::core_model::{Changed, CoreModel};
@@ -530,17 +531,21 @@ impl Render for FriendsPage {
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match self.model.gate {
             Gate::SignedOut => {
-                return page.child(PageTitle::screen("Amici").plain().margin(margin)).child(centered(
-                    EmptyState::new(
-                        sprite::NASTRO_IDLE,
-                        "Accedi per trovare i tuoi amici",
-                        "Vedi cosa ascoltano, le loro playlist e gli artisti che amano.",
-                    )
-                    .glyph(crate::md::icons::GROUPS)
-                    .action(Button::new("friends-signin", "Accedi").on_click(
+                let poster = Poster::new(
+                    "friends-poster",
+                    self.frame.frame.inner,
+                    Cast::Pair,
+                    "La musica dei tuoi amici",
+                    "Vedi cosa ascoltano adesso, apri le loro playlist, invitali in una jam.",
+                )
+                .action(
+                    Button::new("friends-signin", "Accedi").primary().large().on_click(
                         cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::SignIn))),
-                    )),
-                ));
+                    ),
+                );
+                return page
+                    .child(PageTitle::screen("Amici").plain().margin(margin))
+                    .child(div().w_full().px(dp(margin)).pt(dp(SPACE_5)).child(poster));
             }
             Gate::NoProfile => {
                 return page.child(PageTitle::screen("Amici").plain().margin(margin)).child(centered(

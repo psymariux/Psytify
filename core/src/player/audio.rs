@@ -22,6 +22,7 @@ use super::decoder::SymphoniaSource;
 use super::eq::{BANDS, EqControl, Equalized, Settings};
 use super::fade::{FadeControl, Faded};
 use super::resample::Resampled;
+use super::solco::{self, Carved};
 use super::stream::StreamBuffer;
 use crate::error::AppError;
 
@@ -227,6 +228,7 @@ impl AudioOutput {
         }
         let source = SymphoniaSource::open(Box::new(stream.reader())).map_err(|_| AppError::AudioDecode)?;
         let fade = Arc::new(control);
+        let source = Carved::new(source, track_id.and_then(|id| solco::play(id, stream)));
         let equalized = Equalized::with_track(source, eq, track_id, cached_auto_eq.is_some());
         sink.append(Faded::new(Resampled::new(equalized, self.rate), Arc::clone(&fade)));
         self.sink = Some(Arc::new(sink));
@@ -454,6 +456,7 @@ where
     let channels = usize::from(config.channels.max(1));
     let rate = config.sample_rate;
     let delay = Arc::clone(delay);
+    let mut meter = super::level::Meter::new(channels, rate);
     card.build_output_stream::<T, _, _>(
         config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -464,8 +467,11 @@ where
                 rate,
             ));
             for out in data.iter_mut() {
-                *out = T::from_sample(samples.next().unwrap_or(0.0));
+                let sample = samples.next().unwrap_or(0.0);
+                meter.feed(sample);
+                *out = T::from_sample(sample);
             }
+            meter.publish();
         },
         |_| {},
         None,

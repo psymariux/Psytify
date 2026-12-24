@@ -170,9 +170,49 @@ pub fn flow_lines<T: Clone, K: PartialEq>(
     out
 }
 
+/// `rows` with every run of consecutive items of the same `key` laid across lines of `columns`, as a grid of
+/// covers reads: left to right. Rows without a key stay as they are.
+pub fn grid_lines<T: Clone, K: PartialEq>(
+    rows: impl IntoIterator<Item = T>,
+    columns: usize,
+    key: impl Fn(&T) -> Option<K>,
+) -> Vec<Line<T>> {
+    let mut out: Vec<Line<T>> = Vec::new();
+    let mut run: Option<K> = None;
+    for row in rows {
+        let next = key(&row);
+        match out.last_mut() {
+            Some(Line::Cells(cells)) if next.is_some() && next == run && cells.len() < columns.max(1) => {
+                cells.push(row);
+            }
+            _ if next.is_some() => out.push(Line::Cells(vec![row])),
+            _ => out.push(Line::One(row)),
+        }
+        run = next;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grid_reads_across_and_breaks_at_every_run() {
+        let key = |n: &i32| (*n != 0).then_some(*n > 10);
+        let lines = grid_lines([0, 1, 2, 3, 11, 12, 0, 4], 2, key);
+        assert_eq!(
+            lines,
+            vec![
+                Line::One(0),
+                Line::Cells(vec![1, 2]),
+                Line::Cells(vec![3]),
+                Line::Cells(vec![11, 12]),
+                Line::One(0),
+                Line::Cells(vec![4]),
+            ]
+        );
+    }
 
     #[test]
     fn the_frame_fills_the_canvas_with_its_margins() {

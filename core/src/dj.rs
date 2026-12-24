@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use crate::api::{ApiClient, Track};
+use crate::api::{ApiClient, SourceItem, SourcePlaylist, Track};
 use crate::auth::Session;
 use crate::config;
 use crate::config::taste;
@@ -43,7 +43,22 @@ pub const SPEAK_DEADLINE: Duration = Duration::from_millis(3_500);
 /// focus lost) must not leave the listener in silence.
 pub const VOICE_LIMIT: Duration = Duration::from_secs(30);
 
+/// Tracks a request looks for: enough for a few sets that stay on it.
+const REQUEST_TRACKS: usize = 14;
+/// The official catalogue refuses for a few seconds when it is asked too much: how long before asking again.
+const REQUEST_PAUSE: Duration = Duration::from_secs(4);
+/// Playlists of the official catalogue tried for a genre or a period, until one opens.
+const REQUEST_PLAYLISTS: usize = 4;
+/// Tracks of the official catalogue brought to the server for one request, and how many at a time (the server
+/// needs seconds for each, and answers «too many requests» to a burst).
+const REQUEST_IMPORTS: usize = 6;
+const REQUEST_IMPORTS_AT_ONCE: usize = 3;
+/// After this long a request plays with what it has found, even if more is on its way.
+const REQUEST_BUDGET: Duration = Duration::from_secs(20);
+
+mod request;
 mod script;
+pub use request::{DjRequest, MAX_REQUEST_CHARS};
 pub use script::{DjScriptContext, generate_dj_script, speakable};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -134,6 +149,26 @@ pub enum DjPhase {
     Playing,
 }
 
+/// Where a request of the listener is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DjAskState {
+    /// Looking for the tracks: what was playing goes on.
+    Searching,
+    /// The sets answer the request.
+    Playing,
+    /// Nothing was found for it: what was playing goes on.
+    NotFound,
+    /// The search did not work.
+    Failed(AppError),
+}
+
+/// What the listener asked the DJ in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DjAsk {
+    pub text: String,
+    pub state: DjAskState,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DjView {
     pub phase: DjPhase,
@@ -146,6 +181,8 @@ pub struct DjView {
     pub set_number: u32,
     pub tracks_played_in_set: usize,
     pub error: Option<AppError>,
+    /// The request the DJ is on, if any.
+    pub ask: Option<DjAsk>,
 }
 
 impl DjView {
@@ -159,6 +196,9 @@ pub enum DjCmd {
     Start,
     Stop,
     SwitchVibe(Option<DjVibe>),
+    /// A request in the listener's words («rock anni 80 per correre»): the next sets answer it. A text with
+    /// nothing to look for does nothing.
+    Ask(String),
     SetVoice(DjVoice),
     ToggleMute,
     NextSet,
@@ -180,10 +220,13 @@ pub(crate) enum Job {
         voice: DjVoice,
         ticket: u64,
     },
+    /// Looks for the tracks of a request; `known` are those of the listener that already match.
+    Find { api: Result<ApiClient, AppError>, request: DjRequest, known: Vec<Track>, seed: u64, ticket: u64 },
 }
 
 #[derive(Debug)]
 pub(crate) enum Done {
+    Found { ticket: u64, result: Result<Vec<Track>, AppError> },
     Spoken { ticket: u64, result: Result<Vec<u8>, AppError> },
 }
 
@@ -202,14 +245,170 @@ impl Job {
                 .await;
                 Done::Spoken { ticket, result }
             }
+            Self::Find { api, request, known, seed, ticket } => {
+                let result = match api {
+                    Ok(api) => find_tracks(&api, &request, known, seed).await,
+                    Err(err) => Err(err),
+                };
+                Done::Found { ticket, result }
+            }
         }
     }
 
     pub(crate) fn lost(&self) -> Done {
         match self {
             Self::Speak { ticket, .. } => Done::Spoken { ticket: *ticket, result: Err(AppError::Network) },
+            Self::Find { ticket, .. } => Done::Found { ticket: *ticket, result: Err(AppError::Network) },
         }
     }
+}
+
+/// The tracks of a request: what the listener has, then the server's catalogue, then the official one (a
+/// playlist for a genre or a period, the songs for a name), whose tracks the server must bring in first.
+/// An error only if nothing was found because of it.
+async fn find_tracks(
+    api: &ApiClient,
+    request: &DjRequest,
+    known: Vec<Track>,
+    seed: u64,
+) -> Result<Vec<Track>, AppError> {
+    let started = tokio::time::Instant::now();
+    let mut found = known;
+    let mut failure = None;
+    let add = |found: &mut Vec<Track>, tracks: Vec<Track>| {
+        for track in tracks {
+            if found.len() < REQUEST_TRACKS && !found.iter().any(|t| t.id == track.id) {
+                found.push(track);
+            }
+        }
+    };
+    // A theme is not searched by title («rock» finds the songs called «rock», not rock songs).
+    if !request.is_theme() {
+        for query in request.queries() {
+            match api.search(&query).await {
+                Ok(results) => {
+                    let tracks = results.tracks.into_iter().filter(|t| request.in_years(t)).collect();
+                    add(&mut found, tracks);
+                }
+                Err(err) => failure = Some(err),
+            }
+        }
+    }
+    if found.len() < SET_QUEUE_SIZE {
+        let mut wanted: Vec<SourceItem> = Vec::new();
+        for query in request.queries() {
+            match again_if_busy(|| api.meta_search(&query)).await {
+                Ok(results) if request.is_theme() => {
+                    match again_if_busy(|| first_playlist(api, &results.lists)).await {
+                        Ok(mut items) => {
+                            taste::shuffle(&mut items, seed);
+                            wanted = items;
+                        }
+                        Err(err) => failure = Some(err),
+                    }
+                    if wanted.is_empty() {
+                        wanted.extend(results.tracks);
+                    }
+                }
+                Ok(results) => wanted.extend(results.tracks),
+                Err(err) => failure = Some(err),
+            }
+        }
+        let mut seen = HashSet::new();
+        wanted.retain(|item| seen.insert(item.id.clone()));
+        wanted.truncate(REQUEST_IMPORTS);
+        for batch in wanted.chunks(REQUEST_IMPORTS_AT_ONCE) {
+            let left = REQUEST_BUDGET.saturating_sub(started.elapsed());
+            if found.len() >= SET_QUEUE_SIZE || left.is_zero() {
+                break;
+            }
+            let imports = batch
+                .iter()
+                .map(|item| again_if_busy(|| api.import_source(item.source, &item.id, false)))
+                .map(|import| tokio::time::timeout(left, import));
+            for import in futures_util::future::join_all(imports).await {
+                match import {
+                    Ok(Ok(imported)) => {
+                        let tracks = imported.tracks.into_iter().filter(|t| {
+                            // The playlist answered for the period: only the original date can contradict it, the
+                            // other one is often a reissue's («Cambodia», 1981, comes as 1992).
+                            request.in_years(t) || (request.is_theme() && t.original_released_on.is_none())
+                        });
+                        add(&mut found, tracks.collect());
+                    }
+                    Ok(Err(err)) => failure = Some(err),
+                    Err(_) => failure = Some(AppError::Timeout),
+                }
+            }
+        }
+    }
+    match failure {
+        Some(err) if found.is_empty() && !err.is_not_found() => Err(err),
+        _ => Ok(found),
+    }
+}
+
+/// The tracks of the first playlist that opens and has any: some of the catalogue's do not, and the next one is as
+/// good. The error is the last one met; no playlist at all is an empty list.
+async fn first_playlist(api: &ApiClient, lists: &[SourcePlaylist]) -> Result<Vec<SourceItem>, AppError> {
+    let mut failure = None;
+    for list in lists.iter().filter(|list| list.kind == "playlist").take(REQUEST_PLAYLISTS) {
+        match api.source_playlist(list.source, &list.id).await {
+            Ok(page) if page.items.is_empty() => {}
+            Ok(page) => return Ok(page.items),
+            Err(err) => failure = Some(err),
+        }
+    }
+    failure.map_or(Ok(Vec::new()), Err)
+}
+
+/// Asks once more, after a pause, when the server says the catalogue behind it does not answer.
+async fn again_if_busy<T, F>(ask: impl Fn() -> F) -> Result<T, AppError>
+where
+    F: Future<Output = Result<T, AppError>>,
+{
+    match ask().await {
+        Err(AppError::Api { code, .. }) if code == "upstream_unavailable" => {
+            tokio::time::sleep(REQUEST_PAUSE).await;
+            ask().await
+        }
+        answer => answer,
+    }
+}
+
+/// The listener's own tracks a request already matches: no search is needed for them. Pure.
+fn known_tracks(request: &DjRequest, library: &LibraryView, downloads: &DownloadsView) -> Vec<Track> {
+    let excluded = library.excluded_taste_ids();
+    let mut found: Vec<Track> = Vec::new();
+    let all = library
+        .stats
+        .iter()
+        .map(|s| &s.track)
+        .chain(library.liked.iter())
+        .chain(library.recent.iter())
+        .chain(library.playlists.iter().flat_map(|p| p.tracks.iter()))
+        .chain(library.feed_source.as_deref().unwrap_or(&[]))
+        .chain(downloads.saved.iter().map(|s| &s.track));
+    for track in all {
+        if found.len() >= REQUEST_TRACKS {
+            break;
+        }
+        if !excluded.contains(&track.id) && !found.iter().any(|t| t.id == track.id) && request.matches(track)
+        {
+            found.push(track.clone());
+        }
+    }
+    found
+}
+
+/// Moves the first track of each artist ahead of the others, keeping the order: a set of five does not stay on
+/// one artist while there are others. Pure.
+fn vary_artists(tracks: Vec<Track>) -> Vec<Track> {
+    let mut heard = HashSet::new();
+    let (mut first, again): (Vec<Track>, Vec<Track>) =
+        tracks.into_iter().partition(|track| heard.insert(track.artist.id));
+    first.extend(again);
+    first
 }
 
 /// Selects 4-5 tracks matching `vibe` from library stats, liked, recent, catalog pool, and offline tracks.
@@ -266,6 +465,7 @@ pub fn build_dj_set(
     let mut fresh: Vec<Track> =
         candidates.iter().filter(|t| !recently_played.contains(&t.id)).cloned().collect();
     taste::shuffle(&mut fresh, seed.wrapping_add(7));
+    let mut fresh = vary_artists(fresh);
     if fresh.len() < SET_QUEUE_SIZE {
         let mut rest: Vec<Track> =
             candidates.into_iter().filter(|t| !fresh.iter().any(|f| f.id == t.id)).collect();
@@ -309,12 +509,20 @@ pub(crate) struct Dj {
     server: Option<String>,
     seed: u64,
     unix: u64,
+    /// The listener's clock from UTC, in seconds.
+    offset: i64,
     origin: Option<Instant>,
     /// The last ticket handed to a speech job: each job has its own, and a reply with another ticket than
     /// the one expected is a superseded one.
     ticket: u64,
     /// The speech the current set waits for (`Preparing`).
     waiting_for: Option<u64>,
+    /// The request being looked for and the ticket of its search.
+    asking: Option<(u64, DjRequest)>,
+    /// The tracks found for the request the DJ is on that have not been in a set yet.
+    asked: Vec<Track>,
+    /// The name of that request, as the DJ says it.
+    asked_as: Option<String>,
     deadline_armed: bool,
     /// The next set, ready ahead of time.
     prefetch: Option<Prefetch>,
@@ -334,21 +542,26 @@ pub(crate) struct Dj {
 
 impl Default for Dj {
     fn default() -> Self {
-        Self::new(None, 1, 0)
+        Self::new(None, 1, 0, 0)
     }
 }
 
 impl Dj {
-    pub(crate) fn new(server: Option<String>, seed: u64, unix: u64) -> Self {
+    /// `unix` and `offset`: the system time and the listener's distance from UTC, in seconds.
+    pub(crate) fn new(server: Option<String>, seed: u64, unix: u64, offset: i64) -> Self {
         Self {
             view: Arc::new(DjView::default()),
             api: ApiClient::new(&config::api_url(server.as_deref())),
             server,
             seed,
             unix,
+            offset,
             origin: None,
             ticket: 0,
             waiting_for: None,
+            asking: None,
+            asked: Vec::new(),
+            asked_as: None,
             deadline_armed: false,
             prefetch: None,
             held_track: None,
@@ -379,7 +592,7 @@ impl Dj {
 
     fn current_hour(&self, now: Instant) -> u8 {
         let elapsed = self.origin.map_or(0, |o| now.saturating_duration_since(o).as_secs());
-        let secs = self.unix.saturating_add(elapsed);
+        let secs = self.unix.saturating_add(elapsed).saturating_add_signed(self.offset);
         ((secs % 86_400) / 3600) as u8
     }
 
@@ -412,11 +625,13 @@ impl Dj {
         match command {
             DjCmd::Start => self.start_fresh(&ctx, now, effects),
             DjCmd::Stop => self.stop(effects),
+            DjCmd::Ask(text) => self.ask(&text, &ctx, now, effects),
             DjCmd::SwitchVibe(next_vibe) => {
                 let vibe = next_vibe.unwrap_or_else(|| self.view.vibe.next());
                 if self.view.vibe != vibe {
                     self.view_mut().vibe = vibe;
                 }
+                self.forget_request();
                 self.start_fresh(&ctx, now, effects);
             }
             DjCmd::SetVoice(voice) => {
@@ -443,6 +658,87 @@ impl Dj {
         }
     }
 
+    /// Something asked in words. A mood changes the vibe; a name, a genre or a period is looked for while the
+    /// music goes on, and the sets that follow answer it.
+    fn ask(&mut self, text: &str, ctx: &DjContext<'_>, now: Instant, effects: &mut Vec<Effect>) {
+        let Some(request) = DjRequest::parse(text) else { return };
+        self.forget_request();
+        if let Some(vibe) = request.vibe {
+            self.view_mut().vibe = vibe;
+        }
+        if request.is_mood_only() {
+            self.start_fresh(ctx, now, effects);
+            return;
+        }
+        let known = known_tracks(&request, ctx.library, ctx.downloads);
+        self.view_mut().ask = Some(DjAsk { text: request.text.clone(), state: DjAskState::Searching });
+        self.ticket += 1;
+        self.asking = Some((self.ticket, request.clone()));
+        if known.len() >= SET_QUEUE_SIZE {
+            self.found(self.ticket, Ok(known), ctx, now, effects);
+            return;
+        }
+        let seed = self.next_seed();
+        effects.push(Effect::Run(effect::Job::Dj(Job::Find {
+            api: self.api.clone(),
+            request,
+            known,
+            seed,
+            ticket: self.ticket,
+        })));
+    }
+
+    /// The search of a request has ended. The answer of a superseded one is ignored.
+    fn found(
+        &mut self,
+        ticket: u64,
+        result: Result<Vec<Track>, AppError>,
+        ctx: &DjContext<'_>,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some((_, request)) = self.asking.take_if(|(asked, _)| *asked == ticket) else { return };
+        let state = match result {
+            Ok(tracks) if tracks.is_empty() => DjAskState::NotFound,
+            Ok(tracks) => {
+                self.asked = tracks;
+                self.asked_as = Some(request.spoken());
+                DjAskState::Playing
+            }
+            Err(err) => DjAskState::Failed(err),
+        };
+        let playing = state == DjAskState::Playing;
+        self.view_mut().ask = Some(DjAsk { text: request.text, state });
+        if playing {
+            self.start_fresh(ctx, now, effects);
+        }
+    }
+
+    /// The DJ goes back to choosing alone.
+    fn forget_request(&mut self) {
+        self.asking = None;
+        self.asked.clear();
+        self.asked_as = None;
+        if self.view.ask.is_some() {
+            self.view_mut().ask = None;
+        }
+    }
+
+    /// The tracks of the next set: those of the request while there are any, completed with the listener's
+    /// music in the same mood.
+    fn choose(&mut self, vibe: DjVibe, ctx: &DjContext<'_>, seed: u64, hour: u8) -> Vec<Track> {
+        let mut tracks: Vec<Track> = self.asked.drain(..self.asked.len().min(SET_QUEUE_SIZE)).collect();
+        if tracks.len() < SET_QUEUE_SIZE {
+            let own = build_dj_set(vibe, ctx.library, ctx.downloads, &self.played_ids, seed, hour);
+            for track in own {
+                if tracks.len() < SET_QUEUE_SIZE && !tracks.iter().any(|t| t.id == track.id) {
+                    tracks.push(track);
+                }
+            }
+        }
+        tracks
+    }
+
     /// A set the listener asked for: any set prepared ahead belongs to another choice and is dropped.
     fn start_fresh(&mut self, ctx: &DjContext<'_>, now: Instant, effects: &mut Vec<Effect>) {
         self.prefetch = None;
@@ -460,7 +756,12 @@ impl Dj {
             (DjVibe::Auto, None) if self.view.set_number > 0 => self.view.effective_vibe,
             (other, _) => other.resolve(hour),
         };
-        let tracks = build_dj_set(vibe, ctx.library, ctx.downloads, &self.played_ids, seed, hour);
+        let request = if self.asked.is_empty() { None } else { self.asked_as.clone() };
+        if request.is_none() && self.view.ask.as_ref().is_some_and(|ask| ask.state == DjAskState::Playing) {
+            // The request has given all it had.
+            self.forget_request();
+        }
+        let tracks = self.choose(vibe, ctx, seed, hour);
         if tracks.is_empty() {
             let view = self.view_mut();
             view.error = Some(AppError::InvalidResponse);
@@ -486,6 +787,7 @@ impl Dj {
             top_artist,
             tracks: &tracks,
             seed,
+            request: request.as_deref(),
         });
         Some(Plan { tracks, script, vibe, number })
     }
@@ -590,6 +892,7 @@ impl Dj {
     }
 
     fn stop(&mut self, effects: &mut Vec<Effect>) {
+        self.forget_request();
         if !self.view.is_active() {
             return;
         }
@@ -674,8 +977,9 @@ impl Dj {
         }
     }
 
-    pub(crate) fn done(&mut self, done: Done, _now: Instant, effects: &mut Vec<Effect>) {
+    pub(crate) fn done(&mut self, done: Done, ctx: DjContext<'_>, now: Instant, effects: &mut Vec<Effect>) {
         match done {
+            Done::Found { ticket, result } => self.found(ticket, result, &ctx, now, effects),
             Done::Spoken { ticket, result } => {
                 if self.waiting_for == Some(ticket) {
                     self.waiting_for = None;
@@ -843,6 +1147,122 @@ mod tests {
         }
     }
 
+    fn meta_track(id: u64) -> serde_json::Value {
+        serde_json::json!({ "id": id, "title": "T", "artist": { "name": "A" }, "duration_ms": 1000 })
+    }
+
+    fn resolved(item: &Track) -> String {
+        serde_json::json!({ "album": null, "tracks": [item] }).to_string()
+    }
+
+    /// A theme is taken from a playlist of the official catalogue, whose tracks the server brings in; the
+    /// server is never searched for songs *called* like the theme.
+    #[tokio::test]
+    async fn a_theme_is_played_from_an_official_playlist() {
+        let playlist = serde_json::json!({
+            "tracks": [], "artists": [], "albums": [],
+            // The first does not open (as some of the live catalogue's): the second is played.
+            "playlists": [{ "id": 8, "title": "Jazz", "owner": "D" }, { "id": 9, "title": "Jazz", "owner": "D" }],
+        });
+        let page = serde_json::json!({
+            "playlist": { "id": 9, "title": "Jazz", "owner": "D" },
+            "tracks": [meta_track(101), meta_track(102)],
+        });
+        let backend = crate::testing::fake_backend::start_routes(vec![
+            ("GET /v1/meta/search", playlist.to_string()),
+            ("GET /v1/meta/playlists/9", page.to_string()),
+            ("POST /v1/meta/tracks/101/resolve", resolved(&track(1))),
+            ("POST /v1/meta/tracks/102/resolve", resolved(&track(2))),
+        ])
+        .await;
+        let api = ApiClient::new(&backend.url).unwrap();
+        let request = DjRequest::parse("jazz").unwrap();
+        assert!(request.is_theme());
+        let mut found: Vec<Uuid> =
+            find_tracks(&api, &request, Vec::new(), 7).await.unwrap().iter().map(|t| t.id).collect();
+        found.sort();
+        assert_eq!(found, [track(1).id, track(2).id]);
+        assert_eq!(backend.count("/v1/catalog/search"), 0);
+    }
+
+    /// The songs of a decade come with the date of a reissue: the playlist is believed, unless the original date
+    /// says otherwise.
+    #[tokio::test]
+    async fn a_decade_keeps_the_songs_dated_by_a_reissue() {
+        let search = serde_json::json!({
+            "tracks": [], "artists": [], "albums": [],
+            "playlists": [{ "id": 9, "title": "Rock 80s", "owner": "D" }],
+        });
+        let page = serde_json::json!({
+            "playlist": { "id": 9, "title": "Rock 80s", "owner": "D" },
+            "tracks": [meta_track(101), meta_track(102)],
+        });
+        let dated = |n: u128, original: Option<&str>| {
+            let mut song = track(n);
+            song.released_on = Some("1992-09-21".into());
+            song.original_released_on = original.map(Into::into);
+            resolved(&song)
+        };
+        let backend = crate::testing::fake_backend::start_routes(vec![
+            ("GET /v1/meta/search", search.to_string()),
+            ("GET /v1/meta/playlists/9", page.to_string()),
+            ("POST /v1/meta/tracks/101/resolve", dated(1, None)),
+            ("POST /v1/meta/tracks/102/resolve", dated(2, Some("1992-09-21"))),
+        ])
+        .await;
+        let api = ApiClient::new(&backend.url).unwrap();
+        let request = DjRequest::parse("rock anni 80").unwrap();
+        let found = find_tracks(&api, &request, Vec::new(), 7).await.unwrap();
+        assert_eq!(found.iter().map(|t| t.id).collect::<Vec<_>>(), [track(1).id]);
+    }
+
+    /// One import that fails does not lose the others, and what the listener already has comes first.
+    #[tokio::test]
+    async fn a_name_keeps_what_arrives_when_an_import_fails() {
+        let songs = serde_json::json!({
+            "tracks": [meta_track(101), meta_track(102)], "artists": [], "albums": [], "playlists": [],
+        });
+        let server = serde_json::json!({ "top": null, "tracks": [track(3)], "artists": [], "albums": [] });
+        let backend = crate::testing::fake_backend::start_routes(vec![
+            ("GET /v1/catalog/search", server.to_string()),
+            ("GET /v1/meta/search", songs.to_string()),
+            ("POST /v1/meta/tracks/102/resolve", resolved(&track(2))),
+        ])
+        .await;
+        let api = ApiClient::new(&backend.url).unwrap();
+        let request = DjRequest::parse("Marea Kuroi").unwrap();
+        assert!(!request.is_theme());
+        let found = find_tracks(&api, &request, vec![track(9)], 7).await.unwrap();
+        assert_eq!(found.iter().map(|t| t.id).collect::<Vec<_>>(), [track(9).id, track(3).id, track(2).id]);
+    }
+
+    /// A catalogue that is busy is asked once more; any other failure is final at once.
+    #[tokio::test]
+    async fn a_busy_catalogue_is_asked_once_more() {
+        tokio::time::pause();
+        let failure = |code: &str| AppError::Api { status: 503, code: code.into(), message: String::new() };
+        for (code, wanted) in [("upstream_unavailable", 2), ("not_found", 1)] {
+            let asked = std::cell::Cell::new(0);
+            let answer: Result<(), _> = again_if_busy(|| {
+                asked.set(asked.get() + 1);
+                std::future::ready(Err(failure(code)))
+            })
+            .await;
+            assert!(answer.is_err());
+            assert_eq!(asked.get(), wanted, "{code}");
+        }
+    }
+
+    /// Without a server the request fails as a network error, not as «niente trovato».
+    #[tokio::test]
+    async fn a_request_without_a_server_says_so() {
+        let backend = crate::testing::fake_backend::start_routes(Vec::new()).await;
+        backend.stop();
+        tokio::task::yield_now().await;
+        let api = ApiClient::new(&backend.url).unwrap();
+        assert!(find_tracks(&api, &DjRequest::parse("jazz").unwrap(), Vec::new(), 7).await.is_err());
+    }
+
     struct Rig {
         dj: Dj,
         library: LibraryView,
@@ -854,7 +1274,7 @@ mod tests {
     impl Rig {
         fn new() -> Self {
             Self {
-                dj: Dj::new(None, 7, 1_700_000_000),
+                dj: Dj::new(None, 7, 1_700_000_000, 0),
                 library: sample_library(),
                 downloads: DownloadsView::default(),
                 now: Instant::now(),
@@ -884,9 +1304,31 @@ mod tests {
             self.dj.observe_playback(playback, &ctx, self.now, &mut self.effects);
         }
 
-        fn spoken(&mut self, ticket: u64, result: Result<Vec<u8>, AppError>) {
+        fn done(&mut self, done: Done) {
             self.effects.clear();
-            self.dj.done(Done::Spoken { ticket, result }, self.now, &mut self.effects);
+            let ctx = DjContext {
+                library: &self.library,
+                downloads: &self.downloads,
+                display_name: Some("Marco"),
+                session: None,
+            };
+            self.dj.done(done, ctx, self.now, &mut self.effects);
+        }
+
+        fn spoken(&mut self, ticket: u64, result: Result<Vec<u8>, AppError>) {
+            self.done(Done::Spoken { ticket, result });
+        }
+
+        fn ask(&mut self, text: &str) -> Option<u64> {
+            self.command(DjCmd::Ask(text.to_owned()));
+            self.effects.iter().find_map(|e| match e {
+                Effect::Run(effect::Job::Dj(Job::Find { ticket, .. })) => Some(*ticket),
+                _ => None,
+            })
+        }
+
+        fn ask_state(&self) -> Option<DjAskState> {
+            self.dj.view.ask.as_ref().map(|ask| ask.state.clone())
         }
 
         fn playing(&mut self, playing: bool) {
@@ -1328,6 +1770,96 @@ mod tests {
         assert!(rig.dj.view.error.is_some());
         assert_eq!(rig.dj.view.phase, DjPhase::Idle);
         assert!(rig.playback().is_empty());
+    }
+
+    #[test]
+    fn the_hour_is_the_listeners_and_not_utc() {
+        // 1_700_000_000 is 22:13 UTC.
+        let hour = |offset| Dj::new(None, 7, 1_700_000_000, offset).current_hour(Instant::now());
+        assert_eq!((hour(0), hour(3600), hour(2 * 3600), hour(-5 * 3600)), (22, 23, 0, 17));
+    }
+
+    #[test]
+    fn a_set_does_not_stay_on_one_artist_while_there_are_others() {
+        let mut tracks: Vec<Track> = (1..=5).map(track).collect();
+        for (ix, item) in tracks.iter_mut().enumerate() {
+            item.artist = ArtistRef::new(Uuid::from_u128([1, 1, 1, 2, 3][ix]), "x".to_owned());
+        }
+        let ids: Vec<u128> = vary_artists(tracks).iter().map(|t| t.id.as_u128()).collect();
+        let expected: Vec<u128> = [1, 4, 5, 2, 3].map(|n| track(n).id.as_u128()).to_vec();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn a_request_is_looked_for_while_the_music_goes_on_and_then_leads_the_sets() {
+        let mut rig = Rig::new();
+        started_and_spoken(&mut rig);
+        let before = rig.set();
+        let ticket = rig.ask("rock anni 80").expect("a search");
+        assert_eq!(rig.ask_state(), Some(DjAskState::Searching));
+        assert!(rig.playback().is_empty(), "nothing is interrupted");
+        assert_eq!(rig.set(), before);
+
+        let found: Vec<Track> = (100..107).map(track).collect();
+        rig.done(Done::Found { ticket, result: Ok(found.clone()) });
+        assert_eq!(rig.ask_state(), Some(DjAskState::Playing));
+        assert_eq!(rig.set()[..], found[..SET_QUEUE_SIZE]);
+        assert!(rig.dj.view.caption.as_deref().is_some_and(|text| text.contains("rock anni 80")));
+        assert!(rig.playback().iter().any(is_held_play));
+
+        // The next set carries on with the rest, completed with the listener's music; then it is over.
+        rig.command(DjCmd::NextSet);
+        assert_eq!(rig.set()[..2], found[SET_QUEUE_SIZE..]);
+        assert_eq!(rig.set().len(), SET_QUEUE_SIZE);
+        assert_eq!(rig.ask_state(), Some(DjAskState::Playing));
+        rig.command(DjCmd::NextSet);
+        assert_eq!(rig.ask_state(), None);
+    }
+
+    #[test]
+    fn a_mood_in_words_starts_a_set_at_once() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.ask("qualcosa per studiare"), None, "no search");
+        assert_eq!(rig.dj.view.effective_vibe, DjVibe::Focus);
+        assert_eq!(rig.dj.view.phase, DjPhase::Preparing);
+        rig.ask("metti");
+        assert_eq!(rig.dj.view.set_number, 1, "nothing to look for: nothing happens");
+    }
+
+    #[test]
+    fn an_artist_the_listener_has_needs_no_search() {
+        let mut rig = Rig::new();
+        let mut own: Vec<Track> = (200..206).map(track).collect();
+        for item in &mut own {
+            item.artist = ArtistRef::new(Uuid::from_u128(9), "Lucio Dalla".to_owned());
+        }
+        rig.library.liked = own.into();
+        assert_eq!(rig.ask("metti Lucio Dalla"), None);
+        assert_eq!(rig.ask_state(), Some(DjAskState::Playing));
+        assert!(rig.set().iter().all(|t| t.artist.name == "Lucio Dalla"));
+    }
+
+    #[test]
+    fn a_request_without_an_answer_says_so_and_a_superseded_one_is_ignored() {
+        let mut rig = Rig::new();
+        started_and_spoken(&mut rig);
+        let before = rig.set();
+        let ticket = rig.ask("asdfgh").expect("a search");
+        rig.done(Done::Found { ticket, result: Ok(Vec::new()) });
+        assert_eq!(rig.ask_state(), Some(DjAskState::NotFound));
+        assert_eq!(rig.set(), before);
+
+        let first = rig.ask("Mina").expect("a search");
+        let second = rig.ask("Battisti").expect("a search");
+        rig.done(Done::Found { ticket: first, result: Ok(vec![track(300)]) });
+        assert_eq!(rig.ask_state(), Some(DjAskState::Searching));
+        rig.done(Done::Found { ticket: second, result: Err(AppError::Network) });
+        assert_eq!(rig.ask_state(), Some(DjAskState::Failed(AppError::Network)));
+
+        let late = rig.ask("Mina").expect("a search");
+        rig.command(DjCmd::Stop);
+        rig.done(Done::Found { ticket: late, result: Ok(vec![track(300)]) });
+        assert_eq!((rig.ask_state(), rig.dj.view.phase), (None, DjPhase::Idle), "stopped is stopped");
     }
 
     #[test]

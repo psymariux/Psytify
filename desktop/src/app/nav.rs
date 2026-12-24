@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use psytify_design::sprite;
 use uuid::Uuid;
 
+use crate::md::icons;
+
 pub use super::settings_page::Section;
 
 /// Pages kept behind the current one: beyond that, the oldest falls off.
@@ -94,19 +96,17 @@ pub enum Nav {
     News,
     Downloads,
     Jam,
-    /// Kept for the enum's shape; no page lights it now (the DJ opens from the Libreria) and it is not in `ALL`.
-    #[expect(dead_code, reason = "the DJ lives under the Libreria; the entry is kept, not drawn")]
     Dj,
     Friends,
     Settings,
 }
 
 impl Nav {
-    /// The order: the Jam between Scaricati and Amici. `Dj` is not listed: the DJ opens from the Libreria and
-    /// lights it (`Page::nav`), so it has no entry of its own.
-    pub const ALL: [Self; 8] = [
+    /// The order: the DJ right after the search (D-049), the Jam between Scaricati and Amici.
+    pub const ALL: [Self; 9] = [
         Self::Home,
         Self::Search,
+        Self::Dj,
         Self::Library,
         Self::News,
         Self::Downloads,
@@ -141,8 +141,8 @@ impl Nav {
             Self::Downloads => (sprite::ICON_DOWNLOAD, sprite::ICON_DOWNLOAD),
             // The group for the Jam, the person for Amici.
             Self::Jam => (sprite::ICON_PEOPLE, sprite::ICON_PEOPLE_FILL),
-            Self::Dj => (sprite::ICON_RADIO, sprite::ICON_RADIO),
-            Self::Friends => (sprite::ICON_ACCOUNT, sprite::ICON_ACCOUNT),
+            Self::Dj => (icons::ICON_DJ, icons::ICON_DJ_FILL),
+            Self::Friends => (sprite::ICON_ACCOUNT, icons::ICON_ACCOUNT_FILL),
             Self::Settings => (sprite::ICON_SETTINGS, sprite::ICON_SETTINGS_FILL),
         }
     }
@@ -171,9 +171,10 @@ impl Page {
         match self {
             Self::Home | Self::Wrapped | Self::Mix(_) => Nav::Home,
             Self::Search | Self::Source(_) => Nav::Search,
-            Self::Library | Self::Liked | Self::Playlist(_) | Self::Album(_) | Self::Artist(_) | Self::Dj => {
+            Self::Library | Self::Liked | Self::Playlist(_) | Self::Album(_) | Self::Artist(_) => {
                 Nav::Library
             }
+            Self::Dj => Nav::Dj,
             Self::Downloads => Nav::Downloads,
             Self::News => Nav::News,
             Self::Settings(_) => Nav::Settings,
@@ -502,7 +503,7 @@ mod tests {
         assert_eq!(Page::from_arg("profile"), Some(PageArg::Profile));
         assert_eq!(Page::from_arg("disco"), None);
         assert_eq!(Page::Wrapped.nav(), Nav::Home);
-        assert_eq!(Page::Dj.nav(), Nav::Library);
+        assert_eq!(Page::Dj.nav(), Nav::Dj);
         assert_eq!(Page::Mix(2).nav(), Nav::Home);
     }
 }

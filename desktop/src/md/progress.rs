@@ -14,9 +14,9 @@ use crate::theme::{dp, md};
 pub const SPINNER: f32 = 20.0;
 /// The bars' side in dp.
 pub const BARS: f32 = 16.0;
-/// The spinner's step (30 fps) and the bars' (10 fps, like the old equaliser).
+/// The spinner's step (30 fps) and the bars' (15 fps).
 const SPINNER_STEP_MS: u64 = 33;
-const BARS_STEP_MS: u64 = 100;
+const BARS_STEP_MS: u64 = 66;
 /// One turn of the spinner's head and one grow-shrink of its arc.
 const TURN_MS: u64 = 1400;
 const BREATH_MS: u64 = 2800;
@@ -69,9 +69,14 @@ pub fn paint_spinner(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, c
 /// The three bar heights (0..=1) at `ms`; `None` (paused or reduced) gives the resting heights. Pure.
 pub fn bar_heights(ms: Option<u64>) -> [f32; 3] {
     let Some(ms) = ms else { return [0.45, 0.8, 0.6] };
-    let step = (ms / BARS_STEP_MS) as f32;
+    let step = ms as f32 / 100.0;
     let wave = |speed: f32, offset: f32| 0.3 + 0.7 * (0.5 + 0.5 * (step * speed + offset).sin());
     [wave(0.9, 0.0), wave(1.3, 2.1), wave(0.7, 4.2)]
+}
+
+/// The bars at the sound's own levels (low, middle, high); a quiet passage keeps a stub. Pure.
+pub fn heard_heights(levels: [f32; 3]) -> [f32; 3] {
+    levels.map(|level| 0.2 + 0.8 * level.clamp(0.0, 1.0))
 }
 
 /// Paints the playing bars (or the spinner while buffering) in `bounds`.
@@ -87,7 +92,12 @@ pub fn paint_state(bounds: Bounds<Pixels>, state: PlayState, window: &mut Window
         f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - side) / 2.0,
         f32::from(bounds.origin.y) + (f32::from(bounds.size.height) + side) / 2.0,
     );
-    for (ix, height) in bar_heights(ms).into_iter().enumerate() {
+    // The real sound when this device plays it (D-054); another device's playback keeps the drawn wave.
+    let heights = match ms.and_then(|_| psytify_core::player::level::levels()) {
+        Some(levels) => heard_heights(levels),
+        None => bar_heights(ms),
+    };
+    for (ix, height) in heights.into_iter().enumerate() {
         let h = (side * height).max(bar);
         let x = x0 + bar * 2.0 * ix as f32;
         window.paint_quad(
@@ -182,6 +192,7 @@ mod tests {
             assert!((19.9..=280.1).contains(&sweep), "{sweep}");
             assert!(bar_heights(Some(ms)).iter().all(|h| (0.29..=1.01).contains(h)));
         }
+        assert_eq!(heard_heights([0.0, 1.0, 7.0]), [0.2, 1.0, 1.0]);
         assert_ne!(bar_heights(Some(0)), bar_heights(Some(BARS_STEP_MS)), "the bars move every step");
     }
 }

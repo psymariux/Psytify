@@ -186,7 +186,6 @@ fn install_deep_link_listener(cx: &mut App) {
             }
         }
     });
-
     cx.spawn(async move |cx| {
         while let Some(link) = rx.recv().await {
             cx.update(|cx| {

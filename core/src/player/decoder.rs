@@ -98,6 +98,11 @@ impl SymphoniaSource {
         Ok(source)
     }
 
+    /// Length of the track in frames, if the container declares it.
+    pub(super) fn frames(&self) -> Option<u64> {
+        self.n_frames
+    }
+
     /// Decodes the next packet of the track. `false` at the end of the file or on error.
     fn decode_next(&mut self) -> bool {
         loop {

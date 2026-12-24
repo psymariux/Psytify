@@ -3,7 +3,7 @@
 // surface, so under rule 12 of the design skill it wins over the anti-pattern list): segmented progress bars at the top
 // that fill over 8 s and move on by themselves, a tap on the right or left half goes forward or back, holding pauses,
 // and an X closes it. Everything inside stays Psytify: flat page and surface tokens, Geist Sans statements, Geist Mono
-// numbers, the accent on one idea per slide, Lucide icons only, no gradient and no glow. The artist and song slides lie
+// numbers, the accent on one idea per slide, Phosphor icons only, no gradient and no glow. The artist and song slides lie
 // on the blurred cover of their subject under a flat scrim; no other slide takes artwork colour. With reduced motion
 // nothing moves on its own: no auto-advance, no entrance, no count-up. The numbers come worded from the core
 // (`WrappedSnapshot`): the story counts up to them, it computes none.

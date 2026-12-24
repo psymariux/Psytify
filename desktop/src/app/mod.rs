@@ -550,6 +550,7 @@ pub struct Shell {
     sidebar_rail: bool,
     /// A track is queued: the capsule player shows.
     has_track: bool,
+    /// The room (D-050): the colour of the window around the page, from the cover that plays.
     /// The opening animation, while it runs (`intro.rs`), and how far it holds the sidebar out of place.
     intro: Option<intro::Intro>,
     intro_nudge: gpui::Pixels,
@@ -1139,6 +1140,11 @@ impl Shell {
                 cx.notify();
             }
         }
+        if (changed.playback || changed.dj)
+            && self.sidebar.set_on_air(sidebar::OnAir::of(&snapshot.playback, &snapshot.dj))
+        {
+            cx.notify();
+        }
         if changed.playback {
             let has_track = snapshot.playback.queue.current().is_some();
             if has_track != self.has_track {
@@ -1447,7 +1453,8 @@ impl Shell {
 
     /// Computes the right panel's target width in dp, its limits and whether it docks beside the page.
     fn right_panel_width(&self, window_w: f32, sidebar_flow: f32) -> PanelFit {
-        let default_w = psytify_design::m3::space::now_panel_width(window_w).max(DOCK_FLOOR_W);
+        let default_w =
+            psytify_design::m3::space::now_panel_width(window_w).clamp(DOCK_FLOOR_W, PANEL_AUTO_MAX);
         let desired = self.now_panel_width.unwrap_or(default_w);
         let tab = self.panel.unwrap_or(self.panel_last);
         let (min, max, docked) = panel_bounds(window_w, sidebar_flow, tab != SidePanel::Now, desired);
@@ -2002,14 +2009,49 @@ impl Shell {
                 let delete_name = name.clone();
                 let taste_name = name.clone();
                 let copy_title = name.clone();
+                let (image_name, remove_name) = (name.clone(), name.clone());
+                let has_cover = self
+                    .core
+                    .read(cx)
+                    .snapshot()
+                    .library
+                    .playlists
+                    .iter()
+                    .any(|playlist| playlist.id == id && playlist.cover.is_some());
                 let (taste_label, taste_icon) = exclude_taste_item(excluded_taste);
-                MenuPanel::new()
-                    .item(item(
+                let mut panel = MenuPanel::new();
+                if self.history.current() != Page::Playlist(id) {
+                    panel = panel.item(item(
                         "ctx-open-playlist",
                         "Apri playlist",
                         sprite::ICON_LIST,
                         Box::new(move |this, _, cx| this.show(Page::Playlist(id), cx)),
-                    ))
+                    ));
+                }
+                panel = panel.item(item(
+                    "ctx-image-playlist",
+                    "Cambia immagine…",
+                    crate::md::icons::ICON_IMAGE_ADD,
+                    Box::new(move |this, _, cx| {
+                        this.collection_page
+                            .update(cx, |page, cx| page.pick_cover(id, image_name.clone(), cx));
+                    }),
+                ));
+                if has_cover {
+                    panel = panel.item(item(
+                        "ctx-image-off-playlist",
+                        "Rimuovi immagine",
+                        crate::md::icons::ICON_IMAGE_OFF,
+                        Box::new(move |this, window, cx| {
+                            this.open_dialog(
+                                DialogRequest::RemoveCover { id, name: remove_name.clone() },
+                                window,
+                                cx,
+                            );
+                        }),
+                    ));
+                }
+                panel
                     .item(item(
                         "ctx-rename-playlist",
                         "Rinomina",
@@ -2887,7 +2929,6 @@ impl Shell {
     ) -> gpui::Div {
         let line = crate::theme::hairline(window);
         let plane = crate::theme::md::window();
-        let home = self.history.current() == Page::Home;
         // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
         // Fully eased away (the Wrapped story, D-039), the sidebar is not drawn at all: no hidden tab stops.
         let sidebar = if layout.overlay.is_some() || width <= 0.5 {
@@ -2898,7 +2939,7 @@ impl Shell {
             } else {
                 // Expanded content keeps its width while the slot eases open or shut.
                 div()
-                    .w(dp(sidebar::EXPANDED_W))
+                    .w(dp(sidebar::EXPANDED_W - 2.0 * SHEET_GAP))
                     .h_full()
                     .child(self.sidebar_view.clone().cached(fill()))
                     .into_any_element()
@@ -2910,20 +2951,30 @@ impl Shell {
                 view
             }
         };
-        let mut slot = div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(sidebar);
+        // The page is the one rounded sheet in the black room: the sidebar and the side panel lie on the black (D-055).
+        let mut slot = div().relative().flex_none().h_full().w(dp(width)).overflow_hidden();
+        slot = if layout.overlay.is_some() || width <= 0.5 {
+            slot.child(sidebar)
+        } else {
+            slot.px(dp(SHEET_GAP)).pb(dp(SHEET_GAP)).child(sidebar)
+        };
         if self.intro_nudge > gpui::px(0.0) {
             slot = slot.left(-self.intro_nudge);
         }
-        // The Home sits straight on the window plane; every other page keeps its own plane (D-017).
-        let mut page = div().relative().flex_1().min_w_0().min_h_0().w_full().overflow_hidden();
-        if !home {
-            page = page.bg(plane);
-        }
+        // The Wrapped story takes the whole canvas, edge to edge.
+        let story = layout.flow <= 0.0 && layout.overlay.is_none() && width <= 0.5;
+        let page = div().relative().flex_1().min_w_0().min_h_0().w_full().overflow_hidden().bg(plane);
         let page =
             page.child(self.page_with_search(width_dp(window))).children(self.page_spot().map(spot_overlay));
         // The page column: just the page. The player is not in it: the bar has a row of its own under the whole
         // body (`render`), so no panel opening beside the page can move, clip or cover it (D-024).
-        let column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(page);
+        let mut sheet = div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(page);
+        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
+        if !story {
+            sheet = sheet.child(crate::md::paint::corner_mask(SHEET_RADIUS, crate::theme::md::room()));
+            column = column.pr(dp(SHEET_GAP)).pb(dp(SHEET_GAP));
+        }
+        let column = column.child(sheet);
         let left = div().relative().flex_1().min_w_0().h_full().flex().child(slot).child(column);
         let mut body = div().relative().flex_1().min_h_0().flex().child(left);
         if panel_w > 0.0 {
@@ -3039,25 +3090,12 @@ impl Shell {
                 .child(Appear::new(("panel-content", tab.ix()), MOTION_BASE, 0, content).cover()),
         );
         let mut inner = div().absolute().top_0().bottom_0().left_0().w(dp(full)).overflow_hidden();
-        if tab == SidePanel::Now && docked {
-            // The stage is frameless on the page (D-017): no plane, no hard rule; a straight hairline that
-            // fades in and out at its ends marks the seam (D-030).
-            let color = crate::theme::md::c(crate::theme::md::scheme().outline_variant);
-            inner = inner.child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| crate::md::moonlit::paint_seam(window, bounds, color),
-                )
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(dp(1.0)),
-            );
+        inner = if docked {
+            inner.pr(dp(SHEET_GAP)).pb(dp(SHEET_GAP))
         } else {
-            // The queue and the lyrics keep a plane of their own (flat: no shadow, D-019).
-            inner = inner.bg(crate::theme::md::window());
-        }
+            // Over the page it keeps a rim of room around it.
+            inner.bg(crate::theme::md::room()).p(dp(SHEET_GAP))
+        };
         let scheme = crate::theme::md::scheme();
         let dragging = self.panel_drag.is_some();
         let hover_edge = crate::theme::md::alpha(scheme.on_surface, 0.35);
@@ -3292,8 +3330,13 @@ struct PanelFit {
     max: f32,
     docked: bool,
 }
-/// No gutter between the window's planes (D-013): they are flat and meet at a hairline.
-const PANEL_GAP: f32 = 0.0;
+/// The side panel's gutter: its width is its sheet's plus this.
+const PANEL_GAP: f32 = SHEET_GAP;
+/// The widest the side panel opens by itself: the page is what the window is for (D-053).
+const PANEL_AUTO_MAX: f32 = 336.0;
+/// The panels' corners, and the gutter of room between them.
+const SHEET_RADIUS: f32 = psytify_design::identity::shape::TILE;
+const SHEET_GAP: f32 = psytify_design::identity::space::S2;
 /// The width the player bar assumes before it has measured itself.
 pub(crate) const BAR_ASSUMED_W: f32 = 1280.0;
 
@@ -3393,7 +3436,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::window())
+            .bg(crate::theme::md::room())
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))

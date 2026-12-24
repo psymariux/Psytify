@@ -1,25 +1,16 @@
-//! The playing track's lyrics: one engine for three places. `Look::Panel` is the side panel's *Testo* tab (a
-//! 64 dp header with the 56 dp cover, title and artist, the lyrics at `LYRIC_PANEL`), `Look::Stage` the right
-//! half of the full-screen stage (D-023: `LYRIC_FULL`, or `LYRIC_STAGE` with «Testo più grande»; the current
-//! line `text-primary`, the past ones dimmed, the coming ones fainter and softer the further they are, see
-//! [`depth`]), `Look::Card` the lyrics card of *In riproduzione* (D-022: the synced
-//! lines at the Body size in the card's height, the current one `text-primary`, the others `text-secondary`;
-//! the card owns the click, which enlarges the lyrics, so its verses do not seek).
-//!
-//! Look (the reference design's synced lyrics): the current line in full white, the others dimmed; formerly a cursor (lime while playing, `STONE`
-//! paused), the coming lines `TEXT_SECONDARY`, the past ones `TEXT_TERTIARY`; no growing line, no word
-//! highlight. An instrumental pause is three 2 x 2 AP dots that light one at a time. A click on a verse seeks
-//! there. Plain (untimed) lyrics scroll by hand.
+//! The playing track's lyrics: one engine for three places. `Look::Panel` is the side panel's *Testo* tab
+//! (`LYRIC_PANEL`), `Look::Stage` the full-screen stage beside the cover (`LYRIC_FULL`, or `LYRIC_STAGE` in a wide
+//! column or with «Testo più grande»), `Look::Card` the few lines under *In riproduzione*, whose click enlarges them,
+//! so its verses do not seek (D-055). The current line is `text-primary`, the others are dimmed, see [`depth`]. An
+//! instrumental pause is three dots that light one at a time. A click on a verse seeks there. Plain (untimed) lyrics
+//! scroll by hand.
 //!
 //! Synced lyrics are not a scrolling list: each verse sits where the current line puts it (a `Tween` measured in
-//! verses), with the current line at the upper third; before the first verse the text starts there too (§5). The text glides to a new line in `MOTION_LYRICS` (280 ms, ease-out) at 24 fps
-//! at most, on physical pixels. Verse heights are measured once per text and width; only the verses inside the
-//! frame are built.
+//! verses). The text glides to a new line in `MOTION_LYRICS`, on physical pixels. Verse heights are measured once per
+//! text and width; only the verses inside the frame are built.
 //!
-//! Timers: one **while visible and playing**, which sleeps until the next change (the next verse or the next
-//! pause dot, from `clock.at(now)`) and redraws only if the line or the dots changed. Paused, hidden or without
-//! synced lyrics there is no timer. The glide has its own 42 ms timer that lives only for the 280 ms of the
-//! move (a cut with reduced motion).
+//! One timer, **while visible and playing**, sleeps until the next change (the next verse or pause dot) and redraws
+//! only if something changed. The glide has its own, which lives only for the move (a cut with reduced motion).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -40,8 +31,7 @@ use psytify_design::tokens::motion::{EASE_OUT_BEZIER, MOTION_LYRICS};
 use psytify_design::tokens::size::cover::ART_SHORTCUT;
 use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{
-    TYPE_ARTIST, TYPE_BODY, TYPE_LYRIC_FOCUS, TYPE_LYRIC_FULL, TYPE_LYRIC_PANEL, TYPE_META, TYPE_TRACK_TITLE,
-    TypeRole,
+    TYPE_ARTIST, TYPE_BODY, TYPE_LYRIC_FOCUS, TYPE_LYRIC_FULL, TYPE_LYRIC_PANEL, TYPE_META, TypeRole,
 };
 
 use crate::components::button::Button;
@@ -63,12 +53,10 @@ pub enum Look {
 }
 
 impl Look {
-    /// The lyric size: 20 / 28 in the panel, 26 / 34 on the stage (32 / 40 when `large`); the card reads at
-    /// the Body size.
+    /// The lyric size: 20 / 28 beside the page, 28 / 36 on the stage (40 / 48 when `large`).
     fn role(self, large: bool) -> TypeRole {
         match self {
-            Look::Panel => TYPE_LYRIC_PANEL,
-            Look::Card => TYPE_TRACK_TITLE,
+            Look::Panel | Look::Card => TYPE_LYRIC_PANEL,
             Look::Stage if large => TYPE_LYRIC_FOCUS,
             Look::Stage => TYPE_LYRIC_FULL,
         }
@@ -92,11 +80,11 @@ impl Look {
         }
     }
 
-    /// The colour of a verse that is not the current one: `text-secondary` in the card (D-022), white at 40 %
+    /// The colour of a verse that is not the current one: the room's secondary text let down in the card (D-022, D-050), white at 40 %
     /// elsewhere.
     fn dim(self) -> Hsla {
         match self {
-            Look::Card => crate::theme::md::on_surface_variant(),
+            Look::Card => crate::theme::md::soft(),
             Look::Panel | Look::Stage => dim_line(),
         }
     }
@@ -736,7 +724,7 @@ impl LyricsView {
                     .flex_col()
                     .child(
                         div()
-                            .type_role(TYPE_TRACK_TITLE)
+                            .type_role(psytify_design::tokens::type_::TYPE_TRACK_TITLE)
                             .text_color(col(TEXT_PRIMARY))
                             .truncate()
                             .child(title),
@@ -864,10 +852,10 @@ mod tests {
     }
 
     #[test]
-    fn the_card_leaves_its_click_to_the_card_and_reads_smaller_than_the_tab() {
+    fn the_card_leaves_its_click_to_the_card_and_the_stage_reads_larger() {
         assert!(!Look::Card.seeks(), "a click in the card enlarges the lyrics");
         assert!(Look::Panel.seeks() && Look::Stage.seeks());
-        assert!(Look::Card.role(false).size < Look::Panel.role(false).size);
+        assert_eq!(Look::Card.role(false), Look::Panel.role(false));
         assert!(Look::Panel.role(false).size < Look::Stage.role(false).size);
         assert!(Look::Stage.role(false).size < Look::Stage.role(true).size, "«Testo più grande» is larger");
         assert_eq!(Look::Panel.role(true), Look::Panel.role(false), "only the stage has the larger size");

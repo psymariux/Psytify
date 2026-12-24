@@ -744,7 +744,7 @@ impl ProfilePage {
                 .justify_center()
                 .id_type(identity::typography::METADATA)
                 .text_color(md::c(if ix == 0 { scheme.primary } else { scheme.on_surface }))
-                .child(format!("#{:02}", ix + 1));
+                .child((ix + 1).to_string());
             let mut portrait = div()
                 .relative()
                 .flex_none()

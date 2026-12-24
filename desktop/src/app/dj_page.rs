@@ -1,34 +1,35 @@
-//! «Psytify DJ» (`Page::Dj`, Expressive: a special listening experience, D-038).
+//! «Psytify DJ» (`Page::Dj`, Expressive: a special listening experience, D-038, D-049).
 //!
-//! A full-height stage, not a card. Idle it is an inviting hero (a large «DJ», what it does, the one primary
-//! action and the vibe and voice in mono). On air it shows the track the DJ is on (cover, title, artist), and
-//! while the DJ speaks its caption reads as live subtitles beside a Lucide `mic-vocal` mark that breathes only
-//! while the voice is really playing (`DjPhase::Speaking`) and is still under reduced motion. Below: the set
-//! as a row of covers (played, now, next), then one control for the vibe and a quieter one for the voice, both
-//! built from the same pill ([`Pick`]).
+//! The DJ is a character, and one talks to it. Idle: a panel in the accent's deep container with the DJ large
+//! at the right, what it does, the one primary action and the field «Chiedi al DJ» with a few requests to try.
+//! On air: the cover of the track with the DJ leaning on it, its mouth open only while its voice is really
+//! playing (`DjPhase::Speaking`), and its words as live subtitles. Under the stage the same field: a request
+//! in plain words («rock anni 80 per correre») and the next sets follow it, with its state said in words
+//! (searching, playing, nothing found, failed). Below: the set as a row of covers (played, now, next), then the
+//! vibe and, quieter, the voice, both built from the same pill ([`Pick`]).
 //!
-//! Colour: the blurred cover of the track on (or the one playing) lies under the stage, darkened by a flat
-//! `background` scrim so the text keeps AA (D-017). Everything else is the canonical palette; the accent only
-//! marks the selection, the track on air and the focus. No painted shapes: every drawing is a Lucide glyph or a
-//! cover.
+//! Colour: on air the blurred cover of the track lies under the stage, darkened by a flat `background` scrim so
+//! the text keeps AA (D-017). Everything else is the canonical palette; the accent only marks the DJ's panel, the
+//! selection, the track on air and the focus.
 //!
 //! Keyboard (the page takes focus when it opens): Space starts or stops the DJ, N a new set, M mutes the voice,
-//! 1 to 6 pick a vibe.
+//! 1 to 6 pick a vibe, / goes to the field.
 
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div,
+    AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div,
 };
 use psytify_core::api::Track;
-use psytify_core::command::{Command, DjCmd, DjVibe, DjVoice, LibraryCmd, PlaybackCmd};
-use psytify_core::snapshot::{DjPhase, DjView, PlaybackView};
+use psytify_core::command::{Command, DjCmd, DjVibe, DjVoice, LibraryCmd, MAX_REQUEST_CHARS, PlaybackCmd};
+use psytify_core::snapshot::{DjAsk, DjAskState, DjPhase, DjView, PlaybackView};
 use psytify_design::identity;
 use psytify_design::identity::space::{S1, S2, S3, S4, S5, S6, S7};
 use psytify_design::identity::typography::{BODY, METADATA, SECONDARY_BODY, SECTION_TITLE, TRACK_TITLE};
 use psytify_design::sprite;
+use psytify_design::tokens::motion::MOTION_FAST;
 use uuid::Uuid;
 
 use super::PageEvent;
@@ -37,72 +38,68 @@ use super::track_list::{RowText, now_playing};
 use crate::actions::TogglePlay;
 use crate::components::button::Button;
 use crate::components::control::{OnClick, Preview, wire, with_click};
+use crate::components::cover_head::{self, CoverHead};
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::PlayState;
 use crate::components::playing_spot::PlayingSpot;
-use crate::components::tile::Cover;
+use crate::components::search_field::SearchField;
+use crate::components::tile::{Cover, LiveCover};
 use crate::core_model::{Changed, CoreModel};
-use crate::md::anim::{MotionClock, request_refresh};
+use crate::md::anim::request_refresh;
 use crate::md::icons::{self, Glyph, Icon};
 use crate::md::progress::Spinner;
-use crate::md::shape::{focus_ring, hairline_border, static_ring};
-use crate::md::tint::Tinted;
+use crate::md::shape::{focus_ring, static_ring};
 use crate::notices::Notice;
-use crate::theme::{IdText, dp, geist_weight, hairline, md, r};
+use crate::theme::{IdText, dp, geist_weight, md, r};
 
-/// The widest the stage's column grows (dp): the caption keeps a readable measure on a wide window.
+/// The widest the set and the pickers grow (dp).
 const STAGE_MAX: f32 = 920.0;
-/// From this column width (dp) the cover and the voice sit side by side.
-const WIDE_MIN: f32 = 600.0;
 /// From this column width (dp) the vibe pills also show their key.
 const HINTS_MIN: f32 = 840.0;
-/// The flat `background` scrim over the blurred cover: at 0.78 even a white cover leaves the stage dark enough
-/// for `text-primary` (about 7:1) and the lifted secondary text (about 5:1).
-const SCRIM: f32 = 0.78;
-/// How secondary text is lifted towards `text-primary` over the cover light (the canonical `text-secondary`
-/// alone is 3.6:1 there).
+/// The DJ in the head (dp), and the air between it and what it says.
+const FACE: f32 = 72.0;
+const FACE_AIR: f32 = 12.0;
+/// The sizes of what the DJ says, as (size, line height) in dp, largest first.
+const SPEECH: [(f32, f32); 3] = [(22.0, 30.0), (18.0, 26.0), (15.0, 22.0)];
+/// How secondary text is lifted towards `text-primary` (the canonical `text-secondary` is too quiet beside it).
 const MUTED_LIFT: f32 = 0.4;
-/// Refresh cadence (ms) of the breathing voice mark.
-const VOICE_STEP_MS: u64 = 50;
-/// The voice mark's breath (ms): one slow cycle.
-const VOICE_BREATH_MS: f32 = 1400.0;
+/// The widest the request field and its button grow (dp).
+const ASK_MAX: f32 = 560.0;
+/// Requests to try: each one is understood by the core's parser (tested).
+pub(super) const SUGGESTIONS: [&str; 4] =
+    ["Rock anni 80", "Jazz per la sera", "Qualcosa per studiare", "Rap italiano per allenarmi"];
 
 /// Returns `(kicker_label, is_live)` for the DJ phase. Pure.
 pub fn phase_status(phase: DjPhase) -> (&'static str, bool) {
     match phase {
-        DjPhase::Idle => ("DJ IN PAUSA", false),
-        DjPhase::Preparing => ("PREPARO IL SET", true),
-        DjPhase::Speaking => ("DJ IN ONDA", true),
-        DjPhase::Playing => ("IN RIPRODUZIONE", true),
+        DjPhase::Idle => ("DJ in pausa", false),
+        DjPhase::Preparing => ("Preparo il set", true),
+        DjPhase::Speaking => ("In onda", true),
+        DjPhase::Playing => ("In onda", true),
     }
 }
 
-/// The small label over the caption: who speaks, from the real phase. Pure.
-pub fn speaker_label(voice: DjVoice, phase: DjPhase, muted: bool) -> String {
-    let who = voice.label().to_uppercase();
-    match phase {
-        DjPhase::Speaking => format!("DJ · {who} STA PARLANDO"),
-        DjPhase::Preparing => format!("DJ · {who} PREPARA IL SET"),
-        DjPhase::Playing if muted => "DJ · VOCE DISATTIVATA".to_owned(),
-        DjPhase::Playing | DjPhase::Idle => "DJ · ULTIMO INTERVENTO".to_owned(),
-    }
-}
-
-/// Where the track on stage is in the set: «ORA IN ONDA · 02/05», or «A SEGUIRE» before the set plays. Pure.
-pub fn stage_label(index: Option<usize>, count: usize) -> String {
-    match index {
-        Some(ix) => format!("ORA IN ONDA · {:02}/{count:02}", ix + 1),
-        None => "A SEGUIRE".to_owned(),
-    }
-}
-
-/// The set header's mono line: «SET 2 · BRANO 1/5», or «SET 2 · 5 BRANI» before the set plays. Pure.
+/// The set in a line: «Set 2 · 1 di 5», or «Set 2 · 5 brani» before it plays. Pure.
 pub fn set_line(set_number: u32, index: Option<usize>, count: usize) -> String {
     let set = set_number.max(1);
     match index {
-        Some(ix) => format!("SET {set} · BRANO {}/{count}", ix + 1),
-        None => format!("SET {set} · {count} BRANI"),
+        Some(ix) => format!("Set {set} · {} di {count}", ix + 1),
+        None => format!("Set {set} · {count} brani"),
     }
+}
+
+/// The size of a speech in a box `room` by `height` dp, and how many lines of it show when even the smallest does
+/// not hold it all. Pure.
+pub fn speech_size(text: &str, room: f32, height: f32) -> ((f32, f32), Option<usize>) {
+    let lines = |size: f32| crate::md::moonlit::title_lines(text, size, room);
+    if let Some(fits) = SPEECH.into_iter().find(|(size, line)| lines(*size) as f32 * line <= height) {
+        return (fits, None);
+    }
+    let smallest = SPEECH[2];
+    // A small positive count of lines: the truncation is intended.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let shown = (height / smallest.1).floor().max(1.0) as usize;
+    (smallest, Some(shown))
 }
 
 /// Position of the track `now` in the set, if it is one of its tracks. Pure.
@@ -119,16 +116,29 @@ pub fn vibe_for_key(key: &str) -> Option<DjVibe> {
 
 /// The idle hero's mono summary of what a start will use. Pure.
 pub fn idle_summary(dj: &DjView) -> String {
-    format!("VIBE {} · VOCE {}", dj.vibe.label().to_uppercase(), dj.voice.label().to_uppercase())
+    format!("Vibe {} · Voce {}", dj.vibe.label(), dj.voice.label())
 }
 
-/// The Lucide glyph of a vibe. Pure.
+/// What became of the request, in words. Pure.
+pub fn ask_line(ask: &DjAsk) -> String {
+    let text = &ask.text;
+    match &ask.state {
+        DjAskState::Searching => format!("Cerco «{text}»: intanto la musica continua."),
+        DjAskState::Playing => format!("In onda la tua richiesta: «{text}»."),
+        DjAskState::NotFound => {
+            format!("Per «{text}» non ho trovato niente. Prova con un artista o un genere.")
+        }
+        DjAskState::Failed(err) => format!("Non riesco a cercare «{text}». {err}"),
+    }
+}
+
+/// The glyph of a vibe. Pure.
 pub fn vibe_glyph(vibe: DjVibe) -> Glyph {
     match vibe {
-        DjVibe::Auto => icons::INSIGHTS,
+        DjVibe::Auto => icons::SPARKLES,
         DjVibe::Energia => icons::BOLT,
         DjVibe::Notturno => icons::MOON,
-        DjVibe::Classici => icons::HISTORY,
+        DjVibe::Classici => icons::CASSETTE,
         DjVibe::Scoperta => icons::EXPLORE,
         DjVibe::Focus => icons::CENTER_FOCUS,
     }
@@ -138,13 +148,6 @@ pub fn vibe_glyph(vibe: DjVibe) -> Glyph {
 pub fn set_playlist_name(dj: &DjView) -> String {
     let set_num = dj.set_number.max(1);
     format!("Psytify DJ · {} #{set_num}", dj.effective_vibe.label())
-}
-
-/// How opaque the voice mark is `ms` into the clock: a slow breath between 55 % and 100 %. Pure; it is only
-/// asked while the voice really plays and motion is not reduced.
-pub fn voice_breath(ms: u64) -> f32 {
-    let phase = (ms as f32 % VOICE_BREATH_MS) / VOICE_BREATH_MS;
-    0.55 + 0.45 * (0.5 + 0.5 * (phase * std::f32::consts::TAU).sin())
 }
 
 /// The room (dp) the on-air ring and its gap take on each side of a set tile's cover.
@@ -177,11 +180,13 @@ pub struct DjPage {
     playback: Arc<PlaybackView>,
     now: Option<(Uuid, PlayState)>,
     texts: Vec<RowText>,
-    tinted: Tinted,
+    /// All of a speech too long for the head is shown under it.
+    speech_open: bool,
     frame: PageFrame,
     spot: PlayingSpot,
     focus: FocusHandle,
     focus_on_enter: bool,
+    ask: Entity<SearchField>,
     _changes: Subscription,
 }
 
@@ -204,21 +209,35 @@ impl DjPage {
         let snapshot = core.read(cx).snapshot();
         let dj = Arc::clone(&snapshot.dj);
         let texts = dj.set_tracks.iter().map(RowText::of).collect();
-        let mut page = Self {
+        let this = cx.entity().downgrade();
+        let ask = cx.new(|cx| {
+            SearchField::new("dj-ask", "Un genere, un artista, un umore…", cx)
+                .plain()
+                .leading(icons::SPARKLES)
+                .max_chars(MAX_REQUEST_CHARS)
+                .on_escape(|window, cx| window.blur(cx))
+                .on_submit(move |_, _, cx| {
+                    let this = this.clone();
+                    // After the field's own update: the page takes the text and empties it.
+                    cx.defer(move |cx| {
+                        this.update(cx, |this, cx| this.submit_ask(cx)).ok();
+                    });
+                })
+        });
+        Self {
             now: now_playing(&snapshot.playback),
             playback: Arc::clone(&snapshot.playback),
             dj,
             texts,
-            tinted: Tinted::new(),
+            speech_open: false,
             frame: PageFrame::default(),
             spot: PlayingSpot::new(),
             focus: cx.focus_handle(),
             focus_on_enter: false,
+            ask,
             core,
             _changes: changes,
-        };
-        page.follow_cover(cx);
-        page
+        }
     }
 
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
@@ -239,6 +258,7 @@ impl DjPage {
         let mut dirty = false;
 
         if !Arc::ptr_eq(&snapshot.dj, &self.dj) {
+            self.speech_open &= self.dj.caption == snapshot.dj.caption;
             self.dj = Arc::clone(&snapshot.dj);
             self.texts = self.dj.set_tracks.iter().map(RowText::of).collect();
             dirty = true;
@@ -249,7 +269,6 @@ impl DjPage {
             dirty = true;
         }
         if dirty {
-            self.follow_cover(cx);
             cx.notify();
         }
     }
@@ -259,23 +278,31 @@ impl DjPage {
         current_index(&self.dj.set_tracks, self.now.map(|(id, _)| id))
     }
 
-    /// The cover that lights the stage: the track on air, else the set's first, else the one playing.
-    fn current_cover_url(&self) -> Option<&str> {
+    /// The cover of the head: the track on air, else the set's first, else the one playing.
+    fn cover_url(&self) -> Option<SharedString> {
         let set = &self.dj.set_tracks;
-        let on_air = self.current().and_then(|ix| set.get(ix));
-        on_air
+        self.current()
+            .and_then(|ix| set.get(ix))
             .or_else(|| set.first())
             .or_else(|| self.playback.queue.current())
-            .and_then(|track| track.cover_url.as_deref())
-    }
-
-    fn follow_cover(&mut self, cx: &mut Context<Self>) {
-        let cover = self.current_cover_url().map(str::to_owned);
-        self.tinted.follow(cover.as_deref(), &self.core, |this| &mut this.tinted, cx);
+            .and_then(|track| track.cover_url.clone())
+            .map(SharedString::from)
     }
 
     fn send_dj(&self, cmd: DjCmd, cx: &App) {
         self.core.read(cx).send(Command::Dj(cmd));
+    }
+
+    /// Sends what the field says and empties it; an empty field does nothing.
+    fn submit_ask(&mut self, cx: &mut Context<Self>) {
+        let text = self.ask.update(cx, |field, cx| field.take(cx));
+        self.ask_for(text.trim(), cx);
+    }
+
+    fn ask_for(&self, text: &str, cx: &App) {
+        if !text.is_empty() {
+            self.send_dj(DjCmd::Ask(text.to_owned()), cx);
+        }
     }
 
     /// Space: start the DJ, or stop it.
@@ -324,221 +351,224 @@ impl DjPage {
         true
     }
 
-    /// The cover of the track on stage over the blurred one that lights the page.
-    fn backdrop(&self) -> AnyElement {
+    /// The head (D-055): the cover of what plays; the DJ, what it is doing and the song at the top, and what it says
+    /// as the headline.
+    fn head(&self, cx: &mut Context<Self>) -> AnyElement {
         let scheme = md::scheme();
-        let mut layer = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(md::window());
-        if let Some(blurred) = self.tinted.backdrop() {
-            layer = layer.child(
-                gpui::img(blurred).absolute().top_0().left_0().size_full().object_fit(gpui::ObjectFit::Cover),
-            );
-        }
-        layer
-            .child(div().absolute().top_0().left_0().size_full().bg(md::alpha(scheme.background, SCRIM)))
-            .into_any_element()
-    }
-
-    /// The top line: the live state at the left, the set at the right.
-    fn kicker(&self, index: Option<usize>) -> AnyElement {
-        let scheme = md::scheme();
-        let (label, live) = phase_status(self.dj.phase);
-        let count = self.dj.set_tracks.len();
-        div()
-            .w_full()
+        let ink = md::c(scheme.on_surface);
+        let active = self.dj.is_active();
+        let margin = self.frame.margin();
+        let page = self.frame.frame.inner + 2.0 * margin;
+        let side = cover_head::side_for(page);
+        let room = page - margin - side - cover_head::AIR;
+        let index = self.current();
+        let set = &self.dj.set_tracks;
+        let (first, second): (String, SharedString) = if active {
+            let (label, _) = phase_status(self.dj.phase);
+            let line = if set.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label} · {}", set_line(self.dj.set_number, index, set.len()))
+            };
+            let text = self.texts.get(index.unwrap_or(0));
+            (
+                line,
+                text.map_or_else(
+                    || "Sto scegliendo i brani".into(),
+                    |text| format!("{} · {}", text.title, text.artist).into(),
+                ),
+            )
+        } else {
+            ("Psytify DJ".to_owned(), idle_summary(&self.dj).into())
+        };
+        let top = div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .justify_between()
             .gap(dp(S3))
+            .child(LiveDj { speaking: self.dj.phase == DjPhase::Speaking })
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(dp(S2))
-                    .children(self.dj.is_active().then(|| {
-                        gpui::img(crate::md::brand::dj_icon())
-                            .flex_none()
-                            .size(dp(24.0))
-                            .rounded(r(identity::shape::S))
-                            .object_fit(gpui::ObjectFit::Cover)
-                    }))
-                    .children(live.then(|| {
+                    .flex_col()
+                    .child(
                         div()
-                            .flex_none()
-                            .size(dp(6.0))
-                            .rounded(r(identity::shape::ROUND))
-                            .bg(md::c(scheme.primary))
-                    }))
-                    .child(mono(label)),
-            )
-            .children(
-                (self.dj.is_active() && count > 0).then(|| mono(set_line(self.dj.set_number, index, count))),
-            )
-            .into_any_element()
+                            .id_type(SECONDARY_BODY)
+                            .text_size(dp(13.0))
+                            .text_color(muted())
+                            .truncate()
+                            .child(first),
+                    )
+                    .child(div().id_type(BODY).text_color(ink).truncate().child(second)),
+            );
+        let height = side - 2.0 * cover_head::AIR - FACE - FACE_AIR;
+        let words = |text: SharedString, (size, line): (f32, f32), color: Hsla| {
+            div()
+                .w_full()
+                .id_type(SECTION_TITLE)
+                .text_size(dp(size))
+                .line_height(dp(line))
+                .font_weight(geist_weight(600))
+                .text_color(color)
+                .child(text)
+        };
+        let mut rest = None;
+        let headline: AnyElement = match (self.dj.phase, &self.dj.caption) {
+            (DjPhase::Idle, _) => {
+                let size = if room >= 420.0 { (40.0, 44.0) } else { (28.0, 34.0) };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(words("Cosa mettiamo?".into(), size, ink))
+                    .child(
+                        div()
+                            .pt(dp(S2))
+                            .max_w(dp(400.0))
+                            .id_type(BODY)
+                            .text_color(muted())
+                            .child("Sceglie i brani sul tuo gusto e te li presenta a voce."),
+                    )
+                    // On a narrow page the start goes under the head, as every head's buttons.
+                    .children((page >= cover_head::NARROW).then(|| div().flex_1()))
+                    .children((page >= cover_head::NARROW).then(|| self.start(cx)))
+                    .into_any_element()
+            }
+            (DjPhase::Preparing, _) => skeleton(),
+            (phase, Some(caption)) if !caption.trim().is_empty() => {
+                // Its words are bright while it says them.
+                let color = if phase == DjPhase::Speaking { ink } else { muted() };
+                let text = SharedString::from(caption.to_string());
+                let (size, clamp) = speech_size(&text, room, height);
+                match clamp {
+                    None => words(text, size, color).into_any_element(),
+                    Some(lines) => {
+                        if self.speech_open {
+                            rest = Some(words(text.clone(), size, color).max_w(dp(STAGE_MAX)));
+                        }
+                        words(text, size, color)
+                            .id("dj-speech")
+                            .cursor(gpui::CursorStyle::PointingHand)
+                            .line_clamp(lines)
+                            .text_ellipsis()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.speech_open = !this.speech_open;
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
+                }
+            }
+            _ => words("Buon ascolto.".into(), SPEECH[0], muted()).into_any_element(),
+        };
+        let body = div()
+            .size_full()
+            .pt(dp(cover_head::AIR))
+            .flex()
+            .flex_col()
+            .gap(dp(FACE_AIR))
+            .child(top)
+            .child(div().h(dp(height)).overflow_hidden().child(headline));
+        let cover = self.cover_url();
+        let art = match &cover {
+            Some(_) => LiveCover::new("dj-cover", side, cover.clone()).radius(0.0).into_any_element(),
+            // Nothing plays yet: the DJ itself is the picture.
+            None => div()
+                .size(dp(side))
+                .bg(crate::components::poster::ground(0.0))
+                .p(dp(side * 0.08))
+                .child(
+                    gpui::img(crate::md::brand::dj_character(false))
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .into_any_element(),
+        };
+        let controls = if active {
+            Some(self.controls(cx))
+        } else {
+            (page < cover_head::NARROW).then(|| self.start(cx))
+        };
+        let under = div()
+            .flex()
+            .flex_col()
+            .gap(dp(S4))
+            .children(rest)
+            .children(controls)
+            .children(self.error_line())
+            .into_any_element();
+        CoverHead::new("dj", side, margin, art, body).light(cover).under(Some(under)).into_any_element()
     }
 
-    /// Idle: the invitation.
-    fn hero(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let start =
-            Button::new("dj-start", "Avvia il DJ").primary().large().icon(sprite::ICON_PLAY).on_click(
+    /// Idle: the start.
+    fn start(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .child(Button::new("dj-start", "Avvia il DJ").primary().large().icon(sprite::ICON_PLAY).on_click(
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.send_dj(DjCmd::Start, cx);
                 }),
-            );
-        // The DJ has a face and a name: the turntable mark large, «Psytify DJ» and its tagline beside it.
-        let mark = gpui::img(crate::md::brand::dj_icon())
-            .flex_none()
-            .size(dp(144.0))
-            .rounded(r(identity::shape::TILE))
-            .object_fit(gpui::ObjectFit::Cover);
+            ))
+            .into_any_element()
+    }
+
+    /// «Chiedi al DJ»: the field, its button, what became of the last request, and a few to try.
+    fn ask_block(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scheme = md::scheme();
+        let state = self.dj.ask.as_ref().map(|ask| {
+            let (lead, color): (AnyElement, Hsla) = match ask.state {
+                DjAskState::Searching => {
+                    (Spinner::new().side(14.0).color(muted()).into_any_element(), muted())
+                }
+                DjAskState::Playing => (
+                    Icon::new(icons::CHECK, md::c(scheme.primary)).size(16.0).into_any_element(),
+                    md::c(scheme.on_surface),
+                ),
+                DjAskState::NotFound => (
+                    Icon::new(icons::SEARCH, muted()).size(16.0).into_any_element(),
+                    md::c(scheme.on_surface),
+                ),
+                DjAskState::Failed(_) => (
+                    Icon::new(icons::ERROR, md::c(scheme.error)).size(16.0).into_any_element(),
+                    md::c(scheme.on_surface),
+                ),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(dp(S2))
+                .child(lead)
+                .child(div().min_w_0().id_type(BODY).text_color(color).child(ask_line(ask)))
+        });
+        let suggestions = SUGGESTIONS.into_iter().enumerate().map(|(ix, text)| {
+            Pick::new(("dj-suggestion", ix), text)
+                .compact()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.ask_for(text, cx)))
+        });
         div()
             .w_full()
             .flex()
             .flex_col()
-            .items_start()
-            .gap(dp(S4))
-            .child(
-                div().flex().flex_wrap().items_center().gap(dp(S5)).child(mark).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(dp(S1))
-                        .child(mono("PSYTIFY · RADIO PERSONALE"))
-                        .child(
-                            div()
-                                .id_type(identity::typography::DISPLAY)
-                                .text_size(dp(64.0))
-                                .line_height(dp(68.0))
-                                .text_color(md::c(scheme.on_surface))
-                                .child("Psytify DJ"),
-                        )
-                        .child(
-                            div()
-                                .id_type(BODY)
-                                .text_size(dp(20.0))
-                                .line_height(dp(28.0))
-                                .text_color(md::c(scheme.primary))
-                                .child("Il tuo DJ personale"),
-                        ),
-                ),
-            )
+            .gap(dp(S3))
+            .child(div().id_type(SECTION_TITLE).text_color(md::c(scheme.on_surface)).child("Chiedi al DJ"))
             .child(
                 div()
-                    .id_type(BODY)
-                    .text_size(dp(18.0))
-                    .line_height(dp(28.0))
-                    .max_w(dp(520.0))
-                    .text_color(muted())
+                    .w_full()
+                    .max_w(dp(ASK_MAX))
+                    .flex()
+                    .items_center()
+                    .gap(dp(S2))
+                    .child(div().flex_1().min_w_0().child(self.ask.clone()))
                     .child(
-                        "Sceglie i brani al posto tuo e li presenta a voce, tra una canzone e l'altra: \
-                         un set alla volta, sul tuo gusto.",
+                        Button::new("dj-ask-send", "Chiedi")
+                            .large()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit_ask(cx))),
                     ),
             )
-            .child(
-                div()
-                    .pt(dp(S2))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(dp(S4))
-                    .child(start)
-                    .child(mono(idle_summary(&self.dj))),
-            )
-            .children(self.error_line())
+            .children(state)
+            .child(div().flex().flex_wrap().gap(dp(S2)).children(suggestions))
             .into_any_element()
-    }
-
-    /// On air: the track, the voice and the controls.
-    fn stage(&self, wide: bool, width: f32, index: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let set = &self.dj.set_tracks;
-        let shown = index.or(if set.is_empty() { None } else { Some(0) });
-        let text = shown.and_then(|ix| self.texts.get(ix));
-        let side = if wide { (width * 0.34).clamp(200.0, 280.0) } else { width.min(320.0) };
-
-        let cover =
-            Cover::new(side).url(text.and_then(|t| t.cover_url.clone())).radius(identity::shape::TILE);
-
-        let (title, artist) = text.map_or_else(
-            || (SharedString::from("Il tuo DJ"), SharedString::from("Sto scegliendo i brani")),
-            |t| (t.title.clone(), t.artist.clone()),
-        );
-
-        let track_block = div()
-            .flex()
-            .flex_col()
-            .gap(dp(S1))
-            .child(mono(stage_label(index, set.len())))
-            .child(
-                div()
-                    .id_type(identity::typography::PAGE_TITLE)
-                    .text_size(dp(32.0))
-                    .line_height(dp(38.0))
-                    .text_color(md::c(scheme.on_surface))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .id_type(BODY)
-                    .text_size(dp(16.0))
-                    .line_height(dp(24.0))
-                    .text_color(muted())
-                    .child(artist),
-            );
-
-        let info = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(dp(S5))
-            .child(track_block)
-            .child(self.voice_block(if wide { width - side - S6 } else { width }))
-            .child(self.controls(cx))
-            .children(self.error_line());
-
-        if wide {
-            div().w_full().flex().items_center().gap(dp(S6)).child(cover).child(info).into_any_element()
-        } else {
-            div().w_full().flex().flex_col().gap(dp(S5)).child(cover).child(info).into_any_element()
-        }
-    }
-
-    /// The DJ's own words: live subtitles while it speaks, a skeleton while the set is prepared, the last
-    /// line quietly after.
-    fn voice_block(&self, room: f32) -> AnyElement {
-        let scheme = md::scheme();
-        let phase = self.dj.phase;
-        let label = speaker_label(self.dj.voice, phase, self.dj.muted);
-        let lead: AnyElement = match phase {
-            DjPhase::Preparing => Spinner::new().side(14.0).color(muted()).into_any_element(),
-            DjPhase::Speaking => VoiceMark { color: md::c(scheme.primary), live: true }.into_any_element(),
-            _ => VoiceMark { color: muted(), live: false }.into_any_element(),
-        };
-        let head = div().flex().items_center().gap(dp(S2)).child(lead).child(mono(label));
-
-        let body: AnyElement = match (phase, &self.dj.caption) {
-            (DjPhase::Preparing, _) => skeleton(),
-            (DjPhase::Speaking, Some(caption)) => div()
-                .id_type(SECTION_TITLE)
-                .text_size(dp(if room >= 520.0 { 24.0 } else { 21.0 }))
-                .line_height(dp(if room >= 520.0 { 34.0 } else { 30.0 }))
-                .font_weight(geist_weight(500))
-                .text_color(md::c(scheme.on_surface))
-                .child(caption.clone())
-                .into_any_element(),
-            (_, Some(caption)) => div()
-                .id_type(BODY)
-                .text_size(dp(15.0))
-                .line_height(dp(22.0))
-                .text_color(muted())
-                .child(caption.clone())
-                .into_any_element(),
-            (_, None) => div().into_any_element(),
-        };
-        div().flex().flex_col().gap(dp(S3)).child(head).child(body).into_any_element()
     }
 
     /// Stop, new set, mute: round icon buttons.
@@ -680,13 +710,13 @@ impl DjPage {
                 .child(div().flex().flex_wrap().items_center().gap(dp(S2)).children(picks))
         };
         let vibe_label =
-            mono(if self.dj.is_active() { "ATMOSFERA · CAMBIA SET" } else { "ATMOSFERA · SCEGLI E PARTI" });
+            mono(if self.dj.is_active() { "Cambia atmosfera" } else { "Scegli un'atmosfera e parti" });
         let voice_label = div()
             .flex()
             .items_center()
             .gap(dp(S2))
             .child(Icon::new(icons::LYRICS, muted()).size(14.0))
-            .child(mono("VOCE"));
+            .child(mono("Voce"));
         div()
             .w_full()
             .flex()
@@ -721,37 +751,20 @@ impl Render for DjPage {
             self.focus_on_enter = false;
             window.focus(&self.focus, cx);
         }
-        // Drives the cover colour's fade and the texture swap; the stage itself reads the blurred cover.
-        let _ = self.tinted.tint(window);
-
-        let inner = self.frame.frame.inner;
-        let width = inner.min(STAGE_MAX);
-        let wide = width >= WIDE_MIN;
+        let width = self.frame.frame.inner.min(STAGE_MAX);
         let index = self.current();
-        let active = self.dj.is_active();
-
-        let top = self.frame.wrap(self.kicker(index), 0, window);
-        let main = if active { self.stage(wide, width, index, cx) } else { self.hero(cx) };
-        let main = self.frame.wrap(main, 1, window);
-        let mut lower = div().w_full().flex().flex_col().gap(dp(S6));
-        if active && !self.dj.set_tracks.is_empty() {
+        let head = self.head(cx);
+        let head = self.frame.wrap(head, 0, window);
+        let mut lower = div().w_full().flex().flex_col().gap(dp(S6)).child(self.ask_block(cx));
+        if self.dj.is_active() && !self.dj.set_tracks.is_empty() {
             lower = lower.child(self.set_strip(width, index, cx));
         }
         lower = lower.child(self.pickers(width >= HINTS_MIN, cx));
-        let lower = self.frame.wrap(lower.into_any_element(), 2, window);
-
-        let column = div()
-            .w_full()
-            .max_w(dp(STAGE_MAX))
-            .min_h_full()
-            .flex()
-            .flex_col()
-            .gap(dp(S6))
-            .pt(dp(S6))
-            .pb(dp(S7))
-            .child(top)
-            .child(div().flex_1().flex().flex_col().justify_center().child(main))
-            .child(lower);
+        let lower = self.frame.wrap(lower.into_any_element(), 1, window);
+        let column =
+            div().w_full().flex().flex_col().gap(dp(S6)).pb(dp(S7)).child(head).child(
+                div().px(dp(self.frame.margin())).child(div().w_full().max_w(dp(STAGE_MAX)).child(lower)),
+            );
 
         div()
             .id("dj-page")
@@ -764,16 +777,22 @@ impl Render for DjPage {
                 this.toggle_dj(cx);
                 cx.stop_propagation();
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = &event.keystroke.modifiers;
-                if m.control || m.alt || m.platform {
+                let field = this.ask.focus_handle(cx);
+                // In the field the letters are text.
+                if m.control || m.alt || m.platform || field.is_focused(window) {
+                    return;
+                }
+                if event.keystroke.key == "/" {
+                    window.focus(&field, cx);
+                    cx.stop_propagation();
                     return;
                 }
                 if this.on_key(event.keystroke.key.as_str(), cx) {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.backdrop())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(
                 div()
@@ -783,44 +802,38 @@ impl Render for DjPage {
                     .left_0()
                     .size_full()
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .px(dp(self.frame.margin()))
                     .child(column),
             )
     }
 }
 
-/// The Lucide `mic-vocal` mark of the voice. While the voice plays (and motion is not reduced) its opacity
-/// follows [`voice_breath`]; otherwise it is still.
+/// The DJ of the head: it opens its mouth only while the voice really plays and nods to the low end of what is
+/// being heard (D-054). Still in silence, with reduced motion and in a window that is not the active one.
 #[derive(IntoElement)]
-struct VoiceMark {
-    color: Hsla,
-    live: bool,
+struct LiveDj {
+    speaking: bool,
 }
 
-impl RenderOnce for VoiceMark {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let Self { color, live } = self;
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
-                let ms = if live && window.is_window_active() {
-                    cx.try_global::<MotionClock>().filter(|c| !c.reduce_motion()).map(MotionClock::elapsed_ms)
-                } else {
-                    None
-                };
-                let mut tint = color;
-                if let Some(ms) = ms {
-                    tint.a *= voice_breath(ms);
-                    request_refresh(window, cx, VOICE_STEP_MS);
-                }
-                icons::paint(icons::LYRICS, bounds, tint, window, cx);
-            },
+/// How far the DJ nods on the strongest beat, in dp, and how often it looks at the sound.
+const NOD: f32 = 5.0;
+const NOD_STEP_MS: u64 = 50;
+
+impl RenderOnce for LiveDj {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let still = crate::motion::reduced(cx) || !window.is_window_active();
+        let beat = psytify_core::player::level::levels().filter(|_| !still).map_or(0.0, |[low, _, _]| low);
+        if beat > 0.0 || (self.speaking && !still) {
+            request_refresh(window, cx, NOD_STEP_MS);
+        }
+        let nod = crate::motion::follow("dj-nod", beat, MOTION_FAST, window, cx);
+        div().flex_none().relative().size(dp(FACE)).child(
+            gpui::img(crate::md::brand::dj_character(self.speaking))
+                .absolute()
+                .left_0()
+                .top(dp(NOD * nod))
+                .size(dp(FACE))
+                .object_fit(gpui::ObjectFit::Contain),
         )
-        .flex_none()
-        .size(dp(16.0))
     }
 }
 
@@ -884,7 +897,7 @@ impl RenderOnce for Pick {
         let v = wired.visual;
         let t = v.hover_t;
         let (fill, text, icon) = if self.selected {
-            (md::c(scheme.surface_container_highest), md::c(scheme.on_surface), md::c(scheme.primary))
+            (md::c(scheme.on_surface), md::window(), md::window())
         } else if v.pressed {
             (md::alpha(scheme.on_surface, 0.16), md::c(scheme.on_surface), md::c(scheme.on_surface))
         } else {
@@ -911,7 +924,6 @@ impl RenderOnce for Pick {
             .whitespace_nowrap()
             .id_type(if self.compact { SECONDARY_BODY } else { TRACK_TITLE });
         if self.selected {
-            pill = hairline_border(pill, hairline(window)).border_color(md::alpha(scheme.primary, 0.55));
             pill = pill.font_weight(geist_weight(500));
         }
         if let Some(glyph) = self.glyph {
@@ -919,7 +931,7 @@ impl RenderOnce for Pick {
         }
         pill = pill.child(div().child(self.label));
         if let Some(hint) = self.hint {
-            pill = pill.child(div().id_type(METADATA).text_color(muted()).child(hint));
+            pill = pill.child(div().id_type(METADATA).text_color(text.opacity(0.7)).child(hint));
         }
         let ring = if v.force_ring {
             static_ring(identity::shape::PILL)
@@ -966,9 +978,9 @@ impl RenderOnce for SetTile {
         ));
         let number = div().id_type(METADATA).text_color(if now { md::c(scheme.primary) } else { muted() });
         let number = if now {
-            number.child(format!("{:02} · ORA", self.number))
+            number.child(format!("{} · Ora", self.number))
         } else {
-            number.child(format!("{:02}", self.number))
+            number.child(self.number.to_string())
         };
         let mut tile = wired
             .element
@@ -1010,29 +1022,16 @@ mod tests {
 
     #[test]
     fn phase_status_reports_expected_labels_and_live_flags() {
-        assert_eq!(phase_status(DjPhase::Idle), ("DJ IN PAUSA", false));
-        assert_eq!(phase_status(DjPhase::Preparing), ("PREPARO IL SET", true));
-        assert_eq!(phase_status(DjPhase::Speaking), ("DJ IN ONDA", true));
-        assert_eq!(phase_status(DjPhase::Playing), ("IN RIPRODUZIONE", true));
-    }
-
-    #[test]
-    fn the_speaker_label_follows_the_real_phase() {
-        assert_eq!(speaker_label(DjVoice::Diego, DjPhase::Speaking, false), "DJ · DIEGO STA PARLANDO");
-        assert_eq!(
-            speaker_label(DjVoice::Isabella, DjPhase::Preparing, false),
-            "DJ · ISABELLA PREPARA IL SET"
-        );
-        assert_eq!(speaker_label(DjVoice::Diego, DjPhase::Playing, true), "DJ · VOCE DISATTIVATA");
-        assert_eq!(speaker_label(DjVoice::Giuseppe, DjPhase::Playing, false), "DJ · ULTIMO INTERVENTO");
+        assert_eq!(phase_status(DjPhase::Idle), ("DJ in pausa", false));
+        assert_eq!(phase_status(DjPhase::Preparing), ("Preparo il set", true));
+        assert_eq!(phase_status(DjPhase::Speaking), ("In onda", true));
+        assert_eq!(phase_status(DjPhase::Playing), ("In onda", true));
     }
 
     #[test]
     fn the_set_lines_count_from_one_and_never_say_nessun_brano() {
-        assert_eq!(stage_label(Some(1), 5), "ORA IN ONDA · 02/05");
-        assert_eq!(stage_label(None, 5), "A SEGUIRE");
-        assert_eq!(set_line(2, Some(0), 5), "SET 2 · BRANO 1/5");
-        assert_eq!(set_line(0, None, 5), "SET 1 · 5 BRANI");
+        assert_eq!(set_line(2, Some(0), 5), "Set 2 · 1 di 5");
+        assert_eq!(set_line(0, None, 5), "Set 1 · 5 brani");
     }
 
     #[test]
@@ -1083,11 +1082,28 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_breath_stays_in_range_and_moves() {
-        let samples: Vec<f32> = (0..14).map(|step| voice_breath(step * 100)).collect();
-        assert!(samples.iter().all(|a| (0.55..=1.0).contains(a)));
-        assert!(samples.iter().any(|a| (a - samples[0]).abs() > 0.2), "the breath must move");
-        assert_eq!(voice_breath(0), voice_breath(1400), "a whole cycle returns");
+    fn every_suggestion_is_a_request_the_dj_understands() {
+        for text in SUGGESTIONS {
+            let request = psytify_core::command::DjRequest::parse(text);
+            assert!(request.is_some_and(|request| !request.queries().is_empty()), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_request_line_says_what_became_of_it() {
+        let ask = |state| ask_line(&DjAsk { text: "jazz".to_owned(), state });
+        assert!(ask(DjAskState::Searching).contains("«jazz»"));
+        assert!(ask(DjAskState::NotFound).contains("non ho trovato"));
+        assert_ne!(ask(DjAskState::Playing), ask(DjAskState::Searching));
+    }
+
+    #[test]
+    fn what_the_dj_says_is_as_large_as_it_fits() {
+        assert_eq!(speech_size("Ciao, partiamo.", 400.0, 170.0), (SPEECH[0], None));
+        let long = "Restiamo sulla dance degli anni ottanta con un brano che conosci bene. ".repeat(3);
+        let ((size, _), clamp) = speech_size(&long, 400.0, 170.0);
+        assert!(size < 22.0 && clamp.is_none(), "{size} {clamp:?}");
+        assert_eq!(speech_size(&long.repeat(4), 300.0, 90.0), (SPEECH[2], Some(4)));
     }
 
     #[test]
@@ -1108,7 +1124,7 @@ mod tests {
             set_number: 3,
             ..DjView::default()
         };
-        assert_eq!(idle_summary(&dj), "VIBE ENERGIA · VOCE ISABELLA");
+        assert_eq!(idle_summary(&dj), "Vibe Energia · Voce Isabella");
         assert_eq!(set_playlist_name(&dj), "Psytify DJ · Notturno #3");
     }
 }

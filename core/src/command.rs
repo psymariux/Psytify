@@ -2,7 +2,7 @@
 //! its own enum, declared in its module of the state: a new domain adds variants only there,
 //! never here.
 
-pub use crate::dj::{DjCmd, DjVibe, DjVoice};
+pub use crate::dj::{DjCmd, DjRequest, DjVibe, DjVoice, MAX_REQUEST_CHARS};
 #[cfg(feature = "video")]
 pub use crate::state::video::VideoCmd;
 pub use crate::state::{

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,16 +35,22 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +59,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -61,6 +69,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -89,6 +99,7 @@ import dev.psytify.app.ui.icon.Lyrics
 import dev.psytify.app.ui.icon.Moon
 import dev.psytify.app.ui.icon.PlayArrow
 import dev.psytify.app.ui.icon.PlaylistAdd
+import dev.psytify.app.ui.icon.Send
 import dev.psytify.app.ui.icon.SimpIcons
 import dev.psytify.app.ui.icon.SkipNext
 import dev.psytify.app.ui.icon.Stop
@@ -129,7 +140,7 @@ internal fun DjStage(dj: DjSnapshot?, core: PsytifyCore, onClose: () -> Unit) {
     val on = dj?.active == true
     Box(Modifier.fillMaxSize().background(colors.background).semantics { paneTitle = "DJ" }) {
         CoverBackdrop(dj?.backdropCoverUrl, DjScrim)
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             DjTopRow(dj, onClose)
             Column(
                 Modifier
@@ -140,6 +151,7 @@ internal fun DjStage(dj: DjSnapshot?, core: PsytifyCore, onClose: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S5),
             ) {
                 if (dj != null && on) DjOnAir(dj, core) else DjHero(dj)
+                DjRequest(dj, core)
                 Spacer(Modifier.height(PsytifyLayout.S2))
             }
             DjDock(dj, core)
@@ -244,6 +256,46 @@ private fun DjOnAir(dj: DjSnapshot, core: PsytifyCore) {
         DjVoiceBlock(dj)
         dj.error?.let { DjError(it) }
         if (dj.tracks.isNotEmpty()) DjSet(dj, core)
+    }
+}
+
+/** The requests offered as pills, the same as the desktop's. */
+private val Suggestions = listOf("Rock anni 80", "Jazz per la sera", "Qualcosa per studiare", "Rap italiano per allenarmi")
+
+/** «Chiedi al DJ»: a genre, an artist, a mood in one's own words, some examples, and what became of the request. */
+@Composable
+private fun DjRequest(dj: DjSnapshot?, core: PsytifyCore) {
+    val focus = LocalFocusManager.current
+    var text by remember { mutableStateOf("") }
+    val asking = dj?.asking == true
+    val ask = { request: String ->
+        if (request.isNotBlank() && !asking) {
+            core.dj(DjAction.Ask(request.trim()))
+            text = ""
+            focus.clearFocus()
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(PsytifyLayout.S3)) {
+        Text("Chiedi al DJ", style = PsytifyText.SECTION_TITLE, color = MaterialTheme.colorScheme.onSurface)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2)) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                shape = MoonShapes.Pill,
+                placeholder = { Text("Un genere, un artista, un umore…", style = PsytifyText.SECONDARY_BODY, color = muted(), maxLines = 1) },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { ask(text) }),
+                modifier = Modifier.weight(1f),
+            )
+            RoundIconButton(SimpIcons.Send, "Chiedi", { ask(text) })
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(PsytifyLayout.S2)) {
+            itemsIndexed(Suggestions, key = { _, suggestion -> suggestion }) { _, suggestion ->
+                PickPill(label = suggestion, icon = null, selected = false, height = PsytifyLayout.CONTROL, onClick = { ask(suggestion) })
+            }
+        }
+        dj?.askLine?.let { Text(it, style = PsytifyText.SECONDARY_BODY, color = muted()) }
     }
 }
 
@@ -508,7 +560,7 @@ private fun PickPill(label: String, icon: ImageVector?, selected: Boolean, heigh
     }
 }
 
-/** The Lucide glyph of a vibe: Auto `sparkles`, Energia `zap`, Notturno `moon`, Classici `history`, Scoperta `compass`, Focus `focus`. */
+/** The glyph of a vibe: Auto `sparkles`, Energia `zap`, Notturno `moon`, Classici `history`, Scoperta `compass`, Focus `focus`. */
 internal fun vibeIcon(vibe: DjVibe): ImageVector = when (vibe) {
     DjVibe.AUTO -> SimpIcons.Insights
     DjVibe.ENERGIA -> SimpIcons.Bolt

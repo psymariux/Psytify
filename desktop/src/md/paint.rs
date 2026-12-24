@@ -60,27 +60,42 @@ pub fn banded_vertical(top: Hsla, bottom: Hsla, steps: u32) -> Div {
     }))
 }
 
-/// Rounds a panel's corners whatever its content paints (GPUI clips to rectangles): four small pieces of the
-/// window colour laid over the corners, `edge` dp onto the gutter, whose inner edge has `radius`. Only the
-/// corners are painted (a frame around the whole panel made every redraw fill its full area again, which a
-/// software renderer pays for on every frame). It takes no mouse events. The gutter must be at least `edge`.
-pub fn corner_mask(radius: f32, edge: f32, window: Hsla) -> Div {
-    use gpui::px;
+/// Rounds a panel's corners whatever its content paints (GPUI clips to rectangles): the four pieces between each
+/// square corner and its arc, in the colour behind the panel. Only the corners are painted, so a redraw costs
+/// nothing elsewhere, and it takes no mouse events.
+pub fn corner_mask(radius: f32, behind: Hsla) -> gpui::Canvas<()> {
+    use gpui::{PathBuilder, Styled, point};
 
-    use crate::theme::dp;
-    let side = dp(radius + edge);
-    let (edge, outer) = (dp(edge), dp(radius + edge));
-    let piece = || div().absolute().size(side).border_color(window);
-    div()
-        .absolute()
-        .top(-edge)
-        .left(-edge)
-        .right(-edge)
-        .bottom(-edge)
-        .child(piece().top(px(0.)).left(px(0.)).border_t(edge).border_l(edge).rounded_tl(outer))
-        .child(piece().top(px(0.)).right(px(0.)).border_t(edge).border_r(edge).rounded_tr(outer))
-        .child(piece().bottom(px(0.)).left(px(0.)).border_b(edge).border_l(edge).rounded_bl(outer))
-        .child(piece().bottom(px(0.)).right(px(0.)).border_b(edge).border_r(edge).rounded_br(outer))
+    /// The control point of a cubic that draws a quarter of a circle.
+    const ARC: f32 = 0.552_284_8;
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let side = crate::theme::dp(radius);
+            let (left, top) = (bounds.origin.x, bounds.origin.y);
+            let (right, bottom) = (left + bounds.size.width, top + bounds.size.height);
+            for (x, y, dx, dy) in [
+                (left, top, 1.0, 1.0),
+                (right, top, -1.0, 1.0),
+                (left, bottom, 1.0, -1.0),
+                (right, bottom, -1.0, -1.0),
+            ] {
+                let at = |u: f32, v: f32| point(x + side * (u * dx), y + side * (v * dy));
+                let mut path = PathBuilder::fill();
+                path.move_to(at(0.0, 0.0));
+                path.line_to(at(1.0, 0.0));
+                path.cubic_bezier_to(at(0.0, 1.0), at(1.0 - ARC, 0.0), at(0.0, 1.0 - ARC));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, behind);
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ Only palette colours (Constitution section 3); the mark never takes a gradient o
 |---|---|---|
 | Mark on dark | `#EAE9E6` | text-primary |
 | App icon tile, Android adaptive background | `#0B0B0C` | background |
-| Wordmark tittle on dark | `#B5A08A` | accent-warm |
+| Wordmark tittle on dark | `#FF8552` | accent-warm |
 | Mark and wordmark on light | `#0B0B0C` | background, as the ink |
 | Mono files | `currentColor` | whatever the surface's text colour is |
 
@@ -51,7 +51,7 @@ alpha and tints them itself.
 | `psytify-mark-small.svg` | the small drawing, `#EAE9E6`, 16 to 31 px on dark |
 | `psytify-mark-mono.svg`, `psytify-mark-mono-small.svg` | one path, `fill="currentColor"`: tray, notifications, themed or dynamic-colour surfaces, light backgrounds. The first one is also the source of the Android `SimpIcons.PsytifyMark` |
 | `psytify-wordmark.svg` | mark + "Psytify", one colour `#0B0B0C`, for light backgrounds |
-| `psytify-wordmark-on-dark.svg` | the same in `#EAE9E6` with the `#B5A08A` tittle, for dark backgrounds. Source |
+| `psytify-wordmark-on-dark.svg` | the same in `#EAE9E6` with the `#FF8552` tittle, for dark backgrounds. Source |
 | `psytify-icon.svg`, `psytify-icon-small.svg` | the app icon (rounded tile); the full one is `design/assets/psytify.svg`, the small one fills 16, 24 and 32 in `icons/psytify.ico` (16, 24, 32, 48, 256) |
 | `psytify-icon-foreground.svg`, `-background.svg`, `-monochrome.svg` | Android adaptive icon, 108 x 108; the foreground and monochrome layers stay inside the 66 dp safe circle |
 | `directions/lava-lamp-p/` | the previous mark (lava-lamp P) and its files, archive only |

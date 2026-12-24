@@ -31,6 +31,8 @@ pub struct DjScriptContext<'a> {
     pub tracks: &'a [Track],
     /// Picks the variants: the same seed gives the same script.
     pub seed: u64,
+    /// What the listener asked for, when this set answers a request: it is said instead of the mood.
+    pub request: Option<&'a str>,
 }
 
 /// A sentence and how soon it goes when the script is too long (0: never).
@@ -80,7 +82,10 @@ pub fn generate_dj_script(ctx: &DjScriptContext<'_>) -> String {
     } else {
         parts.push(Part::keep(transition(who, &mut pick)));
     }
-    parts.push(Part::optional(mood_line(ctx.vibe, first, &mut pick), 2));
+    match ctx.request.map(speakable).filter(|asked| !asked.is_empty()) {
+        Some(asked) => parts.push(Part::keep(request_line(&asked, &mut pick))),
+        None => parts.push(Part::optional(mood_line(ctx.vibe, first, &mut pick), 2)),
+    }
     if let Some((title, artist)) = named.first() {
         parts.push(Part::keep(opening_track_line(title, artist, first, &mut pick)));
     }
@@ -200,6 +205,16 @@ fn transition(who: Option<&str>, pick: &mut Picker) -> String {
         "Cambio di scena{, n}.",
     ];
     with_name(pick.of(options), who)
+}
+
+fn request_line(asked: &str, pick: &mut Picker) -> String {
+    pick.of(&[
+        "Mi hai chiesto {r}, eccoti servito.",
+        "Richiesta ricevuta, si va di {r}.",
+        "Volevi {r}, ci penso io.",
+        "Hai detto {r}, ottima idea.",
+    ])
+    .replace("{r}", asked)
 }
 
 fn mood_line(vibe: DjVibe, first: bool, pick: &mut Picker) -> String {
@@ -474,7 +489,28 @@ mod tests {
             top_artist: Some(("Sara Bianchi", 47)),
             tracks: &tracks,
             seed,
+            request: None,
         })
+    }
+
+    #[test]
+    fn a_request_is_said_instead_of_the_mood() {
+        let tracks = tracks();
+        for seed in 0..40 {
+            let text = generate_dj_script(&DjScriptContext {
+                display_name: None,
+                hour: 20,
+                vibe: DjVibe::Energia,
+                voice: DjVoice::Diego,
+                set_number: 2,
+                top_artist: None,
+                tracks: &tracks,
+                seed,
+                request: Some("rock anni 80"),
+            });
+            assert!(text.contains("rock anni 80"), "{text}");
+            assert!(text.chars().count() <= TARGET_SCRIPT_CHARS, "{text}");
+        }
     }
 
     #[test]
@@ -583,6 +619,7 @@ mod tests {
             top_artist: None,
             tracks: &[],
             seed: 3,
+            request: None,
         });
         assert!(
             !text.is_empty() && !text.contains(" ,") && !text.contains("{") && !text.contains("  "),
@@ -597,6 +634,7 @@ mod tests {
             top_artist: None,
             tracks: &tracks()[..1],
             seed: 3,
+            request: None,
         });
         assert!(!odd.contains("xX_"), "a name a voice cannot say is left out: {odd}");
         assert!(!odd.contains(" ,") && !odd.contains("{"), "{odd}");
@@ -623,6 +661,7 @@ mod tests {
                 top_artist: Some(("Un artista con un nome altrettanto lungo e articolato", 9)),
                 tracks: &tracks,
                 seed,
+                request: None,
             });
             assert!(text.chars().count() <= MAX_DJ_SCRIPT_CHARS, "{text}");
             assert!(text.ends_with(['.', '!']), "{text}");
@@ -675,6 +714,7 @@ mod tests {
             top_artist: None,
             tracks: &t,
             seed: 5,
+            request: None,
         });
         assert!(!text.contains(" ,") && !text.contains("  "), "{text}");
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 pub use crate::collab::{CollabBundle, CollabContributor, CollabPlaylistMeta, CollabRole, CollabTrack};
 pub use crate::connect::DeviceKind;
-pub use crate::dj::{DjPhase, DjVibe, DjView, DjVoice};
+pub use crate::dj::{DjAsk, DjAskState, DjPhase, DjVibe, DjView, DjVoice};
 pub use crate::mixes::{MixKind, PersonalMix};
 pub use crate::offline::{LocalFile, Lost, LostReason, SavedTrack};
 #[cfg(feature = "video")]

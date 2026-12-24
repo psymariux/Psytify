@@ -36,8 +36,10 @@ pub enum RowArt {
     Round(Option<SharedString>),
     /// A sprite on a `GRAPHITE` field (the heart of «Brani che ti piacciono»), tinted `ICON_ACTIVE`.
     Sprite(&'static str),
-    /// A sprite in the accent on a soft accent wash: a feature entry (the DJ) among plain library rows.
+    /// A sprite cut out of a solid accent tile: *Brani che ti piacciono*, as on its own page (D-049).
     Accent(&'static str),
+    /// The DJ's own picture.
+    Dj,
     /// A monochrome glyph or brand mark on a `surface-container-highest` tile.
     Glyph(Glyph),
     /// No art (a ranking of names, where the index is already there).
@@ -227,13 +229,18 @@ pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
                 .flex_none()
                 .size(dp(side))
                 .rounded(dp(radius))
-                .bg(md::alpha(scheme.primary, 0.18))
+                .bg(md::c(scheme.primary))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(glyph, md::c(scheme.primary)).size((side * 0.5).clamp(16.0, 32.0)))
+                .child(Icon::new(glyph, md::c(scheme.on_primary)).size((side * 0.46).clamp(16.0, 72.0)))
                 .into_any_element()
         }
+        RowArt::Dj => gpui::img(crate::md::brand::dj_icon())
+            .flex_none()
+            .size(dp(side))
+            .rounded(dp(radius))
+            .into_any_element(),
         RowArt::Glyph(glyph) => {
             let tint = md::c(scheme.on_surface);
             div()
@@ -300,7 +307,7 @@ impl RenderOnce for ListRow {
                 (None, false) => div()
                     .id_type(identity::typography::NUMERIC)
                     .text_color(md::c(scheme.on_surface_variant))
-                    .child(SharedString::from(format!("{:02}", self.index.unwrap_or_default())))
+                    .child(SharedString::from(self.index.unwrap_or_default().to_string()))
                     .into_any_element(),
             };
             row =

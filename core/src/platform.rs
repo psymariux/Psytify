@@ -17,7 +17,7 @@ pub fn set_url_opener(open: impl Fn(&str) -> bool + Send + Sync + 'static) {
 pub fn open_url(url: &str) -> bool {
     match URL_OPENER.get() {
         Some(open) => open(url),
-        None => open::that_detached(url).is_ok(),
+        None => launch(url.as_ref()),
     }
 }
 
@@ -30,5 +30,27 @@ pub fn open_path(path: &std::path::Path) -> bool {
         false
     }
     #[cfg(not(target_os = "android"))]
-    open::that_detached(path).is_ok()
+    launch(path.as_os_str())
+}
+
+/// Starts the system's opener for `target` and lets it go. On Linux without the variables the client gave itself
+/// ([`crate::launch`]): a browser that inherited them would lose its graphics acceleration.
+fn launch(target: &std::ffi::OsStr) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+
+        let ours = crate::launch::added_variables();
+        if !ours.is_empty() {
+            return open::commands(target).into_iter().any(|mut command| {
+                for name in &ours {
+                    command.env_remove(name);
+                }
+                command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+                command.spawn().map(|mut child| std::thread::spawn(move || child.wait())).is_ok()
+            });
+        }
+    }
+    open::that_detached(target).is_ok()
 }

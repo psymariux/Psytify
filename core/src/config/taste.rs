@@ -72,6 +72,16 @@ pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// How far the listener's clock is from UTC now, in seconds: what the DJ calls evening is their evening.
+pub fn local_offset_secs() -> i64 {
+    i64::from(chrono::Local::now().offset().local_minus_utc())
+}
+
+/// The hour (0-23) on the listener's clock.
+pub fn local_hour() -> u32 {
+    chrono::Timelike::hour(&chrono::Local::now())
+}
+
 /// Changes the cover of the tracks the catalog has just sent back with another one (or none).
 /// `true` if something changed.
 pub fn patch_covers(tracks: &mut [Track], fresh: &HashMap<Uuid, Option<String>>) -> bool {

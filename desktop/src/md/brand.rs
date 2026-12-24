@@ -21,13 +21,31 @@ const MARK_SMALL: Glyph = Glyph::from_static(
 const WORDMARK: &str = include_str!("../../../design/assets/brand/psytify-wordmark-on-dark.svg");
 /// The three-layer mark (headphones, fringe, eye) in one colour each, for the opening animation.
 const MARK_LAYERED: &str = include_str!("../../../design/assets/brand/psytify-mark.svg");
-/// The dedicated Psytify DJ app icon (turntable mark).
+/// The DJ's small mark: the character on its own ground (`design/tools/dj.py`, D-049).
 const DJ_ICON: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-icon.png");
+/// The DJ's character with nothing behind it: listening, and speaking.
+const DJ_LISTENING: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-listening.png");
+const DJ_SPEAKING: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-speaking.png");
 
-/// Cached dedicated DJ app icon image.
+fn png(bytes: &[u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+}
+
+/// The DJ's small square mark.
 pub fn dj_icon() -> Arc<Image> {
     static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-    IMAGE.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, DJ_ICON.to_vec()))).clone()
+    IMAGE.get_or_init(|| png(DJ_ICON)).clone()
+}
+
+/// The DJ's character: its mouth is open only while its voice is really playing (`speaking`).
+pub fn dj_character(speaking: bool) -> Arc<Image> {
+    static LISTENING: OnceLock<Arc<Image>> = OnceLock::new();
+    static SPEAKING: OnceLock<Arc<Image>> = OnceLock::new();
+    if speaking {
+        SPEAKING.get_or_init(|| png(DJ_SPEAKING)).clone()
+    } else {
+        LISTENING.get_or_init(|| png(DJ_LISTENING)).clone()
+    }
 }
 
 /// Raster height of the wordmark (its width follows the 762.3 x 240 view box).
@@ -103,14 +121,27 @@ pub const WORD_RATIO: f32 = WORD_VIEW.2 / WORD_VIEW.3;
 const WORD_VIEW: (f32, f32, f32, f32) = (250.0, 56.0, 477.0, 138.0);
 
 /// The word image (see [`WORD_RATIO`]).
-pub fn word() -> Arc<Image> {
-    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
-            let width = (WORDMARK_H as f32 * WORD_RATIO).round() as u32;
-            Arc::new(Image::from_bytes(ImageFormat::Svg, sized(&word_svg(WORDMARK), width, WORDMARK_H)))
-        })
-        .clone()
+///
+/// `dark`: all in the window's near-black, for a ground in the accent (the opening animation, D-049).
+pub fn word(dark: bool) -> Arc<Image> {
+    static LIGHT: OnceLock<Arc<Image>> = OnceLock::new();
+    static DARK: OnceLock<Arc<Image>> = OnceLock::new();
+    let image = |svg: &str| {
+        let width = (WORDMARK_H as f32 * WORD_RATIO).round() as u32;
+        Arc::new(Image::from_bytes(ImageFormat::Svg, sized(svg, width, WORDMARK_H)))
+    };
+    if dark {
+        DARK.get_or_init(|| image(&on_accent(&word_svg(WORDMARK)))).clone()
+    } else {
+        LIGHT.get_or_init(|| image(&word_svg(WORDMARK))).clone()
+    }
+}
+
+/// `svg` with every fill in the window's background colour.
+fn on_accent(svg: &str) -> String {
+    use psytify_design::identity::palette::{ACCENT_WARM, BACKGROUND, TEXT_PRIMARY};
+    let hex = |c: psytify_design::tokens::color::Rgba| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+    svg.replace(&hex(TEXT_PRIMARY), &hex(BACKGROUND)).replace(&hex(ACCENT_WARM), &hex(BACKGROUND))
 }
 
 /// The lockup's SVG without its mark group and with the view box cropped to the letters.
@@ -155,7 +186,7 @@ mod tests {
             "the letters and the tittle, not the mark's three layers"
         );
         assert!(svg.contains("viewBox=\"250 56 477 138\""), "{}", &svg[..120.min(svg.len())]);
-        assert!(svg.contains("B5A08A") || svg.contains("b5a08a"), "the warm tittle stays");
+        assert!(svg.contains("FF8552"), "the warm tittle stays");
     }
 
     #[test]
@@ -186,7 +217,15 @@ mod tests {
     }
 
     #[test]
-    fn the_dj_icon_is_a_valid_png() {
-        assert!(super::DJ_ICON.starts_with(b"\x89PNG\r\n\x1a\n"));
+    fn the_word_on_the_accent_has_one_dark_colour() {
+        let svg = super::on_accent(&super::word_svg(super::WORDMARK));
+        assert!(svg.contains("#0B0B0C") && !svg.contains("#EAE9E6") && !svg.contains("#FF8552"));
+    }
+
+    #[test]
+    fn the_dj_pictures_are_valid_pngs() {
+        for bytes in [super::DJ_ICON, super::DJ_LISTENING, super::DJ_SPEAKING] {
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
     }
 }

@@ -14,6 +14,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -35,6 +36,8 @@ pub const JUMP_DISTANCE: usize = 1024 * 1024;
 pub const JUMP_LEAD: usize = 256 * 1024;
 /// Maximum wait for a block: beyond it, the read fails instead of blocking forever.
 const READ_WAIT: Duration = Duration::from_secs(30);
+/// How often a passive reader looks whether it is still needed; bytes wake it at once.
+const PASSIVE_WAIT: Duration = Duration::from_millis(500);
 
 /// A contiguous stretch of the file, from `start`.
 #[derive(Debug)]
@@ -415,7 +418,13 @@ impl StreamBuffer {
     }
 
     pub fn reader(&self) -> StreamReader {
-        StreamReader { buffer: self.clone(), position: 0 }
+        StreamReader { buffer: self.clone(), position: 0, passive: None }
+    }
+
+    /// A reader that waits for the download without a limit and asks it for nothing: it does not unblock a warm
+    /// head and does not make the download jump. `stop` ends its wait.
+    pub fn passive_reader(&self, stop: Arc<AtomicBool>) -> StreamReader {
+        StreamReader { buffer: self.clone(), position: 0, passive: Some(stop) }
     }
 }
 
@@ -424,6 +433,8 @@ impl StreamBuffer {
 pub struct StreamReader {
     buffer: StreamBuffer,
     position: usize,
+    /// Only waits ([`StreamBuffer::passive_reader`]), until this is set.
+    passive: Option<Arc<AtomicBool>>,
 }
 
 impl StreamReader {
@@ -467,6 +478,17 @@ impl Read for StreamReader {
             }
             if state.failed || state.cancelled {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "stream interrupted"));
+            }
+            if let Some(stop) = &self.passive {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "no longer needed"));
+                }
+                state = shared
+                    .arrived
+                    .wait_timeout(state, PASSIVE_WAIT)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+                continue;
             }
             // Who reads beyond the head unblocks the download: the track is playing.
             if state.hold.take().is_some() {

@@ -1,6 +1,6 @@
 //! The DJ as the app sees it: the core's `DjView` as plain records (phase, vibe, voice, the DJ's words,
 //! the set with its covers, the track on air) and the commands the DJ stage may send. The words on the
-//! stage («DJ IN ONDA», «DJ · DIEGO STA PARLANDO», «ORA IN ONDA · 02/05») are worded here, once, from the
+//! stage («DJ in onda», «DJ · Diego sta parlando», «Ora in onda · 2 di 5») are worded here, once, from the
 //! real phase, as `desktop/src/app/dj_page.rs` words them, so the three frontends say the same thing.
 
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use psytify_core::api::Track;
 use psytify_core::command::{Command, DjCmd, PlaybackCmd};
 use psytify_core::snapshot::{
-    DjPhase as CorePhase, DjVibe as CoreVibe, DjView, DjVoice as CoreVoice, PlaybackView,
+    DjAsk, DjAskState, DjPhase as CorePhase, DjVibe as CoreVibe, DjView, DjVoice as CoreVoice, PlaybackView,
 };
 
 use crate::playback::{TrackItem, count};
@@ -146,15 +146,19 @@ pub struct DjSnapshot {
     pub backdrop_cover_url: Option<String>,
     /// Why the set could not be prepared, worded for the person; the music is not stopped by it.
     pub error: Option<String>,
-    /// «DJ IN ONDA», «PREPARO IL SET»: the stage's mono kicker.
+    /// What became of the last request («Chiedi al DJ»), worded; `None` when nothing was asked.
+    pub ask_line: Option<String>,
+    /// The request is being searched: the field waits.
+    pub asking: bool,
+    /// «DJ in onda», «PREPARO IL SET»: the stage's mono kicker.
     pub kicker: String,
-    /// «DJ · DIEGO STA PARLANDO»: who speaks, from the real phase.
+    /// «DJ · Diego sta parlando»: who speaks, from the real phase.
     pub speaker: String,
-    /// «ORA IN ONDA · 02/05», or «A SEGUIRE» before the set plays.
+    /// «Ora in onda · 2 di 5», or «A seguire» before the set plays.
     pub stage_label: String,
-    /// «SET 2 · BRANO 1/5», or «SET 2 · 5 BRANI» before the set plays.
+    /// «Set 2 · Brano 1 di 5», or «SET 2 · 5 BRANI» before the set plays.
     pub set_line: String,
-    /// «VIBE AUTO · VOCE DIEGO»: what a start will use.
+    /// «Vibe Auto · Voce Diego»: what a start will use.
     pub idle_summary: String,
 }
 
@@ -190,52 +194,63 @@ impl DjSnapshot {
                 .error
                 .as_ref()
                 .map(|err| format!("Non riesco a preparare il set ({err}). Riprova tra poco.")),
+            ask_line: view.ask.as_ref().map(ask_line),
+            asking: view.ask.as_ref().is_some_and(|ask| ask.state == DjAskState::Searching),
             kicker: kicker(view.phase).to_owned(),
             speaker: speaker(view.voice, view.phase, view.muted),
             stage_label: stage_label(current_index, set.len()),
             set_line: set_line(view.set_number, current_index, set.len()),
-            idle_summary: format!(
-                "VIBE {} · VOCE {}",
-                view.vibe.label().to_uppercase(),
-                view.voice.label().to_uppercase()
-            ),
+            idle_summary: format!("Vibe {} · Voce {}", view.vibe.label(), view.voice.label()),
         }
+    }
+}
+
+/// What became of a request, as the desktop's `dj_page::ask_line` words it.
+fn ask_line(ask: &DjAsk) -> String {
+    let text = &ask.text;
+    match &ask.state {
+        DjAskState::Searching => format!("Cerco «{text}»: intanto la musica continua."),
+        DjAskState::Playing => format!("In onda la tua richiesta: «{text}»."),
+        DjAskState::NotFound => {
+            format!("Per «{text}» non ho trovato niente. Prova con un artista o un genere.")
+        }
+        DjAskState::Failed(err) => format!("Non riesco a cercare «{text}» ({err}). Riprova tra poco."),
     }
 }
 
 /// The stage's mono kicker for the phase.
 fn kicker(phase: CorePhase) -> &'static str {
     match phase {
-        CorePhase::Idle => "DJ IN PAUSA",
-        CorePhase::Preparing => "PREPARO IL SET",
-        CorePhase::Speaking => "DJ IN ONDA",
-        CorePhase::Playing => "IN RIPRODUZIONE",
+        CorePhase::Idle => "DJ in pausa",
+        CorePhase::Preparing => "Preparo il set",
+        CorePhase::Speaking => "DJ in onda",
+        CorePhase::Playing => "In riproduzione",
     }
 }
 
 /// The small label over the caption: who speaks, from the real phase.
 fn speaker(voice: CoreVoice, phase: CorePhase, muted: bool) -> String {
-    let who = voice.label().to_uppercase();
+    let who = voice.label();
     match phase {
-        CorePhase::Speaking => format!("DJ · {who} STA PARLANDO"),
-        CorePhase::Preparing => format!("DJ · {who} PREPARA IL SET"),
-        CorePhase::Playing if muted => "DJ · VOCE DISATTIVATA".to_owned(),
-        CorePhase::Playing | CorePhase::Idle => "DJ · ULTIMO INTERVENTO".to_owned(),
+        CorePhase::Speaking => format!("DJ · {who} sta parlando"),
+        CorePhase::Preparing => format!("DJ · {who} prepara il set"),
+        CorePhase::Playing if muted => "DJ · Voce disattivata".to_owned(),
+        CorePhase::Playing | CorePhase::Idle => "DJ · Ultimo intervento".to_owned(),
     }
 }
 
 fn stage_label(index: Option<usize>, count: usize) -> String {
     match index {
-        Some(ix) => format!("ORA IN ONDA · {:02}/{count:02}", ix + 1),
-        None => "A SEGUIRE".to_owned(),
+        Some(ix) => format!("Ora in onda · {} di {count}", ix + 1),
+        None => "A seguire".to_owned(),
     }
 }
 
 fn set_line(set_number: u32, index: Option<usize>, count: usize) -> String {
     let set = set_number.max(1);
     match index {
-        Some(ix) => format!("SET {set} · BRANO {}/{count}", ix + 1),
-        None => format!("SET {set} · {count} BRANI"),
+        Some(ix) => format!("Set {set} · Brano {} di {count}", ix + 1),
+        None => format!("Set {set} · {count} brani"),
     }
 }
 
@@ -256,7 +271,7 @@ pub(crate) fn voices() -> Vec<DjVoiceOption> {
 }
 
 /// What the DJ stage's controls ask of the core.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum DjAction {
     /// «Avvia il DJ».
     Start,
@@ -273,6 +288,10 @@ pub enum DjAction {
     ToggleMute,
     /// «Cambia set».
     NextSet,
+    /// «Chiedi al DJ»: a genre, an artist, a mood, in the person's words. The core ignores a blank one.
+    Ask {
+        text: String,
+    },
 }
 
 impl DjAction {
@@ -284,6 +303,7 @@ impl DjAction {
             Self::SetVoice { voice } => DjCmd::SetVoice(voice.into()),
             Self::ToggleMute => DjCmd::ToggleMute,
             Self::NextSet => DjCmd::NextSet,
+            Self::Ask { text } => DjCmd::Ask(text),
         }
     }
 }
@@ -329,16 +349,33 @@ mod tests {
     }
 
     #[test]
+    fn a_request_reaches_the_core_and_its_outcome_is_worded() {
+        assert!(
+            matches!(DjAction::Ask { text: "jazz".into() }.command(), DjCmd::Ask(text) if text == "jazz")
+        );
+        let asked = |state| {
+            let view = DjView { ask: Some(DjAsk { text: "jazz".into(), state }), ..DjView::default() };
+            DjSnapshot::of(1, &view, None)
+        };
+        let searching = asked(DjAskState::Searching);
+        assert!(searching.asking);
+        assert!(searching.ask_line.is_some_and(|line| line.contains("«jazz»")));
+        let missing = asked(DjAskState::NotFound);
+        assert!(!missing.asking && missing.ask_line.is_some());
+        assert_eq!(DjSnapshot::of(1, &DjView::default(), None).ask_line, None);
+    }
+
+    #[test]
     fn an_idle_dj_is_an_empty_hero_with_what_a_start_will_use() {
         let snapshot = DjSnapshot::of(1, &DjView::default(), None);
         assert_eq!(snapshot.phase, DjPhase::Idle);
         assert!(!snapshot.active);
         assert!(snapshot.tracks.is_empty() && snapshot.stage.is_none() && snapshot.current.is_none());
-        assert_eq!(snapshot.kicker, "DJ IN PAUSA");
-        assert_eq!(snapshot.idle_summary, "VIBE AUTO · VOCE DIEGO");
+        assert_eq!(snapshot.kicker, "DJ in pausa");
+        assert_eq!(snapshot.idle_summary, "Vibe Auto · Voce Diego");
         // The empty set never says «nessun brano».
-        assert_eq!(snapshot.set_line, "SET 1 · 0 BRANI");
-        assert_eq!(snapshot.stage_label, "A SEGUIRE");
+        assert_eq!(snapshot.set_line, "Set 1 · 0 brani");
+        assert_eq!(snapshot.stage_label, "A seguire");
         assert_eq!(snapshot.backdrop_cover_url, None);
     }
 
@@ -355,10 +392,10 @@ mod tests {
         assert_eq!(snapshot.current.as_ref().map(|t| t.title.as_str()), Some("Track 3"));
         assert_eq!(snapshot.stage, snapshot.current);
         assert_eq!(snapshot.backdrop_cover_url, set[2].cover_url);
-        assert_eq!(snapshot.stage_label, "ORA IN ONDA · 03/05");
-        assert_eq!(snapshot.set_line, "SET 2 · BRANO 3/5");
-        assert_eq!(snapshot.speaker, "DJ · ISABELLA STA PARLANDO");
-        assert_eq!(snapshot.kicker, "DJ IN ONDA");
+        assert_eq!(snapshot.stage_label, "Ora in onda · 3 di 5");
+        assert_eq!(snapshot.set_line, "Set 2 · Brano 3 di 5");
+        assert_eq!(snapshot.speaker, "DJ · Isabella sta parlando");
+        assert_eq!(snapshot.kicker, "DJ in onda");
         assert_eq!(snapshot.played_in_set, 2);
         assert_eq!(snapshot.tracks.len(), 5);
         // The caption is the DJ's words as they are, only a blank one goes.
@@ -379,8 +416,8 @@ mod tests {
         let snapshot = DjSnapshot::of(1, &view, Some(&elsewhere));
         assert_eq!((snapshot.current_index, snapshot.current), (None, None));
         assert_eq!(snapshot.stage.as_ref().map(|t| t.title.as_str()), Some("Track 1"));
-        assert_eq!(snapshot.stage_label, "A SEGUIRE");
-        assert_eq!(snapshot.set_line, "SET 2 · 3 BRANI");
+        assert_eq!(snapshot.stage_label, "A seguire");
+        assert_eq!(snapshot.set_line, "Set 2 · 3 brani");
         // Nothing in the set and something else playing: its cover lights the stage.
         let empty = DjSnapshot::of(1, &DjView::default(), Some(&elsewhere));
         assert_eq!(empty.backdrop_cover_url, elsewhere.cover_url);
@@ -391,15 +428,15 @@ mod tests {
     fn the_speaker_follows_the_real_phase_and_the_mute() {
         let set = [track(1)];
         let mut view = view_with(&set, CorePhase::Preparing);
-        assert_eq!(DjSnapshot::of(1, &view, None).speaker, "DJ · ISABELLA PREPARA IL SET");
-        assert_eq!(DjSnapshot::of(1, &view, None).kicker, "PREPARO IL SET");
+        assert_eq!(DjSnapshot::of(1, &view, None).speaker, "DJ · Isabella prepara il set");
+        assert_eq!(DjSnapshot::of(1, &view, None).kicker, "Preparo il set");
         view.phase = CorePhase::Playing;
-        assert_eq!(DjSnapshot::of(1, &view, None).speaker, "DJ · ULTIMO INTERVENTO");
+        assert_eq!(DjSnapshot::of(1, &view, None).speaker, "DJ · Ultimo intervento");
         view.muted = true;
         let muted = DjSnapshot::of(1, &view, None);
-        assert_eq!(muted.speaker, "DJ · VOCE DISATTIVATA");
+        assert_eq!(muted.speaker, "DJ · Voce disattivata");
         assert!(muted.muted);
-        assert_eq!(muted.kicker, "IN RIPRODUZIONE");
+        assert_eq!(muted.kicker, "In riproduzione");
     }
 
     #[test]

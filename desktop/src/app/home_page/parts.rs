@@ -14,7 +14,7 @@ fn mono(text: impl Into<SharedString>) -> gpui::Div {
         .id_type(METADATA)
         .text_color(md::c(md::scheme().on_surface_variant))
         .whitespace_nowrap()
-        .child(SharedString::from(text.into().to_uppercase()))
+        .child(text.into())
 }
 
 /// *Il tuo ascolto*: three figures side by side, each a value over a mono label, with air between them (no

@@ -57,7 +57,7 @@ pub const SECTION_TITLE: Role = role("section-title", Family::GeistSans, 18.0, 2
 pub const TRACK_TITLE: Role = role("track-title", Family::GeistSans, 14.0, 15.0, 14.0, 20.0, 500);
 pub const BODY: Role = role("body", Family::GeistSans, 14.0, 14.0, 14.0, 20.0, 400);
 pub const SECONDARY_BODY: Role = role("secondary-body", Family::GeistSans, 12.0, 13.0, 13.0, 18.0, 400);
-pub const METADATA: Role = role("metadata", Family::GeistMono, 11.0, 12.0, 11.0, 14.0, 400);
+pub const METADATA: Role = role("metadata", Family::GeistSans, 11.0, 13.0, 12.0, 16.0, 400);
 pub const NUMERIC: Role = role("numeric", Family::GeistMono, 11.0, 13.0, 12.0, 16.0, 400);
 /// Japanese text takes the weight and size of the role it appears in; only the family changes.
 pub const JAPANESE_FALLBACK: Role =
@@ -95,10 +95,10 @@ mod tests {
     }
 
     #[test]
-    fn monospace_is_reserved_for_metadata_and_numbers() {
+    fn monospace_is_reserved_for_numbers() {
         for r in ALL {
             if r.family == Family::GeistMono {
-                assert!(r.name == "metadata" || r.name == "numeric", "{}", r.name);
+                assert!(r.name == "numeric", "{}", r.name);
             }
         }
     }

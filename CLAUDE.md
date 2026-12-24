@@ -1,6 +1,6 @@
 # Psytify: instructions for Claude Code
 
-- Any UI, theme, typography, icon, motion, component or Companion work: load the `psytify-design` skill and read `docs/design/PSYTIFY_DESIGN_CONSTITUTION.md` first. It is authoritative.
+- Any UI, theme, typography, icon, motion, component or Companion work: read `docs/design/PSYTIFY_DESIGN_CONSTITUTION.md` first. It is authoritative.
 - Keep everyday screens Quiet; reserve Expressive effects for listening experiences. Use tokens from `design/src/identity`, never hex values in components.
 - The interface is native GPUI (desktop) and Compose (Android). No web runtime. The 3D Companion avatar may be rendered outside GPUI if unstable.
 - Do not change the canonical palette or fonts without an entry in `docs/design/design-decisions.md`.

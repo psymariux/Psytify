@@ -1,23 +1,20 @@
 //! A personal mix's page (`Page::Mix(ix)`, Balanced intensity), opened from a card of the Home's *Creati per
-//! te* shelf (D-037, header redone in D-042): a header laid on the mix's own colour (the `field` of its lead
-//! picture, fading into the page), the mix's artwork large, the kicker, the name in display type, the
-//! description, «Creato per <nome> · 20 brani · 1 h 21 min» and who is in it, then the action row (Play,
-//! Shuffle, «Scarica tutto» with CancelBatch / RemoveTracks, «Salva come Playlist», «Rigenera») and the
-//! tracklist. There is no page of all the mixes: the Home is where they live, and Back returns to it.
+//! te* shelf (D-037): the cover head every collection has (D-055) with the mix's lead picture, its description,
+//! «Creato per <nome> · 20 brani · 1 h 21 min», then the action row (Play, Shuffle, «Scarica tutto» with
+//! CancelBatch / RemoveTracks, «Salva come Playlist», «Rigenera») and the tracklist. There is no page of all the
+//! mixes: the Home is where they live, and Back returns to it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, ListState,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, list,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::mixes::PersonalMix;
 use psytify_core::snapshot::{DownloadsView, PlaybackView};
-use psytify_design::identity;
-use psytify_design::identity::space::{S1, S2, S3, S5, S6, S7};
-use psytify_design::identity::typography::{BODY, METADATA, SECONDARY_BODY};
+use psytify_design::identity::space::S5;
 use psytify_design::sprite;
 use uuid::Uuid;
 
@@ -32,19 +29,16 @@ use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::Frame;
 use crate::components::indicators::PlayState;
-use crate::components::mix_card::{mix_art, usable_covers};
+use crate::components::mix_card::usable_covers;
 use crate::components::overlay::EmptyState;
-use crate::components::page_header::hero_button;
+use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::PageTitle;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::md::moonlit;
-use crate::md::paint::smooth_vertical;
-use crate::md::swatches::Swatches;
 use crate::notices::Notice;
-use crate::theme::{IdText, dp, md, r};
+use crate::theme::{dp, md};
 
 /// Minimum inner width (dp) to show the album column in the Mix detail tracklist.
 const ALBUM_COLUMN_MIN: f32 = 640.0;
@@ -73,9 +67,6 @@ pub fn made_for(name: Option<&str>) -> String {
         None => "Creato per te".to_owned(),
     }
 }
-
-/// The art's side in the mix page's header.
-const ART: f32 = 280.0;
 
 /// Formats the metadata line for the Mix detail header (`"20 brani · 1 h 12 min"`). Pure.
 pub fn mix_meta(mix: &PersonalMix) -> SharedString {
@@ -115,8 +106,6 @@ pub struct MixesPage {
     detail_texts: Vec<RowText>,
     detail_meta: SharedString,
     detail_download_label: Option<&'static str>,
-    /// The colour of each mix's lead picture (the header's field).
-    swatches: Swatches,
     /// Who the mixes are made for (the signed-in profile's name).
     listener: Option<SharedString>,
     list: ListState,
@@ -150,7 +139,6 @@ impl MixesPage {
             detail_texts: Vec::new(),
             detail_meta: SharedString::default(),
             detail_download_label: None,
-            swatches: Swatches::new(),
             listener: snapshot.social.account.profile().map(|profile| profile.display_name.clone().into()),
             list: new_list(0),
             frame: PageFrame::default(),
@@ -180,7 +168,6 @@ impl MixesPage {
         self.selected = Some(ix);
         self.selected_id = Some(mix.id.clone());
         self.rebuild_detail();
-        self.follow_lead(cx);
         to_top(&self.list);
         cx.notify();
     }
@@ -202,7 +189,6 @@ impl MixesPage {
                 .or_else(|| self.wanted.filter(|&ix| ix < self.mixes.len()));
             self.selected_id = self.selected.and_then(|ix| self.mixes.get(ix)).map(|m| m.id.clone());
             self.rebuild_detail();
-            self.follow_lead(cx);
             dirty = true;
         }
         let listener =
@@ -237,15 +223,6 @@ impl MixesPage {
         if dirty {
             cx.notify();
         }
-    }
-
-    /// Asks for the colour of the selected mix's lead picture (once per picture).
-    fn follow_lead(&mut self, cx: &mut Context<Self>) {
-        let Some(lead) = self.selected_mix().and_then(|mix| mix_covers(mix).into_iter().next()) else {
-            return;
-        };
-        let core = self.core.clone();
-        self.swatches.follow(&lead, &core, |this: &mut Self| &mut this.swatches, cx);
     }
 
     fn selected_mix(&self) -> Option<&PersonalMix> {
@@ -331,104 +308,31 @@ impl MixesPage {
     }
 
     fn detail_header(&self, mix: &PersonalMix, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let ix = self.selected.unwrap_or(0);
-        let covers = mix_covers(mix);
-        let swatch = covers.first().and_then(|lead| self.swatches.get(lead));
-        let margin = self.frame.margin();
-        let inner = self.frame.frame.inner;
-
-        // The text beside the art: kicker in the picture's bright, the name in display type, the description,
-        // «Creato per …» with the data, and who is in it.
-        let kicker_colour = swatch.map_or(md::c(scheme.primary), |swatch| md::c(swatch.bright));
-        let room = (inner - ART - S7).max(300.0);
-        let (title_size, title_line) = moonlit::title_step(&mix.title, room, moonlit::OBJECT_STEPS);
-        let muted = md::c(scheme.on_surface_variant);
-        let mut text = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id_type(METADATA)
-                    .text_color(kicker_colour)
-                    .truncate()
-                    .child(format!("MIX PERSONALE · {}", mix.kind.badge().to_uppercase())),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .pt(dp(S2))
-                    .id_type(identity::typography::DISPLAY)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(dp(title_size))
-                    .line_height(dp(title_line))
-                    .text_color(md::c(scheme.on_surface))
-                    .line_clamp(moonlit::TITLE_MAX_LINES)
-                    .text_ellipsis()
-                    .child(mix.title.clone()),
-            );
-        if !mix.description.is_empty() {
-            text = text.child(
-                div()
-                    .max_w(dp(560.0))
-                    .pt(dp(S3))
-                    .id_type(BODY)
-                    .text_color(muted)
-                    .line_clamp(2)
-                    .child(mix.description.clone()),
-            );
-        }
-        text = text
-            .child(
-                div()
-                    .pt(dp(S3))
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_x(dp(S2))
-                    .child(
-                        div()
-                            .id_type(identity::typography::TRACK_TITLE)
-                            .text_color(md::c(scheme.on_surface))
-                            .child(made_for(self.listener.as_deref())),
-                    )
-                    .child(
-                        div()
-                            .id_type(METADATA)
-                            .text_color(muted)
-                            .child(SharedString::from(format!("· {}", self.detail_meta.to_uppercase()))),
-                    ),
-            )
-            .child(
-                div()
-                    .pt(dp(S1))
-                    .id_type(SECONDARY_BODY)
-                    .text_color(muted)
-                    .line_clamp(2)
-                    .child(format!("Con {}", mix.subtitle)),
-            );
-
-        // The action row: the labelled Play leads, the round actions follow.
-        let mut actions = div().pt(dp(S5)).flex().flex_wrap().items_center().gap(dp(S3));
+        let lead = mix_covers(mix).into_iter().next();
+        let made = made_for(self.listener.as_deref());
+        let mut header = PageHeader::new(
+            HeaderArt::Cover(lead),
+            format!("Mix personale · {}", mix.kind.badge()),
+            mix.title.clone(),
+        )
+        .cover_head()
+        .room(self.frame.frame.inner)
+        .margin(self.frame.margin())
+        .caption(mix.description.clone())
+        .meta(format!("{made} · {}", self.detail_meta));
         if !mix.tracks.is_empty() {
-            actions = actions
-                .child(
-                    Button::new("mix-detail-play", "Riproduci")
-                        .primary()
-                        .icon(sprite::ICON_PLAY)
-                        .large()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(mix) = this.selected_mix() {
-                                this.core.read(cx).playback(PlaybackCmd::Play {
-                                    tracks: Arc::clone(&mix.tracks),
-                                    start: 0,
-                                });
-                            }
-                        })),
+            header = header
+                .play(
+                    "mix-detail-play",
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(mix) = this.selected_mix() {
+                            this.core
+                                .read(cx)
+                                .playback(PlaybackCmd::Play { tracks: Arc::clone(&mix.tracks), start: 0 });
+                        }
+                    }),
                 )
-                .child(
+                .action(
                     hero_button("mix-detail-shuffle", sprite::ICON_SHUFFLE)
                         .tooltip("Riproduci in ordine casuale", None)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -439,7 +343,7 @@ impl MixesPage {
                             }
                         })),
                 );
-            if let Some(dl) = HeaderDownloadAction::new(
+            if let Some(download) = HeaderDownloadAction::new(
                 "mix-detail-dl",
                 self.core.clone(),
                 Arc::clone(&mix.tracks),
@@ -447,57 +351,21 @@ impl MixesPage {
                 self.batch.clone(),
                 self.detail_download_label,
             ) {
-                actions = actions.child(dl);
+                header = header.action(download);
             }
-            actions = actions.child(
-                Button::new("mix-save-playlist", "Salva come Playlist")
-                    .secondary()
-                    .icon(sprite::ICON_PLUS)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.save_selected_as_playlist(cx);
-                    })),
+            header = header.action(
+                hero_button("mix-save-playlist", sprite::ICON_PLUS)
+                    .tooltip("Salva come playlist", None)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_selected_as_playlist(cx))),
             );
         }
-        actions = actions.child(Button::new("mix-detail-regen", "Rigenera").ghost().on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
-                this.regenerate(cx);
-            },
-        )));
-
-        let art =
-            mix_art(ART, ix + 1, mix.kind.badge(), &SharedString::from(mix.title.clone()), &covers, swatch);
-        let content = div()
-            .relative()
-            .w_full()
-            .px(dp(margin))
-            .pt(dp(S7))
-            .pb(dp(S6))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_x(dp(S7))
-                    .gap_y(dp(S5))
-                    .child(div().flex_none().rounded(r(identity::shape::HERO)).child(art))
-                    .child(div().flex_1().min_w(dp(300.0)).child(text)),
+        header
+            .action(
+                Button::new("mix-detail-regen", "Rigenera")
+                    .ghost()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.regenerate(cx))),
             )
-            .child(actions);
-
-        // The colour of the mix lies under the head and fades into the page: a surface for the artwork's own
-        // colour (D-015); nothing else of the page takes it.
-        let mut header = div().relative().w_full().flex().flex_col();
-        if let Some(swatch) = swatch {
-            header = header.child(div().absolute().top_0().left_0().size_full().child(smooth_vertical(
-                md::c(swatch.field),
-                md::window(),
-                14,
-            )));
-        }
-        header.child(content).into_any_element()
+            .into_any_element()
     }
 
     fn detail_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

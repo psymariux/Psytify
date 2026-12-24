@@ -103,10 +103,10 @@ pub const META: TypeRole = inter(13.0, 18.0, 400, 0.0, false, TextCase::AsWritte
 pub const CAPTION: TypeRole = pixel(11.0, 14.0, true, false, TextCase::Upper);
 /// Synced lyrics in the side panel: Inter 600 20 / 28.
 pub const LYRIC_PANEL: TypeRole = inter(20.0, 28.0, 600, -0.2, false, TextCase::AsWritten);
-/// Synced lyrics on the full-screen stage (D-023): Inter 600 26 / 34.
-pub const LYRIC_FULL: TypeRole = inter(26.0, 34.0, 600, -0.26, false, TextCase::AsWritten);
-/// Synced lyrics on the stage, enlarged (D-023: the stage's «Testo più grande»): Inter 600 32 / 40.
-pub const LYRIC_STAGE: TypeRole = inter(32.0, 40.0, 600, -0.32, false, TextCase::AsWritten);
+/// Synced lyrics on the full-screen stage (D-055): Inter 600 28 / 36.
+pub const LYRIC_FULL: TypeRole = inter(28.0, 36.0, 600, -0.28, false, TextCase::AsWritten);
+/// Synced lyrics on the stage, in a wide column or enlarged (D-055): Inter 600 40 / 48.
+pub const LYRIC_STAGE: TypeRole = inter(40.0, 48.0, 600, -0.40, false, TextCase::AsWritten);
 
 /// The ramp, largest first (for tests and the gallery).
 pub const RAMP: [(&str, TypeRole); 5] =

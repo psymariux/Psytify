@@ -29,25 +29,33 @@ impl Motion {
 
 /// Press and ledge collapse: instant, like a key.
 pub const MOTION_PRESS: Motion = Motion { ms: 0, curve: Curve::Step };
-/// Hover: fill, border, icon tint, the tile rise and the row actions.
-pub const MOTION_HOVER: Motion = Motion { ms: 70, curve: Curve::EaseOut };
-/// Tooltips and menus (opacity only), the toggle knob (2 steps of 50), the 3-frame steps.
-pub const MOTION_FAST: Motion = Motion { ms: 100, curve: Curve::EaseOut };
+/// Hover: fill, border, icon tint and the row actions.
+pub const MOTION_HOVER: Motion = Motion { ms: 110, curve: Curve::EaseOut };
+/// Tooltips and menus (opacity only), the toggle knob, a button giving way under the press.
+pub const MOTION_FAST: Motion = Motion { ms: 120, curve: Curve::EaseOut };
 /// Page content fade, toast, dialog (opacity + scrim), the player bar cover cross-fade.
 pub const MOTION_BASE: Motion = Motion { ms: 160, curve: Curve::EaseOut };
 /// Side panel and sidebar width, sheets; offsets quantised to `ap_device`.
 pub const MOTION_PANEL: Motion = Motion { ms: 200, curve: Curve::EaseOut };
-/// Page enter: each section rises `ENTER_RISE_AP` with opacity.
-pub const MOTION_ENTER: Motion = Motion { ms: 220, curve: Curve::EaseOut };
+/// A cover coming closer under the pointer while its play disc rises; a glyph that changes (D-054).
+pub const MOTION_LIFT: Motion = Motion { ms: 240, curve: Curve::EaseOut };
 /// Lyrics scroll, quantised to whole device pixels.
 pub const MOTION_LYRICS: Motion = Motion { ms: 280, curve: Curve::EaseOut };
+/// The selection gliding to the chosen section (D-054).
+pub const MOTION_GLIDE: Motion = Motion { ms: 300, curve: Curve::EaseOut };
+/// Page enter: each section rises `ENTER_RISE_AP` with opacity; a turned page of covers.
+pub const MOTION_ENTER: Motion = Motion { ms: 360, curve: Curve::EaseOut };
+/// One track giving way to the next: the covers dissolve and the texts rise (D-054).
+pub const MOTION_TRACK: Motion = Motion { ms: 420, curve: Curve::EaseOut };
+/// How much closer a cover comes under the pointer.
+pub const COVER_ZOOM: f32 = 0.06;
 
 /// Delay between two sections of a page enter.
 pub const STAGGER_MS: u32 = 40;
 /// At most this many stagger steps: later sections start with the sixth.
 pub const STAGGER_MAX_STEPS: u32 = 6;
 /// How far a section rises when a page enters, in AP.
-pub const ENTER_RISE_AP: u32 = 4;
+pub const ENTER_RISE_AP: u32 = 14;
 /// Frames of a stepped move (the tile play button, the selection marker).
 pub const STEP_FRAMES: u32 = 3;
 
@@ -64,14 +72,17 @@ pub const PROGRESS_TICK_MS: u32 = 250;
 pub const SPRITE_FRAME_MIN_MS: u32 = 80;
 
 /// Named UI transitions, for the tests.
-pub const ALL: [(&str, Motion); 7] = [
+pub const ALL: [(&str, Motion); 10] = [
     ("MOTION_PRESS", MOTION_PRESS),
     ("MOTION_HOVER", MOTION_HOVER),
     ("MOTION_FAST", MOTION_FAST),
     ("MOTION_BASE", MOTION_BASE),
     ("MOTION_PANEL", MOTION_PANEL),
-    ("MOTION_ENTER", MOTION_ENTER),
+    ("MOTION_LIFT", MOTION_LIFT),
     ("MOTION_LYRICS", MOTION_LYRICS),
+    ("MOTION_GLIDE", MOTION_GLIDE),
+    ("MOTION_ENTER", MOTION_ENTER),
+    ("MOTION_TRACK", MOTION_TRACK),
 ];
 
 /// `EaseOut` at `t` in 0..=1: solves the bezier's x for `t` (Newton, then bisection) and returns y.

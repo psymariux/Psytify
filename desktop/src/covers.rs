@@ -8,8 +8,8 @@
 //! the image is there, or if it never comes, the drawn placeholder stays (no fake image).
 //!
 //! A cover drawn larger than 128 device px (tiles, headers, the focus view: drawn side x zoom x scale) also
-//! asks for a tier: 256 px (up to 320 device px) or 512 px. The 256 tier comes from the same answer as the small versions when it
-//! is asked for before they arrive, otherwise from a request of its own; 512 always asks the core for it
+//! asks for a tier: 256 px (up to 320 device px), 512 px (up to 640) or 1024 px. The 256 tier comes from the same answer as the small versions when it
+//! is asked for before they arrive, otherwise from a request of its own; the larger ones always ask the core
 //! (`Core::artwork_side`). Until a tier is ready the next smaller one is drawn.
 //!
 //! Bounds: [`MAX_READY`] small covers (about 80 KB each, ~10 MB), [`MAX_KNOWN`] remembered addresses
@@ -37,10 +37,15 @@ const MEDIUM: u32 = 128;
 /// The tiers for covers drawn larger than [`MEDIUM`], in device pixels.
 const TIER_256: u32 = 256;
 const TIER_512: u32 = 512;
+/// The largest: page heads and the full-screen player (D-055).
+const TIER_1024: u32 = 1024;
+const TIERS: [u32; 3] = [TIER_256, TIER_512, TIER_1024];
+/// The light a cover throws beside it: its nearest quarter, this many device pixels wide.
+const SPILL_W: u32 = 32;
 /// Tier images kept ready, at most: a full grid of large tiles on a 2560 px screen stays under it.
 pub const MAX_TIERS: usize = 112;
-/// Bytes of the tier images, at most (a 256 is 256 KiB, a 512 is 1 MiB).
-pub const MAX_TIER_BYTES: usize = 28 * 1024 * 1024;
+/// Bytes of the tier images, at most (a 256 is 256 KiB, a 512 is 1 MiB, a 1024 is 4 MiB).
+pub const MAX_TIER_BYTES: usize = 40 * 1024 * 1024;
 /// How far a tier may be stretched before the next one is asked for: a 256 serves up to 320 device px, so
 /// grid tiles at scale 1.5 stay on 256 (a quarter of the bytes and no full-size decode each) and only
 /// headers and the focus view ask for 512.
@@ -57,9 +62,23 @@ const IN_USE: Duration = Duration::from_millis(1_500);
 pub struct CoverArt {
     small: Arc<RenderImage>,
     medium: Arc<RenderImage>,
+    /// Its light on the left and on the right.
+    spill: [Arc<RenderImage>; 2],
+}
+
+/// The side of a cover its light falls from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    Left,
+    Right,
 }
 
 impl CoverArt {
+    /// The cover's nearest quarter, mirrored and blurred: what lies beside it (D-055).
+    pub fn spill(&self, beside: Beside) -> Arc<RenderImage> {
+        Arc::clone(&self.spill[usize::from(beside == Beside::Right)])
+    }
+
     /// The smallest version that covers `device_px` device pixels of side.
     pub fn for_device_px(&self, device_px: f32) -> Arc<RenderImage> {
         if device_px <= SMALL as f32 { Arc::clone(&self.small) } else { Arc::clone(&self.medium) }
@@ -72,8 +91,10 @@ pub fn tier_for(device_px: f32) -> Option<u32> {
         None
     } else if device_px <= TIER_256 as f32 * TIER_STRETCH {
         Some(TIER_256)
-    } else {
+    } else if device_px <= TIER_512 as f32 * TIER_STRETCH {
         Some(TIER_512)
+    } else {
+        Some(TIER_1024)
     }
 }
 
@@ -107,15 +128,7 @@ enum TierEntry {
 }
 
 fn tier_slot(side: u32) -> Option<usize> {
-    match side {
-        TIER_256 => Some(0),
-        TIER_512 => Some(1),
-        _ => None,
-    }
-}
-
-fn slot_tier(slot: usize) -> u32 {
-    if slot == 0 { TIER_256 } else { TIER_512 }
+    TIERS.iter().position(|tier| *tier == side)
 }
 
 /// The deposit logic, without GPUI: entries, use clock, bounds and eviction.
@@ -126,7 +139,7 @@ struct Cache {
     clock: u64,
     /// Evicted images, to drop from the atlas at the next paint.
     retired: Vec<Arc<RenderImage>>,
-    tiers: HashMap<String, [Option<TierEntry>; 2]>,
+    tiers: HashMap<String, [Option<TierEntry>; 3]>,
     tier_ready_count: usize,
     tier_known_count: usize,
     tier_bytes: usize,
@@ -213,6 +226,7 @@ impl Cache {
                 self.ready_count = self.ready_count.saturating_sub(1);
                 self.retired.push(art.small);
                 self.retired.push(art.medium);
+                self.retired.extend(art.spill);
             }
         }
         if self.entries.len() > MAX_KNOWN {
@@ -225,10 +239,9 @@ impl Cache {
         let now = self.tick();
         let mut unknown = false;
         let Some(slots) = self.tiers.get_mut(url) else {
-            return (None, side == TIER_256 || side == TIER_512);
+            return (None, tier_slot(side).is_some());
         };
-        for slot_idx in [1usize, 0usize] {
-            let tier = slot_tier(slot_idx);
+        for (slot_idx, tier) in TIERS.into_iter().enumerate().rev() {
             if tier > side {
                 continue;
             }
@@ -247,7 +260,7 @@ impl Cache {
 
     fn tier_begin(&mut self, url: &str, side: u32, from_base: bool) {
         let Some(slot_idx) = tier_slot(side) else { return };
-        let slots = self.tiers.entry(url.to_owned()).or_insert([None, None]);
+        let slots = self.tiers.entry(url.to_owned()).or_insert([None, None, None]);
         match slots[slot_idx].replace(TierEntry::Loading { from_base }) {
             None => self.tier_known_count += 1,
             Some(TierEntry::Ready { bytes, .. }) => {
@@ -316,7 +329,7 @@ impl Cache {
                 self.tier_known_count = self.tier_known_count.saturating_sub(1);
                 self.tier_bytes = self.tier_bytes.saturating_sub(bytes);
                 self.retired.push(image);
-                if slots[0].is_none() && slots[1].is_none() {
+                if slots.iter().all(Option::is_none) {
                     self.tiers.remove(&url);
                 }
             }
@@ -330,7 +343,7 @@ impl Cache {
                         removed += 1;
                     }
                 }
-                slots[0].is_some() || slots[1].is_some()
+                slots.iter().any(Option::is_some)
             });
             self.tier_known_count = self.tier_known_count.saturating_sub(removed);
         }
@@ -464,9 +477,21 @@ fn build(pixels: &CoverPixels, whole: bool) -> Option<Built> {
     let source = RgbaImage::from_raw(pixels.side, pixels.side, pixels.rgba.to_vec())?;
     let medium = scaled(&source, MEDIUM);
     let small = scaled(&medium, SMALL);
-    let art = CoverArt { small: texture(small)?, medium: texture(medium)? };
+    let spill = [texture(spill(&medium, Beside::Left))?, texture(spill(&medium, Beside::Right))?];
+    let art = CoverArt { small: texture(small)?, medium: texture(medium)?, spill };
     let whole = if whole && source.width() > MEDIUM { texture(source) } else { None };
     Some(Built { art, whole })
+}
+
+/// The quarter of `cover` nearest to `beside`, mirrored outwards and blurred.
+fn spill(cover: &RgbaImage, beside: Beside) -> RgbaImage {
+    let side = cover.width();
+    let quarter = (side / 4).max(1);
+    let from = if beside == Beside::Left { 0 } else { side - quarter };
+    let near = imageops::crop_imm(cover, from, 0, quarter, side).to_image();
+    // Small and smooth: the drawing stretches it, and the sampler finishes the blur.
+    let soft = imageops::resize(&imageops::flip_horizontal(&near), 6, 18, imageops::FilterType::Triangle);
+    imageops::blur(&imageops::resize(&soft, SPILL_W, SPILL_W * 4, imageops::FilterType::CatmullRom), 3.0)
 }
 
 /// The whole cover, as it came from the core. `None` if the pixels are not a valid square.
@@ -521,6 +546,15 @@ mod tests {
     }
 
     #[test]
+    fn the_light_beside_a_cover_starts_with_its_nearest_colours() {
+        let half =
+            |x: u32| if x < 64 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) };
+        let cover = RgbaImage::from_fn(128, 128, |x, _| half(x));
+        assert!(spill(&cover, Beside::Left).pixels().all(|p| p[0] > 200 && p[2] < 50));
+        assert!(spill(&cover, Beside::Right).pixels().all(|p| p[2] > 200 && p[0] < 50));
+    }
+
+    #[test]
     fn a_small_source_is_never_enlarged() {
         let built = build(&pixels(40), true).expect("a small cover");
         assert_eq!(side_of(&built.art.medium), 40);
@@ -542,6 +576,8 @@ mod tests {
         assert_eq!(tier_for(256.0), Some(256));
         assert_eq!(tier_for(200.0 * 1.5), Some(256), "a stretched grid tile at scale 1.5");
         assert_eq!(tier_for(232.0 * 1.5), Some(512), "the album header at zoom 1.5");
+        assert_eq!(tier_for(400.0 * 1.5), Some(512), "a page head at zoom 1.5");
+        assert_eq!(tier_for(648.0), Some(1024), "the full-screen player");
         assert_eq!(tier_for(f32::NAN), None);
     }
 
@@ -561,7 +597,7 @@ mod tests {
         assert!(matches!(cache.lookup("u0"), Lookup::Ready(_)));
         assert!(matches!(cache.lookup("u1"), Lookup::Unknown), "evicted");
         assert!(matches!(cache.lookup("new4"), Lookup::Ready(_)));
-        assert_eq!(cache.retired.len(), 10, "two images per evicted cover");
+        assert_eq!(cache.retired.len(), 20, "four images per evicted cover");
     }
 
     #[test]

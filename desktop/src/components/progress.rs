@@ -9,9 +9,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use psytify_core::command::PlaybackCmd;
+use psytify_core::player::level::levels;
+use psytify_core::player::solco::Solco;
 use psytify_core::player::{Clock, smooth_position};
 
 use gpui::{
@@ -24,9 +27,10 @@ use psytify_design::tokens::motion::MOTION_HOVER;
 use psytify_design::tokens::size::{SEEK_HIT_H, VOLUME_W};
 
 use super::control::Preview;
+use super::groove::{GroovePaint, paint_groove};
 use super::tooltip::TooltipBox;
 use crate::core_model::CoreModel;
-use crate::motion::{ap_round, follow};
+use crate::motion::{ap_round, follow, reduced};
 use crate::theme::md;
 use crate::theme::{Ap, dp, to_dp};
 
@@ -168,6 +172,8 @@ pub struct ProgressBar {
     bright: bool,
     /// The classic seek line ([`ProgressBar::classic`]).
     classic: bool,
+    /// The song's own shape as the line ([`ProgressBar::solco`]): the groove, if any, and whether it plays.
+    solco: Option<(Option<Arc<Solco>>, bool)>,
 }
 
 impl ProgressBar {
@@ -190,6 +196,7 @@ impl ProgressBar {
             neutral: false,
             bright: false,
             classic: false,
+            solco: None,
         }
     }
 
@@ -234,6 +241,14 @@ impl ProgressBar {
         self.line = true;
         self.thumb = true;
         self.classic = true;
+        self
+    }
+
+    /// The song's own shape as the seek line (D-055), [`SOLCO_H`] high: the played part in the accent, the bar
+    /// under the playhead moving with the sound while `playing`; a white line and the time under the mouse.
+    pub fn solco(mut self, groove: Option<Arc<Solco>>, playing: bool) -> Self {
+        self.line = true;
+        self.solco = Some((groove, playing));
         self
     }
 
@@ -413,6 +428,11 @@ fn paint_classic(
     window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
 }
 
+/// The height of the song's shape as a seek line, and of its bars (least and most), in dp.
+pub const SOLCO_H: f32 = 32.0;
+const SOLCO_BARS: (f32, f32) = (3.0, 22.0);
+const SOLCO_HANDLE: f32 = 3.0;
+
 /// The classic line's track and thumb, at rest and under the mouse, in dp.
 const CLASSIC_TRACK: f32 = 4.0;
 const CLASSIC_TRACK_HOVER: f32 = 6.0;
@@ -454,11 +474,37 @@ impl RenderOnce for ProgressBar {
         let bright = self.bright;
         let classic = self.classic;
         let buffered = self.buffered;
+        let solco = self.solco;
+        let hit_h = if solco.is_some() { SOLCO_H } else { SEEK_HIT_H };
+        let still = reduced(cx);
+        let pointed = drag.or(hover).filter(|_| hovered || dragging);
         let paint_state = state.clone();
         let track = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 paint_state.update(cx, |s, _| s.bounds = bounds);
+                if let Some((groove, playing)) = &solco {
+                    // The bar under the playhead is what is being heard, mostly its low and middle.
+                    let live = levels()
+                        .filter(|_| *playing && !still && !dragging)
+                        .map(|[low, middle, _]| 0.15 + 0.85 * low.max(middle * 0.8));
+                    let look = GroovePaint { heights: SOLCO_BARS, value: shown, live, disabled, still };
+                    paint_groove(window, bounds, groove.as_deref(), look);
+                    // Where you are: a white handle over the bars; under the mouse, a faint second one.
+                    let handle = |window: &mut Window, at: f32, color: gpui::Hsla| {
+                        let handle = size(dp(SOLCO_HANDLE), bounds.size.height - dp(6.0));
+                        let x = bounds.origin.x + bounds.size.width * at - handle.width / 2.0;
+                        let handle = Bounds::new(point(x, bounds.origin.y + dp(3.0)), handle);
+                        window.paint_quad(fill(handle, color).corner_radii(dp(SOLCO_HANDLE / 2.0)));
+                    };
+                    if let Some(at) = pointed.filter(|_| !dragging) {
+                        handle(window, at, md::on_surface().opacity(0.45));
+                    }
+                    if !disabled {
+                        handle(window, shown, md::on_surface());
+                    }
+                    return;
+                }
                 if classic {
                     paint_classic(window, bounds, shown, buffered, disabled, hovered || dragging);
                     return;
@@ -493,7 +539,7 @@ impl RenderOnce for ProgressBar {
         .left(px(0.0))
         .size_full();
 
-        let mut root = div().id(self.id.clone()).relative().h(dp(SEEK_HIT_H)).flex_none();
+        let mut root = div().id(self.id.clone()).relative().h(dp(hit_h)).flex_none();
         root = match self.width {
             Some(w) => root.w(dp(w)),
             None => root.w_full(),
@@ -632,7 +678,7 @@ impl RenderOnce for ProgressBar {
             root = root.child(
                 div()
                     .absolute()
-                    .bottom(dp(SEEK_HIT_H))
+                    .bottom(dp(hit_h))
                     .left(dp((width * frac - 24.0).max(0.0)))
                     .child(TooltipBox::new(label(frac))),
             );

@@ -106,7 +106,7 @@ fn new_mark(text: SharedString, disabled: bool) -> gpui::Div {
                 .rounded(crate::theme::r(identity::shape::ROUND))
                 .bg(md::c(scheme.primary)),
         )
-        .child(SharedString::from(text.to_uppercase()))
+        .child(text)
 }
 
 /// The Moonlit live kicker (D-017): a mono label in `text-secondary` («STA ASCOLTANDO», «LIVE»), led by a round
@@ -130,5 +130,5 @@ pub fn live_kicker(label: impl Into<SharedString>, live: bool) -> gpui::Div {
                 .rounded(crate::theme::r(identity::shape::ROUND))
                 .bg(crate::theme::col(psytify_design::tokens::color::LIME))
         }))
-        .child(SharedString::from(label.to_uppercase()))
+        .child(label)
 }

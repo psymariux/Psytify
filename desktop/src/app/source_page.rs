@@ -286,7 +286,7 @@ impl SourcePage {
             playlist.title.clone(),
         )
         .margin(self.frame.margin())
-        .hero()
+        .cover_head()
         .room(self.frame.frame.inner)
         .meta(self.meta.clone());
         if self.body == Body::Items {
@@ -396,7 +396,7 @@ impl Render for SourcePage {
             .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         if self.playlist.is_none() || self.body == Body::Loading {
-            return page.child(skeleton_page(false, self.frame.margin()));
+            return page.child(skeleton_page(self.frame.frame));
         }
         page.child(
             list(

@@ -213,6 +213,9 @@ fn playback_notice(event: &PlaybackEvent) -> Option<Notice> {
         PlaybackEvent::AutoplayAdded => Some(Notice::info("Ho aggiunto altri brani alla coda.")),
         PlaybackEvent::SeekFailed => Some(Notice::error("Impossibile spostarsi in questo punto del brano.")),
         PlaybackEvent::PlayFailed(error) => Some(Notice::error(error.to_string())),
+        PlaybackEvent::Skipped(track) => {
+            Some(Notice::error(format!("«{}» non si può ascoltare ora: passo al prossimo.", track.title)))
+        }
         // As before the migration.
         PlaybackEvent::RadioStarted(track) => Some(Notice::info(format!("Radio di «{}»", track.title))),
         PlaybackEvent::Raise | PlaybackEvent::AlbumStarted => None,

@@ -58,11 +58,26 @@ pub(crate) async fn start(audio: Vec<u8>, format: &'static str) -> FakeBackend {
 /// As [`start`], and to `/v1/meta/tracks/{id}/resolve` it answers with `resolve` (the JSON of a
 /// `DiscoverImport`): what the server gives when it imports a track of the official catalog.
 pub(crate) async fn start_with(audio: Vec<u8>, format: &'static str, resolve: String) -> FakeBackend {
+    listen(audio, format, resolve, Vec::new()).await
+}
+
+/// A backend that answers only these (`"GET /path"`, JSON) pairs, and 404 to the rest.
+pub(crate) async fn start_routes(routes: Vec<(&'static str, String)>) -> FakeBackend {
+    listen(Vec::new(), "flac", String::new(), routes).await
+}
+
+async fn listen(
+    audio: Vec<u8>,
+    format: &'static str,
+    resolve: String,
+    routes: Vec<(&'static str, String)>,
+) -> FakeBackend {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free local port");
     let url = format!("http://{}", listener.local_addr().expect("a local address"));
     let hits = Arc::new(Mutex::new(Vec::new()));
     let audio = Arc::new(audio);
     let resolve = Arc::new(resolve);
+    let routes = Arc::new(routes);
     let seen = Arc::clone(&hits);
     let heights = Arc::new(Mutex::new(VecDeque::new()));
     let video = Arc::clone(&heights);
@@ -73,6 +88,7 @@ pub(crate) async fn start_with(audio: Vec<u8>, format: &'static str, resolve: St
                 Arc::clone(&audio),
                 format,
                 Arc::clone(&resolve),
+                Arc::clone(&routes),
                 Arc::clone(&seen),
                 Arc::clone(&video),
             ));
@@ -86,6 +102,7 @@ async fn serve(
     audio: Arc<Vec<u8>>,
     format: &'static str,
     resolve: Arc<String>,
+    routes: Arc<Vec<(&'static str, String)>>,
     hits: Arc<Mutex<Vec<String>>>,
     heights: Arc<Mutex<VecDeque<u32>>>,
 ) {
@@ -113,7 +130,10 @@ async fn serve(
         format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
             .into_bytes()
     };
-    let reply = if path.ends_with("/download-url") {
+    let known = format!("{method} {path}");
+    let reply = if let Some((_, body)) = routes.iter().find(|(route, _)| *route == known) {
+        json(body.clone())
+    } else if path.ends_with("/download-url") {
         json(format!(
             r#"{{"kind":"download","url":"/v1/media?t=file","expires_at":"2099-01-01T00:00:00Z","format":"{format}","quality":"lossless"}}"#
         ))

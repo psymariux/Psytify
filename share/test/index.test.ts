@@ -121,7 +121,7 @@ test("renders dark Psytify /listen page with OG tags and deep link", async () =>
   const html = await res.text();
   assert.match(html, /#0B0B0C/);
   assert.match(html, /#151517/);
-  assert.match(html, /#B5A08A/);
+  assert.match(html, /#FF8552/);
   assert.match(html, /Geist/);
   assert.match(html, /<meta property="og:title" content="In The End · Linkin Park — Psytify" \/>/);
   assert.match(html, /<meta property="og:image" content="https:&#x2F;&#x2F;cdn\.example\.test&#x2F;art\.jpg" \/>/);

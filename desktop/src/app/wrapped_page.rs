@@ -1,6 +1,6 @@
 //! «Psytify Wrapped» (`Page::Wrapped`, Expressive intensity, D-039, redone in D-042): the year in listening as
 //! a full-canvas story of nine slides, structured like the streaming services' yearly stories and drawn in
-//! Psytify's own identity (Geist Sans statements at a large scale, Geist Mono numbers, Lucide icons only).
+//! Psytify's own identity (Geist Sans statements at a large scale, Geist Mono numbers, Phosphor icons only).
 //!
 //! Chrome: segmented progress bars that fill over `SLIDE_DURATION` (paused by Space, by the pointer over the
 //! chrome and by reduced motion), the left and right halves of the canvas go back and forth, `←` `→` `Space`
@@ -282,7 +282,7 @@ pub fn peak_period(profile: &TimeOfDayProfile) -> Option<Period> {
     best.or_else(|| profile.peak_hour.filter(|&hour| hour < 24).map(Period::of_hour))
 }
 
-/// The Lucide glyph of an aura.
+/// The glyph of an aura.
 fn aura_glyph(aura: ListeningAura) -> Glyph {
     match aura {
         ListeningAura::AudiofiloPuro => icons::HEADPHONES,
@@ -859,7 +859,7 @@ impl WrappedPage {
                         div()
                             .id_type(METADATA)
                             .text_color(ink.muted)
-                            .child(format!("PSYTIFY WRAPPED · {}", self.report.year)),
+                            .child(format!("Psytify Wrapped · {}", self.report.year)),
                     )
                     .child(controls),
             )
@@ -883,13 +883,10 @@ impl WrappedPage {
 
     /// Geist Mono at `size` dp: numbers and metadata.
     fn mono(&self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
-        let size = self.s(size);
-        div()
-            .id_type(NUMERIC)
-            .text_size(dp(size))
-            .line_height(dp(size * 1.15))
-            .text_color(color)
-            .child(text.into())
+        let (size, text) = (self.s(size), text.into());
+        // Words are Geist Sans, figures Geist Mono (D-050).
+        let role = if text.chars().any(char::is_alphabetic) { METADATA } else { NUMERIC };
+        div().id_type(role).text_size(dp(size)).line_height(dp(size * 1.15)).text_color(color).child(text)
     }
 
     /// A large grouped number in Geist Mono: the grouping dots are tightened to a third of a cell, so a
@@ -918,7 +915,7 @@ impl WrappedPage {
             .child(text.into())
     }
 
-    /// The small mono line above a slide's statement, with its Lucide glyph.
+    /// The small mono line above a slide's statement, with its glyph.
     fn kicker(&self, glyph: Glyph, text: impl Into<SharedString>, ink: Ink) -> Div {
         div()
             .flex()
@@ -1000,7 +997,7 @@ impl WrappedPage {
             .flex_col()
             .items_start()
             .gap(dp(self.s(S4)))
-            .child(self.reveal(0, self.mono("PSYTIFY WRAPPED", 14.0, ink.accent)))
+            .child(self.reveal(0, self.mono("Psytify Wrapped", 14.0, ink.accent)))
             .child(
                 self.reveal(
                     1,
@@ -1068,7 +1065,7 @@ impl WrappedPage {
                     .flex_col()
                     .gap(dp(S1))
                     .child(self.mono(thousands(self.counted(value, 4 + ix)), 76.0, ink.text))
-                    .child(self.mono(label.to_uppercase(), 13.0, ink.muted)),
+                    .child(self.mono(label, 13.0, ink.muted)),
             )
         };
         let left = div()
@@ -1076,7 +1073,7 @@ impl WrappedPage {
             .flex_col()
             .items_start()
             .gap(dp(self.s(S4)))
-            .child(self.reveal(0, self.kicker(icons::CLOCK, "01 · IL TUO TEMPO", ink)))
+            .child(self.reveal(0, self.kicker(icons::CLOCK, "Il tuo tempo", ink)))
             .child(self.reveal(1, self.body_text("Quest'anno hai ascoltato", 30.0, ink.muted)))
             .child(
                 self.reveal(
@@ -1169,7 +1166,7 @@ impl WrappedPage {
             .items_start()
             .gap(dp(self.s(S4)))
             .max_w(dp(self.s(520.0)))
-            .child(self.reveal(0, self.kicker(glyph, "02 · IL TUO MOMENTO", ink)))
+            .child(self.reveal(0, self.kicker(glyph, "Il tuo momento", ink)))
             .child(self.reveal(1, self.body_text("Ascolti di più", 30.0, ink.muted)))
             .child(self.reveal(2, self.statement(phrase, 92.0, ink.accent)))
             .child(
@@ -1207,7 +1204,7 @@ impl WrappedPage {
             .items_start()
             .gap(dp(self.s(S4)))
             .max_w(dp(self.s(640.0)))
-            .child(self.reveal(1, self.kicker(icons::TROPHY, "03 · ARTISTA N.1", ink)))
+            .child(self.reveal(1, self.kicker(icons::TROPHY, "Artista n. 1", ink)))
             .child(self.reveal(2, self.body_text("Il tuo artista n.1", 30.0, ink.muted)))
             .child(self.reveal(3, self.statement(artist.name.clone(), 108.0, ink.text)))
             .child(self.reveal(
@@ -1229,7 +1226,7 @@ impl WrappedPage {
                         .flex()
                         .flex_col()
                         .gap(dp(S1))
-                        .child(self.mono("IL BRANO CHE HAI AMATO DI PIÙ", 12.0, ink.muted))
+                        .child(self.mono("Il brano che hai amato di più", 12.0, ink.muted))
                         .child(self.statement(track.clone(), 30.0, ink.text)),
                 ),
             );
@@ -1299,7 +1296,7 @@ impl WrappedPage {
                         .flex_col()
                         .items_end()
                         .child(self.mono(thousands(u64::from(artist.plays)), 30.0, ink.text))
-                        .child(self.mono("ASCOLTI", 11.0, ink.muted)),
+                        .child(self.mono("ascolti", 11.0, ink.muted)),
                 )
         });
         let left = div()
@@ -1308,7 +1305,7 @@ impl WrappedPage {
             .items_start()
             .gap(dp(self.s(S4)))
             .max_w(dp(self.s(400.0)))
-            .child(self.reveal(0, self.kicker(icons::LYRICS, "04 · I TUOI ARTISTI", ink)))
+            .child(self.reveal(0, self.kicker(icons::LYRICS, "I tuoi artisti", ink)))
             .child(self.reveal(0, self.statement("I tuoi artisti più ascoltati", 76.0, ink.text)));
         let right = div()
             .w(dp(self.s(700.0)))
@@ -1340,7 +1337,7 @@ impl WrappedPage {
             .items_start()
             .gap(dp(self.s(S4)))
             .max_w(dp(self.s(640.0)))
-            .child(self.reveal(1, self.kicker(icons::MUSIC_NOTE, "05 · BRANO N.1", ink)))
+            .child(self.reveal(1, self.kicker(icons::MUSIC_NOTE, "Brano n. 1", ink)))
             .child(self.reveal(2, self.body_text("La tua canzone n.1", 30.0, ink.muted)))
             .child(self.reveal(3, self.statement(top.track.title.clone(), 92.0, ink.text)))
             .child(self.reveal(4, self.body_text(top.track.artist.name.clone(), 34.0, ink.muted)))
@@ -1363,7 +1360,7 @@ impl WrappedPage {
                         .items_center()
                         .gap(dp(S2))
                         .child(Icon::new(icons::GRAPHIC_EQ, ink.accent).size(self.s(20.0).max(14.0)))
-                        .child(self.mono("IN RIPRODUZIONE", 13.0, ink.accent)),
+                        .child(self.mono("In riproduzione", 13.0, ink.accent)),
                 ),
             );
         }
@@ -1446,7 +1443,7 @@ impl WrappedPage {
                         .flex_col()
                         .items_end()
                         .child(self.mono(thousands(u64::from(item.plays)), 30.0, ink.text))
-                        .child(self.mono("ASCOLTI", 11.0, ink.muted)),
+                        .child(self.mono("ascolti", 11.0, ink.muted)),
                 )
         });
         let left = div()
@@ -1455,7 +1452,7 @@ impl WrappedPage {
             .items_start()
             .gap(dp(self.s(S4)))
             .max_w(dp(self.s(400.0)))
-            .child(self.reveal(0, self.kicker(icons::QUEUE_MUSIC, "06 · I TUOI BRANI", ink)))
+            .child(self.reveal(0, self.kicker(icons::QUEUE_MUSIC, "I tuoi brani", ink)))
             .child(self.reveal(0, self.statement("I tuoi brani più ascoltati", 76.0, ink.text)));
         let right = div()
             .w(dp(self.s(720.0)))
@@ -1484,7 +1481,7 @@ impl WrappedPage {
                     .gap(dp(S2))
                     .child(Icon::new(glyph, ink.accent).size(self.s(26.0).max(16.0)))
                     .child(self.mono(value, 76.0, ink.text))
-                    .child(self.mono(label.to_uppercase(), 13.0, ink.muted)),
+                    .child(self.mono(label, 13.0, ink.muted)),
             )
         };
         let left = div()
@@ -1493,7 +1490,7 @@ impl WrappedPage {
             .items_start()
             .gap(dp(self.s(S4)))
             .max_w(dp(self.s(520.0)))
-            .child(self.reveal(0, self.kicker(aura_glyph(report.aura), "07 · LA TUA AURA", ink)))
+            .child(self.reveal(0, self.kicker(aura_glyph(report.aura), "La tua aura", ink)))
             .child(self.reveal(1, self.body_text("La tua aura d'ascolto", 30.0, ink.muted)))
             .child(self.reveal(2, self.statement(report.aura.label(), 100.0, ink.accent)))
             .child(self.reveal(3, self.body_text(report.aura.description(), 24.0, ink.muted)));
@@ -1602,7 +1599,7 @@ impl WrappedPage {
                     .flex()
                     .flex_col()
                     .gap(dp(S1))
-                    .child(self.mono("ARTISTA N.1", 12.0, ink.muted))
+                    .child(self.mono("Artista n. 1", 12.0, ink.muted))
                     .child(div().truncate().child(self.statement(
                         top.map_or("—".to_owned(), |a| a.name.clone()),
                         44.0,
@@ -1632,14 +1629,14 @@ impl WrappedPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(self.mono(format!("PSYTIFY WRAPPED · {}", report.year), 13.0, ink.accent))
+                    .child(self.mono(format!("Psytify Wrapped · {}", report.year), 13.0, ink.accent))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(dp(S2))
                             .child(Icon::new(aura_glyph(report.aura), ink.text).size(self.s(18.0).max(13.0)))
-                            .child(self.mono(report.aura.label().to_uppercase(), 12.0, ink.text)),
+                            .child(self.mono(report.aura.label(), 12.0, ink.text)),
                     ),
             )
             .child(hero)
@@ -1668,7 +1665,7 @@ impl WrappedPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().pb(dp(S2)).child(column_head("TOP ARTISTI")))
+                            .child(div().pb(dp(S2)).child(column_head("Top artisti")))
                             .children(artists),
                     )
                     .child(
@@ -1677,7 +1674,7 @@ impl WrappedPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().pb(dp(S2)).child(column_head("TOP BRANI")))
+                            .child(div().pb(dp(S2)).child(column_head("Top brani")))
                             .children(tracks),
                     ),
             );
@@ -1955,7 +1952,7 @@ impl Render for WrappedPage {
                     div()
                         .id_type(METADATA)
                         .text_color(ink.muted)
-                        .child(format!("PSYTIFY WRAPPED · {}", self.report.year)),
+                        .child(format!("Psytify Wrapped · {}", self.report.year)),
                 )
                 .child(
                     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(

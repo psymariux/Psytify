@@ -222,7 +222,12 @@ impl CoreState {
         );
         let social = social::Social::new(config.core.clerk_app(), config.core.server.clone());
         let jam = jam::Jam::new(config.core.server.clone());
-        let dj = dj::Dj::new(config.core.server.clone(), seed, crate::config::taste::now_secs());
+        let dj = dj::Dj::new(
+            config.core.server.clone(),
+            seed,
+            crate::config::taste::now_secs(),
+            crate::config::taste::local_offset_secs(),
+        );
         let connect = connect::Connect::new(false);
         let collab = collab::Collab::new(config.core.share_base_url.clone(), None);
         let wrapped = Arc::new(wrapped::compute_wrapped(&library.view, &downloads.view, None));
@@ -405,7 +410,17 @@ impl CoreState {
                 Done::Downloads(done) => self.downloads.done(done, now, &mut effects),
                 Done::Social(done) => self.social.done(done, now, &mut effects),
                 Done::Jam(done) => self.jam.done(done, now, &mut effects),
-                Done::Dj(done) => self.dj.done(done, now, &mut effects),
+                Done::Dj(done) => self.dj.done(
+                    done,
+                    dj::DjContext {
+                        library: &self.library.view,
+                        downloads: &self.downloads.view,
+                        display_name: self.social.display_name(),
+                        session: self.social.session_clone(),
+                    },
+                    now,
+                    &mut effects,
+                ),
                 Done::Collab(done) => {
                     self.collab.done(done, &self.library.view.playlists, now, &mut effects);
                 }

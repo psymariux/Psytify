@@ -451,7 +451,7 @@ fn word(frame: Frame, w: f32, h: f32, window_colour: Hsla) -> Option<Div> {
             .w(px(ww))
             .h(px(wh))
             .opacity(alpha)
-            .child(img(brand::word()).size_full())
+            .child(img(brand::word(false)).size_full())
             .child(cover),
     )
 }
@@ -483,7 +483,7 @@ fn veil(frame: Frame, window_colour: Hsla) -> Div {
 pub fn overlay(frame: Frame, window: &Window) -> Div {
     let view = window.viewport_size();
     let (w, h) = (f32::from(view.width), f32::from(view.height));
-    let window_colour = crate::theme::md::window();
+    let window_colour = crate::theme::md::room();
     let mut base = div().absolute().top_0().left_0().size_full();
     if matches!(frame, Frame::Draw { .. } | Frame::Fade { .. }) {
         base = base.occlude();

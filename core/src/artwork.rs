@@ -21,7 +21,7 @@ pub use theme::{ArtworkTheme, theme_of};
 /// The default side of a decoded cover.
 pub const COVER_SIDE: u32 = 256;
 /// The largest side a frontend may ask for ([`fetch_side`]): a header cover at 2x and zoom.
-pub const COVER_SIDE_MAX: u32 = 512;
+pub const COVER_SIDE_MAX: u32 = 1024;
 /// Maximum size accepted before decoding (no "bomb" images).
 const MAX_SOURCE_SIDE: u32 = 4096;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
@@ -265,7 +265,7 @@ mod tests {
     fn large_images_are_scaled_down() {
         assert_eq!(decode_square(&png(1000, 800)).unwrap().side, COVER_SIDE);
         assert_eq!(decode_square_max(&png(1000, 800), 512).unwrap().side, 512);
-        assert_eq!(decode_square_max(&png(1000, 800), 4096).unwrap().side, COVER_SIDE_MAX, "clamped");
+        assert_eq!(decode_square_max(&png(1300, 1100), 4096).unwrap().side, COVER_SIDE_MAX, "clamped");
         assert_eq!(decode_square_max(&png(300, 300), 512).unwrap().side, 300, "never enlarged");
         assert_eq!(decode_square_max(&png(300, 300), 0).unwrap().side, 1);
     }

@@ -1184,7 +1184,7 @@ fn a_mix_page_has_its_header_description_and_tracks() {
     assert_eq!(page.status, PageStatus::Ready);
     assert_eq!(page.title, "Mix");
     let header = page.header.as_ref().expect("a header");
-    assert_eq!(header.kicker, format!("{:02} · SCOPERTA", at + 1));
+    assert_eq!(header.kicker, format!("{:02} · Scoperta", at + 1));
     assert_eq!(header.title, "Mix Scoperta");
     assert_eq!(header.subtitle.as_deref(), Some(mix.subtitle.as_str()));
     assert_eq!(header.art, Art::Cover { url: mix.covers.first().cloned() });

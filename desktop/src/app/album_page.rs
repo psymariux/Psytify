@@ -347,7 +347,7 @@ impl AlbumPage {
             album.title.clone(),
         )
         .margin(self.frame.margin())
-        .hero()
+        .cover_head()
         .room(self.frame.frame.inner)
         .link(
             "album-artist",
@@ -436,9 +436,12 @@ impl AlbumPage {
         let liked_track = track.clone();
         let download_track = track.clone();
         let menu_track = track.clone();
+        let frame = self.frame.frame;
+        let wide = frame.inner + 2.0 * frame.margin >= crate::components::cover_head::NARROW;
         let mut row = TrackRow::new(("album-row", position), data)
             .soft()
             .show_album(false)
+            .groove(track.id, if wide { GROOVE_W } else { GROOVE_NARROW })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if plays(event) {
                     this.play(position, cx);
@@ -473,10 +476,15 @@ impl AlbumPage {
     }
 }
 
+/// The shape of a song in its row, on a wide page and on a narrow one.
+const GROOVE_W: f32 = 160.0;
+const GROOVE_NARROW: f32 = 96.0;
+
 /// The skeleton of an object page: the head and a few rows, at their real size.
-pub fn skeleton_page(round: bool, margin: f32) -> gpui::Div {
-    let rows = (0..SKELETON_ROWS).map(|_| skeleton_row(margin));
-    div().size_full().flex().flex_col().child(PageHeader::loading_hero(round, margin)).children(rows)
+pub fn skeleton_page(frame: Frame) -> gpui::Div {
+    let rows = (0..SKELETON_ROWS).map(|_| skeleton_row(frame.margin));
+    let head = PageHeader::loading_cover_head(frame.inner, frame.margin);
+    div().size_full().flex().flex_col().child(head).children(rows)
 }
 
 /// A waiting track row on the `TrackRow` grid: margin, index column, cover, two lines.
@@ -527,7 +535,7 @@ impl Render for AlbumPage {
             .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
-            Shown::Loading => page.child(skeleton_page(false, self.frame.margin())),
+            Shown::Loading => page.child(skeleton_page(self.frame.frame)),
             Shown::Failed(error) => page.child(failure(
                 "album-retry",
                 error.clone(),

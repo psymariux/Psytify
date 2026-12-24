@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
 ### Added
 - **Chiedi al DJ**: ask the DJ for a genre, an artist, a period or a mood in your own words («Rock anni 80», «Jazz per la sera»); it looks in your library, on the server and in the official catalogue, and plays the set it finds. On desktop and Android.
 - **The DJ has a face**: a persimmon with headphones that opens its mouth only while the voice is really speaking, and its own page in the sidebar.

@@ -92,7 +92,7 @@ cpal = { version = "0.18", default-features = false, features = ["pulseaudio"] }
 # (`media`: SystemMediaTransportControls through a `MediaPlayer`, no app window needed). 0.62 is the
 # version already in Cargo.lock (GPUI), so no second copy is built; only the features used.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "Media",
     "Media_Playback",

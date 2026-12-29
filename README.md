@@ -327,6 +327,3 @@ The interface uses the Geist and Geist Mono typefaces under the SIL Open Font Li
 [GPUI](https://github.com/zed-industries/zed), [Jetpack Compose](https://developer.android.com/compose), [rodio](https://github.com/RustAudio/rodio),
 [Symphonia](https://github.com/pdeljanov/Symphonia), [Tokio](https://tokio.rs) and
 [reqwest](https://github.com/seanmonstar/reqwest) — thank you to their authors.
-
----
-<sub>The interface takes inspiration from [SimpMusic](https://github.com/maxrave-dev/SimpMusic).</sub>

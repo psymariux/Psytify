@@ -12,7 +12,7 @@ mod engine;
 #[cfg(not(all(target_os = "linux", feature = "scene")))]
 #[path = "absent.rs"]
 mod engine;
-#[cfg(any(test, all(target_os = "linux", feature = "scene")))]
+#[cfg(all(target_os = "linux", feature = "scene"))]
 mod letters;
 mod table;
 

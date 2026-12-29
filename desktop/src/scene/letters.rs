@@ -1,7 +1,9 @@
 //! The title of the song as solid letters: the outlines of the display face on one, two or three lines, as a field of
 //! distances the scene's rays walk through. The distance is exact, so the sides of the letters are smooth. Pure.
 
-use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use super::table::Board;
 
@@ -74,7 +76,7 @@ impl Pen {
     }
 }
 
-impl OutlineBuilder for Pen {
+impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         self.at = self.place(x, y);
         self.start = self.at;
@@ -184,11 +186,12 @@ fn half(value: f32) -> u16 {
 /// Whether the face can write the title, and it is short enough to stand on the table.
 pub fn writes(title: &str, font: &[u8]) -> bool {
     let name = name(title);
-    let Ok(face) = Face::parse(font, 0) else { return false };
+    let Ok(face) = FontRef::new(font) else { return false };
+    let charmap = face.charmap();
     let letters = || name.chars().filter(|letter| !letter.is_whitespace());
     letters().count() > 0
         && name.chars().count() <= LONGEST
-        && letters().all(|letter| face.glyph_index(letter).is_some())
+        && letters().all(|letter| charmap.map(letter).is_some())
 }
 
 /// The letters of `title` in the face `font`; `None` when the face cannot write them (another script) or they are too
@@ -198,15 +201,17 @@ pub fn field(title: &str, font: &[u8]) -> Option<Field> {
         return None;
     }
     let name = name(title);
-    let face = Face::parse(font, 0).ok()?;
-    let em = f32::from(face.units_per_em());
-    let advance = |glyph: GlyphId| f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) / em;
+    let face = FontRef::new(font).ok()?;
+    let em = f32::from(face.metrics(Size::unscaled(), LocationRef::default()).units_per_em);
+    let metrics = face.glyph_metrics(Size::unscaled(), LocationRef::default());
+    let (charmap, outlines) = (face.charmap(), face.outline_glyphs());
+    let advance = |glyph: GlyphId| metrics.advance_width(glyph).unwrap_or(0.0) / em;
     let words: Vec<Vec<GlyphId>> = name
         .split_whitespace()
-        .map(|word| word.chars().map(|letter| face.glyph_index(letter)).collect::<Option<Vec<_>>>())
+        .map(|word| word.chars().map(|letter| charmap.map(letter)).collect::<Option<Vec<_>>>())
         .collect::<Option<_>>()?;
     let widths: Vec<f32> = words.iter().map(|word| word.iter().map(|glyph| advance(*glyph)).sum()).collect();
-    let space = face.glyph_index(' ').map_or(0.25, advance);
+    let space = charmap.map(' ').map_or(0.25, advance);
 
     // As large as they can be in the room there is, on one line or more.
     let (scale, ends) = (1..=words.len().min(3))
@@ -237,7 +242,11 @@ pub fn field(title: &str, font: &[u8]) -> Option<Field> {
                     pen.shift.0 += space * scale;
                 }
                 for glyph in word {
-                    face.outline_glyph(*glyph, &mut pen);
+                    if let Some(outline) = outlines.get(*glyph) {
+                        // A glyph that does not draw leaves its room empty, as a space does.
+                        let _ = outline
+                            .draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen);
+                    }
                     pen.shift.0 += advance(*glyph) * scale;
                 }
             }

@@ -25,7 +25,7 @@ video = ["psytify-core/video", "dep:gstreamer", "dep:gstreamer-app"]
 # The 3D scene of the full screen (`src/scene/`, D-057), chosen by the listener and off until then: traced light on a
 # thread and a graphics device of its own. Linux only for now; elsewhere the feature does nothing and the choice is not
 # offered. No new crate: the graphics crate is the one GPUI draws with there.
-scene = ["dep:wgpu", "dep:ttf-parser", "dep:pollster"]
+scene = ["dep:wgpu", "dep:skrifa", "dep:pollster"]
 # GPUI's frame profile (`gpui::profiler`): time of each draw per phase (layout,
 # prepaint, paint) and of each view, and of the delivery to the GPU. Only for measuring (`PSYTIFY_FRAME_STATS=SECONDI`,
 # see `src/frame_stats.rs`): it costs a crate (`hdrhistogram`, used by GPUI's profile) and some CPU
@@ -89,7 +89,7 @@ ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 # outlines of the display face, and a way to wait for the device from its thread. The same revision and versions GPUI
 # already builds on Linux: no new crate.
 wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
-ttf-parser = { version = "0.25", optional = true }
+skrifa = { version = "0.44", optional = true }
 pollster = { version = "0.4", optional = true }
 
 [target.'cfg(windows)'.dependencies]

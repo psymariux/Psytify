@@ -1,0 +1,39 @@
+name: Changes
+
+# Whether a pull request touches anything besides documentation. The other workflows skip their heavy jobs when it
+# does not. A skipped job still reports its name, so a required check is satisfied; a workflow that never starts
+# (paths-ignore) would leave it waiting for ever.
+on:
+  workflow_call:
+    outputs:
+      code:
+        description: "false when only documentation changed"
+        value: ${{ jobs.detect.outputs.code }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  detect:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          code=true
+          if [ -n "$PR" ]; then
+            # A rename counts under both names.
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)')
+            if [ -n "$files" ] && ! grep -qvE '(\.md$|^docs/)' <<<"$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"

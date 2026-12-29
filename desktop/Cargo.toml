@@ -2,7 +2,7 @@
 # From step 7 this is the Psytify desktop: package and binary `psytify`, the one the PKGBUILD
 # (`desktop/PKGBUILD`) and the releases install.
 name = "psytify"
-version = "0.9.0"
+version = "1.0.0"
 description = "Player musicale desktop per il catalogo Psytify (GPUI)"
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ name = "psytify"
 path = "src/main.rs"
 
 [features]
-default = ["video"]
+default = ["video", "scene"]
 # The music video (`src/video/`): the API side of the core (`VideoView`, `VideoCmd`, `Changed::video`) and the
 # desktop player (BGRA frames into GPUI's atlas, `05-video-spike.md` option A). On Linux GStreamer, which must be
 # installed (libgstreamer1.0, base/good/libav plugins); on Windows Media Foundation, part of the system, so the exe
@@ -22,6 +22,10 @@ default = ["video"]
 # was in the earlier client that the desktop replaces: at step 6.9 the memory goes up and the CPU goes to 720p and
 # stays at the 360p limit (docs/PERFORMANCE.md, «Desktop passo 6.9»).
 video = ["psytify-core/video", "dep:gstreamer", "dep:gstreamer-app"]
+# The 3D scene of the full screen (`src/scene/`, D-057), chosen by the listener and off until then: traced light on a
+# thread and a graphics device of its own. Linux only for now; elsewhere the feature does nothing and the choice is not
+# offered. No new crate: the graphics crate is the one GPUI draws with there.
+scene = ["dep:wgpu", "dep:ttf-parser", "dep:pollster"]
 # GPUI's frame profile (`gpui::profiler`): time of each draw per phase (layout,
 # prepaint, paint) and of each view, and of the delivery to the GPU. Only for measuring (`PSYTIFY_FRAME_STATS=SECONDI`,
 # see `src/frame_stats.rs`): it costs a crate (`hdrhistogram`, used by GPUI's profile) and some CPU
@@ -81,6 +85,12 @@ gstreamer-app = { version = "0.25", optional = true }
 # the same 5.19 GPUI already builds (accesskit, ashpd), and with `async-io` (zbus's feature already on) it needs no
 # tokio runtime: the only new crate is `task-local`. It wakes only for a D-Bus call or a menu change.
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
+# The 3D scene of the full screen (`src/scene/`, D-057; only with the `scene` feature): a graphics device of its own, the
+# outlines of the display face, and a way to wait for the device from its thread. The same revision and versions GPUI
+# already builds on Linux: no new crate.
+wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
+ttf-parser = { version = "0.25", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # The system tray (`src/tray/windows.rs`: `Shell_NotifyIconW`, a hidden window, `TrackPopupMenu`) and, with the

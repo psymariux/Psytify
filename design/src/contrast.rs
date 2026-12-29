@@ -23,6 +23,8 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
 
 /// WCAG AA threshold for normal text.
 pub const AA_TEXT: f64 = 4.5;
+/// WCAG AA threshold for large text (24 px, or 18.66 px bold).
+pub const AA_LARGE: f64 = 3.0;
 /// WCAG threshold for interface components (control borders).
 pub const UI_COMPONENT: f64 = 3.0;
 

@@ -12,6 +12,7 @@ use gpui::{Context, IntoElement, Render, WeakEntity, Window, div};
 use super::Shell;
 use super::nav::Page;
 use super::sidebar::Tab;
+use super::stage_face::Face;
 use crate::titlebar::AccountChip;
 
 /// Which part.
@@ -33,6 +34,8 @@ pub enum Key {
         current: Page,
         unread_news: usize,
         account: AccountChip,
+        /// The full screen is open: whether the song has a clip, the picture chosen, and whether it is on its way.
+        stage: Option<(bool, Face, bool)>,
     },
     Sidebar {
         current: Page,

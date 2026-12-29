@@ -22,7 +22,8 @@
 //! superseded (an opening, a choice or an import more recent), publishes nothing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
@@ -36,6 +37,7 @@ use crate::catalog::Load;
 use crate::config::{self, MAX_PLAYLISTS};
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
+use crate::spotify::{self, matching};
 use crate::state::catalog::{CatalogCmd, CatalogView};
 use crate::state::library::{LibraryCmd, LibraryView};
 use crate::state::playback::{PlaybackCmd, PlaybackView};
@@ -50,8 +52,21 @@ const EVENTS: usize = 32;
 const ASKED: usize = 512;
 /// Imports remembered with the server track they became: the oldest go first.
 pub const LINKS: usize = 128;
+/// Songs remembered as missing, and for how long: the server too searches for them again after this.
+const MISSING: usize = 128;
+const MISSING_FOR: Duration = Duration::from_secs(10 * 60);
+/// Tracks of a list on screen that a press on one of them brings in ([`ExternalCmd::PlayItems`]).
+pub const LISTED: usize = 30;
 /// Playlists imported from a link whose link is remembered, to open them again: the oldest go first.
 const LINK_URLS: usize = 16;
+/// Songs of a list kept ready after the one that plays. Each one the server does not have yet is a download for it, and the
+/// sources refuse a server that asks for too many: a list is brought in as it is listened to, not all at once.
+pub const AHEAD: usize = 4;
+/// After this many songs in a row that no source had, the next is asked for only when another track starts, as long as
+/// there is something to go on with.
+const REFUSED: usize = 3;
+/// With nothing playing, a list is given up after this many songs in a row that no source had.
+const REFUSED_AT_START: usize = 6;
 /// A saved playlist says how far its import is every this many tracks.
 pub const PROGRESS_EVERY: usize = 10;
 
@@ -74,10 +89,14 @@ pub enum ExternalCmd {
     /// not the open one, and plays it as soon as its tracks arrive (the Home's new releases from the backend's
     /// list, which carry the official catalogue's ids). A failed opening is a notice.
     PlayRelease { playlist: SourcePlaylist, video: bool },
+    /// Listens to tracks of the catalogue the frontend already has (the Home's chart), from `start` on. No more than
+    /// [`LISTED`] come in: a chart of a hundred is not brought to the server because its third song was pressed.
+    PlayItems { items: Arc<[SourceItem]>, start: usize },
     /// Listens to the artist's popular tracks, from `start` on.
     PlayArtistTop { artist: Uuid, start: usize, video: bool },
     /// Imports a search result (from the official catalog or an external source) and plays it.
-    /// One request at a time: while one is in progress the others of this kind are ignored.
+    /// The last press wins: an earlier one still on its way does not hold the new one back, its song
+    /// is linked when it comes, and pressing it again waits for that reply.
     PlaySource { source: SourceKind, id: String, video: bool },
     /// Imports an Internet Archive result and plays it. As [`ExternalCmd::PlaySource`].
     PlayArchive { identifier: String },
@@ -155,6 +174,29 @@ impl ImportLinks {
     }
 }
 
+/// The songs that no source had when they were asked for, newest last: a row says so before it is pressed. It is about
+/// now, not for ever: the sources refuse a song for a while and then give it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Missing(VecDeque<(Importing, Instant)>);
+
+impl Missing {
+    fn has(&self, key: &Importing, now: Instant) -> bool {
+        self.0.iter().any(|(known, at)| known == key && now.saturating_duration_since(*at) < MISSING_FOR)
+    }
+
+    fn put(&mut self, key: Importing, now: Instant) {
+        self.forget(&key);
+        self.0.push_back((key, now));
+        while self.0.len() > MISSING {
+            self.0.pop_front();
+        }
+    }
+
+    fn forget(&mut self, key: &Importing) {
+        self.0.retain(|(known, _)| known != key);
+    }
+}
+
 /// Something the frontend must make known or do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExternalEvent {
@@ -175,6 +217,8 @@ pub enum ExternalEvent {
     LinkFailed(AppError),
     /// The track pressed could not be imported.
     PlayFailed(AppError),
+    /// The song pressed in a list is not to be found now: the next one starts.
+    Skipped { title: String },
     /// The server brought the item into the catalog, but with no tracks to listen to.
     NothingToPlay,
 }
@@ -196,6 +240,7 @@ impl ExternalEvent {
             }
             Self::LinkFailed(err) => Some(link_failure(err)),
             Self::PlayFailed(err) => Some(err.to_string()),
+            Self::Skipped { title } => Some(format!("«{title}» non si trova adesso: parte la prossima.")),
             Self::NothingToPlay => Some("Questo contenuto non ha brani da ascoltare.".to_owned()),
         }
     }
@@ -282,6 +327,24 @@ pub fn video_link_failure(err: AppError) -> AppError {
     AppError::Api { status, code, message: message.to_owned() }
 }
 
+/// Why a song of the official catalogue did not play, in words about songs: what the server says of any content (its
+/// licence, its audio) would only mislead.
+fn song_failure(err: AppError) -> AppError {
+    match err {
+        AppError::Api { status, code, .. } if is_missing_code(&code) => AppError::Api {
+            status,
+            code,
+            message: "Nessuna fonte ha questo brano adesso. Riprova tra qualche minuto.".to_owned(),
+        },
+        err => err,
+    }
+}
+
+/// The codes with which the server says that no source has the song.
+fn is_missing_code(code: &str) -> bool {
+    matches!(code, "validation_failed" | "not_found")
+}
+
 /// Why a playlist link was not imported.
 pub fn link_failure(err: &AppError) -> String {
     match err {
@@ -310,15 +373,33 @@ pub struct ExternalView {
     pub imports: ImportsView,
     /// What the imports of this session became on the server.
     pub links: Arc<ImportLinks>,
+    /// The songs that were not to be found ([`ExternalView::is_missing`]).
+    pub missing: Arc<Missing>,
     /// The latest events, from the oldest: a frontend shows those with a new `seq`, in order.
     pub events: Arc<VecDeque<ExternalRaised>>,
 }
 
+/// The slot holds this track.
+fn is_track(slot: &Option<Importing>, source: SourceKind, id: &str) -> bool {
+    matches!(slot, Some(Importing::Source(s, i)) if *s == source && i == id)
+}
+
 impl ExternalView {
-    /// The track is being imported right now (for "Apro…" on its row).
+    /// The track is being imported right now, pressed or ahead of its turn.
     pub fn importing(&self, source: SourceKind, id: &str) -> bool {
-        let is = |slot: &Option<Importing>| matches!(slot, Some(Importing::Source(s, i)) if *s == source && i == id);
-        is(&self.imports.play) || is(&self.imports.start) || is(&self.imports.step)
+        self.opening(source, id) || is_track(&self.imports.step, source, id)
+    }
+
+    /// The track the listener pressed is on its way (for "Apro…" on its row). Those the queue brings in ahead of time are
+    /// not: nobody waits for them, and a row that says "Apro…" by itself looks like a mistake.
+    pub fn opening(&self, source: SourceKind, id: &str) -> bool {
+        is_track(&self.imports.play, source, id) || is_track(&self.imports.start, source, id)
+    }
+
+    /// No source had the song a moment ago: its row says so, and a press tries again.
+    pub fn is_missing(&self, source: SourceKind, id: &str) -> bool {
+        !self.missing.0.is_empty()
+            && self.missing.has(&Importing::Source(source, id.to_owned()), Instant::now())
     }
 
     /// The Archive item is being imported right now.
@@ -370,6 +451,80 @@ pub(crate) enum Job {
     Artist { api: Result<ApiClient, AppError>, id: Uuid, name: String },
     /// The playlist of a streaming service link, matched to the catalogue by the server.
     Link { api: Result<ApiClient, AppError>, ticket: u64, url: String, save_as: Option<Uuid> },
+    /// The tracks of a set of the listener's Spotify library, read from Spotify.
+    SpotifySet { client: spotify::Client, ticket: u64, id: String, fresh: bool },
+    /// A Spotify track: found in the official catalog, then imported.
+    Match {
+        api: Result<ApiClient, AppError>,
+        target: ImportTarget,
+        item: Box<SourceItem>,
+        matches: Matches,
+        video: bool,
+    },
+}
+
+/// The catalogue track each Spotify track was matched to in this session, `None` for those without one:
+/// a track is searched once.
+pub(crate) type Matches = Arc<Mutex<HashMap<String, Option<String>>>>;
+
+/// Imports the catalogue track that is `item`. First checks the server's own catalog in parallel
+/// with `/v1/meta/search`: if the server already has a 100% lossless exact match (FLAC/WAV), plays
+/// it immediately without waiting for `/resolve`; otherwise resolves the matched official track.
+async fn import_matched(
+    api: &ApiClient,
+    matches: &Matches,
+    item: &SourceItem,
+    video: bool,
+) -> Result<DiscoverImport, AppError> {
+    let known = matches.lock().ok().and_then(|matches| matches.get(&item.id).cloned());
+    let found = match known {
+        Some(found) => found,
+        None => {
+            let query = matching::search_query(item);
+            if video {
+                let results = api.meta_search(&query).await?;
+                let found = matching::best(item, &results.tracks).map(|track| track.id.clone());
+                if let Ok(mut matches) = matches.lock() {
+                    matches.insert(item.id.clone(), found.clone());
+                }
+                found
+            } else {
+                // Race fast local catalog DB against external `/v1/meta/search`: if the server
+                // already holds a 100% lossless copy (FLAC/WAV), return it immediately without
+                // waiting for `meta_search` or `/resolve`.
+                let catalog_fut = api.search(&query);
+                let meta_fut = api.meta_search(&query);
+                tokio::pin!(catalog_fut, meta_fut);
+                let mut catalog_done = false;
+                let mut meta_result: Option<Result<crate::api::MetaSearch, AppError>> = None;
+                while !catalog_done || meta_result.is_none() {
+                    tokio::select! {
+                        res = &mut catalog_fut, if !catalog_done => {
+                            catalog_done = true;
+                            if let Ok(catalog) = res
+                                && let Some(track) = matching::best_track(item, &catalog.tracks)
+                            {
+                                return Ok(DiscoverImport { album: None, tracks: vec![track.clone()] });
+                            }
+                        }
+                        res = &mut meta_fut, if meta_result.is_none() => {
+                            meta_result = Some(res);
+                        }
+                    }
+                }
+                let results = meta_result.unwrap_or(Err(AppError::Network))?;
+                let found = matching::best(item, &results.tracks).map(|track| track.id.clone());
+                if let Ok(mut matches) = matches.lock() {
+                    matches.insert(item.id.clone(), found.clone());
+                }
+                found
+            }
+        }
+    };
+    let Some(id) = found else {
+        return Err(spotify::error(404, "not_found", "Questo brano non è nel catalogo."));
+    };
+    api.import_source(SourceKind::Deezer, &id, video).await
 }
 
 /// The outcome of a [`Job`], which goes back to the domain.
@@ -428,14 +583,18 @@ struct Imports {
     in_flight: Option<(ImportTarget, SourceKind, String)>,
     /// The first track of "Riproduci", with the number of the choice.
     starting: Option<(u64, SourceItem)>,
-    /// The track pressed in the search, with the number of the choice.
+    /// The track pressed in the search and waited for, with the number of the choice.
     clicking: Option<(u64, Importing)>,
+    /// Presses whose reply has not come yet, the current one and those it replaced ([`PRESSED`]).
+    on_the_way: VecDeque<(u64, Importing)>,
     /// The choice that comes from a pasted video link: its failure has its own words.
     link_pick: Option<u64>,
     /// The number of the last choice ("Riproduci" or a track pressed): the last one wins.
     picks: u64,
     /// Paused after a "troppe richieste".
     paused: bool,
+    /// Songs of the queue in a row that no source had ([`REFUSED`]).
+    refused: usize,
     /// Tracks not imported for each playlist, for the final notice.
     failed: HashMap<Uuid, usize>,
     /// Tracks of a playlist from a link that the catalogue does not have, for the final notice.
@@ -455,6 +614,8 @@ struct Imports {
 /// Results resolved ahead of a press at the same time: the server handles few requests, and a pointer
 /// sweeping a list must not start a resolve per row.
 pub const PREFETCH_MAX: usize = 2;
+/// Presses followed while their replies have not come; the reply of an older one is ignored.
+const PRESSED: usize = 8;
 /// Sliding window and maximum resolve prefetches allowed per window while sweeping over rows.
 pub const PREFETCH_WINDOW: Duration = Duration::from_secs(2);
 pub const PREFETCH_PER_WINDOW: usize = 3;
@@ -468,6 +629,15 @@ pub(crate) struct External {
     pub(crate) view: Arc<ExternalView>,
     api: Result<ApiClient, AppError>,
     server: Option<String>,
+    /// The connected Spotify account, which the passing keeps current.
+    spotify: Option<spotify::Client>,
+    /// Public Spotify client (signed-in or anonymous) for opening public Spotify albums/playlists.
+    public_spotify: Option<spotify::Client>,
+    matches: Matches,
+    /// The Spotify tracks read in this session, by id: what a press on one of them is matched by.
+    spotify_items: HashMap<String, SourceItem>,
+    /// The last search results whose Spotify items were already recorded in `spotify_items`.
+    seen_search_sources: Option<Arc<[SourceItem]>>,
     /// The number of the last opening of a playlist: the replies of an earlier one are discarded.
     ticket: u64,
     /// The link of the playlists imported from a link (`link/…` → link), newest last, at most
@@ -509,6 +679,11 @@ impl External {
             view: Arc::default(),
             api: ApiClient::new(&config::api_url(server.as_deref())),
             server,
+            spotify: None,
+            public_spotify: None,
+            matches: Matches::default(),
+            spotify_items: HashMap::new(),
+            seen_search_sources: None,
             ticket: 0,
             play_on_open: None,
             link_urls: VecDeque::new(),
@@ -533,6 +708,9 @@ impl External {
 
     /// Remembers that `key` became `track` on the server.
     fn link(&mut self, key: Importing, track: &Track) {
+        if self.view.missing.0.iter().any(|(known, _)| *known == key) {
+            Arc::make_mut(&mut self.view_mut().missing).forget(&key);
+        }
         Arc::make_mut(&mut self.view_mut().links).put(key, track);
     }
 
@@ -582,6 +760,31 @@ impl External {
         }
     }
 
+    /// The Spotify account connected now. With a new one, the set open from the previous one is to be
+    /// read again.
+    pub(crate) fn set_public_spotify(&mut self, client: Option<spotify::Client>) {
+        self.public_spotify = client;
+    }
+
+    pub(crate) fn set_spotify(&mut self, client: Option<spotify::Client>) {
+        if self.spotify == client {
+            return;
+        }
+        let connected = client.is_some();
+        self.spotify = client;
+        let open = self.view.open.as_ref();
+        if connected
+            && open.is_some_and(|open| {
+                open.playlist.source == SourceKind::Spotify && !matches!(open.items, Load::Idle)
+            })
+        {
+            self.ticket += 1;
+            if let Some(open) = &mut self.view_mut().open {
+                open.items = Load::Idle;
+            }
+        }
+    }
+
     /// The passing after each input, before the others see what the domain asks: it saves the
     /// playlists asked for, sorts out the tracks that arrived in a playlist (which need the library
     /// to say whether it has finished) and starts the artists' sheets that are needed.
@@ -594,6 +797,15 @@ impl External {
     ) {
         self.create_playlists(library);
         self.land(library);
+        if let Load::Ready(items) = &catalog.search.sources {
+            let seen = self.seen_search_sources.as_ref().is_some_and(|last| Arc::ptr_eq(last, items));
+            if !seen {
+                self.seen_search_sources = Some(Arc::clone(items));
+                for item in items.iter().filter(|item| item.source == SourceKind::Spotify) {
+                    self.spotify_items.insert(item.id.clone(), item.clone());
+                }
+            }
+        }
         // The open artist page: its "Altro di …" sheet is asked once, and again if
         // the page comes back (a new page, or the same one after having been elsewhere).
         match &catalog.artist {
@@ -611,6 +823,9 @@ impl External {
         // without a photo take theirs from the official catalog.
         let started = playback.started != self.seen_started;
         self.seen_started = playback.started;
+        if started {
+            self.imports.refused = 0;
+        }
         if started || std::mem::take(&mut self.startup) {
             self.photos(library, playback, effects);
         }
@@ -695,27 +910,37 @@ impl External {
         }
     }
 
-    /// Starts, if needed, the next import: first the tracks to listen to, then the saved
-    /// playlists. One at a time, and never when paused. The passing calls it after giving the library
-    /// what the domain had asked, so it does not reread a track just imported.
-    pub(crate) fn pace(&mut self, library: &LibraryView, effects: &mut Vec<Effect>) {
-        let imports = &self.imports;
-        if imports.in_flight.is_some() || imports.starting.is_some() || imports.paused {
+    /// Starts, if needed, the next import: first the tracks to listen to, a few ahead of the one that
+    /// plays ([`AHEAD`]), then the saved playlists. One at a time, and never when paused. The passing
+    /// calls it after giving the library and playback what the domain had asked, so it does not reread
+    /// a track just imported.
+    pub(crate) fn pace(&mut self, library: &LibraryView, playback: &PlaybackView, effects: &mut Vec<Effect>) {
+        if self.imports.in_flight.is_some() || self.imports.starting.is_some() || self.imports.paused {
             return;
         }
-        let next = match imports.queue.front() {
-            Some(item) => Some((ImportTarget::Queue, item.clone())),
-            None => library
-                .playlists
-                .iter()
-                .find_map(|p| p.pending.first().map(|item| (ImportTarget::Playlist(p.id), item.clone()))),
-        };
+        let ready = playback.queue.upcoming().take(AHEAD).count();
+        let wanted =
+            self.imports.start_queue || ready == 0 || (ready < AHEAD && self.imports.refused < REFUSED);
+        if wanted && playback.queue.shuffle() {
+            // The songs to come are not in the queue yet for it to shuffle them: any of them is next.
+            let left = self.imports.queue.len();
+            if left > 1 {
+                #[allow(clippy::cast_possible_truncation)]
+                let any = RandomState::new().hash_one(left) as usize % left;
+                self.imports.queue.swap(0, any);
+            }
+        }
+        let listening = self.imports.queue.front().filter(|_| wanted);
+        let next = listening.map(|item| (ImportTarget::Queue, item.clone())).or_else(|| {
+            let mut playlists = library.playlists.iter();
+            playlists.find_map(|p| p.pending.first().map(|item| (ImportTarget::Playlist(p.id), item.clone())))
+        });
         let Some((target, item)) = next else { return };
         self.imports.in_flight = Some((target, item.source, item.id.clone()));
         // The tracks to listen to arrive with the music video, if whoever listens shows it.
         let video = self.imports.video && target == ImportTarget::Queue;
-        let key = Importing::Source(item.source, item.id);
-        Self::run(effects, Job::Import { api: self.api(), target, key, video });
+        let key = Importing::Source(item.source, item.id.clone());
+        Self::run(effects, self.import_job(target, key, Some(&item), video));
         self.publish_imports();
     }
 
@@ -759,6 +984,10 @@ impl External {
                     self.play_on_open = Some((self.ticket, video));
                 }
             }
+            ExternalCmd::PlayItems { items, start } => {
+                let queue = items.iter().skip(start).take(LISTED).cloned().collect();
+                self.play_imported(queue, false, effects);
+            }
             ExternalCmd::PlayArtistTop { artist, start, video } => {
                 let Some(Load::Ready(extras)) = self.view.artists.get(&artist) else { return };
                 let queue = extras.top.iter().skip(start).cloned().collect();
@@ -783,9 +1012,6 @@ impl External {
                     }));
                     return;
                 };
-                if self.imports.clicking.is_some() {
-                    return;
-                }
                 self.play_one(Importing::Source(SourceKind::YouTube, link.id), false, effects);
                 self.imports.link_pick = Some(self.imports.picks);
             }
@@ -827,6 +1053,23 @@ impl External {
         let link = playlist.link_service().map(|_| self.link_url(&id));
         let unmatched = Arc::from(Vec::new());
         self.view_mut().open = Some(OpenPlaylist { playlist, items: Load::Loading, unmatched });
+        if source == SourceKind::Spotify {
+            let client = self.spotify.clone().or_else(|| {
+                if id != spotify::LIKED && id != spotify::TOP { self.public_spotify.clone() } else { None }
+            });
+            match client {
+                Some(client) => {
+                    let ticket = self.ticket;
+                    Self::run(effects, Job::SpotifySet { client, ticket, id, fresh: force });
+                }
+                None => {
+                    if let Some(open) = &mut self.view_mut().open {
+                        open.items = Load::Failed(spotify::not_connected());
+                    }
+                }
+            }
+            return;
+        }
         match link {
             // A playlist from a link opens again by asking the server for the link again.
             Some(Some(url)) => {
@@ -913,19 +1156,42 @@ impl External {
         let imports = &mut self.imports;
         imports.queue = queue;
         imports.start_queue = false;
+        imports.refused = 0;
         imports.video = video;
         imports.picks += 1;
         let play = imports.picks;
         imports.starting = Some((play, first.clone()));
-        let key = Importing::Source(first.source, first.id);
+        let key = Importing::Source(first.source, first.id.clone());
         // Already resolved (pressed or prefetched before): it starts now, the line resumes with the rest.
         if let Some(track) = self.linked(&key, video) {
             self.started(play, Ok(Box::new(DiscoverImport { album: None, tracks: vec![track] })), effects);
             self.publish_imports();
             return;
         }
-        Self::run(effects, Job::Import { api: self.api(), target: ImportTarget::Start(play), key, video });
+        Self::run(effects, self.import_job(ImportTarget::Start(play), key, Some(&first), video));
         self.publish_imports();
+    }
+
+    /// The job that brings `key` into the catalog: a Spotify track is matched first. `item` is its
+    /// sheet, when the caller has it.
+    fn import_job(
+        &self,
+        target: ImportTarget,
+        key: Importing,
+        item: Option<&SourceItem>,
+        video: bool,
+    ) -> Job {
+        let item = match &key {
+            Importing::Source(SourceKind::Spotify, id) => item.or_else(|| self.spotify_items.get(id)),
+            _ => None,
+        };
+        match item {
+            Some(item) => {
+                let item = Box::new(item.clone());
+                Job::Match { api: self.api(), target, item, matches: Arc::clone(&self.matches), video }
+            }
+            None => Job::Import { api: self.api(), target, key, video },
+        }
     }
 
     /// The server track `key` became in this session, if it can stand in for a new import: with `video`
@@ -959,8 +1225,7 @@ impl External {
         self.imports.prefetch_cooldown_until = None;
 
         let imports = &self.imports;
-        let busy = imports.prefetching.iter().any(|(_, known)| *known == key)
-            || matches!(&imports.clicking, Some((_, known)) if *known == key);
+        let busy = imports.prefetching.iter().chain(&imports.on_the_way).any(|(_, known)| *known == key);
         let recently_attempted = imports.prefetch_seen.iter().any(|(known, _)| *known == key);
         if self.api.is_err()
             || imports.paused
@@ -980,10 +1245,7 @@ impl External {
             self.imports.prefetch_seen.pop_front();
         }
         self.imports.prefetch_seen.push_back((key.clone(), now));
-        Self::run(
-            effects,
-            Job::Import { api: self.api(), target: ImportTarget::Prefetch(number), key, video: false },
-        );
+        Self::run(effects, self.import_job(ImportTarget::Prefetch(number), key, None, false));
     }
 
     /// A prefetch's reply: the track is linked, and if it was pressed meanwhile it plays now.
@@ -1002,21 +1264,22 @@ impl External {
                 .max(RATE_LIMIT_PAUSE);
             self.imports.prefetch_cooldown_until = Some(now + wait);
         }
-        if let Ok(imported) = &result
-            && let Some(first) = imported.tracks.first()
-        {
-            self.link(key.clone(), first);
+        let warm_id = if self.imports.clicking.as_ref().is_some_and(|(_, k)| *k == key) {
+            None
+        } else {
+            result.as_ref().ok().and_then(|imported| imported.tracks.first()).map(|track| track.id)
+        };
+        self.arrived(key, result);
+        if let Some(track_id) = warm_id {
+            self.playback.push(PlaybackCmd::Warm(track_id));
         }
-        if let Some((pick, _)) = self.imports.clicking.as_ref().filter(|(_, pressed)| *pressed == key) {
-            let pick = *pick;
-            self.clicked(pick, result);
-            self.publish_imports();
-        }
+        self.publish_imports();
     }
 
-    /// Imports a track pressed in the search and plays it: one at a time.
+    /// Imports a track pressed in the search and plays it. The last press wins.
     fn play_one(&mut self, key: Importing, video: bool, effects: &mut Vec<Effect>) {
-        if self.imports.clicking.is_some() {
+        let current = self.imports.picks;
+        if matches!(&self.imports.clicking, Some((pick, pressed)) if *pick == current && *pressed == key) {
             return;
         }
         self.imports.picks += 1;
@@ -1024,17 +1287,44 @@ impl External {
         self.imports.clicking = Some((pick, key.clone()));
         // Resolved before (pressed earlier or prefetched): it plays at once, no request.
         if let Some(track) = self.linked(&key, video) {
-            self.clicked(pick, Ok(Box::new(DiscoverImport { album: None, tracks: vec![track] })));
+            self.arrived(key, Ok(Box::new(DiscoverImport { album: None, tracks: vec![track] })));
             self.publish_imports();
             return;
         }
-        // On its way as a prefetch: its reply plays it ([`External::prefetched`]), no second request.
-        if self.imports.prefetching.iter().any(|(_, known)| *known == key) {
+        // On its way, as a prefetch or an earlier press: that reply plays it, no second request.
+        let mut coming = self.imports.prefetching.iter().chain(&self.imports.on_the_way);
+        if coming.any(|(_, known)| *known == key) {
             self.publish_imports();
             return;
         }
-        Self::run(effects, Job::Import { api: self.api(), target: ImportTarget::Click(pick), key, video });
+        if self.imports.on_the_way.len() >= PRESSED {
+            self.imports.on_the_way.pop_front();
+        }
+        self.imports.on_the_way.push_back((pick, key.clone()));
+        Self::run(effects, self.import_job(ImportTarget::Click(pick), key, None, video));
         self.publish_imports();
+    }
+
+    /// The reply to the press numbered `pick`.
+    fn answered(&mut self, pick: u64, result: Result<Box<DiscoverImport>, AppError>) {
+        let Some(at) = self.imports.on_the_way.iter().position(|(known, _)| *known == pick) else {
+            return;
+        };
+        if let Some((_, key)) = self.imports.on_the_way.remove(at) {
+            self.arrived(key, result);
+        }
+    }
+
+    /// A song asked for has come: it is linked and, if the listener is waiting for it, it plays.
+    fn arrived(&mut self, key: Importing, result: Result<Box<DiscoverImport>, AppError>) {
+        if let Ok(imported) = &result
+            && let Some(first) = imported.tracks.first()
+        {
+            self.link(key.clone(), first);
+        }
+        if matches!(&self.imports.clicking, Some((_, pressed)) if *pressed == key) {
+            self.clicked(result);
+        }
     }
 
     /// The import stops for [`RATE_LIMIT_PAUSE`]: the track stays the first to be imported.
@@ -1050,8 +1340,14 @@ impl External {
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
+        if let Err(AppError::Api { code, .. }) = &result
+            && is_missing_code(code)
+            && let Some(key) = self.asked_by(&target)
+        {
+            Arc::make_mut(&mut self.view_mut().missing).put(key, now);
+        }
         match target {
-            ImportTarget::Click(pick) => self.clicked(pick, result),
+            ImportTarget::Click(pick) => self.answered(pick, result),
             ImportTarget::Prefetch(number) => self.prefetched(number, result, now),
             ImportTarget::Start(play) => self.started(play, result, effects),
             ImportTarget::Queue | ImportTarget::Playlist(_) => {
@@ -1076,17 +1372,34 @@ impl External {
         }
     }
 
-    /// The track pressed in the search has arrived: it starts, with all the tracks the item brought.
-    fn clicked(&mut self, pick: u64, result: Result<Box<DiscoverImport>, AppError>) {
-        let key = match &self.imports.clicking {
-            Some((current, _)) if *current == pick => self.imports.clicking.take().map(|(_, key)| key),
-            _ => None,
+    /// The song of the official catalogue (or of another source) an import in progress is for.
+    fn asked_by(&self, target: &ImportTarget) -> Option<Importing> {
+        let imports = &self.imports;
+        let key = match target {
+            ImportTarget::Click(pick) => {
+                imports.on_the_way.iter().find(|(known, _)| known == pick).map(|(_, key)| key.clone())
+            }
+            ImportTarget::Prefetch(number) => {
+                imports.prefetching.iter().find(|(known, _)| known == number).map(|(_, key)| key.clone())
+            }
+            ImportTarget::Start(play) => imports
+                .starting
+                .as_ref()
+                .filter(|(current, _)| current == play)
+                .map(|(_, item)| Importing::Source(item.source, item.id.clone())),
+            ImportTarget::Queue | ImportTarget::Playlist(_) => imports
+                .in_flight
+                .as_ref()
+                .filter(|(current, ..)| current == target)
+                .map(|(_, source, id)| Importing::Source(*source, id.clone())),
         };
-        if let (Some(key), Ok(imported)) = (key, &result)
-            && let Some(first) = imported.tracks.first()
-        {
-            self.link(key, first);
-        }
+        key.filter(|key| matches!(key, Importing::Source(..)))
+    }
+
+    /// The song waited for has arrived: it starts, with all the tracks the item brought.
+    fn clicked(&mut self, result: Result<Box<DiscoverImport>, AppError>) {
+        let Some((pick, key)) = self.imports.clicking.take() else { return };
+        let song = matches!(key, Importing::Source(..));
         // Whoever listens has chosen something else in the meantime: the last choice wins.
         if pick != self.imports.picks {
             return;
@@ -1103,7 +1416,7 @@ impl External {
             Err(err) if self.imports.link_pick == Some(pick) => {
                 self.raise(ExternalEvent::PlayFailed(video_link_failure(err)));
             }
-            Err(err) => self.raise(ExternalEvent::PlayFailed(err)),
+            Err(err) => self.raise(ExternalEvent::PlayFailed(if song { song_failure(err) } else { err })),
         }
     }
 
@@ -1126,9 +1439,20 @@ impl External {
             self.pause(effects);
             return;
         }
-        let Some(track) = first_track(result) else {
+        let track = match result {
+            Ok(imported) => imported.tracks.into_iter().next(),
+            Err(err) if self.imports.queue.is_empty() => {
+                self.raise(ExternalEvent::PlayFailed(song_failure(err)));
+                return;
+            }
+            Err(_) => None,
+        };
+        let Some(track) = track else {
             // Not available: the next one that arrives starts.
             self.imports.start_queue = true;
+            if !self.imports.queue.is_empty() {
+                self.raise(ExternalEvent::Skipped { title: item.title });
+            }
             return;
         };
         self.link(Importing::Source(item.source, item.id), &track);
@@ -1145,7 +1469,21 @@ impl External {
             return;
         }
         imports.queue.pop_front();
-        let Some(track) = track else { return };
+        let Some(track) = track else {
+            imports.refused += 1;
+            if imports.start_queue && imports.refused >= REFUSED_AT_START {
+                // Nothing of the list comes, and nothing plays: it is said once, and the server is left alone.
+                imports.queue.clear();
+                imports.start_queue = false;
+                self.raise(ExternalEvent::PlayFailed(AppError::Api {
+                    status: 422,
+                    code: "not_found".to_owned(),
+                    message: "Nessuna fonte ha questi brani adesso. Riprova tra qualche minuto.".to_owned(),
+                }));
+            }
+            return;
+        };
+        imports.refused = 0;
         self.link(Importing::Source(source, id.to_owned()), &track);
         let start = std::mem::take(&mut self.imports.start_queue);
         self.raise(ExternalEvent::Imported(Arc::from(vec![track.clone()])));
@@ -1240,6 +1578,12 @@ impl External {
     pub(crate) fn done(&mut self, done: Done, now: Instant, effects: &mut Vec<Effect>) {
         match done {
             Done::Playlist { ticket, source, result } => {
+                if let Ok(page) = &result
+                    && source == SourceKind::Spotify
+                {
+                    let read = page.items.iter().map(|item| (item.id.clone(), item.clone()));
+                    self.spotify_items.extend(read);
+                }
                 // A reply for a superseded opening, or for another source, is ignored.
                 if ticket != self.ticket {
                     return;
@@ -1310,6 +1654,21 @@ impl Job {
                 };
                 Done::Link { ticket, url, save_as, result }
             }
+            Self::SpotifySet { client, ticket, id, fresh } => {
+                let source = SourceKind::Spotify;
+                let result = client.set(&id, fresh).await.map(|items| {
+                    let (title, owner) = (String::new(), String::new());
+                    Box::new(SourcePlaylistPage { source, id, title, owner, items })
+                });
+                Done::Playlist { ticket, source, result }
+            }
+            Self::Match { api, target, item, matches, video } => {
+                let result = match api {
+                    Ok(api) => import_matched(&api, &matches, &item, video).await,
+                    Err(err) => Err(err),
+                };
+                Done::Imported { target, result: result.map(Box::new) }
+            }
         }
     }
 
@@ -1325,6 +1684,10 @@ impl Job {
             Self::Link { ticket, url, save_as, .. } => {
                 Done::Link { ticket: *ticket, url: url.clone(), save_as: *save_as, result: lost() }
             }
+            Self::SpotifySet { ticket, .. } => {
+                Done::Playlist { ticket: *ticket, source: SourceKind::Spotify, result: lost() }
+            }
+            Self::Match { target, .. } => Done::Imported { target: *target, result: lost() },
         }
     }
 }
@@ -1533,6 +1896,7 @@ mod tests {
             Some("«Sera» è nella libreria: i 3 brani arrivano uno alla volta.".into())
         );
         assert!(rig.view().importing(SourceKind::Deezer, "a"));
+        assert!(!rig.view().opening(SourceKind::Deezer, "a"), "nobody pressed it");
         assert_eq!(rig.playlist(playlist).map(|p| p.pending.len()), Some(3));
 
         // Another entry, whichever, does not start a second request.
@@ -1678,6 +2042,54 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_comes_a_few_songs_ahead_of_the_one_that_plays() {
+        let mut rig = Rig::new();
+        rig.open(('a'..='j').map(|c| item(&c.to_string())).collect());
+        rig.cmd(ExternalCmd::PlayPlaylist { start: 0, video: false });
+        let mut effects = rig.imported(ImportTarget::Start(1), one(1));
+        for n in 2..=5 {
+            assert_eq!(imports(&effects).len(), 1, "{n}");
+            effects = rig.imported(ImportTarget::Queue, one(n));
+        }
+        assert!(imports(&effects).is_empty(), "four are ready: the server is left alone");
+        assert_eq!((rig.queue().len(), rig.view().queued()), (5, 5));
+        // One has been listened to: one more is asked for.
+        let effects = rig.input(Input::Command(Command::Playback(PlaybackCmd::Next)));
+        assert_eq!(imports(&effects), [(ImportTarget::Queue, deezer("f"), false)]);
+    }
+
+    #[test]
+    fn songs_no_source_has_are_not_asked_for_one_after_the_other() {
+        let mut rig = Rig::new();
+        rig.open(('a'..='j').map(|c| item(&c.to_string())).collect());
+        rig.cmd(ExternalCmd::PlayPlaylist { start: 0, video: false });
+        rig.imported(ImportTarget::Start(1), one(1));
+        rig.imported(ImportTarget::Queue, one(2));
+        rig.imported(ImportTarget::Queue, missing());
+        rig.imported(ImportTarget::Queue, missing());
+        let effects = rig.imported(ImportTarget::Queue, missing());
+        assert!(imports(&effects).is_empty(), "there is one to go on with");
+        // The next one starts and nothing follows it: the search goes on.
+        let effects = rig.input(Input::Command(Command::Playback(PlaybackCmd::Next)));
+        assert_eq!(imports(&effects), [(ImportTarget::Queue, deezer("f"), false)]);
+    }
+
+    #[test]
+    fn a_list_no_source_has_is_given_up_and_said_once() {
+        let mut rig = Rig::new();
+        rig.open(('a'..='z').map(|c| item(&c.to_string())).collect());
+        rig.cmd(ExternalCmd::PlayPlaylist { start: 0, video: false });
+        rig.imported(ImportTarget::Start(1), missing());
+        for _ in 1..REFUSED_AT_START {
+            assert_eq!(imports(&rig.imported(ImportTarget::Queue, missing())).len(), 1);
+        }
+        assert!(imports(&rig.imported(ImportTarget::Queue, missing())).is_empty());
+        assert_eq!(rig.view().queued(), 0);
+        let said = rig.events().last().and_then(ExternalEvent::message);
+        assert_eq!(said, Some("Nessuna fonte ha questi brani adesso. Riprova tra qualche minuto.".into()));
+    }
+
+    #[test]
     fn a_rate_limited_first_track_waits_and_still_starts_the_queue() {
         let mut rig = Rig::new();
         rig.open(vec![item("a"), item("b")]);
@@ -1772,11 +2184,10 @@ mod tests {
         let click = ImportTarget::Click(1);
         assert_eq!(imports(&effects), [(click, deezer("7"), true)]);
         assert!(rig.view().importing(SourceKind::Deezer, "7"));
-        // While one is in progress, another play (or an Archive item) waits.
+        // The same press again asks nothing more.
         let effects =
-            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "8".into(), video: false });
+            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: true });
         assert!(imports(&effects).is_empty());
-        assert!(imports(&rig.cmd(ExternalCmd::PlayArchive { identifier: "item".into() })).is_empty());
         let home = rig.state.catalog.home_epoch();
 
         rig.imported(click, imported(vec![track(1), track(2)]));
@@ -1785,6 +2196,108 @@ mod tests {
         assert_eq!(rig.state.catalog.home_epoch(), home + 1, "il catalogo è cambiato");
         assert!(matches!(rig.events().last(), Some(ExternalEvent::Imported(tracks)) if tracks.len() == 2));
         assert_eq!(rig.view().imports, ImportsView::default());
+    }
+
+    #[test]
+    fn the_last_press_wins_and_the_earlier_song_is_kept() {
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        let effects =
+            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "8".into(), video: false });
+        assert_eq!(imports(&effects), [(ImportTarget::Click(2), deezer("8"), false)]);
+        assert!(rig.view().opening(SourceKind::Deezer, "8"));
+        assert!(!rig.view().opening(SourceKind::Deezer, "7"));
+
+        // The first reply comes late: its song is linked and does not play.
+        rig.imported(ImportTarget::Click(1), imported(vec![track(1)]));
+        assert!(rig.queue().is_empty());
+        assert!(rig.view().opening(SourceKind::Deezer, "8"));
+        rig.imported(ImportTarget::Click(2), imported(vec![track(2)]));
+        assert_eq!(rig.queue(), [id(2)]);
+
+        // Pressing the first now plays it at once, without asking again.
+        let effects =
+            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        assert!(imports(&effects).is_empty());
+        assert_eq!(rig.queue(), [id(1)]);
+    }
+
+    #[test]
+    fn a_song_pressed_again_while_it_is_on_its_way_is_not_asked_twice() {
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "8".into(), video: false });
+        let effects =
+            rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        assert!(imports(&effects).is_empty());
+        rig.imported(ImportTarget::Click(1), imported(vec![track(1)]));
+        assert_eq!(rig.queue(), [id(1)], "the first request answers the latest press");
+        rig.imported(ImportTarget::Click(2), imported(vec![track(2)]));
+        assert_eq!(rig.queue(), [id(1)]);
+    }
+
+    #[test]
+    fn a_replaced_press_that_finds_nothing_marks_its_row_without_a_notice() {
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "8".into(), video: false });
+        rig.imported(ImportTarget::Click(1), refused());
+        assert!(rig.view().is_missing(SourceKind::Deezer, "7"));
+        assert!(rig.events().is_empty());
+        assert!(rig.view().opening(SourceKind::Deezer, "8"));
+    }
+
+    /// What the server answers when no source has a song.
+    fn refused() -> Result<Box<DiscoverImport>, AppError> {
+        Err(AppError::Api { status: 422, code: "validation_failed".into(), message: "licence".into() })
+    }
+
+    /// A song that no source has says so on its row, however it was asked for, until it is found.
+    #[test]
+    fn a_song_that_is_not_to_be_found_is_remembered_until_it_comes() {
+        let mut rig = Rig::new();
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        rig.imported(ImportTarget::Click(1), refused());
+        assert!(rig.view().is_missing(SourceKind::Deezer, "7"));
+        assert!(!rig.view().is_missing(SourceKind::Deezer, "8"));
+        let said = rig.events().last().and_then(ExternalEvent::message).unwrap_or_default();
+        assert!(said.contains("Nessuna fonte"), "about the song, not about its licence: {said}");
+        // Asked again, it comes.
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
+        rig.imported(ImportTarget::Click(2), one(70));
+        assert!(!rig.view().is_missing(SourceKind::Deezer, "7"));
+        // A server that does not answer is no news about the song.
+        rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "9".into(), video: false });
+        rig.imported(ImportTarget::Click(3), Err(AppError::Network));
+        assert!(!rig.view().is_missing(SourceKind::Deezer, "9"));
+
+        let mut remembered = Missing::default();
+        let t0 = Instant::now();
+        remembered.put(deezer("1"), t0);
+        assert!(remembered.has(&deezer("1"), t0 + MISSING_FOR / 2));
+        assert!(!remembered.has(&deezer("1"), t0 + MISSING_FOR), "it is about now");
+        for n in 0..=MISSING {
+            remembered.put(deezer(&n.to_string()), t0);
+        }
+        assert_eq!(remembered.0.len(), MISSING);
+    }
+
+    /// In a list the next song starts, and the listener knows why; a list with nothing else says it could not play.
+    #[test]
+    fn a_pressed_song_that_is_missing_gives_way_to_the_next_with_a_word() {
+        let mut rig = Rig::new();
+        let items: Arc<[SourceItem]> = Arc::from(vec![item("a"), item("b")]);
+        rig.cmd(ExternalCmd::PlayItems { items: Arc::clone(&items), start: 0 });
+        rig.imported(ImportTarget::Start(1), refused());
+        let title = items[0].title.clone();
+        assert_eq!(rig.events().last(), Some(&ExternalEvent::Skipped { title }));
+        assert!(rig.view().is_missing(SourceKind::Deezer, "a"));
+        rig.imported(ImportTarget::Queue, one(2));
+        assert_eq!(rig.queue(), [id(2)]);
+
+        rig.cmd(ExternalCmd::PlayItems { items: Arc::from(vec![item("c")]), start: 0 });
+        rig.imported(ImportTarget::Start(2), refused());
+        assert!(matches!(rig.events().last(), Some(ExternalEvent::PlayFailed(_))));
     }
 
     /// A row of the catalogue finds the server track it became, whichever way it was imported.
@@ -1854,7 +2367,7 @@ mod tests {
         let effects =
             rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
         assert!(imports(&effects).is_empty(), "the prefetch in flight serves the press");
-        assert!(rig.view().importing(SourceKind::Deezer, "7"), "the row shows it is opening");
+        assert!(rig.view().opening(SourceKind::Deezer, "7"), "the row shows it is opening");
         rig.imported(ImportTarget::Prefetch(1), one(7));
         assert_eq!(rig.queue(), [id(7)]);
         assert_eq!(rig.view().imports, ImportsView::default());
@@ -1936,10 +2449,11 @@ mod tests {
             rig.events().last().and_then(|event| event.message()).as_deref(),
             Some("Il server non supporta ancora questo link")
         );
-        // A search click keeps the plain message.
+        // A search click is about a song.
         rig.cmd(ExternalCmd::PlaySource { source: SourceKind::Deezer, id: "7".into(), video: false });
         rig.imported(ImportTarget::Click(3), missing());
-        assert_eq!(rig.events().last().and_then(|event| event.message()).as_deref(), Some("Non trovato"));
+        let said = rig.events().last().and_then(|event| event.message()).unwrap_or_default();
+        assert!(said.starts_with("Nessuna fonte ha questo brano"), "{said}");
     }
 
     /// Whoever presses another while a track is being imported does not find it above: the last choice wins, and

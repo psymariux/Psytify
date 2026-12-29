@@ -5,7 +5,7 @@
 //! `uniform_list`: a long queue builds only the visible rows.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::identity;
+use psytify_design::identity::lacquer::{ROW, SLEEVE};
 use psytify_design::sprite;
 use psytify_design::tokens::color::{
     SURFACE_RAISED, SURFACE_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
@@ -65,21 +65,10 @@ impl QueueRow {
         }
     }
 
-    /// The row's track is the playing one (it plays, is paused or is loading).
-    pub fn current(mut self, state: PlayState) -> Self {
-        self.current = Some(state);
-        self
-    }
-
     /// As [`QueueRow::current`], but `Shell` paints the equaliser over the panel (cached).
     pub fn current_at(mut self, state: PlayState, spot: &PlayingSpot) -> Self {
         self.current = Some(state);
         self.spot = Some(spot.clone());
-        self
-    }
-
-    pub fn preview(mut self, preview: Preview) -> Self {
-        self.preview = preview;
         self
     }
 
@@ -142,7 +131,7 @@ impl RenderOnce for QueueRow {
         };
         let mut row = wired
             .element
-            .rounded(crate::theme::r(identity::shape::SOFT))
+            .rounded(crate::theme::r(ROW))
             .relative()
             .h(dp(crate::md::ROW_H))
             .w_full()
@@ -152,7 +141,7 @@ impl RenderOnce for QueueRow {
             .gap(dp(SPACE_3))
             .px(dp(SPACE_3))
             .child(centered(div().w(dp(INDEX_W)).flex_none()).child(slot))
-            .child(Cover::new(COVER).url(self.data.cover_url).radius(identity::shape::SOFT))
+            .child(Cover::new(COVER).url(self.data.cover_url).named(self.data.title.clone()).radius(SLEEVE))
             .child(
                 div()
                     .flex_1()
@@ -189,7 +178,7 @@ impl RenderOnce for QueueRow {
                     .pr(dp(SPACE_2))
                     .child(tail),
             )
-            .child(inset_ring(identity::shape::SOFT, wired.focus.clone(), v.force_ring));
+            .child(inset_ring(ROW, wired.focus.clone(), v.force_ring));
         if let Some(color) = fill {
             row = row.bg(color);
         }

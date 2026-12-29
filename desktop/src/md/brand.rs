@@ -1,7 +1,7 @@
-//! The Psytify logo (R3 Kiku, `design/assets/brand/`): headphones over a ribbon fringe, a closed listening eye. In the
+//! The Psytify logo (Kaki, D-059, `design/assets/brand/`): the persimmon in headphones, eyes shut, listening. In the
 //! app the mark is the mono drawing (`psytify-mark-mono*.svg`, one colour, allowed on themed surfaces by `LOGO.md`)
-//! painted as a mask like an icon, in the scheme's text colour. The wordmark below is the one for dark backgrounds
-//! (light mark and letters, the warm accent on the tittle); nothing draws it yet.
+//! painted as a mask like an icon, in the scheme's text colour. The word of the wordmark is drawn under the mark while
+//! the app opens.
 
 use std::sync::{Arc, OnceLock};
 
@@ -19,22 +19,14 @@ const MARK_SMALL: Glyph = Glyph::from_static(
     include_bytes!("../../../design/assets/brand/psytify-mark-mono-small.svg"),
 );
 const WORDMARK: &str = include_str!("../../../design/assets/brand/psytify-wordmark-on-dark.svg");
-/// The three-layer mark (headphones, fringe, eye) in one colour each, for the opening animation.
+/// The three-layer mark (headphones, fruit, crown) in one colour each, for the opening animation.
 const MARK_LAYERED: &str = include_str!("../../../design/assets/brand/psytify-mark.svg");
-/// The DJ's small mark: the character on its own ground (`design/tools/dj.py`, D-049).
-const DJ_ICON: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-icon.png");
 /// The DJ's character with nothing behind it: listening, and speaking.
 const DJ_LISTENING: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-listening.png");
 const DJ_SPEAKING: &[u8] = include_bytes!("../../../design/assets/brand/psytify-dj-speaking.png");
 
 fn png(bytes: &[u8]) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
-}
-
-/// The DJ's small square mark.
-pub fn dj_icon() -> Arc<Image> {
-    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-    IMAGE.get_or_init(|| png(DJ_ICON)).clone()
 }
 
 /// The DJ's character: its mouth is open only while its voice is really playing (`speaking`).
@@ -61,22 +53,17 @@ pub fn mark(side: f32) -> Icon {
     Icon::new(MARK, md::c(md::scheme().on_surface)).size(side)
 }
 
+/// The mark drawn `side` pixels wide, for what paints it by itself (the 3D scene).
+pub fn mark_picture(side: f32, cx: &gpui::App) -> Option<Arc<gpui::RenderImage>> {
+    /// The side of its drawing.
+    const VIEW: f32 = 128.0;
+    let svg = include_bytes!("../../../design/assets/brand/psytify-mark-mono.svg");
+    cx.svg_renderer().render_single_frame(svg, side / VIEW).ok()
+}
+
 /// The mark's small-size drawing (simplified for 16 to 32 dp), `side` dp square, in the text colour.
 pub fn mark_small(side: f32) -> Icon {
     Icon::new(MARK_SMALL, md::c(md::scheme().on_surface)).size(side)
-}
-
-/// The coloured wordmark for dark backgrounds; width over height.
-pub const WORDMARK_RATIO: f32 = 762.3 / 240.0;
-
-pub fn wordmark() -> Arc<Image> {
-    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
-            let width = (WORDMARK_H as f32 * WORDMARK_RATIO).round() as u32;
-            Arc::new(Image::from_bytes(ImageFormat::Svg, sized(WORDMARK, width, WORDMARK_H)))
-        })
-        .clone()
 }
 
 /// The mono mark's glyph: the full drawing, or the small one (16 to 31 px).
@@ -84,7 +71,7 @@ pub fn glyph(small: bool) -> Glyph {
     if small { MARK_SMALL } else { MARK }
 }
 
-/// The mark's layers, drawn one after the other by the opening animation: the headphones, the fringe and the eye.
+/// The mark's layers, drawn one after the other by the opening animation: the headphones, the fruit and its crown.
 pub const LAYERS: usize = 3;
 
 /// The layers as mono glyphs (`fill="currentColor"`, same 128 view box, so they stack exactly).
@@ -118,11 +105,11 @@ fn layer_paths(svg: &str) -> Vec<&str> {
 /// tittle), cropped to the letters; width over height.
 pub const WORD_RATIO: f32 = WORD_VIEW.2 / WORD_VIEW.3;
 /// The crop of the lockup's view box that holds the letters: x, y, width, height.
-const WORD_VIEW: (f32, f32, f32, f32) = (250.0, 56.0, 477.0, 138.0);
+const WORD_VIEW: (f32, f32, f32, f32) = (236.0, 42.0, 485.0, 163.0);
 
 /// The word image (see [`WORD_RATIO`]).
 ///
-/// `dark`: all in the window's near-black, for a ground in the accent (the opening animation, D-049).
+/// `dark`: in the day's ink, for a porcelain window (the opening animation).
 pub fn word(dark: bool) -> Arc<Image> {
     static LIGHT: OnceLock<Arc<Image>> = OnceLock::new();
     static DARK: OnceLock<Arc<Image>> = OnceLock::new();
@@ -131,17 +118,18 @@ pub fn word(dark: bool) -> Arc<Image> {
         Arc::new(Image::from_bytes(ImageFormat::Svg, sized(svg, width, WORDMARK_H)))
     };
     if dark {
-        DARK.get_or_init(|| image(&on_accent(&word_svg(WORDMARK)))).clone()
+        DARK.get_or_init(|| image(&by_day(&word_svg(WORDMARK)))).clone()
     } else {
         LIGHT.get_or_init(|| image(&word_svg(WORDMARK))).clone()
     }
 }
 
-/// `svg` with every fill in the window's background colour.
-fn on_accent(svg: &str) -> String {
-    use psytify_design::identity::palette::{ACCENT_WARM, BACKGROUND, TEXT_PRIMARY};
+/// `svg` in the day's colours: the lockup is drawn for the night.
+fn by_day(svg: &str) -> String {
+    use psytify_design::identity::world::{KAKI, Light};
     let hex = |c: psytify_design::tokens::color::Rgba| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
-    svg.replace(&hex(TEXT_PRIMARY), &hex(BACKGROUND)).replace(&hex(ACCENT_WARM), &hex(BACKGROUND))
+    let (night, day) = (KAKI.planes(Light::Night), KAKI.planes(Light::Day));
+    svg.replace(&hex(night.text), &hex(day.text)).replace(&hex(KAKI.glow), &hex(KAKI.accent))
 }
 
 /// The lockup's SVG without its mark group and with the view box cropped to the letters.
@@ -163,15 +151,14 @@ fn word_svg(lockup: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_three_layers_are_the_paths_of_the_layered_mark_and_two_of_them_are_in_the_mono_mark() {
+    fn the_three_layers_are_the_paths_of_the_layered_mark_and_the_mono_mark_is_them_joined() {
         let paths = super::layer_paths(super::MARK_LAYERED);
         assert_eq!(paths.len(), super::LAYERS);
         let mono = include_str!("../../../design/assets/brand/psytify-mark-mono.svg");
         let mono_d = super::layer_paths(mono);
         assert_eq!(mono_d.len(), 1);
-        // The headphones and the eye are in the mono drawing as they are; its fringe is the layer cut where
-        // the layers overlap, so the intro ends on the mono drawing, not on the stack.
-        assert!(mono_d[0].contains(paths[0]) && mono_d[0].contains(paths[2]));
+        // The layers do not touch, so the intro ends on the very pixels of the mono drawing.
+        assert_eq!(mono_d[0], paths.concat());
         let svg = super::layer_svg(paths[0]);
         assert!(svg.starts_with("<svg") && svg.contains("currentColor") && !svg.contains("Gradient"));
         assert_eq!(super::mark_layers().len(), super::LAYERS);
@@ -185,8 +172,8 @@ mod tests {
             2,
             "the letters and the tittle, not the mark's three layers"
         );
-        assert!(svg.contains("viewBox=\"250 56 477 138\""), "{}", &svg[..120.min(svg.len())]);
-        assert!(svg.contains("FF8552"), "the warm tittle stays");
+        assert!(svg.contains("viewBox=\"236 42 485 163\""), "{}", &svg[..120.min(svg.len())]);
+        assert!(svg.contains("#FF8C56"), "the persimmon on the i stays");
     }
 
     #[test]
@@ -194,15 +181,6 @@ mod tests {
         let svg = String::from_utf8(super::sized(super::WORDMARK, 10, 20)).unwrap_or_default();
         assert!(svg.starts_with("<svg width=\"10\" height=\"20\" xmlns"), "{}", &svg[..60.min(svg.len())]);
         assert_eq!(svg.matches("<svg ").count(), 1);
-    }
-
-    #[test]
-    fn the_wordmark_ratio_follows_its_view_box() {
-        let svg = super::WORDMARK;
-        let view = svg.split("viewBox=\"").nth(1).and_then(|v| v.split('"').next()).unwrap_or_default();
-        let n: Vec<f32> = view.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-        assert_eq!(n.len(), 4, "{view}");
-        assert!((n[2] / n[3] - super::WORDMARK_RATIO).abs() < 1e-3, "{view}");
     }
 
     #[test]
@@ -217,14 +195,15 @@ mod tests {
     }
 
     #[test]
-    fn the_word_on_the_accent_has_one_dark_colour() {
-        let svg = super::on_accent(&super::word_svg(super::WORDMARK));
-        assert!(svg.contains("#0B0B0C") && !svg.contains("#EAE9E6") && !svg.contains("#FF8552"));
+    fn the_word_by_day_is_in_ink_with_the_day_accent() {
+        let svg = super::by_day(&super::word_svg(super::WORDMARK));
+        assert!(svg.contains("#201713") && svg.contains("#C84400"));
+        assert!(!svg.contains("#F6EFE6") && !svg.contains("#FF8C56"));
     }
 
     #[test]
     fn the_dj_pictures_are_valid_pngs() {
-        for bytes in [super::DJ_ICON, super::DJ_LISTENING, super::DJ_SPEAKING] {
+        for bytes in [super::DJ_LISTENING, super::DJ_SPEAKING] {
             assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         }
     }

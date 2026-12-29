@@ -47,16 +47,33 @@ pub struct PersonalMix {
     pub covers: Vec<String>,
 }
 
-/// Builds all personalized mixes from the current [`LibraryView`] and session seed.
+/// Builds all personalized mixes from the current [`LibraryView`] and session seed. Of the catalogue only the songs of
+/// the listener's own artists take part: the rest is what the server's other users brought in, and says nothing of who
+/// listens here. Without plays, likes or followed artists there is nothing to mix.
 pub fn build_personal_mixes(library: &LibraryView, seed: u64) -> Vec<PersonalMix> {
-    let pool = library.feed_source.as_deref().unwrap_or(&[]);
     let excluded = library.excluded_taste_ids();
+    let own = library
+        .stats
+        .iter()
+        .map(|stat| &stat.track)
+        .chain(library.liked.iter())
+        .chain(library.recent.iter())
+        .filter(|track| !excluded.contains(&track.id))
+        .map(|track| track.artist.id);
+    let artists: HashSet<Uuid> = own.chain(library.followed.iter().map(|artist| artist.id)).collect();
+    let pool: Vec<Track> = library
+        .feed_source
+        .iter()
+        .flat_map(|tracks| tracks.iter())
+        .filter(|track| artists.contains(&track.artist.id))
+        .cloned()
+        .collect();
     build_personal_mixes_from_excluding(
         &library.stats,
         &library.recent,
         &library.liked,
         &library.followed,
-        pool,
+        &pool,
         &excluded,
         seed,
     )
@@ -359,6 +376,27 @@ mod tests {
         for mix in &mixes {
             assert!(mix.tracks.len() >= 2);
             assert!(!mix.covers.is_empty());
+        }
+    }
+
+    #[test]
+    fn what_other_users_brought_to_the_server_is_not_mixed() {
+        let theirs = ArtistRef::new(Uuid::from_u128(900), "Di altri".to_owned());
+        let mut pool: Vec<Track> = (1..=20).map(track).collect();
+        for item in &mut pool[4..] {
+            item.artist = theirs.clone();
+        }
+        for item in &mut pool[..4] {
+            item.artist = ArtistRef::new(Uuid::from_u128(100), "Mio".to_owned());
+        }
+        let nobody = LibraryView { feed_source: Some(Arc::from(pool.clone())), ..LibraryView::default() };
+        assert!(build_personal_mixes(&nobody, 1).is_empty(), "nothing is known of the listener");
+
+        let someone = LibraryView { liked: vec![pool[0].clone()].into(), ..nobody };
+        let mixes = build_personal_mixes(&someone, 1);
+        assert!(!mixes.is_empty());
+        for mix in &mixes {
+            assert!(mix.tracks.iter().all(|t| t.artist.id != theirs.id), "{}", mix.title);
         }
     }
 

@@ -7,10 +7,9 @@
 // disabled and loading; masked variant (password, code), tall and with the filter for
 // characters.
 
-//! SearchField: search field. Height `CONTROL_H`, `SURFACE_WELL` fill, 1 AP border
-//! (`CONTROL_BORDER`, hover `CONTROL_BORDER_HOVER`, focused `PURE_WHITE`), notch 1. Esc clears and then
-//! blurs; Enter calls `on_submit`. The `plain` variant is the dialogs' field (guidelines §22: without
-//! icons), where Esc closes the dialog.
+//! SearchField: a text field with the corners of a key; focused, it has a ring in the action colour. On a slab it is a
+//! tint; in the title bar ([`SearchField::on_table`]) it is lacquer lying on the table. Esc clears and then blurs;
+//! Enter calls `on_submit`. The `plain` variant is the dialogs' field (without icons), where Esc closes the dialog.
 //!
 //! The `masked` variant is the field of a password or a code: it shows one dot per character, does not
 //! copy or cut to the clipboard, does not give the real text to the input system (context requests
@@ -29,6 +28,7 @@ use gpui::{
     Point, Render, ShapedLine, SharedString, StatefulInteractiveElement, Style, Styled, TextRun,
     UTF16Selection, Window, actions, div, fill, point, px, relative, size,
 };
+use psytify_design::identity::lacquer::{KEY, LIP, THROW_KEY};
 use psytify_design::sprite;
 use psytify_design::tokens::motion::{CARET_BLINK_OFF_MS, CARET_BLINK_ON_MS};
 use psytify_design::tokens::size::SEARCH_FIELD_MAX_W;
@@ -37,6 +37,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::icon_button::IconButton;
 use crate::md::anim::MotionClock;
 use crate::md::anim::request_refresh;
+use crate::md::lacquer::standing;
 use crate::theme::md::{self, MdText};
 use crate::theme::{Ap, dp};
 
@@ -160,6 +161,10 @@ pub struct SearchField {
     max_chars: Option<usize>,
     /// A form field's icon at the start.
     leading_glyph: Option<crate::md::icons::Glyph>,
+    /// Lacquer on the table instead of a tint on a slab.
+    table: bool,
+    /// A press on the field with the mouse (the title bar's opens the search page).
+    on_press: Option<OnKey>,
 }
 
 impl std::fmt::Debug for SearchField {
@@ -204,7 +209,21 @@ impl SearchField {
             sanitize: None,
             max_chars: None,
             leading_glyph: None,
+            table: false,
+            on_press: None,
         }
+    }
+
+    /// The title bar's field: it lies on the table.
+    pub fn on_table(mut self) -> Self {
+        self.table = true;
+        self
+    }
+
+    /// Called when the field is pressed with the mouse; not when the keyboard reaches it.
+    pub fn on_press(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_press = Some(Rc::new(f));
+        self
     }
 
     /// A icon at the start of a `plain` or `masked` field (the sign-in form's mail, lock…).
@@ -261,11 +280,6 @@ impl SearchField {
     /// Empties the field without calling `on_change` (a form that changes tab).
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         let _ = self.take(cx);
-    }
-
-    /// The field has text (without giving it to whoever asks: for a masked field this is enough to know).
-    pub fn is_empty(&self) -> bool {
-        self.content.is_empty()
     }
 
     /// How many characters the field has.
@@ -443,6 +457,9 @@ impl SearchField {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        if let Some(f) = self.on_press.clone() {
+            f(window, cx);
+        }
         self.is_selecting = true;
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
@@ -928,9 +945,8 @@ impl gpui::Element for TextElement {
 }
 
 impl Render for SearchField {
-    /// The reference design's `SearchTextField`: a fully rounded `surfaceContainerHigh` field, the magnifier at the start
-    /// and the clear button at the end, `bodyMedium` text; focused, a `primary` outline. `large` (forms) is
-    /// 56 dp, the search fields 48.
+    /// The magnifier (or the form's own glyph) at the start, the clear button at the end. `large` (forms) is 52 dp, the
+    /// others 44, the one on the table 40.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scheme = md::scheme();
         let focused = self.focus_handle.is_focused(window) && !self.disabled;
@@ -951,7 +967,8 @@ impl Render for SearchField {
         } else if !self.content.is_empty() && !self.disabled {
             Some(
                 IconButton::new(SharedString::from(format!("{:?}-clear", self.id)), sprite::ICON_CLOSE)
-                    .size(36.0)
+                    .size(30.0)
+                    .glyph_size(17.0)
                     .tooltip("Cancella", Some("Esc"))
                     .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
                     .into_any_element(),
@@ -968,14 +985,30 @@ impl Render for SearchField {
         } else {
             None
         };
-        let border = if focused {
-            Some(md::c(scheme.primary))
-        } else if self.hovered && !self.disabled {
-            Some(md::alpha(scheme.on_surface, 0.12))
+        let planes = md::planes();
+        let border = if focused { md::c(scheme.primary) } else { gpui::transparent_black() };
+        let lit = self.hovered && !self.disabled && !focused;
+        let field = div();
+        let field = if self.table {
+            field.bg(md::c(planes.slab)).shadow(standing(
+                THROW_KEY,
+                LIP,
+                md::c(planes.lip),
+                md::c(planes.shadow),
+            ))
         } else {
-            None
+            field.bg(md::c(if lit {
+                scheme.surface_container_highest
+            } else {
+                scheme.surface_container_high
+            }))
         };
-        div()
+        let height = match (self.table, self.large) {
+            (true, _) => 40.0,
+            (false, true) => 52.0,
+            (false, false) => 44.0,
+        };
+        field
             .id(self.id.clone())
             .relative()
             .key_context(CONTEXT)
@@ -1006,18 +1039,17 @@ impl Render for SearchField {
                     cx.notify();
                 }
             }))
-            .h(dp(if self.large { 56.0 } else { 48.0 }))
+            .h(dp(height))
             .w_full()
             .max_w(dp(SEARCH_FIELD_MAX_W))
             .flex()
             .items_center()
-            .gap(dp(12.0))
-            .pl(dp(16.0))
-            .pr(dp(8.0))
-            .rounded_full()
-            .bg(md::c(scheme.surface_container_high))
-            .border_1()
-            .border_color(border.unwrap_or(gpui::transparent_black()))
+            .gap(dp(10.0))
+            .pl(dp(13.0))
+            .pr(dp(6.0))
+            .rounded(dp(KEY))
+            .border_2()
+            .border_color(border)
             .md(md::type_::BODY_MEDIUM)
             .text_size(dp(15.0))
             .children(leading.map(|leading| div().relative().flex_none().child(leading)))

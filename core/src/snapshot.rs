@@ -9,10 +9,14 @@ pub use crate::connect::DeviceKind;
 pub use crate::dj::{DjAsk, DjAskState, DjPhase, DjVibe, DjView, DjVoice};
 pub use crate::mixes::{MixKind, PersonalMix};
 pub use crate::offline::{LocalFile, Lost, LostReason, SavedTrack};
+pub use crate::spotify::{SpotifyAccount, SpotifyLibrary, SpotifySet};
 #[cfg(feature = "video")]
 pub use crate::state::video::{Clip, ClipState, VideoView};
 pub use crate::state::{
-    catalog::{CatalogEvent, CatalogRaised, CatalogView, HomeView, LibraryListing, OpenLibrary, SearchView},
+    catalog::{
+        CatalogEvent, CatalogRaised, CatalogView, ChartsView, HomeView, LibraryListing, OpenLibrary,
+        SearchView,
+    },
     collab::{CollabEvent, CollabInfo, CollabRaised, CollabView},
     connect::{ConnectDevice, ConnectEvent, ConnectRaised, ConnectView, PinPrompt, RemoteTarget, ThisDevice},
     downloads::{
@@ -31,6 +35,7 @@ pub use crate::state::{
         Account, AuthView, CodeHint, CoverPhase, CoverWork, MAX_FOUND, OpenProfile, SocialEvent,
         SocialRaised, SocialView,
     },
+    spotify::{SpotifyEvent, SpotifyRaised, SpotifyStatus, SpotifyView},
 };
 pub use crate::wrapped::{ListeningAura, TimeOfDayProfile, WrappedArtist, WrappedReport, WrappedTrack};
 
@@ -50,6 +55,7 @@ pub struct Snapshot {
     pub jam: Arc<JamView>,
     pub dj: Arc<DjView>,
     pub collab: Arc<CollabView>,
+    pub spotify: Arc<SpotifyView>,
     pub wrapped: Arc<WrappedReport>,
     pub mixes: Arc<[PersonalMix]>,
     pub connect: Arc<ConnectView>,
@@ -70,6 +76,7 @@ pub struct DomainVersions {
     pub jam: u64,
     pub dj: u64,
     pub collab: u64,
+    pub spotify: u64,
     pub wrapped: u64,
     pub mixes: u64,
     pub connect: u64,

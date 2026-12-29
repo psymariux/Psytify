@@ -1,10 +1,10 @@
-//! The Connect right-side panel (`image_9.png`): Quiet intensity, tokens only.
+//! The Connect side panel (Quiet): where the music plays, and where else it could.
 //!
-//! Shows "Connect" + close header, the highlighted "Questo computer" card, an optional
-//! "In riproduzione su <device>" indicator when controlling a remote peer, the discovered LAN
-//! devices list, empty state ("Nessun altro dispositivo trovato" + 3 help rows), and the
-//! signed-out one-time 6-digit PIN pairing UI.
+//! «Questo computer» first, chosen while it plays here; the remote device being controlled, with «Riprendi qui»; the
+//! devices found on the network; with none, what to check. Signed out, a device is paired with a six-digit code,
+//! printed large at the foot, and asked for in place when the listener picks another signed-out device.
 
+use crate::components::press::Press as _;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -14,16 +14,18 @@ use gpui::{
 };
 use psytify_core::command::ConnectCmd;
 use psytify_core::snapshot::{ConnectDevice, ConnectView, DeviceKind};
-use psytify_design::identity;
+use psytify_design::identity::lacquer::{CARD_TITLE, PAGE, ROW, SECTION};
+use psytify_design::identity::space::{S1, S2, S3, S4, S5};
+use psytify_design::identity::typography::{BODY, SECONDARY_BODY, TRACK_TITLE};
 use uuid::Uuid;
 
-use crate::components::button::{Button, ButtonKind};
+use crate::components::button::Button;
 use crate::components::icon_button::IconButton;
 use crate::components::search_field::SearchField;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::md::icons::{self, Glyph, Icon};
-use crate::theme::{IdText, dp, md, r};
+use crate::theme::{DisplayText as _, IdText as _, dp, md};
 
 pub enum ConnectEvent {
     Close,
@@ -90,357 +92,223 @@ impl ConnectPanel {
     }
 }
 
+/// A stretch of the panel with a face of its own, on the slab.
+fn plate(chosen: bool) -> gpui::Div {
+    let fill = if chosen { md::planes().chosen } else { md::scheme().surface_container_high };
+    div().w_full().p(dp(S3)).rounded(dp(ROW)).bg(md::c(fill)).flex().flex_col().gap(dp(S2))
+}
+
+/// The quiet line under a name.
+fn line(text: impl Into<SharedString>) -> gpui::Div {
+    div().id_type(SECONDARY_BODY).text_color(md::soft()).child(text.into())
+}
+
+/// A device: its glyph, its name and what it is doing.
+fn device(glyph: Glyph, name: impl Into<SharedString>, status: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(dp(S3))
+        .child(Icon::new(glyph, md::on_surface()).size(24.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().id_type(TRACK_TITLE).text_color(md::on_surface()).truncate().child(name.into()))
+                .child(line(status).truncate()),
+        )
+}
+
 impl Render for ConnectPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scheme = md::scheme();
         let view = Arc::clone(&self.view);
-        let local_active = view.target.is_none();
+        let here = view.target.is_none();
+        let send = |cmd: ConnectCmd| {
+            let core = self.core.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| core.read(cx).connect(cmd.clone())
+        };
 
         let header = div()
             .flex_none()
-            .h(dp(56.0))
-            .px(dp(identity::space::S4))
+            .h(dp(60.0))
+            .pl(dp(S5))
+            .pr(dp(S3))
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                div()
-                    .id_type(identity::typography::SECTION_TITLE)
-                    .text_color(md::c(scheme.on_surface))
-                    .child("Connect"),
-            )
+            .child(div().display(SECTION).text_color(md::on_surface()).child("Connect"))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(dp(identity::space::S1))
-                    .child({
-                        let core = self.core.clone();
+                    .gap(dp(S1))
+                    .child(
                         IconButton::new("connect-refresh", "icon_restart")
-                            .size(32.0)
-                            .glyph_size(18.0)
+                            .size(36.0)
                             .tooltip("Cerca dispositivi", None)
-                            .on_click(move |_, _, cx| core.read(cx).connect(ConnectCmd::Refresh))
-                    })
+                            .on_click(send(ConnectCmd::Refresh)),
+                    )
                     .child(
                         IconButton::new("connect-close", "icon_close")
-                            .size(32.0)
-                            .glyph_size(18.0)
+                            .size(36.0)
                             .tooltip("Chiudi", None)
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConnectEvent::Close))),
                     ),
             );
 
-        // Highlighted "Questo computer" card (as in image_9.png):
-        // Active locally -> accented border + primary title; controlling remote -> clickable to return playback here.
-        let this_card = {
-            let core = self.core.clone();
-            let card_bg = if local_active { scheme.surface_container_high } else { scheme.surface_container };
-            let card_border = if local_active { scheme.primary } else { scheme.outline_variant };
-            let icon_color = if local_active { scheme.primary } else { scheme.on_surface };
-            let title_color = if local_active { scheme.primary } else { scheme.on_surface };
-            let sub = if local_active {
-                format!("{} · Dispositivo corrente", view.this_device.name)
-            } else {
-                format!("{} · Tocca per riprendere qui", view.this_device.name)
-            };
-            let mut card = div()
-                .id("connect-this-device")
-                .w_full()
-                .p(dp(identity::space::S3))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::c(card_bg))
-                .border_1()
-                .border_color(md::c(card_border))
-                .flex()
-                .items_center()
-                .gap(dp(identity::space::S3))
-                .child(Icon::new(icons::SPEAKER, md::c(icon_color)).size(22.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(dp(2.0))
-                        .child(
-                            div()
-                                .id_type(identity::typography::TRACK_TITLE)
-                                .text_color(md::c(title_color))
-                                .truncate()
-                                .child("Questo computer"),
-                        )
-                        .child(
-                            div()
-                                .id_type(identity::typography::SECONDARY_BODY)
-                                .text_color(md::soft())
-                                .truncate()
-                                .child(sub),
-                        ),
-                );
-            if !local_active {
-                card = with_tooltip(
-                    card.cursor_pointer()
-                        .hover(|s| s.bg(md::c(scheme.surface_container_highest)))
-                        .on_click(move |_, _, cx| core.read(cx).connect(ConnectCmd::ReturnToThisDevice)),
-                    "Trasferisci la riproduzione su questo computer",
-                    None,
-                );
-            }
-            card
+        let status = if here {
+            format!("{} · Suona qui", view.this_device.name)
+        } else {
+            format!("{} · Premi per riprendere qui", view.this_device.name)
         };
+        let mut this_computer =
+            plate(here).id("connect-this-device").child(device(icons::SPEAKER, "Questo computer", status));
+        if !here {
+            this_computer = with_tooltip(
+                this_computer
+                    .cursor_pointer()
+                    .hover(|s| s.bg(md::c(scheme.surface_container_highest)))
+                    .on_press(send(ConnectCmd::ReturnToThisDevice)),
+                "Trasferisci la riproduzione su questo computer",
+                None,
+            );
+        }
 
-        // Active remote target card ("In riproduzione su <device>").
-        let remote_banner = view.target.as_ref().map(|target| {
-            let core_return = self.core.clone();
-            let core_disconnect = self.core.clone();
-            let subtitle = target
+        // The device being controlled.
+        let remote = view.target.as_ref().map(|target| {
+            let track = target
                 .track
                 .as_ref()
-                .map(|t| format!("{} — {}", t.title, t.artist.name))
-                .unwrap_or_else(|| "Connesso · Pronto per i comandi".into());
-            div()
-                .w_full()
-                .p(dp(identity::space::S3))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::c(scheme.surface_container_high))
-                .border_1()
-                .border_color(md::c(scheme.primary))
-                .flex()
-                .flex_col()
-                .gap(dp(identity::space::S2))
+                .map_or_else(|| "Pronto".to_owned(), |t| format!("{} · {}", t.title, t.artist.name));
+            plate(true)
+                .child(device(device_glyph(target.kind), format!("Suona su {}", target.name), track))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(dp(identity::space::S2))
-                        .child(Icon::new(device_glyph(target.kind), md::c(scheme.primary)).size(18.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .id_type(identity::typography::TRACK_TITLE)
-                                .text_color(md::c(scheme.primary))
-                                .truncate()
-                                .child(format!("In riproduzione su {}", target.name)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::soft())
-                        .truncate()
-                        .child(subtitle),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(dp(identity::space::S2))
+                        .gap(dp(S2))
                         .child(
                             Button::new("connect-return-here", "Riprendi qui")
-                                .kind(ButtonKind::Secondary)
-                                .on_click(move |_, _, cx| {
-                                    core_return.read(cx).connect(ConnectCmd::ReturnToThisDevice);
-                                }),
+                                .primary()
+                                .on_click(send(ConnectCmd::ReturnToThisDevice)),
                         )
                         .child(
                             Button::new("connect-disconnect", "Disconnetti")
-                                .kind(ButtonKind::Ghost)
-                                .on_click(move |_, _, cx| {
-                                    core_disconnect.read(cx).connect(ConnectCmd::Disconnect);
-                                }),
+                                .ghost()
+                                .on_click(send(ConnectCmd::Disconnect)),
                         ),
                 )
         });
 
-        let controlled_note = view.controlled_by.as_ref().map(|controller| {
-            div()
-                .w_full()
-                .px(dp(identity::space::S3))
-                .py(dp(identity::space::S2))
-                .rounded(r(identity::shape::SOFT))
-                .bg(md::c(scheme.surface_container_low))
-                .border_1()
-                .border_color(md::c(scheme.outline_variant))
-                .id_type(identity::typography::METADATA)
-                .text_color(md::soft())
-                .child(format!("Controllato da {controller}"))
-        });
+        let controlled = view
+            .controlled_by
+            .as_ref()
+            .map(|controller| plate(false).child(line(format!("Controllato da {controller}"))));
 
-        // Signed-out pairing PIN card (displayed when no account is signed in).
-        let local_pin_card = view.this_device.pin.as_ref().map(|pin| {
-            let core = self.core.clone();
-            div()
-                .w_full()
-                .p(dp(identity::space::S3))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::c(scheme.surface_container_low))
-                .border_1()
-                .border_color(md::c(scheme.outline_variant))
-                .flex()
-                .flex_col()
-                .gap(dp(identity::space::S2))
+        // Signed out: the code another device asks for.
+        let own_pin = view.this_device.pin.as_ref().map(|pin| {
+            plate(false)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
+                        .child(line("Il codice di questo computer"))
                         .child(
-                            div()
-                                .id_type(identity::typography::METADATA)
-                                .text_color(md::soft())
-                                .child("PIN di abbinamento (senza account)"),
-                        )
-                        .child(
-                            Button::new("connect-regen-pin", "Rigenera")
-                                .kind(ButtonKind::Ghost)
-                                .on_click(move |_, _, cx| core.read(cx).connect(ConnectCmd::RegeneratePin)),
+                            Button::new("connect-regen-pin", "Cambia")
+                                .ghost()
+                                .on_click(send(ConnectCmd::RegeneratePin)),
                         ),
                 )
-                .child(
-                    div()
-                        .id_type(identity::typography::NUMERIC)
-                        .text_size(dp(24.0))
-                        .font_weight(crate::theme::geist_weight(600))
-                        .text_color(md::c(scheme.on_surface))
-                        .child(format_pin(pin)),
-                )
-                .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::soft())
-                        .child("Inserisci questo codice monouso sull'altro dispositivo per collegarlo su questa rete Wi-Fi."),
-                )
+                .child(div().display(PAGE).text_color(md::on_surface()).child(format_pin(pin)))
+                .child(line("Scrivilo sull'altro dispositivo per collegarlo da questa rete Wi-Fi."))
         });
 
-        // PIN entry dialog card when selecting a signed-out LAN peer.
-        let pin_prompt_card = view.pin_prompt.as_ref().map(|prompt| {
+        // Signed out: the code of the device just picked.
+        let ask_pin = view.pin_prompt.as_ref().map(|prompt| {
             let device_id = prompt.device_id;
-            let core_submit = self.core.clone();
-            let core_cancel = self.core.clone();
+            let core = self.core.clone();
             let pin_field = self.pin_field.clone();
-            div()
-                .w_full()
-                .p(dp(identity::space::S3))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::c(scheme.surface_container))
-                .border_1()
-                .border_color(md::c(scheme.outline))
-                .flex()
-                .flex_col()
-                .gap(dp(identity::space::S2))
+            plate(true)
                 .child(
                     div()
-                        .id_type(identity::typography::TRACK_TITLE)
-                        .text_color(md::c(scheme.on_surface))
+                        .id_type(TRACK_TITLE)
+                        .text_color(md::on_surface())
                         .child(format!("Abbina {}", prompt.device_name)),
                 )
-                .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::soft())
-                        .child("Inserisci il PIN a 6 cifre mostrato sull'altro dispositivo."),
-                )
+                .child(line("Scrivi le 6 cifre che vedi sull'altro dispositivo."))
                 .child(self.pin_field.clone())
                 .children(prompt.error.as_ref().map(|err| {
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::c(scheme.error))
-                        .child(err.clone())
+                    div().id_type(SECONDARY_BODY).text_color(md::c(scheme.error)).child(err.clone())
                 }))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(dp(identity::space::S2))
+                        .gap(dp(S2))
+                        .child(Button::new("connect-pin-submit", "Connetti").primary().on_click(
+                            move |_, _, cx| {
+                                let pin = pin_field.read(cx).text().to_owned();
+                                core.read(cx).connect(ConnectCmd::SubmitPin { id: device_id, pin });
+                            },
+                        ))
                         .child(
-                            Button::new("connect-pin-submit", "Connetti").kind(ButtonKind::Primary).on_click(
-                                move |_, _, cx| {
-                                    let pin = pin_field.read(cx).text().to_owned();
-                                    core_submit
-                                        .read(cx)
-                                        .connect(ConnectCmd::SubmitPin { id: device_id, pin });
-                                },
-                            ),
-                        )
-                        .child(
-                            Button::new("connect-pin-cancel", "Annulla").kind(ButtonKind::Ghost).on_click(
-                                move |_, _, cx| core_cancel.read(cx).connect(ConnectCmd::CancelPin),
-                            ),
+                            Button::new("connect-pin-cancel", "Annulla")
+                                .ghost()
+                                .on_click(send(ConnectCmd::CancelPin)),
                         ),
                 )
         });
 
-        let devices_section = if view.devices.is_empty() {
+        let heading = |text: &'static str| {
+            div().pt(dp(S4)).pb(dp(S1)).display(CARD_TITLE).text_color(md::on_surface()).child(text)
+        };
+        let others = if view.devices.is_empty() {
             div()
                 .flex()
                 .flex_col()
-                .gap(dp(identity::space::S4))
-                .pt(dp(identity::space::S2))
-                .child(
-                    div()
-                        .id_type(identity::typography::TRACK_TITLE)
-                        .text_color(md::c(scheme.on_surface))
-                        .child("Nessun altro dispositivo trovato"),
-                )
+                .gap(dp(S4))
+                .child(heading("Nessun altro dispositivo"))
                 .child(help_row(
                     icons::SENSORS,
                     "Controlla il Wi-Fi",
-                    "Collega i dispositivi che usi alla stessa rete Wi-Fi.",
+                    "I dispositivi devono stare sulla stessa rete.",
                 ))
                 .child(help_row(
                     icons::PLAY_CIRCLE,
-                    "Riproduci da un altro dispositivo",
-                    "Apparirà automaticamente qui.",
+                    "Apri Psytify sull'altro dispositivo",
+                    "Appena lo trova, compare qui da solo.",
                 ))
-                .child(help_row(
-                    icons::INFO,
-                    "Apri l'app Psytify",
-                    "L'app può rilevare gli altri dispositivi sulla rete locale.",
-                ))
-                .into_any_element()
         } else {
-            let mut list =
-                div().flex().flex_col().gap(dp(identity::space::S2)).pt(dp(identity::space::S2)).child(
-                    div()
-                        .id_type(identity::typography::METADATA)
-                        .text_color(md::soft())
-                        .child("Dispositivi sulla rete"),
-                );
-            for (ix, device) in view.devices.iter().enumerate() {
-                list = list.child(device_row(ix, device, view.connecting_to == Some(device.id), &self.core));
-            }
-            list.into_any_element()
+            div().flex().flex_col().gap(dp(S2)).child(heading("Sulla tua rete")).children(
+                view.devices.iter().enumerate().map(|(ix, device)| {
+                    device_row(ix, device, view.connecting_to == Some(device.id), &self.core)
+                }),
+            )
         };
 
-        let body = div()
-            .id("connect-panel-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(dp(identity::space::S4))
-            .pb(dp(identity::space::S5))
-            .flex()
-            .flex_col()
-            .gap(dp(identity::space::S3))
-            .child(this_card)
-            .children(remote_banner)
-            .children(controlled_note)
-            .children(pin_prompt_card)
-            .child(devices_section)
-            .children(local_pin_card);
-
-        div()
-            .id("connect-panel")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(md::c(scheme.surface))
-            .border_l(crate::theme::hairline(window))
-            .border_color(md::c(scheme.outline_variant))
-            .child(header)
-            .child(body)
+        div().id("connect-panel").size_full().flex().flex_col().child(header).child(
+            div()
+                .id("connect-panel-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(dp(S4))
+                .pb(dp(S5))
+                .flex()
+                .flex_col()
+                .gap(dp(S2))
+                .child(this_computer)
+                .children(remote)
+                .children(controlled)
+                .children(ask_pin)
+                .child(others)
+                .children(own_pin.map(|pin| div().pt(dp(S4)).child(pin))),
+        )
     }
 }
 
@@ -453,87 +321,46 @@ fn device_glyph(kind: DeviceKind) -> Glyph {
 
 fn device_row(
     ix: usize,
-    device: &ConnectDevice,
+    found: &ConnectDevice,
     connecting: bool,
     core: &Entity<CoreModel>,
 ) -> gpui::Stateful<gpui::Div> {
     let scheme = md::scheme();
-    let id = device.id;
+    let id = found.id;
     let core = core.clone();
-    let status: SharedString = if device.connected {
-        "Connesso".into()
+    let status = if found.connected {
+        "Collegato"
     } else if connecting {
-        "Connessione in corso…".into()
-    } else if device.same_account && !device.requires_pin {
-        "Stesso account · Pronto".into()
+        "Mi collego…"
+    } else if found.same_account && !found.requires_pin {
+        "Stesso account, pronto"
     } else {
-        "Richiede PIN".into()
+        "Chiede il codice"
     };
-    let bg = if device.connected { scheme.surface_container_high } else { scheme.surface_container_low };
-    let fg = if device.connected { scheme.primary } else { scheme.on_surface };
-    div()
+    let row = device(device_glyph(found.kind), found.name.clone(), status)
+        .when(found.connected, |row| row.child(Icon::new(icons::CHECK, md::on_surface()).size(18.0)));
+    plate(found.connected)
         .id(("connect-device", ix))
-        .w_full()
-        .p(dp(identity::space::S3))
-        .rounded(r(identity::shape::TILE))
-        .bg(md::c(bg))
-        .border_1()
-        .border_color(md::c(if device.connected { scheme.primary } else { scheme.outline_variant }))
         .cursor_pointer()
-        .hover(|s| s.bg(md::c(scheme.surface_container_high)))
-        .on_click(move |_, _, cx| core.read(cx).connect(ConnectCmd::SelectDevice { id, pin: None }))
-        .flex()
-        .items_center()
-        .gap(dp(identity::space::S3))
-        .child(Icon::new(device_glyph(device.kind), md::c(fg)).size(20.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(dp(2.0))
-                .child(
-                    div()
-                        .id_type(identity::typography::TRACK_TITLE)
-                        .text_color(md::c(fg))
-                        .truncate()
-                        .child(device.name.clone()),
-                )
-                .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::soft())
-                        .truncate()
-                        .child(status),
-                ),
-        )
-        .when(device.connected, |row| row.child(Icon::new(icons::CHECK, md::c(scheme.primary)).size(16.0)))
+        .hover(|s| s.bg(md::c(scheme.surface_container_highest)))
+        .on_press(move |_, _, cx| core.read(cx).connect(ConnectCmd::SelectDevice { id, pin: None }))
+        .child(row)
 }
 
 fn help_row(glyph: Glyph, title: &'static str, body: &'static str) -> gpui::Div {
-    let scheme = md::scheme();
     div()
         .w_full()
         .flex()
         .items_start()
-        .gap(dp(identity::space::S3))
-        .child(div().flex_none().pt(dp(2.0)).child(Icon::new(glyph, md::soft()).size(20.0)))
+        .gap(dp(S3))
+        .child(div().flex_none().pt(dp(2.0)).child(Icon::new(glyph, md::on_surface()).size(20.0)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(dp(2.0))
-                .child(
-                    div()
-                        .id_type(identity::typography::BODY)
-                        .text_color(md::c(scheme.on_surface))
-                        .child(title),
-                )
-                .child(
-                    div().id_type(identity::typography::SECONDARY_BODY).text_color(md::soft()).child(body),
-                ),
+                .child(div().id_type(BODY).text_color(md::on_surface()).child(title))
+                .child(line(body)),
         )
 }

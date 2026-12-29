@@ -4600,7 +4600,7 @@ dependencies = [
 
 [[package]]
 name = "psytify"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -4609,20 +4609,23 @@ dependencies = [
  "gstreamer-app",
  "image",
  "ksni",
+ "pollster",
  "psytify-core",
  "psytify-design",
  "raw-window-handle",
  "serde_json",
  "smallvec",
  "tokio",
+ "ttf-parser",
  "unicode-segmentation",
  "uuid",
+ "wgpu",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "psytify-core"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -4632,14 +4635,17 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
+ "iana-time-zone",
  "image",
  "mdns-sd",
  "open",
  "psytify-design",
+ "regex",
  "reqwest",
  "rodio",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.3",
  "symphonia",
  "thiserror 2.0.21",
@@ -4652,7 +4658,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-design"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "material-colors",
@@ -4662,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-mobile"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "jni-sys 0.4.1",
@@ -4678,7 +4684,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-mobile-gen"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "psytify-design",
  "uniffi",

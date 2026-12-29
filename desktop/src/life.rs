@@ -24,6 +24,7 @@ use crate::tray::{Menu, Tray, TrayEvent};
 
 /// The «Chiudi nella barra di sistema» preference among the frontends' keys: a boolean, on when missing.
 pub const CLOSE_TO_TRAY_KEY: &str = "close_to_tray";
+pub const CLICK_SOUND_KEY: &str = "click_sound";
 
 /// How long quitting waits for the core to write `config.json`.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
@@ -37,6 +38,17 @@ pub fn close_to_tray(ui: &Map<String, Value>) -> bool {
 pub fn close_to_tray_prefs(on: bool) -> Map<String, Value> {
     let mut prefs = Map::new();
     prefs.insert(CLOSE_TO_TRAY_KEY.to_owned(), Value::Bool(on));
+    prefs
+}
+
+/// The press sound, on unless turned off.
+pub fn click_sound(ui: &Map<String, Value>) -> bool {
+    ui.get(CLICK_SOUND_KEY).and_then(Value::as_bool).unwrap_or(true)
+}
+
+pub fn click_sound_prefs(on: bool) -> Map<String, Value> {
+    let mut prefs = Map::new();
+    prefs.insert(CLICK_SOUND_KEY.to_owned(), Value::Bool(on));
     prefs
 }
 

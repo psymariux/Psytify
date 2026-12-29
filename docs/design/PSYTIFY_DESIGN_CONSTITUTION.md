@@ -14,11 +14,11 @@ Philosophy: **Quiet interface. Expressive music. Original identity.**
 
 Psytify must feel like a premium independent music product made by a real multidisciplinary studio. It is recognisable without the logo and without decorative effects.
 
-**The desktop is laid out the way people already know from Spotify, and drawn better** (owner, D-053): library at the left, page in the middle, player at the foot. Nothing about the controls has to be learnt. It must not resemble a generic SaaS dashboard, a generic AI-generated interface, a cyberpunk interface, a generic anime application, a glassmorphism showcase or a developer dashboard.
+**On the desktop the controls are where people expect them, and the drawing is Psytify's own** (owner, D-057): library at the left, page in the middle, player at the foot, so nothing has to be learnt; and everything lies on a table under one hard sun, records and all. It must not resemble a generic SaaS dashboard, a generic AI-generated interface, a cyberpunk interface, a generic anime application, a glassmorphism showcase or a developer dashboard.
 
 **Usable and wow, together.** Every main screen passes two tests: the *3-second test* (a person knows what is playing and what to do next) and the *no-logo test* (the kaki accent, the persimmon DJ and the care in the details are its own). Wow lives in artwork, the expanded player, transitions, the visualiser and the Companion; it never delays a control action and never enters forms or settings.
 
-**Restraint wins (D-053).** The shelf of coloured spines (D-051) and its playful black version (D-052) were built and rejected by the owner as exaggerated. When a screen could be louder or calmer, it is calmer.
+**Restraint wins (D-053, D-057).** The shelf of coloured spines (D-051), its playful black version (D-052) and a window filled with a full colour (the first Meridiana) were built and rejected by the owner. When a screen could be louder or calmer, it is calmer: the window is quiet and the colour is on things.
 
 ## 2. The three intensity levels (permanent)
 
@@ -34,9 +34,9 @@ Rules: context may lower a level (a Companion is Quiet inside Settings), a Quiet
 
 ## 3. Colour
 
-**Desktop (D-053, D-055).** The window is a soft graphite (`palette::ROOM`; black only in the AMOLED style, D-056) and the page is the one dark sheet on it (`palette::SHEET`; darker in the AMOLED style), with `TILE` corners. The library, the side panel, the title bar and the player bar lie on the window itself. Kaki is the one accent: *Riproduci*, the open section, progress on tiles. The player's own play is white, and so is a chosen filter. A cover's colour is allowed only here: the light beside a cover head and beside the full-screen cover, which stays faint; the Home's Wrapped card; the genre tiles of Search; the Wrapped story. Text on it is always at AA.
+**Desktop (D-057).** The window is porcelain by day and warm black lacquer by night, the same for every record; black only in *OLED*. On it lie slabs of lacquer with a lower lip and one hard shadow. Colour belongs to things: the head of a page, the primary key, what is chosen, the row that plays. It comes from ten worlds tuned by hand (`identity::world`), the house being Kaki; a cover only chooses the nearest one and never tints the interface. In full screen the world is the table itself: the whole window by day, what the lamp lights by night.
 
-**Canonical tokens**, on desktop and phones (approved starting palette; contrast tested in `identity::palette`):
+**Canonical tokens**, on phones (approved starting palette; the desktop's are in [`tokens.md`](tokens.md); contrast tested in `identity::palette`):
 
 | Token | Hex |
 |---|---|
@@ -54,11 +54,11 @@ Rules: context may lower a level (a Companion is Quiet inside Settings), a Quiet
 - Artwork-derived colour is allowed only in regions that present artwork (player, album and artist heads, cards), never behind settings, forms or dialogs, and text keeps AA contrast.
 - Gradients need a purpose. No excessive glow. No unnecessary glass.
 - Code uses semantic tokens, never scattered hex values. New colours are documented with purpose and relation to the palette.
-- Dark first; the default accent is `accent-warm`.
+- Phones: dark first, the default accent is `accent-warm`. Desktop: day and night are equals.
 
 ## 4. Typography
 
-**Geist Sans + Geist Mono**, with **Noto Sans JP** for Japanese glyphs and fallback. Candidates if Geist fails the checks: Manrope, Plus Jakarta Sans.
+**Geist Sans + Geist Mono**, with **Noto Sans JP** for Japanese glyphs and fallback; on the desktop **Gabarito** (SIL OFL) for titles and the big keys (D-057). Candidates if Geist fails the checks: Manrope, Plus Jakarta Sans.
 
 Before changing fonts: inspect the current implementation, check GPUI rendering, licence (Geist is SIL OFL), glyph coverage, real rendering, Japanese fallback, and compare visually.
 
@@ -91,9 +91,9 @@ Reuse existing Psytify components before writing new ones. A new component defin
 
 ## 8. Artwork presentation
 
-**Cover heads (D-055).** On the desktop a page about music opens with its cover whole, flush to the top right corner, with its light falling beside it. **The solco** is the seek line: the song's own loudness, from the decoded audio, kaki where played. Never draw an invented shape; without a measure the line is plain.
+**Records (D-057).** On the desktop an album is a sleeve with its record, a playlist a crate or a sleeve printed with its name, an artist one large record. A sleeve is cardboard: nearly square corners, a thin edge, a hard shadow, and the cover whole. **The solco** (D-055) is the seek line and the groove of the record: the song's own loudness, from the decoded audio. Never draw an invented shape; without a measure the line is plain.
 
-Artwork has room to breathe. Cards and headers present it at consistent aspect ratios with intentional, not default, crops. Transitions between artworks are an Expressive moment in the player and a plain fade in compact lists. The persimmon appears where the DJ, a jam or friends are the subject, never on the player (D-053).
+Artwork has room to breathe. Cards and headers present it at consistent aspect ratios with intentional, not default, crops. Transitions between artworks are an Expressive moment in the player and a plain fade in compact lists. Full screen has three faces with the same controls in the same places: the turntable, the clip over the whole window, the 3D scene (loaded only while looked at). Kaki, the persimmon, is the mark (D-059, rules in `design/assets/brand/LOGO.md`) and keeps the DJ, the empty states and the errors, never the player (D-053, D-057); in the window the mark is one colour.
 
 ## 9. Companion
 

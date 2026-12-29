@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""The iOS app icon from the Psytify brand SVG (R3 Kiku, see design/assets/brand/LOGO.md).
+"""The iOS app icon from the Psytify brand SVG (Kaki, see design/assets/brand/LOGO.md).
 
-iOS rounds the icon itself, so the tile is square and full-bleed (the rounded corners of psytify-icon.svg are
-dropped) and the PNG has no alpha channel. Writes ios-app/Psytify/Assets.xcassets/AppIcon.appiconset/icon-1024.png.
+iOS rounds the icon itself, so the tile is square and full-bleed (psytify-icon-square.svg) and the PNG has no
+alpha channel. Writes ios-app/Psytify/Assets.xcassets/AppIcon.appiconset/icon-1024.png.
 
 Usage: python3 -I design/tools/ios_icon.py        Needs Pillow and a rasteriser (see brand.py).
 """
 import importlib.util
-import re
 import sys
 from pathlib import Path
 
@@ -23,8 +22,7 @@ OUT = brand.REPO / "ios-app" / "Psytify" / "Assets.xcassets" / "AppIcon.appicons
 
 
 def main():
-    svg = (brand.REPO / "design" / "assets" / "brand" / "psytify-icon.svg").read_text(encoding="utf-8")
-    square = re.sub(r' rx="[0-9.]+"', "", svg, count=1)
+    square = (brand.BRAND / "psytify-icon-square.svg").read_text(encoding="utf-8")
     OUT.parent.mkdir(parents=True, exist_ok=True)
     brand.render(square, 1024, OUT)
     # Flatten: the App Store rejects an alpha channel in the marketing icon.

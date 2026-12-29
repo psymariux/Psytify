@@ -18,6 +18,7 @@ pub mod deep_link;
 #[allow(dead_code)]
 pub mod discord;
 pub mod dj;
+pub mod editorial;
 mod effect;
 pub mod error;
 pub mod feed;
@@ -37,6 +38,7 @@ pub mod playlist_cover;
 pub mod search;
 pub mod shared;
 pub mod snapshot;
+pub mod spotify;
 mod state;
 pub mod system_motion;
 #[cfg(any(test, feature = "test-support"))]

@@ -1,9 +1,8 @@
 //! The opening animation of the real app (not the gallery, not the fixtures), D-025: one signature sequence around
-//! the Kiku mark on the near-black window, about 1.6 s.
+//! the Kaki mark on the window's ground, about 1.6 s.
 //!
 //! 1. **Draw**: the mark appears in three layers, each a soft wipe: the headphone band from left to right, the
-//!    fringe from right to left ending in its swallowtail, then the closed eye from the top down (the lid closes,
-//!    the lashes fall). The whole mark settles a few pixels as it draws. The wordmark follows under it, wiped
+//!    fruit from right to left, then its crown from the top down (it lands on the fruit). The whole mark settles a few pixels as it draws. The wordmark follows under it, wiped
 //!    in from the left.
 //! 2. **Hold**: nothing moves until `hold_ms` and, if the core has not published its first snapshot, until it does
 //!    (at most `wait_ms`): the core starts in parallel and nothing else waits for it.
@@ -391,10 +390,10 @@ fn mark_canvas(frame: Frame, w: f32, h: f32) -> impl IntoElement {
                     if t >= T.drawn_ms() {
                         paint_whole(brand::glyph(false), bounds, 1.0, window, cx);
                     } else {
-                        let [band, fringe, eye] = brand::mark_layers();
-                        paint_wipe(band, bounds, d.band, Wipe::Left, window, cx);
-                        paint_wipe(fringe, bounds, d.fringe, Wipe::Right, window, cx);
-                        paint_wipe(eye, bounds, d.eye, Wipe::Top, window, cx);
+                        let [phones, fruit, crown] = brand::mark_layers();
+                        paint_wipe(phones, bounds, d.band, Wipe::Left, window, cx);
+                        paint_wipe(fruit, bounds, d.fringe, Wipe::Right, window, cx);
+                        paint_wipe(crown, bounds, d.eye, Wipe::Top, window, cx);
                     }
                 }
                 Frame::Fade { t } => {
@@ -451,7 +450,7 @@ fn word(frame: Frame, w: f32, h: f32, window_colour: Hsla) -> Option<Div> {
             .w(px(ww))
             .h(px(wh))
             .opacity(alpha)
-            .child(img(brand::word(false)).size_full())
+            .child(img(brand::word(crate::world::is_day())).size_full())
             .child(cover),
     )
 }

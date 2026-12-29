@@ -1,4 +1,4 @@
-//! Embeds the app icon (`psytify.rc`, the Kiku `.ico` as resource ID 1) in the Windows executable. GPUI
+//! Embeds the app icon (`psytify.rc`, the Kaki `.ico` as resource ID 1) in the Windows executable. GPUI
 //! loads icon 1 of the module for the window and the taskbar; Explorer shows it for the file. Other targets: nothing.
 
 fn main() {

@@ -15,6 +15,7 @@ use psytify_design::tokens::size::{
 };
 use psytify_design::tokens::type_::TypeRole;
 
+use super::tile::TILE_PAD;
 use crate::theme::dp;
 
 /// Inter's average advance is about half its size: 72 characters of a role.
@@ -79,9 +80,9 @@ impl TileGrid {
         Self { columns, tile }
     }
 
-    /// One row of tiles between the margins.
+    /// One row of tiles: the covers, not the room each tile keeps around its own, sit on the margins and keep the gap.
     pub fn row(margin: f32, tiles: impl IntoIterator<Item = AnyElement>) -> Div {
-        div().w_full().flex().gap(dp(TILE_GAP)).px(dp(margin)).children(tiles)
+        div().w_full().flex().gap(dp(TILE_GAP - 2.0 * TILE_PAD)).px(dp(margin - TILE_PAD)).children(tiles)
     }
 }
 

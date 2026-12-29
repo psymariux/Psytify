@@ -1,16 +1,19 @@
-//! IconButton (D-013, D-017, D-020): a 32 dp round target with an 18 dp glyph and a tooltip (name and
-//! shortcut). The "primary" look is the filled disc of the Home and page heroes; `pill()` is the transport's
-//! dark pill (D-020); `soft()` gives the circle a faint fill at rest (the Home hero and the stage heart).
+//! IconButton (D-013, D-057): a round target with a glyph and a tooltip (name and shortcut). It comes flat, with a
+//! faint fill at rest ([`IconButton::soft`]), as a round key in white lacquer on the table ([`IconButton::table`]) and
+//! as the key in the action colour ([`IconButton::primary`]): a play.
 
-use gpui::{App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 use psytify_design::identity;
-use psytify_design::tokens::motion::{MOTION_FAST, MOTION_LIFT, ease_out};
+use psytify_design::identity::lacquer::LIP;
+use psytify_design::tokens::motion::{MOTION_LIFT, ease_out};
 
 use super::control::{OnClick, Preview, Visual, wire, with_click};
 use super::tooltip::with_tooltip;
+use crate::md::lacquer::{Lacquer as _, sink};
 use crate::md::shape::{focus_ring, static_ring};
 use crate::theme::{dp, md, r};
+use crate::world::Look;
 
 /// The default target: 32 dp (the player passes 36).
 const ICON_BUTTON: f32 = 32.0;
@@ -35,7 +38,10 @@ pub struct IconButton {
     disabled: bool,
     loading: bool,
     primary: bool,
-    white: bool,
+    /// A round key in white lacquer, on the table.
+    table: bool,
+    /// The world it is painted in, when it is not the window's.
+    look: Option<&'static Look>,
     size: f32,
     /// A faint `text-primary` fill at rest (D-017).
     soft: bool,
@@ -43,8 +49,6 @@ pub struct IconButton {
     bright: bool,
     /// The glyph's side, `identity::space::ICON` unless set.
     glyph: Option<f32>,
-    /// The transport's dark pill (D-020): its width in dp and its fill.
-    pill: Option<(f32, Hsla)>,
     tooltip: Option<(SharedString, Option<SharedString>)>,
     preview: Preview,
     on_click: Option<OnClick>,
@@ -61,12 +65,12 @@ impl IconButton {
             disabled: false,
             loading: false,
             primary: false,
-            white: false,
+            table: false,
+            look: None,
             size: ICON_BUTTON,
             soft: false,
             bright: false,
             glyph: None,
-            pill: None,
             tooltip: None,
             preview: Preview::Live,
             on_click: None,
@@ -101,29 +105,27 @@ impl IconButton {
         self
     }
 
-    /// Aspetto primario (fill `WARM_WHITE`, ledge, icona scura).
+    /// The key in the action colour: a play.
     pub fn primary(mut self) -> Self {
         self.primary = true;
         self
     }
 
-    /// The filled disc in white: the player's own play (D-053).
-    pub fn white(mut self) -> Self {
-        (self.primary, self.white) = (true, true);
+    /// A round key in white lacquer that lies on the table.
+    pub fn table(mut self) -> Self {
+        self.table = true;
+        self
+    }
+
+    /// Painted in another world: the player's own controls are in the song's.
+    pub fn look(mut self, look: &'static Look) -> Self {
+        self.look = Some(look);
         self
     }
 
     /// Side in dp (32 by default, 40 for the transport play).
     pub fn size(mut self, dp: f32) -> Self {
         self.size = dp;
-        self
-    }
-
-    /// The transport's play pill (D-020): `width` dp wide and [`IconButton::size`] tall, filled with `fill` (a
-    /// surface one step above its ground, never `text-primary`), the glyph in `text-primary`. No shadow, no
-    /// halo: it is the one filled control of the transport and reads by its colour step alone.
-    pub fn pill(mut self, width: f32, fill: Hsla) -> Self {
-        self.pill = Some((width, fill));
         self
     }
 
@@ -162,13 +164,10 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    /// The identity icon button (D-013, D-017): a 32 dp circle (36 for the player), an 18 dp glyph
-    /// in `text-secondary` that rises to `text-primary` on hover over a `surface` fill; pressed is
-    /// `surface-elevated`. Lit (shuffle, repeat) is an accent glyph with a 4 dp dot under it, so the state
-    /// is not colour alone; the heart stays `text-primary`. `primary()` is the filled transport disc, the
-    /// one circle of the controls. Keyboard focus is an outset 2 dp ring (a circle around the disc).
+    /// Lit (shuffle, repeat) is a glyph in the action colour with a dot under it, so the state is not colour alone;
+    /// the heart is filled. Keyboard focus is an outset 2 dp ring.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scheme = md::scheme();
+        let Look { scheme, planes } = self.look.unwrap_or_else(crate::world::look);
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let v = if self.loading { Visual::default() } else { wired.visual };
@@ -177,75 +176,62 @@ impl RenderOnce for IconButton {
             (true, Some(on)) => on,
             _ => self.icon,
         };
-        // Every icon button is a circle (D-017); the transport's play is a pill (D-020).
-        let radius = if self.pill.is_some() { identity::shape::PILL } else { identity::shape::ROUND };
-        let lit_accent =
-            self.selected && self.on_style == OnStyle::Lime && !self.primary && self.pill.is_none();
-        let (fill, tint) = if let Some((_, ground)) = self.pill {
-            // Hover and press lift the pill a little towards `text-primary`; it never turns white.
-            let fill = if inert {
-                ground.opacity(0.6)
-            } else if v.pressed {
-                layer_over(ground, md::alpha(scheme.on_surface, 0.10))
-            } else if t > 0.0 {
-                layer_over(ground, md::alpha(scheme.on_surface, 0.06 * t))
-            } else {
-                ground
-            };
-            (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) })
+        let key = (self.primary || self.table) && !self.disabled;
+        let lit_accent = self.selected && self.on_style == OnStyle::Lime && !self.primary;
+        // On a card in the action colour the play key is the other way round: white lacquer.
+        let reversed = self.primary && self.table && !self.disabled;
+        let (fill, tint) = if reversed {
+            (Some(md::c(md::lerp(planes.slab, planes.raised, t))), md::c(planes.mark))
         } else if self.primary {
-            // The player's own play is white, every other one the accent (D-053).
-            let ground = if self.white { scheme.on_surface } else { scheme.primary };
-            let fill = if inert { md::c(scheme.surface_container_highest) } else { md::c(ground) };
-            let layer = if inert {
-                None
-            } else if v.pressed {
-                Some(md::alpha(scheme.background, 0.12))
-            } else if t > 0.0 {
-                Some(md::alpha(scheme.background, 0.08 * t))
+            if self.disabled {
+                (Some(md::c(scheme.surface_container_high)), md::alpha(scheme.on_surface, 0.45))
             } else {
-                None
-            };
-            let fill = layer.map_or(fill, |layer| layer_over(fill, layer));
-            (Some(fill), if inert { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.background) })
+                let face = md::c(planes.mark).blend(md::alpha(planes.on_mark, 0.09 * t));
+                (Some(face), md::c(planes.on_mark))
+            }
         } else {
-            let rest = if self.soft { 0.08 } else { 0.0 };
-            let fill = if inert && !self.soft {
+            let fill = if self.table {
+                Some(md::c(md::lerp(planes.slab, planes.raised, if inert { 0.0 } else { t })))
+            } else if inert && !self.soft {
                 None
-            } else if v.pressed && !inert {
-                Some(md::c(scheme.surface_container_highest))
             } else if self.soft {
-                Some(md::alpha(scheme.on_surface, rest + 0.06 * if inert { 0.0 } else { t }))
-            } else if t > 0.0 && !inert {
+                let t = if inert { 0.0 } else { t.max(if v.pressed { 1.0 } else { 0.0 }) };
+                Some(md::c(md::lerp(scheme.surface_container_high, scheme.surface_container_highest, t)))
+            } else if v.pressed {
+                Some(md::c(scheme.surface_container_highest))
+            } else if t > 0.0 {
                 Some(md::alpha(scheme.surface_container_high, t))
             } else {
                 None
             };
             let tint = if self.disabled {
-                md::alpha(scheme.on_surface_variant, 0.38)
-            } else if lit_accent {
-                md::c(scheme.primary)
-            } else if self.selected || self.bright {
+                md::alpha(scheme.on_surface_variant, 0.45)
+            } else if lit_accent || (self.selected && self.on_style == OnStyle::Active) {
+                md::c(planes.mark)
+            } else if self.selected || self.bright || self.table {
                 md::c(scheme.on_surface)
             } else {
                 let lift = if v.pressed { 1.0 } else { t };
-                md::alpha(scheme.on_surface, md::SOFT + (1.0 - md::SOFT) * lift)
+                md::c(md::lerp(scheme.on_surface_variant, scheme.on_surface, lift))
             };
             (fill, tint)
         };
-        let side = dp(self.size);
-        let width = dp(self.pill.map_or(self.size, |(width, _)| width));
-        // The disc gives way under the press and comes back; the play discs also come forward a little under the
-        // pointer. Only the drawing changes: the button keeps its room and its target.
-        let press = crate::motion::follow(
+        let side = self.size;
+        // A key's face leaves the lip its room; the round one stays a circle.
+        let (face_w, face_h) = match (key, self.primary) {
+            (true, true) => (side, side - LIP),
+            (true, false) => (side - LIP, side - LIP),
+            (false, _) => (side, side),
+        };
+        let radius = if self.primary { side * KEY_CORNER } else { identity::shape::ROUND };
+        let down = crate::motion::key_down(
             ElementId::from((self.id.clone(), "press")),
-            if v.pressed && !inert { 1.0 } else { 0.0 },
-            MOTION_FAST,
+            v.pressed && !inert,
             window,
             cx,
         );
-        let scale =
-            (1.0 + if self.primary && !inert { PRIMARY_LIFT * t } else { 0.0 }) * (1.0 - PRESS_GIVE * press);
+        // A flat button has nowhere to go down: its glyph gives a little instead.
+        let give = if key { 1.0 } else { 1.0 - PRESS_GIVE * down };
         // Play to pause, a heart filling: the new glyph grows into place, past its size when it says yes.
         let changed = crate::motion::since_change(
             ElementId::from((self.id.clone(), "glyph")),
@@ -258,12 +244,18 @@ impl RenderOnce for IconButton {
         let mut content = div()
             .relative()
             .flex_none()
-            .w(width * scale)
-            .h(side * scale)
+            .w(dp(face_w))
+            .h(dp(face_h))
             .rounded(r(radius))
             .flex()
             .items_center()
             .justify_center();
+        if key {
+            let edge = if self.primary && !reversed { planes.mark_lip } else { planes.lip };
+            let shadow =
+                if self.table && !reversed { md::c(planes.shadow) } else { gpui::transparent_black() };
+            content = content.top(dp(sink(down) - LIP / 2.0)).key_edge(md::c(edge), shadow, down);
+        }
         if let Some(fill) = fill {
             content = content.bg(fill);
         }
@@ -273,17 +265,21 @@ impl RenderOnce for IconButton {
             let glyph = crate::md::icons::for_sprite(icon_name).unwrap_or(crate::md::icons::MUSIC_NOTE);
             content.child(
                 crate::md::icons::Icon::new(glyph, tint)
-                    .size(self.glyph.unwrap_or(identity::space::ICON) * scale * pop),
+                    .size(self.glyph.unwrap_or(identity::space::ICON) * give * pop),
             )
         };
         if lit_accent && !self.disabled {
-            // The state is also a shape: a 4 dp dot under the glyph.
-            content =
-                content.child(
-                    div().absolute().bottom(dp(3.0)).left_0().w_full().flex().justify_center().child(
-                        div().size(dp(4.0)).rounded(r(identity::shape::ROUND)).bg(md::c(scheme.primary)),
-                    ),
-                );
+            // The state is also a shape: a dot under the glyph.
+            content = content.child(
+                div()
+                    .absolute()
+                    .bottom(dp(2.0))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(div().size(dp(4.0)).rounded(r(identity::shape::ROUND)).bg(md::c(planes.mark))),
+            );
         }
         let ring = if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
         let on_click = if inert { None } else { self.on_click };
@@ -291,8 +287,7 @@ impl RenderOnce for IconButton {
             .element
             .relative()
             .flex_none()
-            .w(width)
-            .h(side)
+            .size(dp(side))
             .rounded(r(radius))
             .flex()
             .items_center()
@@ -306,8 +301,9 @@ impl RenderOnce for IconButton {
     }
 }
 
-/// How much a play disc grows under the pointer, and how much any icon button gives under the press.
-const PRIMARY_LIFT: f32 = 0.05;
+/// The corner of a square key, over its side.
+const KEY_CORNER: f32 = 0.27;
+/// How much the glyph of a flat button gives under the press.
 const PRESS_GIVE: f32 = 0.09;
 
 /// The size of a glyph that has just changed, `t` (0 to 1) into the change: it grows from 0.6 and, when it says yes,
@@ -316,11 +312,6 @@ fn glyph_pop(t: f32, yes: bool) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let over = if yes { 0.17 * (t * std::f32::consts::PI).sin() } else { 0.0 };
     0.6 + 0.4 * ease_out(t) + over
-}
-
-/// `layer` painted over an opaque `fill`.
-fn layer_over(fill: gpui::Hsla, layer: gpui::Hsla) -> gpui::Hsla {
-    fill.blend(layer)
 }
 
 #[cfg(test)]

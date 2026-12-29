@@ -12,16 +12,22 @@ use std::time::Instant;
 use gpui::{
     AnyElement, App, Context, IntoElement, ListState, ParentElement, Styled, WeakEntity, Window, canvas, div,
 };
-use psytify_design::tokens::space::SPACE_3;
 
 use crate::components::frame::Frame;
 use psytify_design::tokens::motion::MOTION_BASE;
 
+use crate::md::lacquer::{Place, slice};
 use crate::motion::{self, Enter};
 use crate::theme::{Ap, dp, to_dp, zoom};
 
 /// How many items a landing staggers (the rest share the last step).
 const LANDING_ITEMS: u32 = 8;
+
+/// The place of row `ix` in the slab it shares with the rows next to it that `on_slab` accepts. Pure.
+fn place_in<R>(rows: &[R], ix: usize, on_slab: impl Fn(&R) -> bool) -> Place {
+    let near = |at: Option<usize>| at.and_then(|at| rows.get(at)).is_some_and(&on_slab);
+    Place { first: !near(ix.checked_sub(1)), last: !near(ix.checked_add(1)) }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct PageFrame {
@@ -138,14 +144,40 @@ impl PageFrame {
         .size_full()
     }
 
-    /// A row component with its own `SPACE_3` inset (`TrackRow`, `SourceRow`), placed so its content lines up
-    /// with the frame margin.
-    pub fn row(&self, row: impl IntoElement) -> AnyElement {
-        div().w_full().px(dp(self.frame.margin - SPACE_3)).child(row).into_any_element()
+    /// A row of a list that lies on a slab between the page's margins (`md::lacquer::slice`).
+    pub fn slice(&self, place: Place, row: impl IntoElement) -> AnyElement {
+        div().w_full().px(dp(self.frame.margin)).child(slice(place, row)).into_any_element()
+    }
+
+    /// Row `ix` of a page whose rows are of many kinds: those `on_slab` says lie on one, and all the ones in a row share
+    /// it.
+    pub fn slab_row<R>(
+        &self,
+        rows: &[R],
+        ix: usize,
+        on_slab: impl Fn(&R) -> bool,
+        row: impl IntoElement,
+    ) -> AnyElement {
+        self.slice(place_in(rows, ix, on_slab), row)
     }
 
     /// Content laid at the frame margin.
     pub fn inset(&self, content: impl IntoElement) -> gpui::Div {
         div().w_full().px(dp(self.frame.margin)).child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_next_to_each_other_share_a_slab() {
+        // Two rows, a title, a row alone.
+        let rows = ["row", "row", "title", "row"];
+        let place = |ix| place_in(&rows, ix, |kind| *kind == "row");
+        assert_eq!(place(0), Place { first: true, last: false });
+        assert_eq!(place(1), Place { first: false, last: true });
+        assert_eq!(place(3), Place { first: true, last: true });
     }
 }

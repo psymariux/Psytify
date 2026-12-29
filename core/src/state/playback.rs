@@ -235,6 +235,8 @@ pub enum PlaybackCmd {
     EqualizerGains([f32; eq::BANDS]),
     Sleep(Option<SleepChoice>),
     Autoplay(bool),
+    /// The feedback sound of a press, mixed over whatever is playing.
+    Click,
     /// Prepares the head of a track that may be listened to (the mouse has stopped on it).
     Warm(Uuid),
     Enqueue(Box<Track>),
@@ -467,6 +469,8 @@ pub(crate) enum AudioOp {
     Poll,
     /// Plays DJ voice bytes on the secondary mixer channel (the DJ keeps the music held meanwhile).
     PlayVoice(Vec<u8>),
+    /// Plays the press sound.
+    Click,
     /// Stops DJ voice playback.
     StopVoice,
     /// Polls whether the DJ voice channel is still playing.
@@ -533,6 +537,10 @@ pub(crate) fn run_audio(audio: &mut Option<AudioOutput>, op: AudioOp) -> Option<
             seek_failed: audio.take_seek_failure(),
             measured_auto_eq: audio.take_measured_auto_eq(),
         }),
+        (AudioOp::Click, Some(audio)) => {
+            audio.play_click();
+            None
+        }
         (AudioOp::PlayVoice(bytes), Some(audio)) => Some(AudioFact::VoiceStarted(audio.play_voice(bytes))),
         (AudioOp::PlayVoice(_), None) => Some(AudioFact::VoiceStarted(Err(AppError::AudioDevice))),
         (AudioOp::StopVoice, Some(audio)) => {
@@ -593,6 +601,8 @@ pub(crate) struct Playback {
     autoplay_tried: Option<(u64, Uuid)>,
     /// The last automatic playback request did not reach the server: only then do the device's tracks stand in.
     autoplay_offline: bool,
+    /// More songs of the list one is listening to are on their way: automatic playback adds none of its own yet.
+    more_coming: bool,
     /// The tracks started lately, newest last (bounded): automatic playback does not offer them again.
     recent: VecDeque<Uuid>,
     /// The tracks on the device: automatic playback falls back to them with no network.
@@ -712,6 +722,7 @@ impl Playback {
             autoplay_ask: None,
             autoplay_tried: None,
             autoplay_offline: false,
+            more_coming: false,
             recent: VecDeque::new(),
             saved: Shared::default(),
             group: false,
@@ -1118,6 +1129,7 @@ impl Playback {
                     self.view_mut().sleep = timer;
                 }
             }
+            PlaybackCmd::Click => effects.push(Effect::Audio(AudioOp::Click)),
             PlaybackCmd::Autoplay(on) => {
                 if self.view.autoplay != on {
                     self.view_mut().autoplay = on;
@@ -2103,11 +2115,20 @@ impl Playback {
         effects.push(Effect::Run(effect::Job::Playback(job)));
     }
 
+    /// Whether songs the listener chose are still to come to the queue.
+    pub(crate) fn set_more_coming(&mut self, more: bool) {
+        self.more_coming = more;
+    }
+
     /// While a track plays and the queue is running out (`AUTOPLAY_TOP_UP` left or fewer), the tracks to come
     /// are asked for ahead, so «Prossimo» is never empty and the end of a track does not wait for the network.
     /// Once for each track: a failure or an empty answer is not repeated at every tick.
     fn top_up(&mut self, effects: &mut Vec<Effect>) {
-        if !self.view.is_active() || self.autoplay_ask.is_some() || !self.autoplay_wanted() {
+        if !self.view.is_active()
+            || self.more_coming
+            || self.autoplay_ask.is_some()
+            || !self.autoplay_wanted()
+        {
             return;
         }
         let Some(current) = self.view.queue.current().map(|t| t.id) else { return };
@@ -3222,6 +3243,19 @@ mod tests {
         rig.elapse(TICK);
         rig.poll(millis(250), false);
         assert!(autoplay_asks(&mut rig).is_empty());
+    }
+
+    /// The queue looks almost over while the songs of a list are on their way: automatic playback waits for them.
+    #[test]
+    fn autoplay_adds_nothing_while_the_listeners_list_is_coming() {
+        let mut rig = Rig::new();
+        rig.playback.set_more_coming(true);
+        rig.play(vec![track(1, 60)], 0);
+        assert!(autoplay_asks(&mut rig).is_empty());
+        rig.playback.set_more_coming(false);
+        rig.elapse(TICK);
+        rig.poll(millis(250), false);
+        assert_eq!(autoplay_asks(&mut rig).len(), 1, "the list is all there");
     }
 
     /// The end of the track moves on to the tracks that were already queued, with no wait and no network.

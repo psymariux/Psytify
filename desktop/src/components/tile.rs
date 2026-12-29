@@ -1,8 +1,7 @@
-//! Cover (placeholder or artwork) and AlbumTile/ArtistTile. The artwork comes from the deposit
-//! (`crate::covers`, which asks the core) in the version or tier that covers the drawn device pixels, and
-//! is painted on the device pixel grid; until it is there, or if it does not exist, the placeholder stays:
-//! a `GRAPHITE` field with `icon_library` (side < 64 dp) or `album_placeholder` (larger), as the tokens say.
-//! The gallery has no deposit and shows the placeholder.
+//! Cover (the artwork, or what stands for it) and AlbumTile. The artwork comes from the deposit (`crate::covers`, which
+//! asks the core) in the version or tier that covers the drawn device pixels, and is painted on the device pixel grid.
+//! While it is on its way its place is a tint; a thing that has none is printed in a world of its own with its initial
+//! ([`Cover::named`]), so a missing cover is never a grey hole.
 
 use std::sync::Arc;
 
@@ -11,6 +10,8 @@ use gpui::{
     RenderOnce, SharedString, Styled, Window, canvas, div, point, px, size,
 };
 use psytify_design::identity;
+use psytify_design::identity::lacquer::{POSTER, SLEEVE, THROW_CARD};
+use psytify_design::identity::world::WORLDS;
 use psytify_design::tokens::motion::{COVER_ZOOM, MOTION_LIFT, MOTION_TRACK};
 
 use super::badge::{Badge, BadgeKind};
@@ -19,9 +20,10 @@ use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::indicators::{Equalizer, PlayState};
 use super::playing_spot::PlayingSpot;
 use crate::covers::{CoverArt, Covers};
+use crate::md::lacquer::sun;
 use crate::md::shape::{focus_ring, hairline_border, static_ring};
 use crate::theme::md;
-use crate::theme::{IdText, dp, hairline, r};
+use crate::theme::{DisplayText as _, IdText, dp, hairline, r};
 
 /// Copertina quadrata di `side` dp. `unavailable` la copre con un dither al 50 % di `DEEP_BLACK`.
 #[derive(IntoElement)]
@@ -36,6 +38,8 @@ pub struct Cover {
     corners: [f32; 4],
     /// How much larger than its frame the picture is drawn (0: exactly the frame).
     zoom: f32,
+    /// Whose it is, see [`Cover::named`].
+    name: Option<SharedString>,
 }
 
 impl Cover {
@@ -48,7 +52,14 @@ impl Cover {
             image: None,
             corners: [identity::shape::XS; 4],
             zoom: 0.0,
+            name: None,
         }
+    }
+
+    /// Whose it is. With no address, its initial is printed in its place, in a world that the name chooses.
+    pub fn named(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// An image the app already holds (not fetched from the backend), square: it takes the place of the
@@ -74,11 +85,6 @@ impl Cover {
     /// The picture comes closer inside its frame, which keeps its size and corners (`COVER_ZOOM` under the pointer).
     pub fn zoom(mut self, zoom: f32) -> Self {
         self.zoom = zoom.max(0.0);
-        self
-    }
-
-    /// Kept for its callers: every cover now picks its tier (up to 512 px) from its drawn size.
-    pub fn large(self) -> Self {
         self
     }
 
@@ -109,8 +115,12 @@ enum Art {
     Whole(Arc<RenderImage>),
 }
 
+/// How much of the ink is in the thin edge of a cover: enough for a white sleeve on a white slab, or a black one at
+/// night, to keep its outline.
+const EDGE: f32 = 0.12;
+
 /// Draws the cover in its box, with the origin and the side rounded to physical pixels (the
-/// sampler stays near 1:1) and the smallest version that covers those pixels.
+/// sampler stays near 1:1) and the smallest version that covers those pixels, and its thin `edge`.
 fn paint_cover(
     window: &mut Window,
     cx: &mut App,
@@ -118,6 +128,7 @@ fn paint_cover(
     slot: Bounds<gpui::Pixels>,
     corners: [f32; 4],
     zoom: f32,
+    edge: gpui::Hsla,
 ) {
     Covers::drain_retired(window, cx);
     let scale = window.scale_factor();
@@ -135,71 +146,28 @@ fn paint_cover(
     let grow = px(side / scale * zoom / 2.0);
     let picture = if zoom > 0.0 { bounds.dilate(grow) } else { bounds };
     let _ = window.paint_image(bounds, picture, corners, image, 0, false);
-}
-
-/// A cover that fills a box of any shape (a genre card): the square image is scaled until it covers the
-/// whole box and centred, and what overflows is cropped, as CSS `object-fit: cover`. It draws nothing until
-/// the artwork is there, so the surface under it (the placeholder) shows meanwhile.
-#[derive(IntoElement)]
-pub struct CoverBackdrop {
-    url: SharedString,
-    radius: f32,
-    /// The expected width in dp of the box, to pick the version that covers its device pixels.
-    width_hint: f32,
-}
-
-impl CoverBackdrop {
-    pub fn new(url: impl Into<SharedString>, width_hint: f32) -> Self {
-        Self { url: url.into(), radius: identity::shape::XS, width_hint }
-    }
-
-    /// The corner radius in dp.
-    pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
-        self
-    }
-}
-
-impl RenderOnce for CoverBackdrop {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let device_px = f32::from(dp(self.width_hint)) * window.scale_factor();
-        let sized = Covers::art(&self.url, cx);
-        let art = match Covers::tier(&self.url, device_px, cx) {
-            Some(image) => Some(Art::Whole(image)),
-            None => sized.map(Art::Sized),
-        };
-        let radius = f32::from(dp(self.radius));
-        match art {
-            Some(art) => canvas(
-                |_, _, _| (),
-                move |bounds, (), window, cx| paint_backdrop(window, cx, &art, bounds, radius),
-            )
-            .absolute()
-            .size_full()
-            .into_any_element(),
-            None => div().absolute().size_full().into_any_element(),
-        }
-    }
-}
-
-/// Paints `art` over `slot` so that it covers it entirely, centred, cropped to the slot.
-fn paint_backdrop(window: &mut Window, cx: &mut App, art: &Art, slot: Bounds<gpui::Pixels>, radius: f32) {
-    Covers::drain_retired(window, cx);
-    let scale = window.scale_factor();
-    let (width, height) = (f32::from(slot.size.width), f32::from(slot.size.height));
-    let side = width.max(height);
-    let image = match art {
-        Art::Sized(art) => art.for_device_px(side * scale),
-        Art::Whole(image) => Arc::clone(image),
-    };
-    let origin = point(
-        px(f32::from(slot.origin.x) - (side - width) / 2.0),
-        px(f32::from(slot.origin.y) - (side - height) / 2.0),
+    window.paint_quad(
+        gpui::outline(bounds, edge, gpui::BorderStyle::Solid)
+            .border_widths(px(1.0 / scale))
+            .corner_radii(corners),
     );
-    let image_bounds = Bounds::new(origin, size(px(side), px(side)));
-    let r = px(radius.min(width.min(height) / 2.0));
-    let corners = Corners { top_left: r, top_right: r, bottom_right: r, bottom_left: r };
-    let _ = window.paint_image(slot, image_bounds, corners, image, 0, false);
+}
+
+/// The first letter or figure of a name, as a capital. Pure.
+fn initial(name: &str) -> Option<SharedString> {
+    let first = name.chars().find(|c| c.is_alphanumeric())?;
+    Some(first.to_uppercase().collect::<String>().into())
+}
+
+/// The world a name is printed in: always the same for the same name, never the table's (`house`). Pure.
+fn world_of_name(name: &str, house: usize) -> usize {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let all = WORLDS.len();
+    #[allow(clippy::cast_possible_truncation)]
+    let ix = (hash >> 32) as usize % all;
+    if ix == house { (ix + 1) % all } else { ix }
 }
 
 impl RenderOnce for Cover {
@@ -221,16 +189,36 @@ impl RenderOnce for Cover {
         let corners = if self.round { [half; 4] } else { self.corners.map(|radius| radius.min(half)) };
         let scheme = md::scheme();
         let zoom = self.zoom;
+        let edge = md::alpha(scheme.on_surface, EDGE);
+        let mut ground = md::c(scheme.surface_container_highest);
+        let printed = self
+            .name
+            .as_ref()
+            .filter(|_| art.is_none() && self.url.is_none())
+            .and_then(|name| Some((initial(name)?, world_of_name(name, crate::world::house_ix()))));
         let content: AnyElement = match art {
             Some(art) => canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
-                    paint_cover(window, cx, &art, bounds, corners.map(|radius| f32::from(dp(radius))), zoom)
+                    let corners = corners.map(|radius| f32::from(dp(radius)));
+                    paint_cover(window, cx, &art, bounds, corners, zoom, edge);
                 },
             )
             .absolute()
             .size_full()
             .into_any_element(),
+            None if printed.is_some() => {
+                let (letter, world) = printed.unwrap_or_default();
+                let planes = &crate::world::lit_of(world).planes;
+                ground = md::c(planes.room);
+                let size = POSTER.at(self.side * 0.52);
+                div()
+                    .display(size)
+                    .line_height(dp(self.side))
+                    .text_color(md::c(planes.text))
+                    .child(letter)
+                    .into_any_element()
+            }
             None => {
                 let glyph = if self.round { crate::md::icons::PERSON } else { crate::md::icons::MUSIC_NOTE };
                 crate::md::icons::Icon::new(glyph, md::c(scheme.on_surface_variant))
@@ -246,7 +234,7 @@ impl RenderOnce for Cover {
             .rounded_tr(dp(corners[1]))
             .rounded_br(dp(corners[2]))
             .rounded_bl(dp(corners[3]))
-            .bg(md::c(scheme.surface_container_highest))
+            .bg(ground)
             .flex()
             .items_center()
             .justify_center()
@@ -258,8 +246,8 @@ impl RenderOnce for Cover {
     }
 }
 
-/// Album or artist tile: cover, title, subtitle. Hover: the picture comes closer inside its frame and the play disc
-/// rises at the bottom right (only with [`AlbumTile::on_play`]); in playback the disc stays, as a pause, with the
+/// Album or artist tile: cover, title, subtitle. Under the pointer the record comes out of the sleeve and the play key
+/// rises at the bottom right (only with [`AlbumTile::on_play`]); in playback both stay, the key as a pause, with the
 /// bars before the subtitle. ArtistTile ([`AlbumTile::round`]): a round photo and centred text.
 #[derive(IntoElement)]
 pub struct AlbumTile {
@@ -280,6 +268,8 @@ pub struct AlbumTile {
     mosaic: Vec<SharedString>,
     /// A drawn picture in place of a cover (the liked songs' heart, the DJ).
     art: Option<super::list_row::RowArt>,
+    /// A sleeve printed in one colour with its name on it (a mix).
+    printed: Option<Printed>,
     meta: Option<SharedString>,
     /// The subtitle in the metadata role («Playlist · 4 di 11»).
     mono_subtitle: bool,
@@ -311,6 +301,7 @@ impl AlbumTile {
             badge: None,
             mosaic: Vec::new(),
             art: None,
+            printed: None,
             meta: None,
             mono_subtitle: false,
             progress: None,
@@ -332,6 +323,14 @@ impl AlbumTile {
         self
     }
 
+    /// A sleeve of its own colour with the name printed on it, for a set that has no cover: a mix. The line under it is
+    /// the subtitle alone.
+    pub fn printed(mut self, printed: Printed) -> Self {
+        self.cover_url = printed.faces.first().cloned();
+        self.printed = Some(printed);
+        self
+    }
+
     /// ArtistTile: photo in the pixel circle, centred text.
     pub fn round(mut self) -> Self {
         self.round = true;
@@ -345,12 +344,6 @@ impl AlbumTile {
         self
     }
 
-    /// A mono line under the artist (year, kind): the discography only.
-    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
-        self.meta = Some(meta.into());
-        self
-    }
-
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -359,12 +352,6 @@ impl AlbumTile {
     /// The subtitle as a mono metadata line, upper case (the Home's *Riprendi*).
     pub fn mono_subtitle(mut self) -> Self {
         self.mono_subtitle = true;
-        self
-    }
-
-    /// A thin progress line under the text, `fraction` of it in the accent.
-    pub fn progress(mut self, fraction: f32) -> Self {
-        self.progress = Some(fraction.clamp(0.0, 1.0));
         self
     }
 
@@ -501,16 +488,74 @@ impl RenderOnce for LiveCover {
     }
 }
 
+/// The front of a sleeve printed in one colour (D-057): the name as large as it fits, and who is in it as small round
+/// portraits at the foot. The colour is that of the world its first cover chooses.
+pub struct Printed {
+    pub world: usize,
+    pub title: SharedString,
+    pub faces: Vec<SharedString>,
+}
+
+impl Printed {
+    pub fn draw(self, side: f32, cx: &App) -> impl IntoElement + use<> {
+        /// Portraits on the foot of the sleeve, at most.
+        const FACES: usize = 4;
+        let planes = &crate::world::lit_of(self.world).planes;
+        let pad = (side * 0.085).round();
+        let face = (side * 0.23).round();
+        let room = crate::theme::TitleRoom {
+            width: side - 2.0 * pad,
+            height: side - 2.0 * pad - face - 6.0,
+            lines: 3,
+            least: 17.0,
+        };
+        let (lines, size) =
+            crate::theme::fit_title(&self.title, POSTER.at((side * 0.27).min(56.0)), room, cx);
+        let title = crate::theme::title_block(lines, size, room.width, md::c(planes.text), cx);
+        let faces = self.faces.into_iter().take(FACES).enumerate().map(|(ix, url)| {
+            div()
+                .flex_none()
+                .when_not_first(ix, face)
+                .p(dp(2.0))
+                .rounded_full()
+                .bg(md::c(planes.room))
+                .child(Cover::new(face - 4.0).url(Some(url)).circle())
+        });
+        div()
+            .size(dp(side))
+            .rounded(r(SLEEVE))
+            .bg(md::c(planes.room))
+            .p(dp(pad))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(title)
+            .child(div().flex().items_center().children(faces))
+    }
+}
+
+/// The portraits of a row overlap a little, the first at the edge.
+trait Overlap: Styled + Sized {
+    fn when_not_first(self, ix: usize, side: f32) -> Self {
+        if ix == 0 { self.ml(dp(-2.0)) } else { self.ml(dp(-side * 0.26)) }
+    }
+}
+
+impl Overlap for gpui::Div {}
+
 /// The room an [`AlbumTile`] keeps around its cover (for the outset focus ring): a row that wants the
 /// covers on the margin starts this much before it and closes the gap by twice this.
 pub const TILE_PAD: f32 = 10.0;
 
-/// The play disc on a cover: its side, its distance from the corner, and how far below it starts (D-054).
-pub const DISC: f32 = 44.0;
+/// How far out the record of what is playing stays, over the side of its sleeve.
+const OUT_PLAYING: f32 = 0.18;
+
+/// The play key on a cover: its side, its distance from the corner, and how far below it starts.
+pub const DISC: f32 = 46.0;
 const DISC_INSET: f32 = 8.0;
 const DISC_RISE: f32 = 10.0;
 
-/// The play disc over the bottom right corner of a picture, `t` (0 to 1) of the way in: it rises and grows. A press
+/// The play key over the bottom right corner of a picture, `t` (0 to 1) of the way in: it rises and grows. A press
 /// on it does not open what is under it.
 pub fn play_disc(id: impl Into<ElementId>, t: f32, playing: bool, on_play: OnClick) -> AnyElement {
     let side = DISC * (0.8 + 0.2 * t);
@@ -535,16 +580,14 @@ pub fn play_disc(id: impl Into<ElementId>, t: f32, playing: bool, on_play: OnCli
 }
 
 impl RenderOnce for AlbumTile {
-    /// The identity tile (D-013): the cover (`XS` corners, or a circle for an artist) with no card fill; the
-    /// title in the track-title role on one line over the artist in secondary body, and in a discography a
-    /// mono line (year, kind). Hover: the picture comes closer in its frame, the play disc rises and the title is
-    /// underlined; pressed, a 10 % layer.
-    /// Focus: an outset ring around the cover. Selected: a hairline in the accent around the cover.
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    /// A sleeve lying on the table with its title under it (D-057). Under the pointer the record comes out of it and
+    /// the play key rises; what is playing keeps its record out. An artist is a round photo, and no record. Focus is
+    /// an outset ring around the cover; selected, a ring in the action colour.
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
-        // The picture and its disc take their time (`MOTION_LIFT`); the title answers at once.
+        // The record and the key take their time (`MOTION_LIFT`); the title answers at once.
         let near = v.hovered && !self.disabled;
         let lift = crate::motion::follow(
             ElementId::from((self.id.clone(), "lift")),
@@ -553,35 +596,56 @@ impl RenderOnce for AlbumTile {
             window,
             cx,
         );
-        let art = if let Some(art) = self.art.clone() {
-            super::list_row::row_art_rounded(art, self.side, identity::shape::TILE)
+        let cover_radius = if self.round { identity::shape::ROUND } else { SLEEVE };
+        let label = self.cover_url.clone().or_else(|| self.mosaic.first().cloned());
+        let is_printed = self.printed.is_some();
+        let art = if let Some(printed) = self.printed.take() {
+            printed.draw(self.side, cx).into_any_element()
+        } else if let Some(art) = self.art.clone() {
+            super::list_row::row_art(art, self.side, &self.title)
         } else if !self.mosaic.is_empty() {
             Collage::new(self.side, self.mosaic.clone())
-                .radius(identity::shape::TILE)
-                .zoom(COVER_ZOOM * lift)
+                .radius(SLEEVE)
                 .disabled(self.disabled)
                 .into_any_element()
+        } else if self.cover_url.is_none() && !self.round && !self.title.is_empty() {
+            // Without a cover the sleeve has its title on it.
+            let world = world_of_name(&self.title, crate::world::house_ix());
+            Printed { world, title: self.title.clone(), faces: Vec::new() }
+                .draw(self.side, cx)
+                .into_any_element()
         } else {
-            let url = self.cover_url.clone();
             let mut art = Cover::new(self.side)
-                .url(url)
+                .url(self.cover_url.clone())
+                .named(self.title.clone())
                 .unavailable(self.disabled)
-                .radius(identity::shape::TILE)
-                .zoom(COVER_ZOOM * lift);
+                .radius(SLEEVE);
             if self.round {
-                art = art.circle();
+                // A face has no record: the picture comes a little closer instead.
+                art = art.circle().zoom(COVER_ZOOM * lift);
             }
             art.into_any_element()
         };
-        let cover_radius = if self.round { identity::shape::ROUND } else { identity::shape::TILE };
-        let mut cover = div().relative().flex_none().size(dp(self.side)).child(art);
+        let mut cover = div().relative().flex_none().size(dp(self.side));
+        if !self.round && self.side >= super::record::LEAST_SIDE {
+            let resting = if self.playing.is_some() { OUT_PLAYING } else { 0.0 };
+            let out = resting + (super::record::OUT_HOVER - resting) * lift;
+            if !self.disabled {
+                cover = cover.child(super::record::UnderSleeve::new(self.side, out, label));
+            }
+        }
+        // A face, and a sleeve too small to open, throw the same shadow by themselves.
+        let alone = self.round || self.side < super::record::LEAST_SIDE;
+        let shadow =
+            if self.disabled || !alone { Vec::new() } else { sun(THROW_CARD, md::c(md::planes().shadow)) };
+        cover = cover.child(div().relative().size_full().rounded(r(cover_radius)).shadow(shadow).child(art));
         if let Some(text) = self.badge.clone() {
             cover = cover
                 .child(div().absolute().left(dp(8.0)).top(dp(8.0)).child(Badge::new(text, BadgeKind::Count)));
         }
         // The press layer sits over the artwork.
-        let layer = if v.pressed && !self.disabled { Some(md::alpha(scheme.on_surface, 0.10)) } else { None };
-        if let Some(layer) = layer {
+        if v.pressed && !self.disabled {
+            let layer = md::alpha(scheme.on_surface, 0.10);
             cover =
                 cover.child(div().absolute().top_0().left_0().size_full().rounded(r(cover_radius)).bg(layer));
         }
@@ -640,7 +704,8 @@ impl RenderOnce for AlbumTile {
         if v.hovered && !self.disabled {
             title = title.underline();
         }
-        let mut text = text.child(title).child(subtitle);
+        // The name is on the sleeve already.
+        let mut text = if is_printed { text.child(subtitle) } else { text.child(title).child(subtitle) };
         if let Some(meta) = self.meta.clone() {
             text = text.child(
                 div().id_type(identity::typography::METADATA).text_color(muted).truncate().child(meta),
@@ -655,7 +720,7 @@ impl RenderOnce for AlbumTile {
                     .w_full()
                     .h(line)
                     .rounded(line)
-                    .bg(md::alpha(scheme.on_surface, 0.10))
+                    .bg(md::alpha(scheme.on_surface, 0.16))
                     .child(
                         div().h_full().w(gpui::relative(fraction)).rounded(line).bg(md::c(scheme.primary)),
                     ),
@@ -696,6 +761,18 @@ impl RenderOnce for AlbumTile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_has_its_initial_and_its_world() {
+        assert_eq!(initial("  marea kuroi").as_deref(), Some("M"));
+        assert_eq!(initial("«1999»").as_deref(), Some("1"));
+        assert_eq!(initial("…"), None);
+        let world = world_of_name("Marea Kuroi", 0);
+        assert_eq!(world, world_of_name("Marea Kuroi", 0));
+        for house in 0..WORLDS.len() {
+            assert_ne!(world_of_name("Marea Kuroi", house), house);
+        }
+    }
 
     #[test]
     fn album_tile_stores_on_menu_and_round() {

@@ -55,7 +55,7 @@ import androidx.compose.foundation.gestures.detectTapGestures as detectTap
 /**
  * The opening animation of the phone (D-025, `identity::intro::PHONE`; the desktop has its own in `intro.rs`).
  *
- * The system splash (Android 12+, `ic_splash_kiku` on the near-black window) already shows the whole Kiku mark, so
+ * The system splash (Android 12+, `ic_splash_kiku` on the near-black window) already shows the whole Kaki mark, so
  * the sequence starts from it with no change at all: the first frame draws the mark at the same size and place.
  *  1. **Settle**: the mark lifts a few dp as the wordmark wipes in under it, from the left.
  *  2. **Hold**: nothing moves until `HOLD_MS` and, while the core has published nothing, until it does (at most
@@ -170,8 +170,8 @@ private val SplashMark = 112.dp
 private val WordWidth = 152.dp
 private val WordGap = 14.dp
 
-/** The word box's ratio (`WORD_VIEW` of `design/tools/icons.py`: 477 x 138). */
-private const val WORD_RATIO = 477f / 138f
+/** The word box's ratio (`WORD_VIEW` of `design/tools/icons.py`: 485 x 163). */
+private const val WORD_RATIO = 485f / 163f
 
 /** The soft edge of the wordmark's wipe, as a share of its width; and of the veil's sweep, of the height. */
 private const val FEATHER = 0.32f

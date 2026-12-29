@@ -4,7 +4,7 @@
 //!
 //! At the top the title with the count and the space used, the folder and the quality, and the buttons
 //! Riproduci, Casuale, «Apri cartella» and «Controlla i file» (the deep check, `DownloadsCmd::Verify`). Below,
-//! one `uniform_list` of 48 dp rows at the frame margins: «In corso» (state, ten-step bar, cancel; retry and
+//! one list of rows on a slab: «In corso» (state, ten-step bar, cancel; retry and
 //! «Togli dall'elenco» for a failed one) and «Sul dispositivo» (format and size, or «File mancante» / «File
 //! cambiato» in the error tint with «Scarica di nuovo»; «Rimuovi dal dispositivo» and «Altro» on hover).
 //! Double click or Enter plays a track, with the device tracks as the queue. Empty, «Scopri il catalogo» opens
@@ -17,8 +17,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::Track;
 use psytify_core::command::{DownloadsCmd, PlaybackCmd};
@@ -28,6 +28,7 @@ use psytify_design::tokens::space::SPACE_3;
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
+use super::page_list::{change_rows, new_rows};
 use super::track_menu::TrackMenu;
 use super::{Page, PageEvent, play_state};
 use crate::components::button::Button;
@@ -178,7 +179,7 @@ pub struct DownloadsPage {
     folder: SharedString,
     /// The playing track and how to show it.
     now: Option<(Uuid, PlayState)>,
-    scroll: UniformListScrollHandle,
+    list: ListState,
     frame: PageFrame,
     /// The equaliser spot of the playing track: `Shell` paints it (BACKLOG 23).
     spot: PlayingSpot,
@@ -206,7 +207,7 @@ impl DownloadsPage {
             summary: SharedString::default(),
             folder: SharedString::default(),
             now: now_playing(&snapshot.playback),
-            scroll: UniformListScrollHandle::new(),
+            list: new_rows(0),
             frame: PageFrame::default(),
             core,
             spot: PlayingSpot::new(),
@@ -251,6 +252,7 @@ impl DownloadsPage {
         }
         self.items = view.items.iter().map(ItemText::of).collect();
         self.rows = plan(view.items.len(), view.saved.len());
+        change_rows(&self.list, self.rows.len());
         self.summary = summary(view).into();
         self.folder = format!(
             "In {} · qualità {}, si cambia in Impostazioni",
@@ -291,13 +293,14 @@ impl DownloadsPage {
 
     /// List row `ix` at the frame margins, in its enter move (one step per section).
     fn line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let element = match self.rows.get(ix)? {
-            Row::Heading(_) | Row::NothingSaved => self.row(ix, cx)?,
-            _ => self.frame.row(self.row(ix, cx)?),
+        let row = self.row(ix, cx)?;
+        let on_slab = |row: &Row| !matches!(row, Row::Heading(_) | Row::NothingSaved);
+        let element = if self.rows.get(ix).is_some_and(on_slab) {
+            self.frame.slab_row(&self.rows, ix, on_slab, row)
+        } else {
+            row
         };
         let section = 1 + self.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(_))).count();
-        let element =
-            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -431,7 +434,6 @@ impl DownloadsPage {
         let has_saved = !self.tracks.is_empty();
         let has_active = self.view.busy_count() > 0;
         let mut title = PageTitle::screen("Scaricati")
-            .plain()
             .margin(self.frame.margin())
             .meta(self.summary.clone())
             .detail(self.folder.clone());
@@ -457,27 +459,27 @@ impl DownloadsPage {
         }
         if has_active {
             title = title.action(
-                Button::new("dl-cancel-all", "Annulla tutto").secondary().icon(sprite::ICON_CLOSE).on_click(
+                Button::new("dl-cancel-all", "Annulla tutto").table().icon(sprite::ICON_CLOSE).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::CancelAll, cx)),
                 ),
             );
         }
         title = title
             .action(
-                Button::new("dl-folder", "Apri cartella").secondary().on_click(
+                Button::new("dl-folder", "Apri cartella").table().on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::OpenFolder, cx)),
                 ),
             )
             .action(
                 Button::new("dl-verify", "Controlla i file")
-                    .secondary()
+                    .table()
                     .loading(self.view.verifying)
                     .disabled(self.view.verifying || !has_saved)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::Verify, cx))),
             );
         if has_saved {
             title = title.action(
-                Button::new("dl-remove-all", "Rimuovi tutto").secondary().icon(sprite::ICON_TRASH).on_click(
+                Button::new("dl-remove-all", "Rimuovi tutto").table().icon(sprite::ICON_TRASH).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.send(DownloadsCmd::RemoveAll, cx)),
                 ),
             );
@@ -494,7 +496,7 @@ impl Render for DownloadsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The spot is marked again in this frame's paint, if the playing row is visible.
         self.spot.clear();
-        self.frame.begin(window, None);
+        self.frame.begin(window, Some(&self.list));
         let title = self.frame.wrap(self.title(cx).into_any_element(), 0, window);
         let body: AnyElement = if self.rows.is_empty() {
             div()
@@ -503,7 +505,7 @@ impl Render for DownloadsPage {
                 .justify_center()
                 .pt(dp(64.0))
                 .child(
-                    EmptyState::crate_(
+                    EmptyState::nothing_yet(
                         "Niente sul dispositivo",
                         "I brani che scarichi stanno qui e suonano anche senza rete. Il tasto Scarica sta accanto ai brani che la licenza lascia tenere.",
                     )
@@ -514,14 +516,12 @@ impl Render for DownloadsPage {
                 )
                 .into_any_element()
         } else {
-            let list = uniform_list(
-                "downloads-list",
-                self.rows.len(),
-                cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
-                    range.filter_map(|ix| this.line(ix, window, cx)).collect::<Vec<_>>()
+            let list = list(
+                self.list.clone(),
+                cx.processor(|this: &mut Self, ix: usize, window, cx| {
+                    this.line(ix, window, cx).unwrap_or_else(|| div().into_any_element())
                 }),
             )
-            .track_scroll(&self.scroll)
             .size_full();
             div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list).into_any_element()
         };
@@ -530,7 +530,6 @@ impl Render for DownloadsPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(title)
             .child(body)

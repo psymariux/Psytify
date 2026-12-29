@@ -34,7 +34,7 @@ MARK_SVG = REPO / "design" / "assets" / "brand" / "psytify-mark-mono.svg"
 WORDMARK_SVG = REPO / "design" / "assets" / "brand" / "psytify-wordmark-on-dark.svg"
 # The part of the wordmark lockup that holds the letters (x, y, width, height); the desktop crops the same box
 # (`desktop/src/md/brand.rs`), so the opening animation's word is the same drawing on both.
-WORD_VIEW = (250.0, 56.0, 477.0, 138.0)
+WORD_VIEW = (236.0, 42.0, 485.0, 163.0)
 
 # our key (the desktop file stem, snake_case; the Android name is the PascalCase of it) -> (phosphor name, weight)
 R, F, D, B = "regular", "fill", "duotone", "bold"
@@ -350,7 +350,7 @@ def mark_kt(version):
         m = re.search(r"scale\(\s*(-?[\d.]+)\s*\)", group.get("transform"))
         if m:
             scale = float(m.group(1))
-    # Either one <g transform> of shapes, or the shapes straight under the root (R3 Kiku: one <path>, after a <title>).
+    # Either one <g transform> of shapes, or the shapes straight under the root (the mark: one <path>, after a <title>).
     shapes = list(group) if group is not None else [el for el in root if el.tag != f"{ns}title"]
     view = [float(v) for v in root.get("viewBox").split()]
     assert view[:2] == [0, 0] and view[2] == view[3], "the mark is expected on a square 0 0 N N view box"

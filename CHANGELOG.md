@@ -6,6 +6,24 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-29
+
+### Added
+- **«Meridiana»** (desktop): a new interface where records lie on a table under one hard sun. Porcelain by day, warm black lacquer by night, black for OLED; ten colour worlds chosen from the cover and used only on things; albums are sleeves with their record, playlists crates, artists large records. Titles are in Gabarito.
+- **Full screen with three faces** (desktop): the turntable, the music video over the whole window, or a 3D scene.
+- **Your Spotify library** (desktop, optional): playlists, saved albums, liked and most played songs, read only. Search takes its catalogue from Spotify by default, or from the server. The audio always comes from your server.
+- **A sound when you press something** (desktop and Android): the «Stile 1» click of PsyStream, mixed over the music. On by default; «Suono dei pulsanti» in Settings turns it off.
+
+### Fixed
+- **Your most played song no longer starts on its own** (desktop, since 0.8.6): the Wrapped page listened for updates from startup and started its soundtrack even when it had never been opened, replacing the queue. It now starts only when you open it, and never over what is playing.
+- **Pressing another song while one is still opening** now plays the new one (search, Archive and pasted links, on desktop and Android); before, the press was ignored. The earlier song is kept, and pressing it again does not ask the server twice.
+
+### Changed
+- **The Home shows your music**, not what other users of the server imported: a new listener starts from their country's chart, the DJ and the catalogue's playlists; mixes use only your own artists.
+- **Search is one list**, with the song you asked for first; karaoke and tributes stay out unless you ask for them.
+- **A song no source has** is faded in the lists and skipped, with a notice.
+- **A new logo and DJ**: Kaki, the persimmon in headphones, is the app icon, the tray and title bar mark, the opening animation and the Android launcher, with a new wordmark in Gabarito; the DJ is redrawn in the same flat style.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

@@ -300,7 +300,7 @@ fn album_tile(album: &AlbumSummary) -> (Tile, Target) {
 mod tests {
     use psytify_core::api::Page;
     use psytify_core::api::models::{AlbumRef, ArtistRef};
-    use psytify_core::command::{CatalogCmd, Command, Resource};
+    use psytify_core::command::{CatalogCmd, Command, LibraryCmd, Resource};
     use psytify_core::config::Config;
     use psytify_core::error::AppError;
     use psytify_core::player::Queue;
@@ -380,11 +380,18 @@ mod tests {
 
     #[test]
     fn a_loaded_home_has_the_phone_shelves_in_order() {
-        let (home, _) = build(&loaded());
+        let kinds = |home: &HomeSnapshot| home.shelves.iter().map(|shelf| shelf.kind).collect::<Vec<_>>();
+        let mut core = loaded();
+        let (home, _) = build(&core);
         assert_eq!(home.status, HomeStatus::Ready);
-        let kinds: Vec<ShelfKind> = home.shelves.iter().map(|shelf| shelf.kind).collect();
+        // The mixes are made of the listener's artists: with no plays, likes or follows there are none.
+        assert_eq!(kinds(&home), [ShelfKind::Releases, ShelfKind::Albums, ShelfKind::Alphabetical]);
+        for liked in [album_track(1, 50), album_track(2, 50), track(3)] {
+            core.send(Command::library(LibraryCmd::ToggleLike(liked)));
+        }
+        let (home, _) = build(&core);
         assert_eq!(
-            kinds,
+            kinds(&home),
             [ShelfKind::Releases, ShelfKind::Mixes, ShelfKind::Albums, ShelfKind::Alphabetical]
         );
         let releases = &home.shelves[0];
@@ -453,7 +460,6 @@ mod tests {
     fn the_backends_new_releases_lead_the_phone_home_and_open_their_official_album() {
         use psytify_core::api::NewReleases;
         use psytify_core::api::releases::PRODUCTION_SAMPLE;
-        use psytify_core::command::LibraryCmd;
         use psytify_core::config::FollowedArtist;
         use psytify_core::testing::PendingJob;
 
@@ -575,7 +581,7 @@ mod tests {
     #[test]
     fn listened_tracks_have_their_shelf_without_the_server() {
         let mut core = LocalCore::new(Config::default(), 1);
-        core.send(Command::library(psytify_core::command::LibraryCmd::RememberListen(track(7))));
+        core.send(Command::library(LibraryCmd::RememberListen(track(7))));
         let (home, model) = build(&core);
         let shelf = home.shelves.iter().position(|s| s.kind == ShelfKind::Listened);
         assert_eq!(shelf.map(|at| home.shelves[at].tiles.len()), Some(1));
@@ -590,7 +596,7 @@ mod tests {
     fn only_liked() -> LocalCore {
         let mut core = LocalCore::new(Config::default(), 1);
         for n in 1..=6 {
-            core.send(Command::library(psytify_core::command::LibraryCmd::ToggleLike(track(n))));
+            core.send(Command::library(LibraryCmd::ToggleLike(track(n))));
         }
         core
     }
@@ -653,7 +659,7 @@ mod tests {
     fn the_mixes_follow_the_hero_shelf_and_lead_the_others() {
         let mut core = loaded();
         for n in 1..=4 {
-            core.send(Command::library(psytify_core::command::LibraryCmd::RememberListen(track(n))));
+            core.send(Command::library(LibraryCmd::RememberListen(track(n))));
         }
         let (home, _) = build(&core);
         let kinds: Vec<ShelfKind> = home.shelves.iter().map(|shelf| shelf.kind).collect();

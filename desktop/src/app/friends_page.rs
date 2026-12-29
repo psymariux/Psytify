@@ -16,8 +16,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::social::{Friends, Profile};
 use psytify_core::catalog::Load;
@@ -27,6 +27,7 @@ use psytify_design::sprite;
 use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_9};
 
 use super::page_frame::PageFrame;
+use super::page_list::{change_rows, new_rows};
 use super::people::{QuickMenu, at, attach_menu, copy_handle, status};
 use super::{Page, PageEvent};
 use crate::components::button::Button;
@@ -262,7 +263,7 @@ pub struct FriendsPage {
     core: Entity<CoreModel>,
     model: Model,
     search: Entity<SearchField>,
-    scroll: UniformListScrollHandle,
+    list: ListState,
     frame: PageFrame,
     /// The quick actions opened with the right button: whose (`model.people`) and where.
     menu: QuickMenu<usize>,
@@ -289,12 +290,14 @@ impl FriendsPage {
                 let model = model(&core.read(cx).social_view());
                 if model != this.model {
                     this.model = model;
+                    change_rows(&this.list, this.model.rows.len());
                     cx.notify();
                 }
             }
         });
         let search = cx.new(|cx| {
             SearchField::new("friends-search", "Cerca per nome utente", cx)
+                .on_table()
                 .without_hint()
                 .sanitize(super::people::line_chars)
                 .max_chars(super::people::TEXT_MAX)
@@ -316,11 +319,12 @@ impl FriendsPage {
                 })
         });
         let model = model(&core.read(cx).social_view());
+        let rows = model.rows.len();
         Self {
             core,
             model,
             search,
-            scroll: UniformListScrollHandle::new(),
+            list: new_rows(rows),
             frame: PageFrame::default(),
             menu: QuickMenu::new(cx),
             _changes: changes,
@@ -478,7 +482,7 @@ impl FriendsPage {
                 .action(action("friends-reject", "Rifiuta", false, cx).ghost()),
             Actions::Withdraw => row.action(action("friends-withdraw", "Ritira", false, cx).ghost()),
         };
-        Some(self.frame.row(row))
+        Some(row.into_any_element())
     }
 
     /// List row `ix`, in its enter move (one step per section).
@@ -486,8 +490,6 @@ impl FriendsPage {
         let element = self.row(ix, cx)?;
         let section =
             2 + self.model.rows.iter().take(ix + 1).filter(|row| matches!(row, Row::Heading(..))).count();
-        let element =
-            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(element).into_any_element();
         Some(self.frame.wrap(element, section, window))
     }
 
@@ -498,11 +500,14 @@ impl FriendsPage {
                 let meta = if count > 0 { count.to_string() } else { String::new() };
                 plain_heading_at(section.title().into(), meta.into(), margin).into_any_element()
             }
-            Row::Person(person) => return self.person(person, cx),
+            Row::Person(person) => {
+                let row = self.person(person, cx)?;
+                self.frame.slab_row(&self.model.rows, ix, |row| matches!(row, Row::Person(_)), row)
+            }
             Row::Note(line) => note_at(Note::empty(line.text()), margin).into_any_element(),
             Row::Retry => note_at(
                 Note::error(self.model.error.clone().unwrap_or_default()).action(
-                    Button::new("friends-retry", "Riprova").secondary().on_click(cx.listener(
+                    Button::new("friends-retry", "Riprova").table().on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| this.core.read(cx).social(SocialCmd::RefreshFriends),
                     )),
                 ),
@@ -520,14 +525,13 @@ fn centered(content: impl IntoElement) -> gpui::Div {
 
 impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frame.begin(window, None);
+        self.frame.begin(window, Some(&self.list));
         let margin = self.frame.margin();
         let page = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match self.model.gate {
             Gate::SignedOut => {
@@ -544,12 +548,12 @@ impl Render for FriendsPage {
                     ),
                 );
                 return page
-                    .child(PageTitle::screen("Amici").plain().margin(margin))
+                    .child(PageTitle::screen("Amici").margin(margin))
                     .child(div().w_full().px(dp(margin)).pt(dp(SPACE_5)).child(poster));
             }
             Gate::NoProfile => {
-                return page.child(PageTitle::screen("Amici").plain().margin(margin)).child(centered(
-                    EmptyState::crate_(
+                return page.child(PageTitle::screen("Amici").margin(margin)).child(centered(
+                    EmptyState::waiting(
                         "Scegli un nome utente",
                         "Gli amici ti trovano così: sceglilo nelle impostazioni, in Account.",
                     )
@@ -562,10 +566,10 @@ impl Render for FriendsPage {
             }
             Gate::Ready => {}
         }
-        let title = PageTitle::screen("Amici").plain().margin(margin).meta(self.model.me.clone());
+        let title = PageTitle::screen("Amici").margin(margin).meta(self.model.me.clone());
         let search =
             div().flex().items_center().gap(dp(SPACE_3)).px(dp(margin)).child(self.search.clone()).child(
-                Button::new("friends-search-go", "Cerca").secondary().on_click(cx.listener(
+                Button::new("friends-search-go", "Cerca").table().on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         let query = this.search.read(cx).text().trim().trim_start_matches('@').to_owned();
                         this.core.read(cx).social(SocialCmd::SearchUsers(query));
@@ -578,19 +582,17 @@ impl Render for FriendsPage {
             window,
         ));
         if self.model.rows.is_empty() {
-            return page.child(centered(EmptyState::crate_(
+            return page.child(centered(EmptyState::waiting(
                 "Ancora nessun amico",
                 "Cerca qualcuno per nome utente qui sopra e mandagli una richiesta.",
             )));
         }
-        let list = uniform_list(
-            "friends-list",
-            self.model.rows.len(),
-            cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
-                range.filter_map(|ix| this.line(ix, window, cx)).collect::<Vec<_>>()
+        let list = list(
+            self.list.clone(),
+            cx.processor(|this: &mut Self, ix: usize, window, cx| {
+                this.line(ix, window, cx).unwrap_or_else(|| div().into_any_element())
             }),
         )
-        .track_scroll(&self.scroll)
         .size_full();
         let mut page = page.child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list));
         if let Some((&ix, at)) = self.menu.current()

@@ -23,23 +23,27 @@ use psytify_core::catalog::Load;
 use psytify_core::command::ExternalCmd;
 use psytify_core::snapshot::ExternalView;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::tokens::color::TEXT_TERTIARY;
 use psytify_design::tokens::space::SPACE_5;
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
+use uuid::Uuid;
 
 use super::album_page::skeleton_page;
 use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::search_page::source_data;
-use super::track_list::plays;
+use super::track_list::{item_playing, now_playing, plays};
 use super::{Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, measure};
-use crate::components::page_header::{HeaderArt, PageHeader};
+use crate::components::indicators::PlayState;
+use crate::components::page_header::{HeaderArt, PageHeader, head_button, hero_button, mosaic_urls};
+use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{Note, note_at, plain_heading_at};
 use crate::components::source_row::{SourceData, SourceRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::lacquer::Place;
 use crate::theme::{TypeStyle, col, dp};
 
 /// The kind above the title.
@@ -54,6 +58,8 @@ fn kicker(playlist: &SourcePlaylist) -> &'static str {
     match playlist.source {
         SourceKind::Deezer => playlist.kind_label(),
         SourceKind::Bandcamp => "Album · Bandcamp",
+        SourceKind::Spotify if playlist.kind_label() == "Playlist" => "Dalla tua libreria di Spotify",
+        SourceKind::Spotify => "Album · dalla tua libreria di Spotify",
         SourceKind::YouTube | SourceKind::SoundCloud => "Playlist · YouTube",
     }
 }
@@ -63,6 +69,9 @@ fn explanation(playlist: &SourcePlaylist) -> &'static str {
     if playlist.link_service().is_some() {
         "I brani sono stati cercati nel catalogo ufficiale: il server trova l'audio quando premi play. Quelli \
          non trovati restano in fondo, in grigio, e non entrano nella libreria."
+    } else if playlist.source == SourceKind::Spotify {
+        "L'elenco viene da Spotify, l'audio no: ogni brano viene cercato nel catalogo quando lo ascolti. Quelli che \
+         il catalogo non ha si saltano."
     } else if playlist.source == SourceKind::Deezer {
         "Il server trova l'audio quando premi play. Salvando, i brani entrano nella libreria uno alla volta, \
          anche se chiudi l'app."
@@ -113,8 +122,10 @@ pub struct SourcePage {
     rows: Vec<SourceData>,
     body: Body,
     meta: SharedString,
-    queued: usize,
     external: Arc<ExternalView>,
+    /// The track playing, for the equaliser on its row (`Shell` paints it at the spot).
+    now: Option<(Uuid, PlayState)>,
+    spot: PlayingSpot,
     /// A right click on a result waiting for its track to open the menu.
     source_menu: super::track_list::SourceMenu,
     list: ListState,
@@ -128,7 +139,8 @@ impl SourcePage {
     pub fn new(core: Entity<CoreModel>, cx: &mut Context<Self>) -> Self {
         let changes =
             cx.subscribe(&core, |this, core, changed: &Changed, cx| this.refresh(&core, *changed, cx));
-        let external = Arc::clone(&core.read(cx).snapshot().external);
+        let snapshot = core.read(cx).snapshot();
+        let (external, now) = (Arc::clone(&snapshot.external), now_playing(&snapshot.playback));
         Self {
             playlist: None,
             items: None,
@@ -137,14 +149,31 @@ impl SourcePage {
             rows: Vec::new(),
             body: Body::Loading,
             meta: SharedString::default(),
-            queued: external.queued(),
             external,
+            now,
+            spot: PlayingSpot::new(),
             source_menu: Default::default(),
             list: new_list(0),
             frame: PageFrame::default(),
             core,
             _changes: changes,
         }
+    }
+
+    /// The equaliser spot of this view, for `Shell`'s layer.
+    pub fn spot(&self) -> PlayingSpot {
+        self.spot.clone()
+    }
+
+    /// The cover the page takes its colour from: the release's, or the first song's of a set without one.
+    pub fn art_url(&self) -> Option<SharedString> {
+        let own = self.playlist.as_ref().and_then(|playlist| playlist.cover_url.clone());
+        own.or_else(|| self.items.as_ref()?.iter().find_map(|item| item.cover_url.clone())).map(Into::into)
+    }
+
+    /// The world an editor's playlist is printed in: its page is in it too.
+    pub fn printed_world(&self) -> Option<usize> {
+        super::release_tile::pick_world(self.playlist.as_ref()?)
     }
 
     /// The page comes into view (`Shell::page_shown`).
@@ -180,6 +209,13 @@ impl SourcePage {
     }
 
     fn refresh(&mut self, core: &Entity<CoreModel>, changed: Changed, cx: &mut Context<Self>) {
+        if changed.playback {
+            let now = now_playing(&core.read(cx).snapshot().playback);
+            if now != self.now {
+                self.now = now;
+                cx.notify();
+            }
+        }
         if !changed.external {
             return;
         }
@@ -187,7 +223,8 @@ impl SourcePage {
         if Arc::ptr_eq(&external, &self.external) {
             return;
         }
-        let imports_changed = external.imports != self.external.imports;
+        let imports_changed =
+            external.imports != self.external.imports || external.missing != self.external.missing;
         self.external = Arc::clone(&external);
         if let Some(menu) = self.source_menu.arrived(&self.external.links) {
             cx.emit(PageEvent::TrackMenu(Box::new(menu)));
@@ -196,11 +233,14 @@ impl SourcePage {
         let rebuild = self.take(&external);
         if loading && self.body == Body::Items {
             self.frame.land(cx);
-        }
-        let queued = external.queued();
-        if queued != self.queued {
-            self.queued = queued;
-            remeasure_header(&self.list);
+            if let Some(items) = &self.items {
+                let core = self.core.read(cx);
+                for item in items.iter().take(2) {
+                    if !self.external.is_missing(item.source, &item.id) {
+                        core.external(ExternalCmd::Prefetch { source: item.source, id: item.id.clone() });
+                    }
+                }
+            }
         }
         if rebuild {
             self.rebuild();
@@ -280,39 +320,32 @@ impl SourcePage {
     }
 
     fn header(&self, playlist: &SourcePlaylist, cx: &mut Context<Self>) -> PageHeader {
-        let mut header = PageHeader::new(
-            HeaderArt::Cover(playlist.cover_url.clone().map(SharedString::from)),
-            kicker(playlist),
-            playlist.title.clone(),
-        )
-        .margin(self.frame.margin())
-        .cover_head()
-        .room(self.frame.frame.inner)
-        .meta(self.meta.clone());
+        let meta = self.meta.clone();
+        // A set without a picture of its own shows its songs', as any playlist does.
+        let art = match (&playlist.cover_url, self.items.as_deref()) {
+            (None, Some(items)) if !items.is_empty() => {
+                HeaderArt::Mosaic(mosaic_urls(items.iter().map(|item| item.cover_url.as_deref())))
+            }
+            (cover, _) => HeaderArt::Cover(cover.clone().map(SharedString::from)),
+        };
+        let mut header = PageHeader::new(art, kicker(playlist), playlist.title.clone())
+            .margin(self.frame.margin())
+            .room(self.frame.frame.inner)
+            .meta(meta);
         if self.body == Body::Items {
             header = header
                 .play("source-play", cx.listener(|this, _: &ClickEvent, _, cx| this.play(0, cx)))
                 .action(
-                    Button::new("source-save", "Salva nella libreria")
-                        .secondary()
+                    head_button("source-save", "Salva nella libreria")
                         .icon(sprite::ICON_PLUS)
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::SaveSource))),
                 );
         }
         header = header.action(
-            Button::new("source-back", "Torna alla ricerca")
-                .ghost()
-                .icon(sprite::ICON_SEARCH)
+            hero_button("source-back", sprite::ICON_SEARCH)
+                .tooltip("Torna alla ricerca", None)
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Search)))),
         );
-        if self.queued > 0 {
-            header = header.action(
-                div()
-                    .type_role(TYPE_META)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child(format!("{} in arrivo nella coda", format::tracks(self.queued))),
-            );
-        }
         header
     }
 
@@ -340,13 +373,11 @@ impl SourcePage {
         Some(match &self.body {
             Body::Loading => div().into_any_element(),
             Body::Failed(error) => note_at(
-                Note::error(error.clone()).action(
-                    Button::new("source-retry", "Riprova").secondary().on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.core.read(cx).external(ExternalCmd::RetryPlaylist);
-                        },
-                    )),
-                ),
+                Note::error(error.clone()).action(Button::new("source-retry", "Riprova").table().on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).external(ExternalCmd::RetryPlaylist);
+                    }),
+                )),
                 margin,
             )
             .into_any_element(),
@@ -356,9 +387,13 @@ impl SourcePage {
             }
             Body::Items => {
                 let item = self.items.as_ref()?.get(ix)?;
-                self.frame.row(
+                let playing = item_playing(&self.external.links, item, self.now);
+                self.frame.slice(
+                    Place::of(ix, self.rows.len()),
                     SourceRow::new(("source-page-row", ix), self.rows.get(ix)?.clone())
-                        .busy(self.external.importing(item.source, &item.id))
+                        .busy(self.external.opening(item.source, &item.id))
+                        .missing(self.external.is_missing(item.source, &item.id))
+                        .playing(playing, &self.spot)
                         .on_rest(super::track_list::prefetch(&self.core, item))
                         .on_menu(cx.listener({
                             let item = item.clone();
@@ -389,12 +424,11 @@ impl SourcePage {
 
 impl Render for SourcePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The spot is marked again in this frame's paint, if the playing row is visible.
+        self.spot.clear();
         self.frame.begin(window, Some(&self.list));
-        let page = div()
-            .relative()
-            .size_full()
-            .bg(crate::theme::md::window())
-            .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
+        let page =
+            div().relative().size_full().child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         if self.playlist.is_none() || self.body == Body::Loading {
             return page.child(skeleton_page(self.frame.frame));
         }

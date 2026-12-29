@@ -323,12 +323,14 @@ fn host(options: CoreOptions, inbox: mpsc::UnboundedReceiver<Control>, ready: st
     let session_file = options.data_dir.as_ref().map(|dir| dir.join("session.json"));
     let session_stored = session_file.as_deref().is_some_and(std::path::Path::exists);
     let collab_file = options.data_dir.as_deref().map(crate::collab::CollabStore::file_in);
+    let spotify_file = options.data_dir.as_ref().map(|dir| dir.join("spotify.json"));
     let state = CoreState::new(config, path, mix_seed())
         .with_device_error(device_error)
         .with_dirs(downloads, updates)
         .with_session(session_file, session_stored)
         .with_connect(options.system == SystemChoice::Desktop)
-        .with_collab(collab_file);
+        .with_collab(collab_file)
+        .with_spotify(spotify_file);
     let (publish, changes) = watch::channel(Arc::new(state.snapshot()));
     if ready.send(Ok((changes, handle.clone()))).is_err() {
         return;
@@ -1113,7 +1115,8 @@ mod tests {
         use crate::player::PlaybackState;
 
         let dir = data_dir();
-        std::fs::write(config::file_in(&dir), r#"{"server":"http://127.0.0.1:9"}"#).unwrap();
+        std::fs::write(config::file_in(&dir), r#"{"server":"http://127.0.0.1:9","catalog_source":"server"}"#)
+            .unwrap();
         let core = Core::start(CoreOptions { data_dir: Some(dir), ..borrowing(Handle::current()) }).unwrap();
         let mut changes = core.changes();
         core.send(Command::Playback(PlaybackCmd::Play { tracks: vec![track(1)].into(), start: 0 }));
@@ -1144,7 +1147,8 @@ mod tests {
         use crate::command::CatalogCmd;
 
         let dir = data_dir();
-        std::fs::write(config::file_in(&dir), r#"{"server":"http://127.0.0.1:9"}"#).unwrap();
+        std::fs::write(config::file_in(&dir), r#"{"server":"http://127.0.0.1:9","catalog_source":"server"}"#)
+            .unwrap();
         let core = Core::start(CoreOptions { data_dir: Some(dir), ..borrowing(Handle::current()) }).unwrap();
         let mut changes = core.changes();
         core.send(Command::Catalog(CatalogCmd::SearchInput("low".into())));
@@ -1625,7 +1629,8 @@ mod tests {
         use crate::snapshot::JamEvent;
 
         let dir = data_dir();
-        std::fs::write(config::file_in(&dir), r#"{"server":"http://127.0.0.1:9"}"#).unwrap();
+        std::fs::write(config::file_in(&dir), r#"{"server":"http://127.0.0.1:9","catalog_source":"server"}"#)
+            .unwrap();
         let core =
             Core::start(CoreOptions { data_dir: Some(dir.clone()), ..borrowing(Handle::current()) }).unwrap();
         let mut changes = core.changes();

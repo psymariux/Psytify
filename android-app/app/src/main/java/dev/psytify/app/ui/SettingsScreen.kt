@@ -343,6 +343,16 @@ private fun LazyListScope.playback(shown: SettingsSnapshot, send: (SettingsActio
                 "Spento, l'app non carica né riproduce alcun video e mostra sempre la copertina: risparmia dati e batteria.",
             switch = shown.videoInsteadOfLyrics to { on: Boolean -> send(SettingsAction.VideoInsteadOfLyrics(on)) },
         )
+        val context = LocalContext.current
+        var clicks by remember { mutableStateOf(ClickSound.enabled(context)) }
+        SettingItem(
+            "Suono dei pulsanti",
+            "Un tocco discreto quando premi pulsanti e selezioni.",
+            switch = clicks to { on: Boolean ->
+                ClickSound.setEnabled(context, on)
+                clicks = on
+            },
+        )
         SettingItem("Timer di spegnimento", shown.sleep.label(), onClick = {
             choose("Timer di spegnimento", shown.sleep) { send(SettingsAction.Sleep(it.toUInt())) }
         })

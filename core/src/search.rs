@@ -4,9 +4,13 @@
 //! Pure and UI-agnostic so desktop (`desktop/src/app/search_page.rs`) and mobile (`mobile/src/pages/search.rs`)
 //! share one exact set of rules without duplicating logic.
 
+mod answers;
+
 use std::collections::HashSet;
 
 use uuid::Uuid;
+
+pub use answers::{Answers, Best, FoundAlbum, FoundArtist, Official, Song};
 
 use crate::api::{AlbumSummary, ArtistSummary, MetaArtist, SourceItem, SourcePlaylist, Track};
 use crate::config::{FollowedArtist, Playlist, SavedAlbum};

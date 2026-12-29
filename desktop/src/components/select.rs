@@ -1,7 +1,5 @@
-//! Select (choice from a list): a secondary button with the chosen value and a down arrow, which opens
-//! below it a kit menu (`MenuPanel`) with the options; the chosen one has a tick. It is for where the
-//! The former client had a segmented choice or a menu of durations (quality, sleep timer, equaliser
-//! presets): the art direction has no segments or pills.
+//! Select (choice from a list): a flat key with the chosen value and a down arrow, which opens below it a menu
+//! (`MenuPanel`) with the options; the chosen one has a tick. For quality, sleep timer, equaliser presets.
 //!
 //! The menu belongs to the component: the open/closed state sits in a state per id (`use_keyed_state`), so a
 //! Select also works inside a page in `.cached()` (the state change redraws only the view that
@@ -9,24 +7,22 @@
 //! closes it and returns the focus to the button. The scrim and the menu sit above the rest (`deferred`, priority
 //! `Z_MENU`), inside the window.
 
+use crate::components::press::Press as _;
 use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
-    canvas, deferred, div, point, px,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, anchored, canvas, deferred, div, point,
+    px,
 };
-use psytify_design::tokens::color::{ICON_ACTIVE, ICON_DISABLED, ICON_IDLE};
-use psytify_design::tokens::shape::NOTCH_1;
-use psytify_design::tokens::size::CONTROL_H;
+use psytify_design::identity::lacquer::KEY;
+use psytify_design::identity::{space, typography};
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
-use psytify_design::tokens::type_::TYPE_NAV;
 use psytify_design::tokens::z::Z_MENU;
 
-use super::button::{ButtonKind, Paint, button_look, pressable};
 use super::control::{Preview, wire};
 use super::menu::{MenuItem, MenuPanel, popup};
-use crate::theme::{Ap, TypeStyle, dp};
+use crate::theme::{IdText, dp, geist_weight, md};
 
 /// Callback con l'indice dell'opzione scelta.
 pub type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -50,8 +46,6 @@ pub struct Select {
     preview: Preview,
     /// Gallery only: the drawn menu open.
     force_open: bool,
-    /// The Moonlit trigger (D-017), see [`Select::pill`].
-    pill: bool,
     on_select: Option<OnSelect>,
 }
 
@@ -66,7 +60,6 @@ impl Select {
             disabled: false,
             preview: Preview::Live,
             force_open: false,
-            pill: false,
             on_select: None,
         }
     }
@@ -91,19 +84,6 @@ impl Select {
         self
     }
 
-    /// The Moonlit trigger (D-017): a soft pill (a faint `text-primary` wash, no border, `PILL` ends) with
-    /// the value and the arrow; the menu, keys and focus are the same.
-    pub fn pill(mut self) -> Self {
-        self.pill = true;
-        self
-    }
-
-    /// The gallery shows it open without a click.
-    pub fn open(mut self, open: bool) -> Self {
-        self.force_open = open;
-        self
-    }
-
     pub fn on_select(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
@@ -112,7 +92,6 @@ impl Select {
 
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ap = Ap::of(window);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx: &mut Context<SelectState>| {
             SelectState { open: false, bounds: Bounds::default(), menu: cx.focus_handle() }
         });
@@ -122,16 +101,7 @@ impl RenderOnce for Select {
         };
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let trigger_focus = wired.focus.clone();
-        let look =
-            Paint::eased(wired.visual, |v| button_look(ButtonKind::Secondary, v, self.disabled, open, false));
-        let text = look.text;
-        let icon_tint = if self.disabled {
-            ICON_DISABLED
-        } else if open || wired.visual.hovered {
-            ICON_ACTIVE
-        } else {
-            ICON_IDLE
-        };
+        let ink = md::on_surface().opacity(if self.disabled { 0.45 } else { 1.0 });
         let value = self
             .selected
             .and_then(|ix| self.options.get(ix).cloned())
@@ -142,17 +112,11 @@ impl RenderOnce for Select {
             .items_center()
             .justify_between()
             .gap(dp(SPACE_3))
-            .px(dp(SPACE_4))
-            .type_role(TYPE_NAV)
-            .text_color(text)
+            .id_type(typography::BODY)
+            .font_weight(geist_weight(500))
+            .text_color(ink)
             .child(div().whitespace_nowrap().child(value))
-            .child(
-                crate::md::icons::Icon::new(
-                    crate::md::icons::KEYBOARD_ARROW_DOWN,
-                    crate::theme::col(icon_tint),
-                )
-                .size(20.0),
-            );
+            .child(crate::md::icons::Icon::new(crate::md::icons::KEYBOARD_ARROW_DOWN, ink).size(20.0));
         if let Some(width) = self.min_width {
             content = content.min_w(dp(width));
         }
@@ -165,15 +129,11 @@ impl RenderOnce for Select {
                 .left(px(0.0))
                 .size_full()
         };
-        let mut trigger = if self.pill {
-            pill_trigger(wired, open, self.disabled, content).child(measure)
-        } else {
-            pressable(wired, (None, dp(CONTROL_H)), NOTCH_1, look, ap, content).child(measure)
-        };
+        let mut trigger = trigger(wired, open, content).child(measure);
         if !self.disabled {
             let toggle = state.clone();
             let menu = menu_focus.clone();
-            trigger = trigger.on_click(move |_, window, cx| {
+            trigger = trigger.on_press(move |_, window, cx| {
                 let opened = toggle.update(cx, |s, cx| {
                     s.open = !s.open;
                     cx.notify();
@@ -248,39 +208,25 @@ impl RenderOnce for Select {
     }
 }
 
-/// The pill trigger (D-017): a faint wash that rises on hover and while open, `PILL` ends, the outset ring.
-fn pill_trigger(
-    wired: super::control::Wired,
-    open: bool,
-    disabled: bool,
-    content: gpui::Div,
-) -> gpui::Stateful<gpui::Div> {
-    use psytify_design::identity;
-
-    use crate::theme::md;
+/// The flat key: a tint that deepens under the pointer and while open.
+fn trigger(wired: super::control::Wired, open: bool, content: gpui::Div) -> gpui::Stateful<gpui::Div> {
     let super::control::Wired { element, visual, focus } = wired;
     let scheme = md::scheme();
-    let wash = if disabled {
-        0.03
-    } else if visual.pressed || open {
-        0.14
-    } else {
-        0.06 + 0.05 * visual.hover_t
-    };
+    let t = if visual.pressed || open { 1.0 } else { visual.hover_t };
     let ring = if visual.force_ring {
-        crate::md::shape::static_ring(identity::shape::PILL)
+        crate::md::shape::static_ring(KEY)
     } else {
-        crate::md::shape::focus_ring(identity::shape::PILL, focus)
+        crate::md::shape::focus_ring(KEY, focus)
     };
     element
         .relative()
         .flex_none()
-        .h(dp(identity::space::CONTROL_LARGE))
+        .h(dp(space::CONTROL_LARGE))
         .flex()
         .items_center()
-        .rounded(crate::theme::r(identity::shape::PILL))
-        .bg(md::alpha(scheme.on_surface, wash))
-        .child(content.pl(dp(SPACE_4 + 2.0)).pr(dp(SPACE_3)))
+        .rounded(dp(KEY))
+        .bg(md::c(md::lerp(scheme.surface_container_high, scheme.surface_container_highest, t)))
+        .child(content.pl(dp(SPACE_4)).pr(dp(SPACE_3)))
         .child(ring)
 }
 

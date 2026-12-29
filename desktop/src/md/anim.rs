@@ -54,11 +54,6 @@ impl MotionClock {
         changed
     }
 
-    /// Reduced motion is imposed by the environment: the settings switch does not remove it.
-    pub fn reduce_motion_forced(&self) -> bool {
-        self.reduce_motion
-    }
-
     /// Milliseconds since start-up: the phase every looping animation reads.
     pub fn elapsed_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)

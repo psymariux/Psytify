@@ -1,6 +1,7 @@
 //! «Libreria»: what is yours, in one list, like the phone Library. At the top the title with «Nuova playlist»; then «Brani che ti
 //! piacciono» (and above it the DJ, whose only door is here) and the playlists (a click opens them; rename and delete on hover, through `Shell`'s dialog),
-//! the saved albums and the followed artists. Each section's rows flow into columns (desktop v2 §2) and the
+//! the saved albums, the followed artists and, with an account connected, what the listener has on Spotify (each set opens as
+//! any other of the outside). Each section's rows flow into columns (desktop v2 §2) and the
 //! page enters with the page-enter move.
 //!
 //! Everything comes from `LibraryView`; the page sends no command itself, it asks `Shell` to open a page or a
@@ -10,17 +11,20 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    SharedString, Styled, Subscription, Window, div,
 };
-use psytify_core::api::Track;
-use psytify_core::command::PlaybackCmd;
-use psytify_core::snapshot::LibraryView;
+use psytify_core::api::{SourcePlaylist, Track};
+use psytify_core::command::{PlaybackCmd, SpotifyCmd};
+use psytify_core::snapshot::{LibraryView, SpotifyLibrary, SpotifySet, SpotifyStatus, SpotifyView};
 use psytify_design::sprite;
 use psytify_design::tokens::size::{GRID_GAP, tile_grid};
 use psytify_design::tokens::space::SPACE_3;
 
 use super::page_frame::PageFrame;
+use super::page_list::ending;
 use super::playlist_dialog::DialogRequest;
+use super::release_tile::{Label, release_tile};
+use super::settings_page::Section as SettingsSection;
 use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
 use crate::components::button::Button;
 use crate::components::frame::{Frame, Line, TileGrid, flow_lines, grid_lines};
@@ -31,7 +35,6 @@ use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons;
-use crate::md::tap::Tap;
 use crate::theme::dp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +42,7 @@ enum Section {
     Playlists,
     Albums,
     Artists,
+    Spotify,
 }
 
 impl Section {
@@ -47,6 +51,7 @@ impl Section {
             Self::Playlists => "Playlist",
             Self::Albums => "Album salvati",
             Self::Artists => "Artisti seguiti",
+            Self::Spotify => "Da Spotify",
         }
     }
 }
@@ -63,10 +68,17 @@ enum Row {
     NoPlaylists,
     Album(usize),
     Artist(usize),
+    /// A set of the listener's Spotify library.
+    Spotify(usize),
+    /// The playlists there of which only the name can be read.
+    SpotifyClosed(usize),
+    /// No account connected: the way to do it.
+    SpotifyOffer,
 }
 
-/// Which rows to show. The liked songs are always there; albums and artists only if any. Pure.
-fn plan(playlists: usize, albums: usize, artists: usize) -> Vec<Row> {
+/// Which rows to show. The liked songs are always there; albums and artists only if any. `spotify`: the sets that open and
+/// those that do not, with an account connected. Pure.
+fn plan(playlists: usize, albums: usize, artists: usize, spotify: Option<(usize, usize)>) -> Vec<Row> {
     let mut rows = Vec::with_capacity(playlists + albums + artists + 5);
     rows.push(Row::Heading(Section::Playlists));
     rows.push(Row::Dj);
@@ -82,6 +94,16 @@ fn plan(playlists: usize, albums: usize, artists: usize) -> Vec<Row> {
     if artists > 0 {
         rows.push(Row::Heading(Section::Artists));
         rows.extend((0..artists).map(Row::Artist));
+    }
+    match spotify {
+        Some((open, closed)) => {
+            rows.push(Row::Heading(Section::Spotify));
+            rows.extend((0..open).map(Row::Spotify));
+            if closed > 0 {
+                rows.push(Row::SpotifyClosed(closed));
+            }
+        }
+        None => rows.push(Row::SpotifyOffer),
     }
     rows
 }
@@ -111,9 +133,11 @@ fn run(row: &Row) -> Option<Section> {
         Row::Dj | Row::Liked | Row::Playlist(_) => Some(Section::Playlists),
         Row::Album(_) => Some(Section::Albums),
         Row::Artist(_) => Some(Section::Artists),
-        Row::Heading(_) | Row::NoPlaylists => None,
+        Row::Spotify(_) => Some(Section::Spotify),
+        Row::Heading(_) | Row::NoPlaylists | Row::SpotifyClosed(_) | Row::SpotifyOffer => None,
     }
 }
+
 /// The texts of an entry, ready.
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
@@ -133,11 +157,13 @@ pub struct LibraryPage {
     playlists: Vec<Entry>,
     albums: Vec<Entry>,
     artists: Vec<Entry>,
-    scroll: UniformListScrollHandle,
+    account: Arc<SpotifyView>,
+    /// What there is on Spotify, and how it is shown.
+    spotify: Vec<(SourcePlaylist, Entry)>,
     frame: PageFrame,
     /// The reference design's grid / list toggle: grid shows cards in columns (a `list`, rows of different heights).
     grid: bool,
-    grid_list: gpui::ListState,
+    list: gpui::ListState,
     _changes: Subscription,
 }
 
@@ -152,6 +178,11 @@ impl LibraryPage {
                     cx.notify();
                 }
             }
+            if changed.spotify {
+                this.account = Arc::clone(&core.read(cx).snapshot().spotify);
+                this.rebuild(Arc::clone(&this.view));
+                cx.notify();
+            }
         });
         let mut page = Self {
             core,
@@ -163,19 +194,26 @@ impl LibraryPage {
             playlists: Vec::new(),
             albums: Vec::new(),
             artists: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
+            account: Arc::default(),
+            spotify: Vec::new(),
             frame: PageFrame::default(),
             // Covers first (D-050); the list is one click away.
             grid: true,
-            grid_list: gpui::ListState::new(0, gpui::ListAlignment::Top, dp(400.0)),
+            list: gpui::ListState::new(0, gpui::ListAlignment::Top, dp(400.0)),
             _changes: changes,
         };
-        page.rebuild(Arc::clone(&page.core.read(cx).snapshot().library));
+        let snapshot = page.core.read(cx).snapshot();
+        page.account = Arc::clone(&snapshot.spotify);
+        page.rebuild(Arc::clone(&snapshot.library));
         page
     }
 
     /// The page comes into view (`Shell::page_shown`).
     pub fn enter(&mut self, rise: bool, cx: &mut Context<Self>) {
+        if self.account.status == SpotifyStatus::On && self.account.library.needs_load() {
+            // Spotify was out of reach when the app started.
+            self.core.read(cx).spotify(SpotifyCmd::Refresh);
+        }
         self.frame.enter(rise, cx);
         cx.notify();
     }
@@ -191,7 +229,7 @@ impl LibraryPage {
         if reflow {
             self.flow();
         } else {
-            self.grid_list.remeasure();
+            self.list.remeasure();
         }
         cx.notify();
     }
@@ -203,9 +241,7 @@ impl LibraryPage {
         } else {
             flow_lines(self.rows.iter().copied(), frame.flow, run)
         };
-        if self.grid {
-            self.grid_list.reset(self.lines.len());
-        }
+        self.list.reset(self.lines.len());
     }
 
     /// A row as a card of the grid view (headings and notes stay rows).
@@ -219,6 +255,17 @@ impl LibraryPage {
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Dj))))
                     .into_any_element(),
             );
+        }
+        if let Row::Spotify(ix) = row {
+            let (sheet, entry) = self.spotify.get(ix)?;
+            let label = Label {
+                title: entry.title.clone(),
+                detail: entry.detail.clone(),
+                cover_url: entry.cover_url.clone(),
+            };
+            // Those without a picture (the liked songs, the most played) are printed with their name.
+            let tile = release_tile(("lib-tile-spotify", ix), sheet, label, (ix, side), &self.core, cx);
+            return Some(tile.into_any_element());
         }
         let (id, entry, round, page, menu_kind): (ElementId, Option<&Entry>, bool, Page, ContextMenuKind) =
             match row {
@@ -296,30 +343,38 @@ impl LibraryPage {
         Some(tile.into_any_element())
     }
 
-    /// Line `ix` of the grid view.
-    fn grid_line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let margin = self.frame.margin();
-        let element = match self.lines.get(ix) {
-            Some(Line::One(row)) => self.row(*row, cx).map(|row| {
-                div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(row).into_any_element()
-            }),
-            Some(Line::Cells(cells)) => Some(
-                // The covers on the margin and the grid's gap: the tiles keep `TILE_PAD` around them.
+    /// Line `ix` of the grid view: a title, or a row of covers.
+    fn grid_line(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match self.lines.get(ix)? {
+            Line::One(row) => {
+                let content = self.row(*row, cx)?;
                 div()
+                    .h(dp(crate::md::ROW_AIRY_H))
                     .w_full()
                     .flex()
-                    .gap(dp(GRID_GAP - 2.0 * TILE_PAD))
-                    .px(dp(margin - TILE_PAD))
-                    .children(cells.iter().filter_map(|row| self.tile(*row, cx)))
-                    .pb(dp(8.0))
-                    .into_any_element(),
-            ),
-            None => None,
-        };
-        let element = element.unwrap_or_else(|| div().into_any_element());
+                    .items_end()
+                    .child(content)
+                    .into_any_element()
+            }
+            // The covers on the margin and the grid's gap: the tiles keep `TILE_PAD` around them.
+            Line::Cells(cells) => div()
+                .w_full()
+                .flex()
+                .gap(dp(GRID_GAP - 2.0 * TILE_PAD))
+                .px(dp(self.frame.margin() - TILE_PAD))
+                .children(cells.iter().filter_map(|row| self.tile(*row, cx)))
+                .pb(dp(8.0))
+                .into_any_element(),
+        })
+    }
+
+    /// Line `ix` of the page, in its enter move: one step per section.
+    fn line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let element = if self.grid { self.grid_line(ix, cx) } else { self.list_line(ix, cx) };
         let section =
             self.lines.iter().take(ix + 1).filter(|line| matches!(line, Line::One(Row::Heading(_)))).count();
-        self.frame.wrap(element, section, window)
+        let element = element.unwrap_or_else(|| div().into_any_element());
+        self.frame.wrap(ending(element, ix + 1 == self.lines.len()), section, window)
     }
 
     /// Takes the new view; `true` if a shown list changed (and the texts are rebuilt).
@@ -338,7 +393,14 @@ impl LibraryPage {
     }
 
     fn rebuild(&mut self, view: Arc<LibraryView>) {
-        self.rows = plan(view.playlists.len(), view.saved_albums.len(), view.followed.len());
+        self.spotify = self.account.library.ready().map_or_else(Vec::new, |library| spotify_sets(library));
+        let closed = self
+            .account
+            .library
+            .ready()
+            .map_or(0, |library| library.playlists.iter().filter(|set| !set.open).count());
+        let spotify = (self.account.status == SpotifyStatus::On).then_some((self.spotify.len(), closed));
+        self.rows = plan(view.playlists.len(), view.saved_albums.len(), view.followed.len(), spotify);
         self.flow();
         self.summary =
             summary(view.playlists.len(), view.liked.len(), view.saved_albums.len(), view.followed.len())
@@ -375,22 +437,24 @@ impl LibraryPage {
         self.view = view;
     }
 
-    /// List line `ix`, in its enter move: one step per section.
-    fn line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let margin = self.frame.margin();
-        let element = match self.lines.get(ix)? {
-            Line::One(row) => self.row(*row, cx)?,
-            Line::Cells(cells) => {
-                let flow = self.frame.frame.flow;
-                flow.row(margin - SPACE_3, cells.iter().filter_map(|row| self.row(*row, cx)))
+    /// Line `ix` of the list view: a title on the table, and its rows on one slab.
+    fn list_line(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match self.lines.get(ix)? {
+            Line::One(row) => {
+                let content = self.row(*row, cx)?;
+                div()
+                    .h(dp(crate::md::ROW_AIRY_H))
+                    .w_full()
+                    .flex()
+                    .items_end()
+                    .child(content)
                     .into_any_element()
             }
-        };
-        let section =
-            self.lines.iter().take(ix + 1).filter(|line| matches!(line, Line::One(Row::Heading(_)))).count();
-        let element =
-            div().h(dp(crate::md::ROW_AIRY_H)).w_full().flex().items_end().child(element).into_any_element();
-        Some(self.frame.wrap(element, section, window))
+            Line::Cells(cells) => {
+                let rows = self.frame.frame.flow.row(0.0, cells.iter().filter_map(|row| self.row(*row, cx)));
+                self.frame.slab_row(&self.lines, ix, |line| matches!(line, Line::Cells(_)), rows)
+            }
+        })
     }
 
     fn row(&self, row: Row, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -402,6 +466,7 @@ impl LibraryPage {
                     Section::Playlists => self.playlists.len(),
                     Section::Albums => self.albums.len(),
                     Section::Artists => self.artists.len(),
+                    Section::Spotify => self.spotify.len(),
                 };
                 plain_heading_at(section.title().into(), count.to_string().into(), margin).into_any_element()
             }
@@ -429,6 +494,33 @@ impl LibraryPage {
                 note_at(Note::empty("Nessuna playlist, per ora: creane una con «Nuova playlist»."), margin)
                     .into_any_element()
             }
+            Row::Spotify(position) => {
+                let (sheet, entry) = self.spotify.get(position)?;
+                let art = if sheet.id == psytify_core::spotify::LIKED {
+                    RowArt::Accent(sprite::ICON_HEART_FILL)
+                } else {
+                    RowArt::Cover(entry.cover_url.clone())
+                };
+                let sheet = sheet.clone();
+                ListRow::new(("lib-spotify", position), art, entry.title.clone())
+                    .inset(SPACE_3)
+                    .soft()
+                    .detail(entry.detail.clone())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::OpenSource(Box::new(sheet.clone())));
+                    }))
+                    .into_any_element()
+            }
+            Row::SpotifyClosed(count) => note_at(Note::empty(closed_line(count)), margin).into_any_element(),
+            Row::SpotifyOffer => div()
+                .w_full()
+                .px(dp(margin))
+                .child(Button::new("lib-spotify", "Porta qui la tua libreria di Spotify").table().on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.emit(PageEvent::Open(Page::Settings(Some(SettingsSection::Sources))));
+                    }),
+                ))
+                .into_any_element(),
             Row::Playlist(position) => {
                 let entry = self.playlists.get(position)?;
                 let playlist = self.view.playlists.get(position)?;
@@ -528,59 +620,77 @@ impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, None);
         let title = PageTitle::screen("Libreria")
-            .plain()
             .beside()
             .margin(self.frame.margin())
             .meta(self.summary.clone())
-            .action(Button::new("lib-new", "Nuova playlist").secondary().icon(sprite::ICON_PLUS).on_click(
+            .action(Button::new("lib-new", "Nuova playlist").table().icon(sprite::ICON_PLUS).on_click(
                 cx.listener(|_, _: &ClickEvent, _, cx| {
                     cx.emit(PageEvent::Dialog(DialogRequest::NewPlaylist { seed: Vec::new() }))
                 }),
             ))
-            .action(Button::new("lib-import", "Importa").secondary().icon(sprite::ICON_LIST).on_click(
+            .action(Button::new("lib-import", "Importa").table().icon(sprite::ICON_LIST).on_click(
                 cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Dialog(DialogRequest::ImportLink))),
             ));
-        let toggle = Tap::new(
+        let toggle = IconButton::new(
             "lib-view",
-            if self.grid { icons::FORMAT_LIST_BULLETED } else { icons::GRID_VIEW },
-            crate::theme::md::on_surface(),
+            if self.grid { icons::ICON_LIST_VIEW } else { icons::ICON_GRID_VIEW },
         )
-        .tip(if self.grid { "Vista elenco" } else { "Vista griglia" })
+        .table()
+        .size(psytify_design::identity::space::CONTROL)
+        .tooltip(if self.grid { "Vista elenco" } else { "Vista griglia" }, None)
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.grid = !this.grid;
             this.flow();
             cx.notify();
         }));
         let title = title.action(toggle);
-        let list: AnyElement = if self.grid {
-            gpui::list(
-                self.grid_list.clone(),
-                cx.processor(|this: &mut Self, ix: usize, window, cx| this.grid_line(ix, window, cx)),
-            )
-            .size_full()
-            .into_any_element()
-        } else {
-            uniform_list(
-                "library-list",
-                self.lines.len(),
-                cx.processor(|this: &mut Self, range: std::ops::Range<usize>, window, cx| {
-                    range.filter_map(|ix| this.line(ix, window, cx)).collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .size_full()
-            .into_any_element()
-        };
+        let list = gpui::list(
+            self.list.clone(),
+            cx.processor(|this: &mut Self, ix: usize, window, cx| this.line(ix, window, cx)),
+        )
+        .size_full();
         let title = self.frame.wrap(title.into_any_element(), 0, window);
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(title)
             .child(div().flex_1().min_h_0().pt(dp(SPACE_3)).child(list))
+    }
+}
+
+/// What the listener has on Spotify and can be opened: the liked songs and the most played, then the playlists and the
+/// albums, in Spotify's order. Pure.
+fn spotify_sets(library: &SpotifyLibrary) -> Vec<(SourcePlaylist, Entry)> {
+    let own = |sheet: SourcePlaylist, detail: String| {
+        let entry = Entry { title: sheet.title.clone().into(), detail: detail.into(), cover_url: None };
+        (sheet, entry)
+    };
+    let mut sets = vec![
+        own(psytify_core::spotify::liked_sheet(), format!("Playlist · {}", format::tracks(library.liked))),
+        own(psytify_core::spotify::top_sheet(), "Playlist · negli ultimi mesi".to_owned()),
+    ];
+    let count = |set: &SpotifySet| set.count.map(format::tracks);
+    sets.extend(library.playlists.iter().filter(|set| set.open).map(|set| {
+        let detail = count(set).map_or_else(|| "Playlist".to_owned(), |count| format!("Playlist · {count}"));
+        let cover_url = set.sheet.cover_url.clone().map(SharedString::from);
+        (set.sheet.clone(), Entry { title: set.sheet.title.clone().into(), detail: detail.into(), cover_url })
+    }));
+    sets.extend(library.albums.iter().filter(|set| set.open).map(|set| {
+        let detail = format!("Album · {}", set.sheet.owner);
+        let cover_url = set.sheet.cover_url.clone().map(SharedString::from);
+        (set.sheet.clone(), Entry { title: set.sheet.title.clone().into(), detail: detail.into(), cover_url })
+    }));
+    sets
+}
+
+/// Why some playlists are not there.
+fn closed_line(count: usize) -> String {
+    match count {
+        1 => "Un'altra playlist non è tua: Spotify ne dà solo il nome.".to_owned(),
+        n => format!("Altre {n} playlist non sono tue: Spotify ne dà solo il nome."),
     }
 }
 
@@ -603,7 +713,7 @@ mod tests {
     #[test]
     fn the_dj_and_the_liked_songs_and_playlists_come_first_then_albums_and_artists() {
         assert_eq!(
-            plan(2, 1, 1),
+            plan(2, 1, 1, Some((1, 2))),
             vec![
                 Row::Heading(Section::Playlists),
                 Row::Dj,
@@ -614,6 +724,9 @@ mod tests {
                 Row::Album(0),
                 Row::Heading(Section::Artists),
                 Row::Artist(0),
+                Row::Heading(Section::Spotify),
+                Row::Spotify(0),
+                Row::SpotifyClosed(2),
             ]
         );
     }
@@ -621,9 +734,28 @@ mod tests {
     #[test]
     fn an_empty_library_still_has_the_liked_songs_and_says_how_to_make_a_playlist() {
         assert_eq!(
-            plan(0, 0, 0),
-            vec![Row::Heading(Section::Playlists), Row::Dj, Row::Liked, Row::NoPlaylists]
+            plan(0, 0, 0, None),
+            vec![Row::Heading(Section::Playlists), Row::Dj, Row::Liked, Row::NoPlaylists, Row::SpotifyOffer]
         );
+    }
+
+    #[test]
+    fn spotify_gives_what_can_be_opened_and_says_what_cannot() {
+        let set = |title: &str, open| SpotifySet {
+            sheet: SourcePlaylist { title: title.to_owned(), ..psytify_core::spotify::top_sheet() },
+            count: Some(2),
+            open,
+        };
+        let library = SpotifyLibrary {
+            liked: 3,
+            playlists: vec![set("Mare", true), set("Altrui", false)],
+            albums: vec![set("Disco", true)],
+        };
+        let shown: Vec<_> = spotify_sets(&library).into_iter().map(|(_, e)| (e.title, e.detail)).collect();
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[0], ("Brani che ti piacciono".into(), "Playlist · 3 brani".into()));
+        assert_eq!(shown[2], ("Mare".into(), "Playlist · 2 brani".into()));
+        assert!(closed_line(1).starts_with("Un'altra") && closed_line(4).contains("4 playlist"));
     }
 
     #[test]

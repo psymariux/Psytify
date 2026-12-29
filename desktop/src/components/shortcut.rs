@@ -44,18 +44,6 @@ impl Shortcut {
         }
     }
 
-    /// The play button that steps in on hover (it does not also open the item).
-    pub fn on_play(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_play = Some(std::rc::Rc::new(handler));
-        self
-    }
-
-    /// It is what plays: the equaliser at the bottom, painted by `Shell` over the cached view.
-    pub fn playing_at(mut self, state: PlayState, spot: &PlayingSpot) -> Self {
-        self.playing = Some((state, Some(spot.clone())));
-        self
-    }
-
     /// Come [`Shortcut::playing_at`], con l'equalizzatore dentro la riga (la galleria).
     pub fn playing(mut self, state: PlayState) -> Self {
         self.playing = Some((state, None));
@@ -64,11 +52,6 @@ impl Shortcut {
 
     pub fn preview(mut self, preview: Preview) -> Self {
         self.preview = preview;
-        self
-    }
-
-    pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -95,7 +78,7 @@ impl RenderOnce for Shortcut {
             .pr(dp(SPACE_3))
             .rounded(dp(md::shape::ARTWORK))
             .bg(fill)
-            .child(row_art(self.art, ART_SHORTCUT))
+            .child(row_art(self.art, ART_SHORTCUT, &self.title))
             .child(
                 div()
                     .flex_1()

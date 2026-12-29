@@ -1,30 +1,26 @@
-//! The row of a setting: on the left the name (`TYPE_TRACK_TITLE`) and a short explanation (`TYPE_ARTIST`,
-//! within the running-text measure), on the right the control (a switch, a choice, a button or a value). At
-//! least [`SETTING_ROW_MIN_H`] tall, with `SPACE_6` each side (pages add the rest of their frame margin), so
-//! the rows of a group share one measure. The explanation may wrap: the control stays centred vertically.
-//!
-//! A group of rows sits under a section heading (`section::section_heading`); between two groups there is a
-//! 1 AP separator (`setting_gap`), as the art direction asks.
+//! The rows of Settings. They lie on slabs, one for each group (`PageFrame::slab_row`): on the left the name and a short
+//! explanation, on the right the control (a switch, a choice, a button or a value). The explanation may wrap: the
+//! control stays centred beside it.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
-use psytify_design::tokens::color::{LINE_STRONG, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::size::TRACK_ROW_DENSE_H;
-use psytify_design::tokens::space::{SPACE_2, SPACE_4, SPACE_5, SPACE_6};
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_BODY, TYPE_META};
+use psytify_design::identity::lacquer::{CARD_TITLE, ROW, SECTION};
+use psytify_design::identity::space::{S2, S3, S4, S6};
+use psytify_design::identity::typography;
 
+use super::control::{OnClick, Preview, wire, with_click};
 use super::frame::measure;
-use crate::md::shape::notch_box;
-use crate::theme::{TypeStyle, col, dp};
+use crate::md::icons::{self, Glyph, Icon};
+use crate::md::shape::inset_ring;
+use crate::theme::{DisplayText as _, IdText, dp, geist_weight, md};
 
-/// The least height of a row: a track row plus `SPACE_5`, so name and explanation fit two lines with their
-/// margin.
-pub const SETTING_ROW_MIN_H: f32 = crate::md::ROW_H + SPACE_5;
+/// The least height of a row, so name and explanation fit two lines with their margin.
+pub const SETTING_ROW_MIN_H: f32 = 72.0;
 
 #[derive(IntoElement)]
 pub struct SettingRow {
     label: SharedString,
     description: SharedString,
-    /// The explanation is an error (in `TEXT_ERROR`).
+    /// The explanation is an error.
     error: bool,
     control: Option<AnyElement>,
 }
@@ -54,17 +50,19 @@ impl SettingRow {
 
 impl RenderOnce for SettingRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        use crate::theme::md::{self, MdText};
-        // The reference design's SettingScreen row: the title in bodyLarge, the explanation muted under it.
         let mut text = div().flex_1().min_w_0().flex().flex_col().gap(dp(2.0)).child(
-            div().md_sized(md::type_::BODY_LARGE, 16.0).text_color(md::on_surface()).child(self.label),
+            div()
+                .id_type(typography::TRACK_TITLE)
+                .font_weight(geist_weight(600))
+                .text_color(md::on_surface())
+                .child(self.label),
         );
         if !self.description.is_empty() {
-            let tint = if self.error { md::c(md::scheme().error) } else { md::on_surface_variant() };
+            let tint = if self.error { md::c(md::scheme().error) } else { md::soft() };
             text = text.child(
                 div()
-                    .max_w(measure(TYPE_ARTIST))
-                    .md(md::type_::BODY_SMALL)
+                    .max_w(measure(psytify_design::tokens::type_::TYPE_BODY))
+                    .id_type(typography::SECONDARY_BODY)
                     .text_color(tint)
                     .child(self.description),
             );
@@ -74,82 +72,66 @@ impl RenderOnce for SettingRow {
             .min_h(dp(SETTING_ROW_MIN_H))
             .flex()
             .items_center()
-            .gap(dp(SPACE_6))
-            .px(dp(SPACE_6))
-            .py(dp(SPACE_4))
+            .gap(dp(S6))
+            .px(dp(S4))
+            .py(dp(S3))
             .child(text)
             .children(self.control.map(|control| div().flex_none().flex().items_center().child(control)))
     }
 }
 
-/// The space between two groups of rows (the reference design separates them with room, not lines).
+/// The air between two groups, over the next one's title.
 pub fn setting_gap() -> gpui::Div {
-    div().w_full().h(dp(SPACE_5))
+    div().w_full().h(dp(S2))
 }
 
-/// A group's label (D-013): the section's mono label, `"02 — INTERFACCIA"`, in `text-secondary`.
-pub fn setting_label(number: u32, title: SharedString, margin: f32) -> gpui::Div {
-    use crate::theme::IdText;
-    use crate::theme::md;
-    div()
-        .w_full()
-        .h(dp(40.0))
-        .flex()
-        .items_end()
-        .px(dp(margin))
-        .pb(dp(8.0))
-        .id_type(psytify_design::identity::typography::METADATA)
-        .text_color(md::c(md::scheme().on_surface_variant))
-        .child(super::section::numbered(number, &title))
-}
-
-/// A group's title (D-017, Quiet): the section-title role at its small size in `text-primary`, no number,
-/// no rule; space above it separates the groups.
+/// A group's title, printed on the table over its slab.
 pub fn setting_title(title: SharedString, margin: f32) -> gpui::Div {
-    use psytify_design::identity::typography::SECTION_TITLE;
-
-    use crate::theme::IdText;
-    use crate::theme::md;
     div()
         .w_full()
         .h(dp(56.0))
         .flex()
         .items_end()
         .px(dp(margin))
-        .pb(dp(SPACE_2))
-        .id_type(SECTION_TITLE)
-        .text_size(dp(SECTION_TITLE.min_size))
-        .text_color(md::c(md::scheme().on_surface))
+        .pb(dp(S3))
+        .display(SECTION.at(21.0))
+        .text_color(md::on_surface())
         .child(title)
 }
 
-/// A drawn key: the name in `TYPE_META` in a 1 AP `LINE_STRONG` box (like the search field's «Ctrl K» hint).
-pub fn key_cap(text: impl Into<SharedString>) -> gpui::Div {
+/// A key drawn small: its name on a tint.
+fn key_cap(text: impl Into<SharedString>) -> gpui::Div {
     div()
-        .relative()
-        .px(dp(SPACE_2))
-        .type_role(TYPE_META)
-        .text_color(col(TEXT_TERTIARY))
-        .child(notch_box(0, None, Some(col(LINE_STRONG))))
-        .child(div().relative().child(text.into()))
+        .min_w(dp(26.0))
+        .h(dp(26.0))
+        .px(dp(S2))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(dp(ROW * 0.6))
+        .bg(md::c(md::scheme().surface_container_high))
+        .id_type(typography::METADATA)
+        .font_weight(geist_weight(500))
+        .text_color(md::on_surface())
+        .child(text.into())
 }
 
-/// The dense row of a shortcut: what it does on the left, the keys on the right.
+/// The row of a shortcut: what it does on the left, the keys on the right.
 pub fn shortcut_row(what: impl Into<SharedString>, keys: &[&'static str]) -> gpui::Div {
     div()
         .w_full()
-        .h(dp(TRACK_ROW_DENSE_H))
+        .h(dp(40.0))
         .flex()
         .items_center()
-        .gap(dp(SPACE_6))
-        .px(dp(SPACE_6))
+        .gap(dp(S6))
+        .px(dp(S4))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .type_role(TYPE_BODY)
-                .text_color(col(TEXT_SECONDARY))
+                .id_type(typography::BODY)
+                .text_color(md::on_surface())
                 .child(what.into()),
         )
         .child(
@@ -157,112 +139,34 @@ pub fn shortcut_row(what: impl Into<SharedString>, keys: &[&'static str]) -> gpu
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(dp(SPACE_2))
+                .gap(dp(S2 - 2.0))
                 .children(keys.iter().map(|key| key_cap(*key))),
         )
 }
 
-/// A soft key (D-017): the name in `TYPE_META` on a faint `text-primary` wash with `S` corners, no box.
-pub fn soft_key_cap(text: impl Into<SharedString>) -> gpui::Div {
-    use crate::theme::md;
-    div()
-        .px(dp(SPACE_2))
-        .py(dp(2.0))
-        .rounded(crate::theme::r(psytify_design::identity::shape::S))
-        .bg(md::alpha(md::scheme().on_surface, 0.08))
-        .type_role(TYPE_META)
-        .text_color(md::on_surface_variant())
-        .child(text.into())
-}
-
-/// [`shortcut_row`] with soft keys (D-017).
-pub fn soft_shortcut_row(what: impl Into<SharedString>, keys: &[&'static str]) -> gpui::Div {
-    div()
-        .w_full()
-        .h(dp(TRACK_ROW_DENSE_H))
-        .flex()
-        .items_center()
-        .gap(dp(SPACE_6))
-        .px(dp(SPACE_6))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .type_role(TYPE_BODY)
-                .text_color(col(TEXT_SECONDARY))
-                .child(what.into()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(dp(SPACE_2))
-                .children(keys.iter().map(|key| soft_key_cap(*key))),
-        )
-}
-
-/// Where a row sits in its card: the card rounds only the outer corners of the first and the last row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CardPlace {
-    pub first: bool,
-    pub last: bool,
-}
-
-/// A category of Settings: the icon in a tonal circle, the name, a one-line summary of what is set and the
-/// chevron. The rows of the list together form one card (`place`); a click opens the category.
+/// A category of Settings: its icon, the name, a line on what is set there. A click opens it.
 #[derive(IntoElement)]
 pub struct SettingCategory {
     id: gpui::ElementId,
-    icon: crate::md::icons::Glyph,
+    icon: Glyph,
     title: SharedString,
     summary: SharedString,
-    place: CardPlace,
-    margin: f32,
-    /// The Moonlit row (D-017), see [`SettingCategory::soft`].
-    soft: bool,
-    on_click: Option<super::control::OnClick>,
+    on_click: Option<OnClick>,
 }
 
 /// The height of a category row.
 pub const CATEGORY_ROW_H: f32 = 72.0;
+/// The side of its icon's ground.
+const BADGE: f32 = 44.0;
 
 impl SettingCategory {
     pub fn new(
         id: impl Into<gpui::ElementId>,
-        icon: crate::md::icons::Glyph,
+        icon: Glyph,
         title: impl Into<SharedString>,
         summary: impl Into<SharedString>,
     ) -> Self {
-        Self {
-            id: id.into(),
-            icon,
-            title: title.into(),
-            summary: summary.into(),
-            place: CardPlace { first: true, last: true },
-            margin: SPACE_6,
-            soft: false,
-            on_click: None,
-        }
-    }
-
-    /// The Moonlit row (D-017, Quiet): no card behind the rows and no hairline between them; each row is
-    /// its own soft shape that shows on hover (`TILE` corners), and space groups them.
-    pub fn soft(mut self) -> Self {
-        self.soft = true;
-        self
-    }
-
-    pub fn place(mut self, place: CardPlace) -> Self {
-        self.place = place;
-        self
-    }
-
-    /// The page's canvas margin: the card sits inside it.
-    pub fn margin(mut self, margin: f32) -> Self {
-        self.margin = margin;
-        self
+        Self { id: id.into(), icon, title: title.into(), summary: summary.into(), on_click: None }
     }
 
     pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -273,47 +177,28 @@ impl SettingCategory {
 
 impl RenderOnce for SettingCategory {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui::prelude::FluentBuilder as _;
-
-        use crate::md::icons::{self, Icon};
-        use crate::theme::md::{self, MdText};
         let scheme = md::scheme();
-        let wired = super::control::wire(&self.id, false, super::control::Preview::Live, window, cx);
+        let wired = wire(&self.id, false, Preview::Live, window, cx);
         let v = wired.visual;
-        let radius = if self.soft {
-            crate::theme::r(psytify_design::identity::shape::TILE)
-        } else {
-            dp(md::round(md::shape::MENU))
-        };
-        let layer = if v.pressed {
-            Some(md::pressed_layer(scheme.on_surface))
-        } else if v.hover_t > 0.0 {
-            Some(md::hover_layer(scheme.on_surface, v.hover_t * 2.0))
-        } else {
-            None
-        };
         let badge = div()
             .flex_none()
-            .size(dp(40.0))
-            .rounded_full()
-            .bg(md::c(scheme.secondary_container))
+            .size(dp(BADGE))
+            .rounded(dp(ROW))
+            .bg(md::c(scheme.surface_container_high))
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(self.icon, md::c(scheme.on_secondary_container)).size(22.0));
+            .child(Icon::new(self.icon, md::primary()).size(24.0));
         let text = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(dp(2.0))
-            .child(
-                div().md(md::type_::TITLE_MEDIUM).text_color(md::on_surface()).truncate().child(self.title),
-            )
+            .child(div().display(CARD_TITLE).text_color(md::on_surface()).truncate().child(self.title))
             .child(
                 div()
-                    .md(md::type_::BODY_SMALL)
-                    .text_color(md::on_surface_variant())
+                    .id_type(typography::SECONDARY_BODY)
+                    .text_color(md::soft())
                     .truncate()
                     .child(self.summary),
             );
@@ -324,47 +209,17 @@ impl RenderOnce for SettingCategory {
             .h(dp(CATEGORY_ROW_H))
             .flex()
             .items_center()
-            .gap(dp(16.0))
-            .px(dp(16.0))
-            .when(!self.soft, |row| row.bg(md::c(scheme.surface_container_low)))
-            .when(self.soft, |row| row.rounded(radius))
-            .when(!self.soft && self.place.first, |row| row.rounded_t(radius))
-            .when(!self.soft && self.place.last, |row| row.rounded_b(radius))
+            .gap(dp(S4))
+            .px(dp(S3))
+            .rounded(dp(ROW))
             .child(badge)
             .child(text)
-            .child(Icon::new(icons::ARROW_FORWARD_IOS, md::on_surface_variant()).size(16.0));
-        if let Some(layer) = layer {
-            row = row.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .when(self.soft, |l| l.rounded(radius))
-                    .when(!self.soft && self.place.first, |l| l.rounded_t(radius))
-                    .when(!self.soft && self.place.last, |l| l.rounded_b(radius))
-                    .bg(layer),
-            );
+            .child(Icon::new(icons::ARROW_FORWARD_IOS, md::soft()).size(16.0));
+        if v.pressed {
+            row = row.bg(md::c(scheme.surface_container_highest));
+        } else if v.hover_t > 0.0 {
+            row = row.bg(md::alpha(scheme.surface_container_high, v.hover_t));
         }
-        if !self.place.last && !self.soft {
-            // The hairline between two rows, from the text's edge.
-            row = row.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left(dp(72.0))
-                    .right_0()
-                    .h(dp(1.0))
-                    .bg(md::c(scheme.outline_variant).opacity(0.5)),
-            );
-        }
-        if self.soft {
-            row = row.child(crate::md::shape::inset_ring(
-                psytify_design::identity::shape::TILE,
-                wired.focus.clone(),
-                v.force_ring,
-            ));
-        }
-        div().w_full().px(dp(self.margin)).child(super::control::with_click(row, self.on_click))
+        with_click(row.child(inset_ring(ROW, wired.focus.clone(), v.force_ring)), self.on_click)
     }
 }

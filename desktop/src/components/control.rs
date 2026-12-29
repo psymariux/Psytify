@@ -5,6 +5,7 @@
 //! is also a tween (`MOTION_HOVER`): [`Visual::hover_t`] eases 0 to 1, and the view asks for frames only
 //! while it runs (`motion`).
 
+use crate::components::press::Press as _;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -119,6 +120,9 @@ pub fn wire(id: &ElementId, disabled: bool, preview: Preview, window: &mut Windo
                     }
                 });
             });
+    } else if focus.is_focused(window) {
+        // Switched off by its own click, it keeps the keyboard's place: without it the window's shortcuts reach nobody.
+        element = element.track_focus(&focus);
     }
     let visual = if disabled {
         Visual::default()
@@ -137,7 +141,7 @@ pub fn wire(id: &ElementId, disabled: bool, preview: Preview, window: &mut Windo
 /// Records a click on the element, if there is a callback.
 pub fn with_click(element: Stateful<Div>, on_click: Option<OnClick>) -> Stateful<Div> {
     match on_click {
-        Some(handler) => element.on_click(move |event, window, cx| handler(event, window, cx)),
+        Some(handler) => element.on_press(move |event, window, cx| handler(event, window, cx)),
         None => element,
     }
 }

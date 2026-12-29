@@ -1,5 +1,4 @@
-//! Tooltip: name and shortcut of a control. `SURFACE_RAISED`, 1 AP `LINE_STRONG` border, notch 1,
-//! `TYPE_META` text. Appears after `TOOLTIP_DELAY_MS` without moving: opacity only, in `MOTION_FAST`.
+//! Tooltip: name and shortcut of a control, on a small floating slab. Appears after `TOOLTIP_DELAY_MS` without moving: opacity only, in `MOTION_FAST`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,16 +8,16 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Global, IntoElement, ParentElement, Pixels, Point, Render,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
 };
-use psytify_design::tokens::color::{LINE_STRONG, SURFACE_RAISED, TEXT_PRIMARY, TEXT_TERTIARY};
+use psytify_design::identity::lacquer::ROW;
+use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_TERTIARY};
 use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, TOOLTIP_DELAY_MS};
-use psytify_design::tokens::shape::NOTCH_1;
 use psytify_design::tokens::size::TOOLTIP_MAX_W;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4};
 use psytify_design::tokens::type_::TYPE_META;
 
-use crate::md::shape::notch_box;
+use crate::md::lacquer::Lacquer as _;
 use crate::motion::Appear;
-use crate::theme::{Ap, TypeStyle, col, dp};
+use crate::theme::{TypeStyle, col, dp};
 
 /// The tooltip box (without placement): used by the tooltip view, the gallery and
 /// the time preview on the seek bar.
@@ -40,8 +39,7 @@ impl TooltipBox {
 }
 
 impl RenderOnce for TooltipBox {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let _ = Ap::of(window);
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .relative()
             .flex()
@@ -50,8 +48,8 @@ impl RenderOnce for TooltipBox {
             .max_w(dp(TOOLTIP_MAX_W))
             .px(dp(SPACE_3))
             .py(dp(SPACE_2))
+            .floating(ROW)
             .type_role(TYPE_META)
-            .child(notch_box(NOTCH_1, Some(col(SURFACE_RAISED)), Some(col(LINE_STRONG))))
             .child(div().relative().text_color(col(TEXT_PRIMARY)).child(self.text))
             .children(self.shortcut.map(|keys| div().relative().text_color(col(TEXT_TERTIARY)).child(keys)))
     }

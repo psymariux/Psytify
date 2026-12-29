@@ -6,7 +6,7 @@
 //!   pixel grid (borders, ledges, sprites, the focus ring), from `art_px(scale * zoom)`;
 //! - text: [`TypeStyle::type_role`] applies a type role (family, size, line height, weight, tabular
 //!   figures), the pixel face snapped to its 11 px grid;
-//! - fonts: [`install_fonts`] loads Geist and Geist Mono at start.
+//! - fonts: [`install_fonts`] loads Geist, Geist Mono and the display face, Gabarito, at start.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,13 +14,14 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{App, FontFeatures, FontWeight, Hsla, Pixels, SharedString, Styled, Window, px};
 use psytify_design::identity;
+use psytify_design::identity::lacquer::Display;
 use psytify_design::m3::type_ as m3_type;
 use psytify_design::scale::art_px;
 use psytify_design::tokens::color::Rgba;
 use psytify_design::tokens::type_::{self, TypeRole};
 
 /// Colour of a token as `Hsla`, the type GPUI uses for fills, borders and text. The old monochrome palette is
-/// read through [`material`]: every screen that still names a palette token draws in the reference design's dark scheme.
+/// read through [`material`]: every screen that still names a palette token draws in the world in effect.
 pub fn col(token: Rgba) -> Hsla {
     raw(material(token))
 }
@@ -64,14 +65,6 @@ pub fn fade(token: Rgba, t: f32) -> Hsla {
     let mut color = col(token);
     color.a *= t.clamp(0.0, 1.0);
     color
-}
-
-/// Between two tokens at `t` (0 = `a`, 1 = `b`), mixed in sRGB: a hover tone that eases.
-pub fn mix(a: Rgba, b: Rgba, t: f32) -> Hsla {
-    let t = t.clamp(0.0, 1.0);
-    let (a, b) = (material(a).bytes(), material(b).bytes());
-    let lerp = |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t) / 255.0;
-    gpui::Rgba { r: lerp(0), g: lerp(1), b: lerp(2), a: lerp(3) }.into()
 }
 
 /// The UI zoom (`f32` bits): one for the process, set by the window (`set_zoom`). 1.0 until then.
@@ -170,11 +163,14 @@ const GEIST_REGULAR: &[u8] = include_bytes!("../../design/assets/fonts/Geist-Reg
 const GEIST_MEDIUM: &[u8] = include_bytes!("../../design/assets/fonts/Geist-Medium.ttf");
 const GEIST_SEMIBOLD: &[u8] = include_bytes!("../../design/assets/fonts/Geist-SemiBold.ttf");
 const GEIST_MONO: &[u8] = include_bytes!("../../design/assets/fonts/GeistMono-Regular.ttf");
+// The display face (D-057): Gabarito Bold and Black, its tight tracking baked into the advances (GPUI has none).
+const GABARITO_BOLD: &[u8] = include_bytes!("../../design/assets/fonts/Gabarito-Bold.ttf");
+pub const GABARITO_BLACK: &[u8] = include_bytes!("../../design/assets/fonts/Gabarito-Black.ttf");
 
-/// Registers Geist (400, 500, 600) and Geist Mono. Call at start, before opening a window. A font that does
-/// not load falls back to the system font: the error goes to stderr and the app stays usable.
+/// Registers Geist (400, 500, 600), Geist Mono and Gabarito (700, 900). Call at start, before opening a window. A
+/// font that does not load falls back to the system font: the error goes to stderr and the app stays usable.
 pub fn install_fonts(cx: &mut App) {
-    let fonts = [GEIST_REGULAR, GEIST_MEDIUM, GEIST_SEMIBOLD, GEIST_MONO];
+    let fonts = [GEIST_REGULAR, GEIST_MEDIUM, GEIST_SEMIBOLD, GEIST_MONO, GABARITO_BOLD, GABARITO_BLACK];
     let blobs = fonts.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
     if let Err(error) = cx.text_system().add_fonts(blobs) {
         eprintln!("psytify: font non caricati: {error:#}");
@@ -224,11 +220,6 @@ pub trait TypeStyle: Styled + Sized {
             .font_weight(weight);
         if role.tabular { styled.font_features(tabular_features()) } else { styled }
     }
-
-    /// The pixel face at the Title size (wordmark, pixel numerals).
-    fn pixel_type(self, tabular: bool) -> Self {
-        self.type_role(if tabular { type_::TYPE_NUMERIC_PIXEL } else { type_::TYPE_WORDMARK })
-    }
 }
 
 impl<T: Styled + Sized> TypeStyle for T {}
@@ -251,6 +242,126 @@ pub trait IdText: Styled + Sized {
 
 impl<T: Styled + Sized> IdText for T {}
 
+/// Applies a size of the display face (`identity::lacquer`, D-057).
+pub trait DisplayText: Styled + Sized {
+    fn display(self, role: Display) -> Self {
+        self.font_family(SharedString::new_static(identity::lacquer::DISPLAY_FACE))
+            .text_size(dp(role.size))
+            .line_height(dp(role.line))
+            .font_weight(FontWeight(f32::from(role.weight)))
+    }
+}
+
+impl<T: Styled + Sized> DisplayText for T {}
+
+/// The width of `text` in the display face at 1 dp, asked to the font itself: a title is sized to its room.
+pub fn display_ems(text: &str, weight: u16, cx: &App) -> f32 {
+    const PROBE: f32 = 100.0;
+    let system = cx.text_system();
+    let font = gpui::Font {
+        weight: FontWeight(f32::from(weight)),
+        ..gpui::font(SharedString::new_static(identity::lacquer::DISPLAY_FACE))
+    };
+    let id = system.resolve_font(&font);
+    // A glyph the face lacks (Japanese, Cyrillic) comes from a system font: about one em, never too little.
+    text.chars()
+        .map(|c| system.advance(id, px(PROBE), c).map_or(PROBE, |a| f32::from(a.width).max(PROBE * 0.1)))
+        .sum::<f32>()
+        / PROBE
+}
+
+/// The room a title has: its width and height in dp, the lines it may take, and the size it never goes under.
+#[derive(Clone, Copy, Debug)]
+pub struct TitleRoom {
+    pub width: f32,
+    pub height: f32,
+    pub lines: usize,
+    pub least: f32,
+}
+
+/// `title` broken at its spaces into lines of even width, and the largest size of `role` at which they all fit
+/// `room`. At [`TitleRoom::least`] a line may still be too long: [`title_block`] ends it with an ellipsis.
+pub fn fit_title(title: &str, role: Display, room: TitleRoom, cx: &App) -> (Vec<String>, Display) {
+    let width = |text: &str| display_ems(text, role.weight, cx).max(0.1);
+    let size_of = |lines: &[String]| {
+        let widest = lines.iter().map(|line| width(line)).fold(0.1, f32::max);
+        let tall = room.height / (lines.len() as f32 * role.line / role.size);
+        (room.width / widest).min(tall).min(role.size)
+    };
+    let whole = vec![title.to_owned()];
+    let mut best = (size_of(&whole), whole);
+    for count in 2..=room.lines {
+        let broken = break_even(title, count, &width);
+        // A title on one line is read at once: more lines only when they make it clearly bigger.
+        if broken.len() == count {
+            let size = size_of(&broken);
+            if size > best.0 * 1.12 {
+                best = (size, broken);
+            }
+        }
+    }
+    (best.1, role.at(best.0.max(room.least)))
+}
+
+/// A title set by [`fit_title`], a line at a time. Its lines are tighter than the letters are tall, so nothing clips
+/// them unless one is really too long for `width` dp.
+pub fn title_block(lines: Vec<String>, size: Display, width: f32, color: Hsla, cx: &App) -> gpui::Div {
+    use gpui::ParentElement as _;
+    let long = |line: &str| display_ems(line, size.weight, cx) * size.size > width + 1.0;
+    // The tails of the last line go under its box: what follows keeps clear of them.
+    let tails = size.size * 0.08;
+    let mut block = gpui::div().flex().flex_col().pb(dp(tails)).display(size).text_color(color);
+    for line in lines {
+        let row = gpui::div().whitespace_nowrap();
+        let row =
+            if long(&line) { row.w(dp(width)).line_height(dp(size.size * 1.24)).truncate() } else { row };
+        block = block.child(row.child(line));
+    }
+    block
+}
+
+/// The lines `text` takes in the display face at `size` across `width` dp.
+pub fn wrapped_lines(text: &str, size: Display, width: f32, cx: &App) -> usize {
+    let ems = width / size.size;
+    let space = display_ems(" ", size.weight, cx);
+    let (mut lines, mut used) = (1, 0.0_f32);
+    for word in text.split_whitespace() {
+        let wide = display_ems(word, size.weight, cx);
+        if used > 0.0 && used + space + wide > ems {
+            lines += 1;
+            used = wide;
+        } else {
+            used += if used > 0.0 { space + wide } else { wide };
+        }
+    }
+    lines
+}
+
+/// The words of `title` in at most `count` lines, the widest as narrow as possible.
+fn break_even(title: &str, count: usize, width: &impl Fn(&str) -> f32) -> Vec<String> {
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let fill = |limit: f32| {
+        let mut out: Vec<String> = Vec::new();
+        for word in &words {
+            let joined = out.last().map(|line| format!("{line} {word}"));
+            match joined {
+                Some(joined) if width(&joined) <= limit => {
+                    out.pop();
+                    out.push(joined);
+                }
+                _ => out.push((*word).to_owned()),
+            }
+        }
+        out
+    };
+    let (mut low, mut high) = (0.0_f32, width(title));
+    for _ in 0..14 {
+        let middle = (low + high) / 2.0;
+        if fill(middle).len() <= count { high = middle } else { low = middle }
+    }
+    fill(high)
+}
+
 /// The text as the role asks (`Upper` and `Sentence` are copy choices; only upper case is applied here).
 pub fn cased(text: &str, role: TypeRole) -> SharedString {
     // The reference design writes labels as they are (sentence case): the old upper-case roles no longer shout.
@@ -258,38 +369,34 @@ pub fn cased(text: &str, role: TypeRole) -> SharedString {
     text.to_owned().into()
 }
 
-/// The Material 3 system of the UI (`psytify_design::m3`, the reference design's look) in GPUI's types. Screens and the
-/// `md` kit read colours, type and measures only from here.
+/// The colours, type and measures of the UI in GPUI's types: the Material roles of the world in effect
+/// (`crate::world`) and what things are made of in it. Screens and the `md` kit read them only from here.
 pub mod md {
     use gpui::{FontWeight, Hsla, SharedString, Styled};
+    use psytify_design::identity::world::Planes;
     use psytify_design::m3::{self, Scheme};
     pub use psytify_design::m3::{shape, type_};
     use psytify_design::tokens::color::Rgba;
 
     use super::dp;
-    use crate::style::{Style, current};
 
     fn col(token: Rgba) -> Hsla {
         super::raw(token)
     }
 
-    /// The app scheme in effect: the dark TonalSpot scheme from the reference design's seed (the desktop is dark
-    /// first) or the AMOLED one, after the style (`crate::style`).
+    /// Every Material role, in the world the window is in and under its light.
     pub fn scheme() -> &'static Scheme {
-        crate::accent::scheme(current())
+        crate::world::scheme()
     }
 
-    /// An opaque panel colour, for what must stay solid in every style (text on light fills, shadows).
+    /// What things are made of there.
+    pub fn planes() -> &'static Planes {
+        crate::world::planes()
+    }
+
+    /// An opaque slab colour, for what must stay solid over anything (menus, dialogs, tooltips).
     pub fn solid_panel() -> Rgba {
-        match current() {
-            Style::Moonlit => m3::color::DESKTOP_PANEL_DARK,
-            Style::Amoled => m3::color::DESKTOP_WINDOW_DARK,
-        }
-    }
-
-    /// A corner radius token (`md::shape`): the same in every style.
-    pub fn round(token: f32) -> f32 {
-        token
+        planes().slab
     }
 
     /// A scheme role as `Hsla` (`md::c(scheme().primary)`).
@@ -324,41 +431,14 @@ pub mod md {
         col(scheme().primary)
     }
 
-    /// How much of `text-primary` the secondary text of a coloured ground keeps.
-    pub const SOFT: f32 = 0.74;
-
-    /// Secondary text and idle glyphs on the room and on any coloured ground (D-050): `text-primary` let down, so
-    /// it takes the ground's hue instead of a grey that looks dirty on it.
+    /// Second text and idle glyphs: the world's own deep tone by day, a cool light by night. Never a grey.
     pub fn soft() -> Hsla {
-        alpha(scheme().on_surface, SOFT)
+        col(scheme().on_surface_variant)
     }
 
-    /// The black window behind the panels (D-053): the title bar, the gutters and the player lie on it.
+    /// What fills the window: porcelain by day, black lacquer by night, the world itself in full screen by day.
     pub fn room() -> Hsla {
-        use psytify_design::identity::palette;
-        col(match current() {
-            Style::Moonlit => palette::ROOM,
-            Style::Amoled => palette::ROOM_AMOLED,
-        })
-    }
-
-    /// The plane a page paints: one of the panels in the room (D-053).
-    pub fn window() -> Hsla {
-        col(sheet())
-    }
-
-    /// The colour of a panel, after the style.
-    pub fn sheet() -> Rgba {
-        use psytify_design::identity::palette;
-        match current() {
-            Style::Moonlit => palette::SHEET,
-            Style::Amoled => palette::SHEET_AMOLED,
-        }
-    }
-
-    /// The background a page paints (sidebar, content, Now Playing): the panel colour, black in AMOLED.
-    pub fn panel() -> Hsla {
-        window()
+        col(planes().room)
     }
 
     /// The hover state layer over `content` (the reference design softens Material's ripples).
@@ -400,15 +480,6 @@ pub mod md {
 
     pub fn body_color() -> Hsla {
         col(scheme().on_surface_variant)
-    }
-
-    /// Immersive (forced dark) screens: white titles, `#A8A8A8` body.
-    pub fn immersive_title() -> Hsla {
-        col(m3::color::IMMERSIVE_TITLE)
-    }
-
-    pub fn immersive_body() -> Hsla {
-        col(m3::color::IMMERSIVE_BODY)
     }
 }
 

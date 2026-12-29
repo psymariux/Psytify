@@ -13,6 +13,8 @@
 //! - [`shape`]: corner radii, the hairline and the focus ring (D-013).
 //! - [`space`]: the spacing scale, the grid and control and row sizes (D-013).
 //! - [`scheme`]: the fixed dark Psytify scheme, every Material role, the default accent's scheme.
+//! - [`world`]: the desktop's worlds, their planes under each light and the scheme of every Material role (D-057).
+//! - [`lacquer`]: what the desktop is made of: slabs, keys, sleeves, the sun, the display type (D-057).
 //!
 //! Status: the palette reaches the frontends through [`scheme::SCHEME`] (the default accent «Psytify» in
 //! [`crate::m3::accent`]) and the semantic colours of [`crate::m3::color`]; the other modules are still
@@ -20,11 +22,13 @@
 
 pub mod intensity;
 pub mod intro;
+pub mod lacquer;
 pub mod motion;
 pub mod palette;
 pub mod scheme;
 pub mod shape;
 pub mod space;
 pub mod typography;
+pub mod world;
 
 pub use intensity::{Intensity, Surface};

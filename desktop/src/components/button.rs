@@ -1,207 +1,30 @@
-//! Button (primary, secondary, ghost, destructive) and the "pressable" base with a hard ledge that
-//! IconButton and the transport play also use.
+//! Button (primary, secondary, ghost, destructive).
 //!
-//! RetroUI: the button has a hard 1 AP ledge below and to the right; pressed it drops 1 AP and the
-//! ledge disappears (instant, like a key). The hover raises the fill or lightens the border, eased in
-//! `MOTION_HOVER` ([`Paint::eased`]), and never moves anything.
+//! A primary button is a key (D-057): a lacquer face in the action colour over its lip. Pressed, the face goes down
+//! at once and the lip disappears; nothing else moves. On the table ([`Button::table`]) keys throw a shadow and the
+//! secondary is a key too, in white lacquer; on a slab it is a flat tint.
 
-use gpui::{
-    App, Div, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
-    Styled, Window, div, px,
-};
-use psytify_design::identity;
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use psytify_design::identity::world::Planes;
+use psytify_design::identity::{self, lacquer};
+use psytify_design::m3::Scheme;
 use psytify_design::sprite;
-use psytify_design::tokens::color::{
-    CONTROL_BORDER, CONTROL_BORDER_HOVER, ERROR, LEDGE_PRIMARY, LEDGE_SECONDARY, LINE_STRONG, PURE_WHITE,
-    Rgba, STONE, SURFACE_RAISED, SURFACE_SELECTED, TEXT_DISABLED, TEXT_ON_LIGHT, TEXT_PRIMARY,
-    TEXT_SECONDARY, WARM_WHITE,
-};
+use psytify_design::tokens::color::Rgba;
 
-use super::control::{OnClick, Preview, Visual, Wired, wire, with_click};
-use crate::md::shape::{focus_ring, hairline_border, ledge, notch_box, radius, static_ring};
+use super::control::{OnClick, Preview, Visual, wire, with_click};
+use crate::md::lacquer::{Lacquer as _, sink};
+use crate::md::shape::{focus_ring, static_ring};
 use crate::theme::md;
-use crate::theme::{Ap, IdText, col, dp, fade, hairline, mix, r};
+use crate::theme::{DisplayText as _, IdText, dp, geist_weight};
+use crate::world::Look;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
     Primary,
     Secondary,
     Ghost,
-    /// Dialogs only: primary with an `ERROR` fill.
+    /// Dialogs only: an action that deletes, in the error colour.
     Destructive,
-}
-
-/// Aspetto di un controllo con ledge in un dato stato.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Look {
-    pub fill: Option<Rgba>,
-    pub border: Option<Rgba>,
-    /// Colore di etichetta e icona.
-    pub text: Option<Rgba>,
-    pub ledge: Option<Rgba>,
-    /// Pressed: the body drops 1 AP.
-    pub shifted: bool,
-}
-
-/// The button's look by kind and state (table in section 1 of the guidelines).
-pub fn button_look(kind: ButtonKind, v: Visual, disabled: bool, selected: bool, inert: bool) -> Look {
-    let pressed = v.pressed && !inert;
-    let hovered = v.hovered && !inert;
-    match kind {
-        ButtonKind::Primary | ButtonKind::Destructive => {
-            let (rest_fill, ledge) =
-                if kind == ButtonKind::Primary { (WARM_WHITE, LEDGE_PRIMARY) } else { (ERROR, STONE) };
-            if disabled {
-                return Look { fill: Some(SURFACE_SELECTED), text: Some(TEXT_DISABLED), ..Look::default() };
-            }
-            let fill = if hovered && kind == ButtonKind::Primary { PURE_WHITE } else { rest_fill };
-            Look {
-                fill: Some(if inert { SURFACE_SELECTED } else { fill }),
-                text: Some(if inert { TEXT_PRIMARY } else { TEXT_ON_LIGHT }),
-                ledge: if pressed || inert { None } else { Some(ledge) },
-                shifted: pressed || inert,
-                border: None,
-            }
-        }
-        ButtonKind::Secondary => {
-            if disabled {
-                return Look { border: Some(LINE_STRONG), text: Some(TEXT_DISABLED), ..Look::default() };
-            }
-            let border = if hovered || selected { CONTROL_BORDER_HOVER } else { CONTROL_BORDER };
-            let fill = if pressed {
-                Some(SURFACE_SELECTED)
-            } else if hovered {
-                Some(SURFACE_RAISED)
-            } else {
-                None
-            };
-            Look {
-                fill,
-                border: Some(border),
-                text: Some(TEXT_PRIMARY),
-                ledge: if pressed || inert { None } else { Some(LEDGE_SECONDARY) },
-                shifted: pressed || inert,
-            }
-        }
-        ButtonKind::Ghost => {
-            if disabled {
-                return Look { text: Some(TEXT_DISABLED), ..Look::default() };
-            }
-            let fill = if pressed {
-                Some(SURFACE_SELECTED)
-            } else if hovered {
-                Some(SURFACE_RAISED)
-            } else {
-                None
-            };
-            Look {
-                fill,
-                text: Some(if hovered || pressed { TEXT_PRIMARY } else { TEXT_SECONDARY }),
-                ..Look::default()
-            }
-        }
-    }
-}
-
-/// A look ready to draw, with the hover eased: what `pressable` paints.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Paint {
-    pub fill: Option<Hsla>,
-    pub border: Option<Hsla>,
-    pub text: Hsla,
-    /// The text token of the nearer state: sprites take a token, and a tint per frame would fill the
-    /// sprite cache, so an icon swaps tint at half way (one stepped frame) while the label eases.
-    pub tint: Rgba,
-    pub ledge: Option<Hsla>,
-    pub shifted: bool,
-}
-
-/// Between two optional tokens at `t`: a colour missing on one side is the other one, transparent.
-pub fn mix_opt(a: Option<Rgba>, b: Option<Rgba>, t: f32) -> Option<Hsla> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(a), None) => Some(fade(a, 1.0 - t)),
-        (None, Some(b)) => Some(fade(b, t)),
-        (Some(a), Some(b)) => Some(mix(a, b, t)),
-    }
-}
-
-impl Paint {
-    /// A look as it is (no easing).
-    pub fn of(look: Look) -> Self {
-        Self::between(look, look, 0.0)
-    }
-
-    /// Between the rest and the hovered look at `t` (0 rest, 1 hovered). The ledge and the drop are never
-    /// eased: a press is a key, instant.
-    pub fn between(rest: Look, hover: Look, t: f32) -> Self {
-        let t = t.clamp(0.0, 1.0);
-        let text =
-            mix_opt(Some(rest.text.unwrap_or(TEXT_PRIMARY)), Some(hover.text.unwrap_or(TEXT_PRIMARY)), t)
-                .unwrap_or_else(|| col(TEXT_PRIMARY));
-        let near = if t < 0.5 { rest } else { hover };
-        let ledge = near.ledge;
-        Self {
-            tint: near.text.unwrap_or(TEXT_PRIMARY),
-            fill: mix_opt(rest.fill, hover.fill, t),
-            border: mix_opt(rest.border, hover.border, t),
-            text,
-            ledge: ledge.map(col),
-            shifted: near.shifted,
-        }
-    }
-
-    /// The look of a control in `v`, with the hover eased in `MOTION_HOVER` (`Visual::hover_t`): `look` is
-    /// asked for the rest and the hovered state and the two are mixed; a press snaps.
-    pub fn eased(v: Visual, look: impl Fn(Visual) -> Look) -> Self {
-        if v.pressed || v.force_ring {
-            return Self::of(look(v));
-        }
-        let rest = look(Visual { hovered: false, pressed: false, ..v });
-        if v.hover_t <= 0.0 {
-            return Self::of(rest);
-        }
-        let hover = look(Visual { hovered: true, pressed: false, ..v });
-        Self::between(rest, hover, v.hover_t)
-    }
-}
-
-/// Builds the "pressable" element: ledge behind, notched body that drops when pressed, content,
-/// focus ring. `size` is the control's size (optional width: without it, it follows the content).
-pub fn pressable(
-    wired: Wired,
-    size: (Option<Pixels>, Pixels),
-    notch: u32,
-    look: Paint,
-    ap: Ap,
-    content: impl IntoElement,
-) -> Stateful<Div> {
-    let Wired { element, visual, focus } = wired;
-    let ring = if visual.force_ring { static_ring(radius(notch)) } else { focus_ring(radius(notch), focus) };
-    let (width, height) = size;
-    let mut body = div()
-        .relative()
-        .h(height)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(look.text)
-        .child(notch_box(notch, look.fill, look.border));
-    if look.shifted {
-        body = body.top(ap.one()).left(ap.one());
-    }
-    let body = match width {
-        Some(w) => body.w(w),
-        None => body,
-    };
-    let mut outer = element.relative().h(height).flex_none();
-    if let Some(w) = width {
-        outer = outer.w(w);
-    }
-    if let Some(ledge_color) = look.ledge {
-        outer = outer.child(ledge(notch, ledge_color));
-    }
-    outer.child(body.child(content)).child(ring)
 }
 
 /// Pulsante con etichetta.
@@ -212,6 +35,12 @@ pub struct Button {
     kind: ButtonKind,
     icon: Option<&'static str>,
     large: bool,
+    /// The one key of a page's head: taller, its label in the display face.
+    hero: bool,
+    /// It lies on the table, not on a slab.
+    table: bool,
+    /// The world it is painted in, when it is not the window's.
+    look: Option<&'static Look>,
     selected: bool,
     loading: bool,
     disabled: bool,
@@ -236,6 +65,9 @@ impl Button {
             kind: ButtonKind::Secondary,
             icon: None,
             large: false,
+            hero: false,
+            table: false,
+            look: None,
             selected: false,
             loading: false,
             disabled: false,
@@ -292,6 +124,24 @@ impl Button {
         self
     }
 
+    /// The one key of a page's head: 58 dp, its label in the display face. It lies on the table.
+    pub fn hero(mut self) -> Self {
+        (self.hero, self.table) = (true, true);
+        self
+    }
+
+    /// It lies on the table: it throws a shadow, and a secondary button is a key in white lacquer.
+    pub fn table(mut self) -> Self {
+        self.table = true;
+        self
+    }
+
+    /// Painted in another world (a key on a record's card).
+    pub fn look(mut self, look: &'static Look) -> Self {
+        self.look = Some(look);
+        self
+    }
+
     /// Two-state button («Segui già»): only for the secondary, with the tick on the left.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -314,102 +164,117 @@ impl Button {
         self
     }
 
-    pub fn min_width(mut self, dp: f32) -> Self {
-        self.min_width = Some(dp);
-        self
-    }
-
     pub fn on_click(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
         self
     }
 }
 
+/// The height of a page's one key.
+const HERO_H: f32 = 58.0;
+
+/// The face of a button, its label's colour and, when it is a key, the lip under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Face {
+    fill: Option<Rgba>,
+    text: Rgba,
+    lip: Option<Rgba>,
+}
+
+/// What a button of `kind` looks like with the pointer `t` of the way in (0 to 1). Pure.
+fn face(kind: ButtonKind, selected: bool, table: bool, t: f32, scheme: &Scheme, planes: &Planes) -> Face {
+    let ink = scheme.on_surface;
+    match kind {
+        ButtonKind::Primary => {
+            Face { fill: Some(planes.mark), text: planes.on_mark, lip: Some(planes.mark_lip) }
+        }
+        ButtonKind::Secondary if selected => Face { fill: Some(planes.chosen), text: ink, lip: None },
+        ButtonKind::Secondary if table => Face { fill: Some(planes.slab), text: ink, lip: Some(planes.lip) },
+        ButtonKind::Secondary => {
+            let tint = md::lerp(scheme.surface_container_high, scheme.surface_container_highest, t);
+            Face { fill: Some(tint), text: ink, lip: None }
+        }
+        ButtonKind::Destructive => {
+            let tint = scheme.error.with_alpha((255.0 * (0.08 + 0.05 * t)).round() as u8);
+            Face { fill: Some(tint), text: scheme.error, lip: None }
+        }
+        ButtonKind::Ghost => {
+            let rest = scheme.surface_container_high;
+            let tint = rest.with_alpha((f32::from(rest.a()) * t).round() as u8);
+            let text = md::lerp(scheme.on_surface_variant, ink, t);
+            Face { fill: (t > 0.0).then_some(tint), text, lip: None }
+        }
+    }
+}
+
 impl RenderOnce for Button {
-    /// The identity button (D-013): 36 dp (44 large), `S` corners, label in the track-title role.
-    /// Primary: the accent fill, `on-primary` label (D-053). Secondary: a hairline `border`, `text-primary`
-    /// label; selected: `surface-elevated` fill and a check. Ghost: `text-secondary` label that rises to
-    /// `text-primary` on a `surface` fill. Destructive (dialogs only): hairline and label in `error`.
-    /// Hover adds an 8 % layer of the label colour, pressed 12 %; nothing moves. Keyboard focus is an outset
-    /// 2 dp accent ring.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scheme = md::scheme();
+        let Look { scheme, planes } = self.look.unwrap_or_else(crate::world::look);
         let inert = self.disabled || self.loading;
         let wired = wire(&self.id, inert, self.preview, window, cx);
         let v = if self.loading { Visual::default() } else { wired.visual };
         let t = v.hover_t;
         let selected = self.selected && self.kind == ButtonKind::Secondary;
-        let (mut fill, mut text, mut border) = match self.kind {
-            ButtonKind::Primary => (Some(md::c(scheme.primary)), scheme.on_primary, None),
-            ButtonKind::Destructive => (None, scheme.error, Some(md::c(scheme.error))),
-            ButtonKind::Secondary if selected => {
-                (Some(md::c(scheme.surface_container_highest)), scheme.on_surface, None)
-            }
-            ButtonKind::Secondary => (None, scheme.on_surface, Some(md::c(scheme.outline_variant))),
-            ButtonKind::Ghost => (None, scheme.on_surface_variant, None),
+        let Face { fill, text, lip } = face(self.kind, selected, self.table, t, scheme, planes);
+        // A key that does nothing is not a key: it lies flat, its label dimmed.
+        let lip = lip.filter(|_| !self.disabled);
+        let fill = if self.disabled { fill.map(|_| scheme.surface_container_high) } else { fill }.map(md::c);
+        let label_color = match (self.disabled, self.kind) {
+            (true, ButtonKind::Primary) => md::alpha(scheme.on_surface, 0.55),
+            (true, _) => md::alpha(text, 0.45),
+            (false, _) => md::c(text),
         };
-        let mut label_color = md::c(text);
-        if self.disabled {
-            match self.kind {
-                ButtonKind::Primary | ButtonKind::Destructive => {
-                    fill = Some(md::c(scheme.surface_container_highest));
-                    border = None;
-                }
-                _ => border = border.map(|_| md::alpha(scheme.outline_variant, 0.38)),
-            }
-            // Primary's own label is near-black: on the dimmed fill it would vanish, so it takes the light one.
-            label_color = match self.kind {
-                ButtonKind::Primary => md::alpha(scheme.on_surface, 0.5),
-                _ => md::alpha(text, 0.38),
-            };
+        let height = if self.hero {
+            HERO_H
+        } else if self.large {
+            identity::space::CONTROL_LARGE
         } else {
-            match self.kind {
-                ButtonKind::Secondary if !selected => {
-                    border = Some(md::c(md::lerp(scheme.outline_variant, scheme.on_surface_variant, t)));
-                }
-                ButtonKind::Ghost => {
-                    text = md::lerp(scheme.on_surface_variant, scheme.on_surface, t);
-                    label_color = md::c(text);
-                    if t > 0.0 {
-                        fill = Some(md::alpha(scheme.surface_container_high, t));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let height = dp(if self.large { identity::space::CONTROL_LARGE } else { identity::space::CONTROL });
+            identity::space::CONTROL
+        };
+        let corner = if self.hero { lacquer::CARD } else { lacquer::KEY.min(height * 0.36) };
+        let down = crate::motion::key_down(
+            ElementId::from((self.id.clone(), "press")),
+            v.pressed && !inert && lip.is_some(),
+            window,
+            cx,
+        );
         let leading_icon = if selected && self.icon.is_none() { Some(sprite::ICON_CHECK) } else { self.icon };
-        // A pill wants more air at its round ends than a square button.
-        let pad = if leading_icon.is_some() || self.mark.is_some() { 16.0 } else { 20.0 };
-        // A pill (D-017): the ends are half circles.
-        let radius = r(identity::shape::PILL);
+        let glyph_side = if self.hero { 24.0 } else { identity::space::ICON_SMALL };
+        let pad = match (self.hero, leading_icon.is_some() || self.mark.is_some()) {
+            (true, _) => 26.0,
+            (false, true) => 16.0,
+            (false, false) => 18.0,
+        };
         let mut row = div()
             .relative()
-            .h_full()
             .flex()
             .items_center()
             .justify_center()
-            .gap(dp(8.0))
+            .gap(dp(if self.hero { 12.0 } else { 8.0 }))
             .px(dp(pad))
-            .rounded(radius);
+            .rounded(dp(corner));
+        row = match lip {
+            Some(edge) => {
+                let row = row.h(dp(height - lacquer::LIP)).top(dp(sink(down)));
+                let shadow = if self.table { md::c(planes.shadow) } else { gpui::transparent_black() };
+                row.key_edge(md::c(edge), shadow, down)
+            }
+            None => row.h_full(),
+        };
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
-        if let Some(border) = border {
-            row = hairline_border(row, hairline(window)).border_color(border);
-        }
-        // The state layer over the fill: 8 % hover (eased), 12 % pressed, in the label's colour.
-        let layer = if inert {
-            None
-        } else if v.pressed {
-            Some(md::alpha(text, 0.12))
-        } else if t > 0.0 && self.kind != ButtonKind::Ghost {
-            Some(md::alpha(text, 0.08 * t))
-        } else {
-            None
-        };
-        if let Some(layer) = layer {
-            row = row.child(div().absolute().top_0().left_0().size_full().rounded(radius).bg(layer));
+        // The pointer lightens a key's face; a flat button has its own tint above.
+        if lip.is_some() && t > 0.0 && !inert {
+            row = row.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(dp(corner))
+                    .bg(md::alpha(text, 0.09 * t)),
+            );
         }
         if let Some(width) = self.min_width {
             row = row.min_w(dp(width));
@@ -419,39 +284,29 @@ impl RenderOnce for Button {
         }
         if let Some(icon) = leading_icon {
             let glyph = crate::md::icons::for_sprite(icon).unwrap_or(crate::md::icons::CHECK);
-            row =
-                row.child(crate::md::icons::Icon::new(glyph, label_color).size(identity::space::ICON_SMALL));
+            row = row.child(crate::md::icons::Icon::new(glyph, label_color).size(glyph_side));
         }
-        let label = div()
-            .id_type(identity::typography::TRACK_TITLE)
-            .text_color(label_color)
-            .whitespace_nowrap()
-            .child(self.label.clone());
+        let label = div().text_color(label_color).whitespace_nowrap().child(self.label.clone());
+        let label = if self.hero {
+            label.display(lacquer::CARD_TITLE.at(21.0))
+        } else {
+            label.id_type(identity::typography::TRACK_TITLE).font_weight(geist_weight(600))
+        };
         row = row.child(if self.loading { label.invisible() } else { label });
         if self.loading {
             row = row.child(
-                div()
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0))
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        crate::md::progress::Spinner::new()
-                            .side(identity::space::ICON_SMALL)
-                            .color(label_color),
-                    ),
+                div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                    crate::md::progress::Spinner::new().side(identity::space::ICON_SMALL).color(label_color),
+                ),
             );
         }
         let ring = if self.preview == Preview::Focused {
-            static_ring(identity::shape::PILL)
+            static_ring(corner)
         } else {
-            focus_ring(identity::shape::PILL, wired.focus.clone())
+            focus_ring(corner, wired.focus.clone())
         };
         let on_click = if inert { None } else { self.on_click };
-        let mut outer = wired.element.relative().flex_none().h(height).rounded(radius);
+        let mut outer = wired.element.relative().flex_none().h(dp(height)).rounded(dp(corner));
         if let Some(width) = self.width {
             outer = outer.w(dp(width));
             row = row.w_full();
@@ -464,38 +319,42 @@ impl RenderOnce for Button {
 mod tests {
     use super::*;
 
-    fn visual(hover_t: f32) -> Visual {
-        Visual { hovered: hover_t > 0.0, hover_t, ..Visual::default() }
+    use psytify_design::contrast::{AA_TEXT, contrast_ratio};
+    use psytify_design::identity::world::WORLDS;
+
+    const KINDS: [ButtonKind; 4] =
+        [ButtonKind::Primary, ButtonKind::Secondary, ButtonKind::Ghost, ButtonKind::Destructive];
+
+    /// `over` as it is seen on `ground`.
+    fn seen(over: Rgba, ground: Rgba) -> Rgba {
+        md::lerp(ground, over.with_alpha(255), f32::from(over.a()) / 255.0).with_alpha(255)
     }
 
     #[test]
-    fn the_hover_eases_from_the_rest_look_to_the_hovered_one() {
-        let look = |v: Visual| button_look(ButtonKind::Secondary, v, false, false, false);
-        let rest = Paint::of(look(Visual::default()));
-        let hover = Paint::of(look(visual(1.0)));
-        assert_eq!(Paint::eased(visual(0.0), look), rest);
-        assert_eq!(Paint::eased(visual(1.0), look), hover);
-        // Half way: a fill that was missing at rest is the hovered fill at half opacity.
-        let half = Paint::eased(visual(0.5), look);
-        let fill = half.fill.unwrap_or_default();
-        assert!((fill.a - 0.5).abs() < 1e-3, "fill alpha {}", fill.a);
-        // The ledge never eases: a press is a key.
-        assert_eq!(half.ledge, hover.ledge);
+    fn every_label_reads_on_its_face_in_every_world() {
+        for world in 0..WORLDS.len() {
+            for Look { scheme, planes } in crate::world::looks_of(world) {
+                for (kind, t) in KINDS.into_iter().flat_map(|kind| [(kind, 0.0), (kind, 1.0)]) {
+                    // A flat button lies on a slab, a key brings its own.
+                    let Face { fill, text, .. } = face(kind, false, false, t, scheme, planes);
+                    let ground = fill.map_or(planes.slab, |fill| seen(fill, planes.slab));
+                    let ratio = contrast_ratio(text, ground);
+                    assert!(
+                        ratio >= AA_TEXT,
+                        "{kind:?} at {t} in {}: {ratio:.2}",
+                        crate::world::of(world).key
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_press_snaps_and_the_icon_tint_swaps_at_half_way() {
-        let look = |v: Visual| button_look(ButtonKind::Ghost, v, false, false, false);
-        let pressed = Visual { hovered: true, pressed: true, hover_t: 0.2, ..Visual::default() };
-        assert_eq!(Paint::eased(pressed, look), Paint::of(look(pressed)));
-        assert_eq!(Paint::eased(visual(0.4), look).tint, TEXT_SECONDARY);
-        assert_eq!(Paint::eased(visual(0.6), look).tint, TEXT_PRIMARY);
-    }
-
-    #[test]
-    fn a_missing_colour_mixes_as_the_other_one_transparent() {
-        assert_eq!(mix_opt(None, None, 0.5), None);
-        let a = mix_opt(Some(SURFACE_RAISED), None, 0.25).map(|c| c.a);
-        assert!(a.is_some_and(|a| (a - 0.75).abs() < 1e-3));
+    fn only_keys_have_a_lip() {
+        let Look { scheme, planes } = crate::world::look();
+        let lip = |kind, selected, table| face(kind, selected, table, 0.0, scheme, planes).lip.is_some();
+        assert!(lip(ButtonKind::Primary, false, false) && lip(ButtonKind::Secondary, false, true));
+        assert!(!lip(ButtonKind::Secondary, false, false) && !lip(ButtonKind::Secondary, true, true));
+        assert!(!lip(ButtonKind::Ghost, false, true) && !lip(ButtonKind::Destructive, false, false));
     }
 }

@@ -45,7 +45,7 @@ use crate::components::button::Button;
 use crate::components::frame::{Flow, Frame, TileGrid, measure};
 use crate::components::indicators::PlayState;
 use crate::components::navigation::{Tab, Tabs};
-use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
+use crate::components::page_header::{HeaderArt, PageHeader, head_button, hero_button};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{Note, note_at, title_at};
 use crate::components::source_row::{SourceData, SourceRow};
@@ -53,6 +53,7 @@ use crate::components::tile::AlbumTile;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::lacquer::Place;
 use crate::theme::{TypeStyle, col, dp};
 
 /// Tracks per column of *Popolari*; «Mostra altri» shows them all.
@@ -283,6 +284,11 @@ impl EventEmitter<PageEvent> for ArtistPage {}
 
 impl ArtistPage {
     /// This view's equalizer spot, for `Shell`'s layer.
+    /// The portrait on the page: the window enters its world.
+    pub fn art_url(&self) -> Option<SharedString> {
+        self.portrait.clone()
+    }
+
     pub fn spot(&self) -> PlayingSpot {
         self.spot.clone()
     }
@@ -626,8 +632,10 @@ impl ArtistPage {
         let mut header =
             PageHeader::new(HeaderArt::Round(self.portrait.clone()), "Artista", artist.name.clone())
                 .margin(self.frame.margin())
-                .cover_head()
                 .room(self.frame.frame.inner)
+                .sets_behind_list(self.rows.get(1..3).is_some_and(|first| {
+                    first.iter().all(|row| matches!(row, Row::Popular(_) | Row::Track(_)))
+                }))
                 .meta(self.meta.clone());
         let can_play =
             self.extras.as_ref().is_some_and(|extras| !extras.top.is_empty()) || !self.tracks.is_empty();
@@ -639,8 +647,7 @@ impl ArtistPage {
             name: artist.name.clone(),
             cover_url: self.portrait.as_ref().map(ToString::to_string),
         };
-        let mut follow = Button::new("artist-follow", if self.following { "Segui già" } else { "Segui" })
-            .secondary()
+        let mut follow = head_button("artist-follow", if self.following { "Segui già" } else { "Segui" })
             .selected(self.following);
         if !self.following {
             follow = follow.icon(sprite::ICON_USER_PLUS);
@@ -649,13 +656,11 @@ impl ArtistPage {
             cx.emit(PageEvent::ToggleFollow(Box::new(followed.clone())));
         })));
         if let Some(track) = self.radio.clone() {
-            header = header.action(
-                Button::new("artist-radio", "Radio").secondary().icon(sprite::ICON_RADIO).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.core.read(cx).playback(PlaybackCmd::StartRadio(Box::new(track.clone())));
-                    }),
-                ),
-            );
+            header = header.action(head_button("artist-radio", "Radio").icon(sprite::ICON_RADIO).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.core.read(cx).playback(PlaybackCmd::StartRadio(Box::new(track.clone())));
+                }),
+            ));
         }
         match (&self.batch, self.download_label) {
             // While the batch downloads, the count replaces the icon.
@@ -721,7 +726,7 @@ impl ArtistPage {
                 div()
                     .px(dp(margin))
                     .pb(dp(SPACE_5))
-                    .child(Tabs::new(tabs, selected).pills().on_select(move |ix, _, cx| {
+                    .child(Tabs::new(tabs, selected).on_select(move |ix, _, cx| {
                         let filter = Discography::ALL.get(ix).copied().unwrap_or_default();
                         entity.update(cx, |this, cx| this.set_filter(filter, cx)).ok();
                     }))
@@ -729,7 +734,7 @@ impl ArtistPage {
             }
             Row::Popular(line) => self.popular_line(line, cx),
             Row::Releases(start) => self.releases_row(start, cx),
-            Row::ExtrasLoading => skeleton_row(margin).into_any_element(),
+            Row::ExtrasLoading => self.frame.slice(Place::of(ix, EXTRAS_SKELETON), skeleton_row(SPACE_3)),
             Row::ExtrasFailed => {
                 note_at(Note::error("Il catalogo ufficiale non risponde: riprova più tardi."), margin)
                     .into_any_element()
@@ -737,7 +742,9 @@ impl ArtistPage {
             Row::Empty => {
                 note_at(Note::empty("Il catalogo non ha brani di questo artista."), margin).into_any_element()
             }
-            Row::Track(position) => self.frame.row(self.track_row(position, cx)?),
+            Row::Track(position) => {
+                self.frame.slice(Place::of(position, self.tracks.len()), self.track_row(position, cx)?)
+            }
             Row::Related => self.related_row(cx),
             Row::About => self.about_card(cx),
             Row::Credit(position) => {
@@ -756,6 +763,11 @@ impl ArtistPage {
             Some(
                 SourceRow::new(("artist-popular", position), self.popular.get(position)?.clone())
                     .busy(self.importing(item))
+                    .missing(self.external.is_missing(item.source, &item.id))
+                    .playing(
+                        super::track_list::item_playing(&self.external.links, item, self.now),
+                        &self.spot,
+                    )
                     .on_rest(super::track_list::prefetch(&self.core, item))
                     .on_menu(cx.listener({
                         let item = item.clone();
@@ -776,11 +788,12 @@ impl ArtistPage {
                     .into_any_element(),
             )
         });
-        flow.row(self.frame.margin() - SPACE_3, cells).into_any_element()
+        let lines = self.rows.iter().filter(|row| matches!(row, Row::Popular(_))).count();
+        self.frame.slice(Place::of(line, lines), flow.row(0.0, cells))
     }
 
     fn importing(&self, item: &SourceItem) -> bool {
-        self.external.importing(item.source, &item.id)
+        self.external.opening(item.source, &item.id)
     }
 
     /// A row of discography tiles: a click opens the album (the source page).
@@ -859,7 +872,7 @@ impl ArtistPage {
                 div().max_w(measure(TYPE_META)).flex().flex_col().gap(dp(SPACE_3)).children(lines).child(
                     div().pt(dp(SPACE_3)).flex().child(
                         Button::new("artist-search", format!("Cerca altro di {name}"))
-                            .secondary()
+                            .table()
                             .icon(sprite::ICON_SEARCH)
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.emit(PageEvent::Search(name.clone().into()));
@@ -928,11 +941,8 @@ impl Render for ArtistPage {
         // The spot is marked again in this frame's paint, if the playing row is visible.
         self.spot.clear();
         self.frame.begin(window, Some(&self.list));
-        let page = div()
-            .relative()
-            .size_full()
-            .bg(crate::theme::md::window())
-            .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
+        let page =
+            div().relative().size_full().child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(self.frame.frame)),
             Shown::Failed(error) => page.child(failure(

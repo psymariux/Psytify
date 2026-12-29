@@ -613,3 +613,92 @@ Owner request (Italian): «forse questo nero così dà troppo contrasto», «mig
 - **The clip button keeps its place**, dimmed for a song without a clip, so the buttons beside it no longer jump.
 
 **Scope:** desktop only. **Status:** implemented; looked at in headless Weston with sample data.
+
+## D-057 (2026-12-29) «Meridiana»: a table in the sun (owner request, desktop)
+
+Owner request (Italian): «rivoluziona e rendemi fiero e fa che sia spettacolare», with leave to go beyond the older design
+rules of this repository. Three directions were built and photographed (`docs/design/worlds/`); the owner left the choice
+to an evaluation, which took **A, «Meridiana»**: records on a table, under one hard sun.
+
+- **The window is quiet, the colour is on things.** Porcelain by day, warm black lacquer by night (`Light::{Day, Night}`),
+  the same for every record; `Light::Black` for OLED. A first version filled the whole window with the world's colour: the
+  owner did not like it («i colori non sono granché, soprattutto chiaro e scuro»), so colour stays on page heads, the
+  primary key, the row that plays and what is chosen. In full screen it is the table: the whole window by day, what the
+  lamp lights by night (`Light::Full`).
+- **Ten worlds, tuned by hand** (`identity::world`), the house is **Kaki**. A cover never gives its colour to the
+  interface: it chooses the nearest world, so a badly printed sleeve cannot make an ugly window. A cover without colour
+  takes Sand. Every pair of text and ground is tested for AA.
+- **Lacquer** (`identity::lacquer`). Slabs with a lower lip and one hard shadow to the lower right; keys that go down when
+  pressed. No blur, no glow, no gradient but the fade at the end of a list.
+- **Records.** An album is a sleeve with its record, a playlist a crate or a printed sleeve, an artist a large record. The
+  playlists the catalogue's editors keep are printed in one colour each, always the same.
+- **Type.** Gabarito (SIL OFL) for titles, Geist for the rest.
+- **Kaki, the persimmon**, keeps the DJ, the empty states and the errors. It is official art and is not redrawn.
+- **Full screen: one place, three faces.** «Normale» (the turntable), «Videoclip», «Scena 3D», one click apart in the title
+  bar, the choice kept (also in *Settings › Riproduzione*). The controls stay where they are in all three. The 3D scene is
+  loaded only while it is looked at.
+- **The clip has the whole window** (owner: «con videoclip il video clip è fullscreen un po' come prima»). It grows out of
+  the sleeve, the lights go down, and the window's own bars slide in with the pointer. The title shows for 6 s in the
+  song's colour. Between two songs the turntable comes back.
+- **Nothing moves** when the music is stopped or the window is hidden, or with reduced motion.
+
+**Replaces** D-053 (graphite window), D-055 (cover light, one sheet) and D-056 (planes) on the desktop, and the parts of
+D-024, D-027 and D-032 about how the player, the clip and the full screen look. The solco of D-055 stays: it is the seek
+line and the groove of the records. **Scope:** desktop only; phones keep the canonical palette.
+
+**Status:** implemented. Looked at in headless Weston, with test data and on the live server, mostly at 1440x900. What was
+not looked at is listed in [`worlds/README.md`](worlds/README.md).
+
+## D-058 (2026-12-29) Whose music it is; Spotify as a source (owner request)
+
+Owner request (Italian): the songs «sembrano monopolizzati dal singolo utente», there are «playlist che nessuno vuole o
+canzoni che non si aprono», and «implementiamo il sistema fonti Spotify».
+
+- **The Home no longer shows what the server's users imported last**: with few users that is one person's listening. For a
+  new listener it opens on their country's official chart, the DJ and the playlists the catalogue's editors keep; with
+  time it is made of the listener's own artists. The mixes too use only the listener's artists (core, so phones as well).
+- **Search is one list**: the song asked for first, then its versions; karaoke, tributes and strangers' playlists stay out
+  unless they are asked for.
+- **A song no source has now is said to be so**: faded in the lists for ten minutes, skipped by the queue, with a notice.
+- **Spotify is a library, not a source of audio.** The playlists, albums and likes are read through Spotify's web-player
+  session (`sp_dc` cookie, TOTP web-player token and GraphQL Pathfinder, plus REST for `/me` and top tracks, following
+  the protocol of PabloSoage/Rustify); no developer Client ID or Premium subscription is required, and each song is
+  played from our backend. **Rejected:** taking the audio from Spotify itself, as other clients do. It means breaking
+  its copy protection.
+
+**Status:** implemented and tested. The Spotify sign-in was tested against a local stand-in only, not with a real account.
+
+## D-059 (2026-12-29) Kaki is the logo, and the DJ is redrawn (owner request)
+
+Owner request (Italian): «potresti rifare il logo di Psytify per il nuovo stile… forse pure la mascotte ci sta», with
+leave to redraw the mascot.
+
+- **The mark is Kaki**, the persimmon the house world is named after: a fuyu persimmon with its calyx, headphones and
+  closed, listening eyes. It keeps the face language of Kiku (the winged closed lid) and gives the brand one character
+  for the logo and the DJ. In the window it stays one colour; in colour on the app icon, the DJ and the README.
+- **The app icon is the fruit itself**: the tile is the persimmon, the headphones hold its sides. It reads at 16 px,
+  where a mark on a dark tile did not.
+- **The DJ is redrawn** in the same flat lacquer as «Meridiana» (D-057): hard shadow, a lacquer rim so that it stands
+  out on a ground of its own colour, floating paws and feet, two poses in one box. This revises «It is official art and
+  is not redrawn» (D-057), at the owner's request.
+- **Wordmark** in Gabarito Black, a small persimmon for the dot of the "i". The README banner is a sleeve and its record.
+- Drawn by code (`design/tools/kaki.py`, `dj.py`), no generated picture and no third-party asset. Colours are those of
+  `identity::world`; no new colour. Rules and sizes: `design/assets/brand/LOGO.md`.
+- **Scope:** every platform's icons and the desktop; the phones keep their palette, and Android's intro draws the new
+  mark.
+
+**Rejected** (drawn and compared at their real sizes): the calyx seen from above as a crest (reads as a flower, not as
+music); a record with the persimmon on its label (illegible small); a "P" made of a record and a stem (anybody's).
+
+**Status:** implemented; looked at in headless Weston (title bar, DJ page by day and night, opening animation, an error
+page). **Not looked at:** a real launcher on Android or iOS, the Windows taskbar, the tray on a real panel.
+
+## D-060 (2026-12-29) When Wrapped may play (owner report)
+
+Owner report (Italian): «esce sempre Lose Yourself a caso». The story page listened to the core from startup, so its
+soundtrack (the most played song, D-042) started from a page nobody had opened and replaced the queue.
+
+- The song still starts when the listener **opens** the story, and only then.
+- **It never takes the place of what is playing**, as on the phones.
+
+**Status:** implemented on desktop; reproduced before and checked after in headless Weston.

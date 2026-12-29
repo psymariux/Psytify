@@ -197,6 +197,34 @@ pub struct Config {
 
 /// The fields of `config.json` that the core knows. The interface-only preferences (the last
 /// screen, the open panel, the music video in the panel, the dedicated video tab) are not
+/// Where songs, albums and playlists in Search come from. Audio still comes from the Psytify
+/// backend, song by song.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogSource {
+    /// Spotify's web-player catalog (works even without logging in, like Rustify).
+    #[default]
+    Spotify,
+    /// The Psytify server's built-in catalog (Deezer / server metadata).
+    Server,
+}
+
+impl CatalogSource {
+    pub const ALL: [Self; 2] = [Self::Spotify, Self::Server];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spotify => "Spotify",
+            Self::Server => "Catalogo server",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The core's own configuration, kept in `config.json`. Frontends' own preferences do not go
 /// here: each frontend keeps them in [`Config::ui`], with the names they always had.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -275,6 +303,9 @@ pub struct CoreConfig {
     /// Interface language.
     #[serde(default)]
     pub locale: crate::locale::Locale,
+    /// Where Search looks up songs, albums and playlists (Spotify by default).
+    #[serde(default, skip_serializing_if = "CatalogSource::is_default")]
+    pub catalog_source: CatalogSource,
 }
 
 fn default_share_base_url() -> String {
@@ -319,6 +350,7 @@ impl Default for CoreConfig {
             now_panel_width: None,
             share_base_url: default_share_base_url(),
             locale: crate::locale::Locale::default(),
+            catalog_source: CatalogSource::default(),
         }
     }
 }

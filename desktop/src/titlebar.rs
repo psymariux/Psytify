@@ -1,29 +1,32 @@
-//! Client-side title bar (CSD decorations, Wayland and X11): mark, history (Indietro and Avanti, lit only
-//! if there is a step), drag region, top-right utility cluster (Impostazioni, Novità with unread count,
-//! and the account pill), vertical separator, window controls, plus the window's resize edges.
+//! Client-side title bar (CSD decorations, Wayland and X11), printed on the table: mark, history (Indietro and
+//! Avanti, lit only if there is a step), the search, always there, a drag region, the light of the room, Novità with
+//! its unread count, Impostazioni, the account and the window controls, plus the window's resize edges.
 
+use crate::components::press::Press as _;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Div, Entity, HitboxBehavior, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, ResizeEdge, SharedString, Size, StatefulInteractiveElement,
-    Styled, Window, WindowControlArea, canvas, div, point, px,
+    MouseButton, ParentElement, Pixels, Point, ResizeEdge, SharedString, Size, Styled, Window,
+    WindowControlArea, canvas, div, point, px,
 };
-use psytify_design::tokens::color::{SURFACE_CHROME, TEXT_TERTIARY};
+use psytify_design::identity::lacquer::{CARD, KEY};
+use psytify_design::tokens::color::TEXT_TERTIARY;
 use psytify_design::tokens::size::ICON_BUTTON;
 use psytify_design::tokens::size::cover::AVATAR_S;
 use psytify_design::tokens::space::SPACE_3;
 use psytify_design::tokens::type_::TYPE_META;
 use psytify_design::{identity, sprite};
 
+use crate::app::stage_face::Face;
 use crate::app::window_mode::{self, Button};
 use crate::components::IconButton;
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
-use crate::components::navigation::{SOFT_HOVER, SOFT_PRESSED, SOFT_SELECTED};
 use crate::components::search_field::SearchField;
-use crate::components::separator::Separator;
+use crate::components::segments::Segments;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::md::icons::{self, Glyph, Icon};
+use crate::md::lacquer::{Lacquer as _, sink};
 use crate::md::shape::inset_ring;
 use crate::theme::md;
 use crate::theme::{IdText, TypeStyle, col, dp, geist_weight, r};
@@ -162,6 +165,29 @@ pub struct TitleBarState {
     pub on_settings: Option<OnClose>,
     /// Opens the user's profile or sign-in.
     pub on_account: Option<OnClose>,
+    /// Day to night and back.
+    pub on_light: Option<OnClose>,
+    /// The width of the column under the mark and the history (the sidebar's), in dp: the search starts after it,
+    /// on the page's own left edge.
+    pub lead: f32,
+    /// In full screen: the way back and what the picture is, in the place of the history and the search.
+    pub stage: Option<StageKeys>,
+    /// It lies on a clip, not on the table: what is printed on the table stands on a slab of its own.
+    pub over_clip: bool,
+}
+
+/// What choosing a face does.
+pub type OnFace = std::rc::Rc<dyn Fn(Face, &mut Window, &mut App)>;
+
+/// The keys of the full screen in the title bar.
+pub struct StageKeys {
+    pub on_leave: OnClose,
+    /// What the picture can be for this song, and what it is. One alone needs no key.
+    pub faces: Vec<Face>,
+    pub face: Face,
+    /// The face chosen is still on its way: the clip's first frame.
+    pub waiting: bool,
+    pub on_face: OnFace,
 }
 
 /// The account to the right of the search (also in the gallery).
@@ -193,9 +219,9 @@ pub fn account(chip: AccountChip, on_account: Option<OnClose>) -> Option<AnyElem
                 .items_center()
                 .justify_center()
                 .cursor(CursorStyle::PointingHand)
-                .child(Cover::new(AVATAR_S).url(avatar).circle());
+                .child(Cover::new(AVATAR_S).url(avatar).named(name.clone()).circle());
             if let Some(open) = on_account {
-                element = element.on_click(move |_, window, cx| open(window, cx));
+                element = element.on_press(move |_, window, cx| open(window, cx));
             }
             Some(
                 with_tooltip(element, SharedString::from(format!("Il tuo profilo · {name}")), None)
@@ -205,32 +231,32 @@ pub fn account(chip: AccountChip, on_account: Option<OnClose>) -> Option<AnyElem
     }
 }
 
-/// The title bar with the hairline under it (the gallery).
+/// The title bar on its table (the gallery).
 pub fn title_bar(state: TitleBarState, window: &mut Window, cx: &mut App) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .bg(col(SURFACE_CHROME))
-        .child(title_row(state, window, cx))
-        .child(Separator::horizontal())
-        .into_any_element()
+    div().flex().flex_col().flex_none().bg(md::room()).child(title_row(state, window, cx)).into_any_element()
 }
 
-/// Height of the title bar: the background strip above the planes.
-pub const TITLE_H: f32 = 44.0;
+/// Height of the title bar: the strip of table above the slabs.
+pub const TITLE_H: f32 = 60.0;
 
 /// Where the Psytify mark sits in the title bar: its left edge and its side, dp. The opening animation lands there.
-pub const MARK_LEFT: f32 = 20.0;
-pub const MARK_SIDE: f32 = 16.0;
+pub const MARK_LEFT: f32 = 24.0;
+pub const MARK_SIDE: f32 = 26.0;
+/// The mark, the history and the gaps between them.
+const LEAD_MIN: f32 = 142.0;
 
-const UTILITY_BUTTON: f32 = 32.0;
-const UTILITY_GLYPH: f32 = 18.0;
-const UTILITY_AVATAR: f32 = 28.0;
+/// The slab under the utilities and the window's keys on a clip.
+const OVER_CLIP_H: f32 = 44.0;
 
-/// A small window or history button of the title bar (28 dp).
+const UTILITY_BUTTON: f32 = 36.0;
+const UTILITY_GLYPH: f32 = 20.0;
+const UTILITY_AVATAR: f32 = 30.0;
+/// The widest the search grows.
+const SEARCH_W: f32 = 440.0;
+
+/// A small window or history button of the title bar.
 fn bar_button(id: &'static str, icon: &'static str, tip: &'static str, keys: Option<&str>) -> IconButton {
-    IconButton::new(id, icon).size(28.0).tooltip(tip, keys)
+    IconButton::new(id, icon).size(32.0).bright().tooltip(tip, keys)
 }
 
 fn to_on_click(handler: Option<OnClose>) -> Option<OnClick> {
@@ -240,7 +266,20 @@ fn to_on_click(handler: Option<OnClose>) -> Option<OnClick> {
     })
 }
 
-/// A 32 dp circular utility action in the title bar's top-right cluster (Impostazioni, Novità).
+/// What a thing printed on the table is filled with: nothing at rest, a tint of the ink under the pointer and while
+/// its page is open.
+fn table_fill(v: crate::components::control::Visual, active: bool, always: bool) -> Option<gpui::Hsla> {
+    let scheme = md::scheme();
+    if v.pressed || active {
+        Some(md::c(scheme.surface_container_highest))
+    } else if always {
+        Some(md::c(md::lerp(scheme.surface_container_high, scheme.surface_container_highest, v.hover_t)))
+    } else {
+        (v.hover_t > 0.0).then(|| md::alpha(scheme.surface_container_high, v.hover_t))
+    }
+}
+
+/// A round utility action in the title bar's top-right cluster (Luce, Novità, Impostazioni).
 #[allow(clippy::too_many_arguments)]
 fn utility_button(
     id: &'static str,
@@ -252,23 +291,8 @@ fn utility_button(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let scheme = md::scheme();
     let wired = wire(&gpui::ElementId::Name(id.into()), handler.is_none(), Preview::Live, window, cx);
     let v = wired.visual;
-    let fill = if v.pressed {
-        Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
-    } else if active {
-        Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t))
-    } else if v.hover_t > 0.0 {
-        Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
-    } else {
-        None
-    };
-    let color = md::c(if active || v.hover_t > 0.5 || v.pressed {
-        scheme.on_surface
-    } else {
-        scheme.on_surface_variant
-    });
     let mut button = wired
         .element
         .relative()
@@ -278,9 +302,9 @@ fn utility_button(
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(glyph, color).size(UTILITY_GLYPH))
+        .child(Icon::new(glyph, md::on_surface()).size(UTILITY_GLYPH))
         .child(inset_ring(identity::shape::ROUND, wired.focus.clone(), v.force_ring));
-    if let Some(fill) = fill {
+    if let Some(fill) = table_fill(v, active, false) {
         button = button.bg(fill);
     }
     let button = with_tooltip(with_click(button, to_on_click(handler)), tip, None);
@@ -294,14 +318,14 @@ fn utility_button(
         .child(
             div()
                 .absolute()
-                .top(dp(-2.0))
-                .right(dp(-2.0))
+                .top(dp(-1.0))
+                .right(dp(-3.0))
                 .child(Badge::new(count.min(99).to_string(), BadgeKind::Count)),
         )
         .into_any_element()
 }
 
-/// Top-right Moonlit account pill: circular 28 dp avatar + user name, «Accedi», or spinner while signing in.
+/// The account at the end of the utilities: the avatar and the name, «Accedi», or the spinner while signing in.
 fn account_pill(
     chip: AccountChip,
     active: bool,
@@ -309,124 +333,96 @@ fn account_pill(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let scheme = md::scheme();
-    match chip {
-        AccountChip::Hidden => None,
-        AccountChip::Working => {
-            let pill = div()
-                .id("title-account-working")
-                .flex_none()
-                .h(dp(UTILITY_BUTTON))
-                .px(dp(identity::space::S3))
-                .rounded(r(identity::shape::PILL))
-                .bg(md::alpha(scheme.on_surface, SOFT_HOVER))
-                .flex()
-                .items_center()
-                .gap(dp(identity::space::S2))
-                .child(
-                    crate::md::progress::Spinner::new().side(identity::space::ICON_SMALL).color(md::soft()),
-                )
-                .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .text_color(md::soft())
-                        .child("Accesso…"),
-                );
-            Some(with_tooltip(pill, "Accesso in corso…", None).into_any_element())
-        }
-        AccountChip::SignedOut => {
-            let wired = wire(
-                &gpui::ElementId::Name("title-account".into()),
-                on_account.is_none(),
-                Preview::Live,
-                window,
-                cx,
-            );
-            let v = wired.visual;
-            let fill = if v.pressed {
-                md::alpha(scheme.on_surface, SOFT_PRESSED)
-            } else if active {
-                md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t)
-            } else if v.hover_t > 0.0 {
-                md::alpha(scheme.on_surface, SOFT_HOVER + SOFT_HOVER * v.hover_t)
-            } else {
-                md::alpha(scheme.on_surface, SOFT_HOVER)
-            };
-            let pill = wired
-                .element
-                .relative()
-                .flex_none()
-                .h(dp(UTILITY_BUTTON))
-                .px(dp(identity::space::S3))
-                .rounded(r(identity::shape::PILL))
-                .bg(fill)
-                .flex()
-                .items_center()
-                .gap(dp(6.0))
-                .child(Icon::new(icons::PERSON, md::c(scheme.on_surface)).size(identity::space::ICON_SMALL))
-                .child(
-                    div()
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .font_weight(geist_weight(500))
-                        .text_color(md::c(scheme.on_surface))
-                        .child("Accedi"),
-                )
-                .child(inset_ring(identity::shape::PILL, wired.focus.clone(), v.force_ring));
-            Some(
-                with_tooltip(with_click(pill, to_on_click(on_account)), "Accedi a Psytify", None)
-                    .into_any_element(),
-            )
-        }
-        AccountChip::SignedIn { avatar, name } => {
-            let wired = wire(
-                &gpui::ElementId::Name("title-account".into()),
-                on_account.is_none(),
-                Preview::Live,
-                window,
-                cx,
-            );
-            let v = wired.visual;
-            let fill = if v.pressed {
-                md::alpha(scheme.on_surface, SOFT_PRESSED)
-            } else if active {
-                md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.5 * v.hover_t)
-            } else if v.hover_t > 0.0 {
-                md::alpha(scheme.on_surface, SOFT_HOVER + SOFT_HOVER * v.hover_t)
-            } else {
-                md::alpha(scheme.on_surface, SOFT_HOVER)
-            };
-            let pill = wired
-                .element
-                .relative()
-                .flex_none()
-                .h(dp(UTILITY_BUTTON))
-                .pl(dp(2.0))
-                .pr(dp(identity::space::S3))
-                .rounded(r(identity::shape::PILL))
-                .bg(fill)
-                .flex()
-                .items_center()
-                .gap(dp(identity::space::S2))
-                .child(Cover::new(UTILITY_AVATAR).url(avatar).circle())
-                .child(
-                    div()
-                        .max_w(dp(160.0))
-                        .id_type(identity::typography::SECONDARY_BODY)
-                        .font_weight(geist_weight(500))
-                        .text_color(md::c(scheme.on_surface))
-                        .truncate()
-                        .child(name.clone()),
-                )
-                .child(inset_ring(identity::shape::PILL, wired.focus.clone(), v.force_ring));
-            let tip = SharedString::from(format!("Il tuo profilo · {name}"));
-            Some(with_tooltip(with_click(pill, to_on_click(on_account)), tip, None).into_any_element())
-        }
+    let (lead, label, tip): (AnyElement, SharedString, SharedString) = match chip {
+        AccountChip::Hidden => return None,
+        AccountChip::Working => (
+            crate::md::progress::Spinner::new()
+                .side(identity::space::ICON_SMALL)
+                .color(md::on_surface())
+                .into_any_element(),
+            "Accesso…".into(),
+            "Accesso in corso…".into(),
+        ),
+        AccountChip::SignedOut => (
+            Icon::new(icons::PERSON, md::on_surface()).size(identity::space::ICON_SMALL).into_any_element(),
+            "Accedi".into(),
+            "Accedi a Psytify".into(),
+        ),
+        AccountChip::SignedIn { avatar, name } => (
+            Cover::new(UTILITY_AVATAR).url(avatar).named(name.clone()).circle().into_any_element(),
+            name.clone(),
+            format!("Il tuo profilo · {name}").into(),
+        ),
+    };
+    let wired =
+        wire(&gpui::ElementId::Name("title-account".into()), on_account.is_none(), Preview::Live, window, cx);
+    let v = wired.visual;
+    let avatar = tip.starts_with("Il tuo profilo");
+    let mut pill = wired
+        .element
+        .relative()
+        .flex_none()
+        .h(dp(UTILITY_BUTTON))
+        .pl(dp(if avatar { (UTILITY_BUTTON - UTILITY_AVATAR) / 2.0 } else { 12.0 }))
+        .pr(dp(14.0))
+        .rounded(r(identity::shape::PILL))
+        .flex()
+        .items_center()
+        .gap(dp(identity::space::S2))
+        .child(lead)
+        .child(
+            div()
+                .max_w(dp(140.0))
+                .id_type(identity::typography::SECONDARY_BODY)
+                .font_weight(geist_weight(500))
+                .text_color(md::on_surface())
+                .truncate()
+                .child(label),
+        )
+        .child(inset_ring(identity::shape::PILL, wired.focus.clone(), v.force_ring));
+    if let Some(fill) = table_fill(v, active, true) {
+        pill = pill.bg(fill);
     }
+    Some(with_tooltip(with_click(pill, to_on_click(on_account)), tip, None).into_any_element())
 }
 
-/// The title bar's row, [`TITLE_H`] high, flat on the background (D-013): the 16 dp Psytify mark and the
-/// history at the start, the top-right utility cluster (Impostazioni, Novità, account pill),
-/// a subtle vertical separator and the window controls at the end. `Shell` keeps it in a cached view.
+/// The way back from the full screen: where the listener is, with an arrow down to the bar. It is a key of lacquer: under
+/// it the pool of light comes and goes.
+fn leave_pill(leave: OnClose, window: &mut Window, cx: &mut App) -> AnyElement {
+    let wired = wire(&gpui::ElementId::Name("title-leave".into()), false, Preview::Live, window, cx);
+    let v = wired.visual;
+    let planes = md::planes();
+    let down = if v.pressed { 1.0 } else { 0.0 };
+    let face = if v.hover_t > 0.0 { md::lerp(planes.slab, planes.raised, v.hover_t) } else { planes.slab };
+    let pill = wired
+        .element
+        .relative()
+        .top(dp(sink(down)))
+        .flex_none()
+        .h(dp(UTILITY_BUTTON))
+        .pl(dp(10.0))
+        .pr(dp(16.0))
+        .rounded(dp(KEY))
+        .bg(md::c(face))
+        .key_edge(md::c(planes.lip), md::c(planes.shadow), down)
+        .flex()
+        .items_center()
+        .gap(dp(6.0))
+        .child(Icon::new(icons::KEYBOARD_ARROW_DOWN, md::on_surface()).size(UTILITY_GLYPH))
+        .child(
+            div()
+                .id_type(identity::typography::BODY)
+                .font_weight(geist_weight(500))
+                .text_color(md::on_surface())
+                .child("In riproduzione"),
+        )
+        .child(inset_ring(KEY, wired.focus.clone(), v.force_ring));
+    with_tooltip(with_click(pill, to_on_click(Some(leave))), "Riduci", Some("Esc".into())).into_any_element()
+}
+
+/// The title bar's row, [`TITLE_H`] high, printed on the table: the mark and the history over the sidebar, the
+/// search over the page's left edge, the utilities and the window controls at the end. `Shell` keeps it in a cached
+/// view.
 pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div {
     let on_close = state.on_close;
     let history = |id, icon, label, keys, handler: Option<OnClose>| {
@@ -458,7 +454,7 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
                 window.start_window_move();
             }
         })
-        .on_click(|event, window, _| {
+        .on_press(|event, window, _| {
             if event.click_count() >= 2 {
                 // Full screen: the double click leaves it; otherwise it maximizes or restores.
                 if window.is_fullscreen() {
@@ -468,7 +464,9 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
                 }
             }
         });
-    let _ = (state.search, state.playing, state.on_sidebar);
+    let _ = (state.playing, state.on_sidebar);
+    let (light_glyph, light_tip) =
+        if crate::world::is_day() { (icons::MOON, "Fai notte") } else { (icons::SUN, "Fai giorno") };
     let news_on = state.active == TitleUtility::News;
     let settings_on = state.active == TitleUtility::Settings;
     let account_on = match state.account {
@@ -480,17 +478,8 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .flex_none()
         .flex()
         .items_center()
-        .gap(dp(6.0))
-        .child(utility_button(
-            "title-settings",
-            icons::SETTINGS,
-            "Impostazioni",
-            settings_on,
-            None,
-            state.on_settings,
-            window,
-            cx,
-        ))
+        .gap(dp(4.0))
+        .child(utility_button("title-light", light_glyph, light_tip, false, None, state.on_light, window, cx))
         .child(utility_button(
             "title-news",
             icons::NOTIFICATIONS,
@@ -501,8 +490,73 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
             window,
             cx,
         ))
+        .child(utility_button(
+            "title-settings",
+            icons::SETTINGS,
+            "Impostazioni",
+            settings_on,
+            None,
+            state.on_settings,
+            window,
+            cx,
+        ))
         .children(account_pill(state.account, account_on, state.on_account, window, cx));
-    let divider = div().flex_none().h(dp(18.0)).mx(dp(4.0)).child(Separator::vertical());
+    let over = state.over_clip;
+    let mark = div().flex_none().mr(dp(14.0)).size(dp(MARK_SIDE));
+    let mark = if over { mark } else { mark.child(crate::md::brand::mark_small(MARK_SIDE)) };
+    let lead = div().flex_none().pl(dp(MARK_LEFT)).flex().items_center().child(mark);
+    let (lead, middle) = match state.stage {
+        Some(StageKeys { on_leave, faces, face, waiting, on_face }) => {
+            let lead = lead.child(leave_pill(on_leave, window, cx));
+            let keys = (faces.len() > 1).then(|| {
+                let chosen = faces.iter().position(|one| *one == face).unwrap_or(0);
+                let labels: Vec<_> = faces.iter().map(|one| one.label()).collect();
+                Segments::new("stage-face", labels, chosen).table().waiting(waiting).on_select(
+                    move |ix, window, cx| {
+                        if let Some(face) = faces.get(ix) {
+                            on_face(*face, window, cx);
+                        }
+                    },
+                )
+            });
+            (lead.children(keys.map(|keys| div().ml(dp(14.0)).child(keys))), None)
+        }
+        None => (
+            lead.w(dp(state.lead.max(LEAD_MIN)))
+                .child(history(
+                    "nav-back",
+                    sprite::ICON_CHEVRON_LEFT,
+                    "Indietro",
+                    "Alt ←",
+                    state.history.on_back,
+                ))
+                .child(history(
+                    "nav-fwd",
+                    sprite::ICON_CHEVRON_RIGHT,
+                    "Avanti",
+                    "Alt →",
+                    state.history.on_forward,
+                )),
+            Some(div().flex_1().min_w(dp(180.0)).max_w(dp(SEARCH_W)).child(state.search)),
+        ),
+    };
+    let keys = div()
+        .flex_none()
+        .ml(dp(10.0))
+        .flex()
+        .items_center()
+        .child(
+            bar_button("win-min", sprite::ICON_MINIMIZE, "Riduci a icona", None)
+                .on_click(|_, window, _| window.minimize_window()),
+        )
+        .child(window_button(window))
+        .child(
+            bar_button("win-close", sprite::ICON_WINDOW_CLOSE, "Chiudi", None)
+                .on_click(move |_, window, cx| on_close(window, cx)),
+        );
+    let tail = div().flex_none().flex().items_center().child(cluster).child(keys);
+    // The slab goes round them: they stay where they are.
+    let tail = if over { tail.mr(dp(-6.0)).px(dp(6.0)).h(dp(OVER_CLIP_H)).floating(CARD) } else { tail };
     div()
         .relative()
         .w_full()
@@ -510,24 +564,11 @@ pub fn title_row(state: TitleBarState, window: &mut Window, cx: &mut App) -> Div
         .flex_none()
         .flex()
         .items_center()
-        .gap(dp(4.0))
-        .pl(dp(MARK_LEFT))
-        .pr(dp(12.0))
-        .child(div().flex_none().mr(dp(8.0)).child(crate::md::brand::mark_small(MARK_SIDE)))
-        .child(history("nav-back", sprite::ICON_CHEVRON_LEFT, "Indietro", "Alt ←", state.history.on_back))
-        .child(history("nav-fwd", sprite::ICON_CHEVRON_RIGHT, "Avanti", "Alt →", state.history.on_forward))
+        .pr(dp(14.0))
+        .child(lead)
+        .children(middle)
         .child(drag)
-        .child(cluster)
-        .child(divider)
-        .child(
-            bar_button("win-min", sprite::ICON_MINIMIZE, "Riduci a icona", None)
-                .on_click(|_, window, _| window.minimize_window()),
-        )
-        .child(window_button(window))
-        .child(
-            bar_button("win-close", sprite::ICON_WINDOW_CLOSE, "Chiudi", Some("Ctrl Q"))
-                .on_click(move |_, window, cx| on_close(window, cx)),
-        )
+        .child(tail)
 }
 
 /// The window's size button: maximize, restore (maximized) or leave full screen, by the window's own state.

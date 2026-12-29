@@ -501,6 +501,9 @@ fn chunk_priority(chunk_name: &str, needed: Option<&str>) -> bool {
     let Some(op) = needed else { return false };
     let op = op.to_ascii_lowercase();
     let chunk = chunk_name.to_ascii_lowercase();
+    if (op.contains("top") || op.contains("profile") || op.contains("user")) && chunk.contains("profile") {
+        return true;
+    }
     for hint in ["search", "album", "playlist", "library", "artist", "track"] {
         if op.contains(hint) && chunk.contains(hint) {
             return true;

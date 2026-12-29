@@ -16,6 +16,7 @@ All notable changes are documented here. The format follows
 - **«Automatico» no longer reshapes every song**: it aimed at an almost flat spectrum, far from how records are made. It now compares each track with the average spectrum of commercial recordings, over twelve seconds instead of five, corrects only what stands well outside it and glides the change in.
 - **Spotify source**: searching and reading your library works again when Spotify changes its web player: the new hashes are read from it and the request is retried.
 - **Spotify songs with titles in another alphabet** (Japanese, Korean, Chinese, Cyrillic) are now found when the server's catalogue has them under a romanised or English title.
+- **Connecting Spotify and «Most played»** no longer hit Spotify's permanent rate limit: the profile and the top tracks are read the way the web player reads them.
 
 ## [1.0.0] - 2026-12-29
 

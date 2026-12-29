@@ -552,10 +552,11 @@ mod tests {
             "/web-player/web-player.abc123.js" => ok(TEST_BUNDLE_JS),
             "/api/server-time" => ok(r#"{"serverTime":1700000000}"#),
             "/api/token" => token_reply("at"),
-            "/v1/me" => ok(r#"{"id":"me","display_name":"Io"}"#),
             "/gql" => {
                 let body = fake::body(req);
-                if body.contains("fetchLibraryTracks") {
+                if body.contains("profileAttributes") {
+                    ok(r#"{"data":{"me":{"profile":{"uri":"spotify:user:me","username":"me","name":"Io"}}}}"#)
+                } else if body.contains("fetchLibraryTracks") {
                     ok(r#"{"data":{"me":{"library":{"tracks":{"totalCount":7,"pagingInfo":{"offset":0,"limit":1},"items":[]}}}}}"#)
                 } else {
                     ok(r#"{"data":{"me":{"libraryV3":{"totalCount":0,"pagingInfo":{"offset":0,"limit":50},"items":[]}}}}"#)

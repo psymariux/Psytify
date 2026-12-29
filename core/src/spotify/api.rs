@@ -1,6 +1,7 @@
 //! A connected account: the `sp_dc` cookie, the web player's short-lived access token (only in
 //! memory), `spotify.json` (with the cached TOTP secret and GraphQL hashes), and what is read from
-//! Spotify through GraphQL Pathfinder and REST. What a set holds is kept for the session.
+//! Spotify through GraphQL Pathfinder (`api-partner.spotify.com`, avoiding `api.spotify.com/v1`
+//! REST 429 blocks on web-player tokens). What a set holds is kept for the session.
 //!
 //! Answers are read leniently: local files, podcast episodes, `null` entries and tracks without a
 //! real Spotify identifier are skipped.
@@ -44,6 +45,8 @@ const TOKEN_MARGIN_MS: u64 = 30_000;
 /// hash` / `PersistedQueryNotFound`).
 fn static_hash(operation: &str) -> Option<&'static str> {
     match operation {
+        "profileAttributes" => Some("08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"),
+        "userTopContent" => Some("61b7353d3625780022dbc63d459eb64cd609e7e5e2a820f9160d65030efe2e15"),
         "getAlbum" => Some("0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"),
         "fetchPlaylist" => Some("5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b"),
         "fetchLibraryTracks" => Some("087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"),
@@ -174,12 +177,31 @@ impl Client {
         if let Some(nuance) = fresh_nuance {
             cache.nuance = Some(nuance);
         }
-        let me = rest_get(&http, &endpoints, "/me", &credentials.access_token).await?.body()?;
-        let id = me["id"].as_str().filter(|id| !id.is_empty()).ok_or(AppError::InvalidResponse)?;
-        let name = me["display_name"].as_str().filter(|name| !name.is_empty()).unwrap_or(id);
-        let account = SpotifyAccount { id: id.to_owned(), name: name.to_owned() };
+        // Read the profile via GraphQL Pathfinder (`profileAttributes`) instead of REST `/v1/me`,
+        // which Spotify permanently rate-limits (HTTP 429) for web-player tokens.
         let access = Some((credentials.access_token, credentials.expiration_ms));
-        Ok(Self::new(http, endpoints, Some(sp_dc), account, access, cache, (file, lock)))
+        let probe = Self::new(
+            http.clone(),
+            endpoints.clone(),
+            Some(sp_dc.clone()),
+            SpotifyAccount { id: String::new(), name: String::new() },
+            access,
+            cache,
+            (None, FileLock::default()),
+        );
+        let gql = probe.gql_post(json!({}), "profileAttributes").await?;
+        let profile = &gql["data"]["me"]["profile"];
+        let id = text(&profile["username"])
+            .or_else(|| {
+                profile["uri"].as_str().and_then(|uri| uri.rsplit(':').next()).filter(|s| !s.is_empty())
+            })
+            .or_else(|| text(&profile["accountId"]))
+            .ok_or(AppError::InvalidResponse)?;
+        let name = text(&profile["name"]).unwrap_or(id);
+        let account = SpotifyAccount { id: id.to_owned(), name: name.to_owned() };
+        let final_access = probe.0.tokens.lock().await.clone();
+        let final_cache = probe.0.cache.lock().map(|guard| guard.clone()).unwrap_or_default();
+        Ok(Self::new(http, endpoints, Some(sp_dc), account, final_access, final_cache, (file, lock)))
     }
 
     /// Returns the currently cached TOTP nuance if still fresh, so another client (or login) can
@@ -316,16 +338,6 @@ impl Client {
         let token = credentials.access_token.clone();
         *tokens = Some((credentials.access_token, credentials.expiration_ms));
         Ok(token)
-    }
-
-    async fn get(&self, path: &str) -> Result<Value, AppError> {
-        let token = self.access(None).await?;
-        let mut reply = rest_get(&self.0.http, &self.0.endpoints, path, &token).await?;
-        if reply.status == 401 {
-            let token = self.access(Some(&token)).await?;
-            reply = rest_get(&self.0.http, &self.0.endpoints, path, &token).await?;
-        }
-        reply.body()
     }
 
     async fn gql_hash(&self, operation: &str, force_scrape: bool) -> Result<String, AppError> {
@@ -518,9 +530,7 @@ impl Client {
                 if !self.is_authenticated() {
                     return Err(not_connected());
                 }
-                let path = format!("/me/top/tracks?limit={PAGE}&time_range=medium_term");
-                let page = self.get(&path).await?;
-                rest_tracks(page["items"].as_array().ok_or(AppError::InvalidResponse)?)
+                self.top_tracks().await?
             }
             Some(("playlist", number)) if is_id(number) => self.playlist_tracks(number).await?,
             Some(("album", number)) if is_id(number) => self.album_tracks(number).await?,
@@ -530,6 +540,31 @@ impl Client {
             memory.insert(id.to_owned(), Arc::from(items.clone()));
         }
         Ok(items)
+    }
+
+    async fn top_tracks(&self) -> Result<Vec<SourceItem>, AppError> {
+        for range in ["MID_TERM", "SHORT_TERM"] {
+            let variables = json!({
+                "includeTopArtists": false,
+                "topArtistsInput": { "offset": 0, "limit": 0, "sortBy": "AFFINITY", "timeRange": range },
+                "includeTopTracks": true,
+                "topTracksInput": { "offset": 0, "limit": PAGE, "sortBy": "AFFINITY", "timeRange": range },
+            });
+            let gql = self.gql_post(variables, "userTopContent").await?;
+            let tracks: Vec<SourceItem> = gql["data"]["me"]["profile"]["topTracks"]["items"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| gql_track(item.get("data").unwrap_or(item), None))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !tracks.is_empty() || range == "SHORT_TERM" {
+                return Ok(tracks);
+            }
+        }
+        Ok(Vec::new())
     }
 
     async fn liked_tracks(&self) -> Result<Vec<SourceItem>, AppError> {
@@ -745,16 +780,6 @@ fn gql_error_message(body: &Value) -> Option<&str> {
     body["error"]["message"].as_str().filter(|m| !m.is_empty())
 }
 
-async fn rest_get(
-    http: &reqwest::Client,
-    endpoints: &Endpoints,
-    path: &str,
-    token: &str,
-) -> Result<Reply, AppError> {
-    let url = format!("{}{path}", endpoints.api);
-    send_with_retry(|| http.get(&url).bearer_auth(token)).await
-}
-
 async fn gql_request(
     http: &reqwest::Client,
     endpoints: &Endpoints,
@@ -929,26 +954,6 @@ fn gql_track(value: &Value, cover: Option<&str>) -> Option<SourceItem> {
         .or_else(|| track["durationMs"].as_u64());
     let cover_url = image(&track["albumOfTrack"]["coverArt"]["sources"]).or_else(|| cover.map(str::to_owned));
     Some(SourceItem { source: SourceKind::Spotify, id, title, artist, duration_ms, cover_url })
-}
-
-/// REST tracks, still used for `/me/top/tracks`.
-fn rest_tracks(entries: &[Value]) -> Vec<SourceItem> {
-    entries.iter().filter_map(rest_track).collect()
-}
-
-fn rest_track(value: &Value) -> Option<SourceItem> {
-    let episode = value["type"].as_str().is_some_and(|kind| kind != "track");
-    if episode || value["is_local"] == true {
-        return None;
-    }
-    Some(SourceItem {
-        source: SourceKind::Spotify,
-        id: text(&value["id"]).filter(|id| is_id(id))?.to_owned(),
-        title: text(&value["name"])?.to_owned(),
-        artist: text(&value["artists"][0]["name"]).unwrap_or_default().to_owned(),
-        duration_ms: value["duration_ms"].as_u64(),
-        cover_url: image(&value["album"]["images"]),
-    })
 }
 
 fn playlist_set(item: &Value) -> Option<SpotifySet> {
@@ -1137,9 +1142,10 @@ mod tests {
                 assert!(fake::target(req).contains("totpVer=7"));
                 token_reply("access-one")
             }
-            "/v1/me" => {
+            "/gql" => {
                 assert!(req.to_ascii_lowercase().contains("authorization: bearer access-one"));
-                ok(r#"{"id":"me","display_name":"Io"}"#)
+                assert_eq!(gql_op(req), "profileAttributes");
+                ok(r#"{"data":{"me":{"profile":{"uri":"spotify:user:me","username":"me","name":"Io"}}}}"#)
             }
             _ => reply(404, "", "{}"),
         })
@@ -1279,6 +1285,12 @@ mod tests {
                                 "duration":{"totalMilliseconds":90000},
                                 "artists":{"items":[{"uri":"spotify:artist:a1","profile":{"name":"Mina"}}]}}}
                         ]}}}}"#),
+                    "userTopContent" => ok(r#"{"data":{"me":{"profile":{"topTracks":{"__typename":"TrackPageV2","totalCount":1,"items":[
+                        {"data":{"__typename":"Track","uri":"spotify:track:top1","name":"Piu ascoltata",
+                            "duration":{"totalMilliseconds":150000},
+                            "artists":{"items":[{"uri":"spotify:artist:a1","profile":{"name":"Mina"}}]},
+                            "albumOfTrack":{"coverArt":{"sources":[{"url":"https://i.scdn.co/top","width":640}]}}}}
+                    ]}}}}}"#),
                     _ => reply(400, "", "{}"),
                 }
             }
@@ -1314,6 +1326,11 @@ mod tests {
         let album = client.set("album/d1", false).await.unwrap();
         assert_eq!(album.len(), 1);
         assert_eq!(album[0].cover_url.as_deref(), Some("https://i.scdn.co/album"));
+
+        let top = client.set(TOP, false).await.unwrap();
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].id, "top1");
+        assert_eq!(top[0].cover_url.as_deref(), Some("https://i.scdn.co/top"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

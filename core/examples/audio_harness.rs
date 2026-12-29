@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run -p psytify-core --features test-support --example audio_harness -- \
-//!     render IN.flac OUT.wav [--rate 48000] [--channels 2] [--eq Bassi] [--volume 1.0] [--pause-at SECS] [--stop-at SECS]
+//!     render IN.flac OUT.wav [--rate 48000] [--channels 2] [--eq NAME|Automatico] [--volume 1.0] [--pause-at SECS] [--stop-at SECS]
 //! cargo run -p psytify-core --features test-support --example audio_harness -- probe
 //! ```
 //!
@@ -49,7 +49,11 @@ fn render(args: &[String]) -> Result<(), String> {
     let rate = SampleRate::new(rate).ok_or("rate 0")?;
     let channels = ChannelCount::new(channels).ok_or("channels 0")?;
     let (mut out, mut mixer) = AudioOutput::detached_at(channels, rate);
-    if let Some(name) = flag(args, "--eq") {
+    // «Automatico» measures the track as it plays and prints the curve it chose.
+    let automatic = flag(args, "--eq") == Some("Automatico");
+    if automatic {
+        out.set_equalizer(Settings { enabled: true, auto_eq: true, gains: [0.0; 10] });
+    } else if let Some(name) = flag(args, "--eq") {
         let (_, gains) = PRESETS.iter().find(|(n, _)| *n == name).ok_or("unknown preset")?;
         out.set_equalizer(Settings { enabled: true, auto_eq: false, gains: *gains });
     }
@@ -72,7 +76,7 @@ fn render(args: &[String]) -> Result<(), String> {
         }
         None => StreamBuffer::from_bytes(bytes),
     };
-    out.play(&buffer, volume).map_err(|e| format!("play: {e:?}"))?;
+    out.play_track(uuid::Uuid::new_v4(), &buffer, volume, false, None).map_err(|e| format!("play: {e:?}"))?;
 
     let per_frame = usize::from(channels.get());
     let mut samples = Vec::new();
@@ -101,6 +105,12 @@ fn render(args: &[String]) -> Result<(), String> {
         }
     }
     let spent = started.elapsed();
+    if automatic {
+        match out.take_measured_auto_eq() {
+            Some((_, gains)) => println!("Automatico: {gains:?}"),
+            None => println!("Automatico: no curve (too little audio)"),
+        }
+    }
     let peak = samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));
     let over = samples.iter().filter(|s| s.abs() > 1.0).count();
     let seconds = samples.len() as f64 / per_frame as f64 / f64::from(rate.get());

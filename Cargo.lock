@@ -4600,7 +4600,7 @@ dependencies = [
 
 [[package]]
 name = "psytify"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -4625,7 +4625,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -4658,7 +4658,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-design"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "material-colors",
@@ -4668,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-mobile"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "jni-sys 0.4.1",
@@ -4684,7 +4684,7 @@ dependencies = [
 
 [[package]]
 name = "psytify-mobile-gen"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "psytify-design",
  "uniffi",

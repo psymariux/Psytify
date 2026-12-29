@@ -39,20 +39,20 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(3);
 /// An access token is renewed this long before it expires.
 const TOKEN_MARGIN_MS: u64 = 30_000;
 
-/// Fixed persisted-query hashes used by Spotify's web player for the user's library.
-const HASH_LIBRARY_TRACKS: &str = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
-const HASH_LIBRARY_V3: &str = "2de10199b2441d6e4ae875f27d2db361020c399fb10b03951120223fbed10b08";
-
-/// Static fallbacks when scraping the web-player bundle fails.
+/// Current persisted-query hashes; used first for zero-scrape cold start and refreshed from
+/// `open.spotify.com` automatically whenever Spotify rotates a hash (HTTP 412 / `Invalid query
+/// hash` / `PersistedQueryNotFound`).
 fn static_hash(operation: &str) -> Option<&'static str> {
     match operation {
-        "getAlbum" => Some("317769974246830509a25b3992b8d00ca45a556dfbfbf6d8b9415c1e5509c25f"),
-        "fetchPlaylist" => Some("63df14979e27306db09b9f71c4c1a792440026e64c39ebc6381df43d46342807"),
-        "searchDesktop" => Some("4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49"),
-        "searchTracks" => Some("bc1ca2fcd0ba1013a0fc88e6cc4f190af501851e3dafd3e1ef85840297694428"),
-        "searchAlbums" => Some("a71d2c993fc98e1c880093738a55a38b57e69cc4ce5a8c113e6c5920f9513ee2"),
-        "searchArtists" => Some("0e6f9020a66fe15b93b3bb5c7e6484d1d8cb3775963996eaede72bac4d97e909"),
-        "searchPlaylists" => Some("fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58"),
+        "getAlbum" => Some("0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"),
+        "fetchPlaylist" => Some("5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b"),
+        "fetchLibraryTracks" => Some("087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"),
+        "libraryV3" => Some("83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c"),
+        "searchDesktop" => Some("dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc"),
+        "searchTracks" => Some("b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"),
+        "searchAlbums" => Some("202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9"),
+        "searchArtists" => Some("7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d"),
+        "searchPlaylists" => Some("d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"),
         _ => None,
     }
 }
@@ -328,10 +328,7 @@ impl Client {
         reply.body()
     }
 
-    async fn gql_hash(&self, operation: &str, fixed: &str, force_scrape: bool) -> Result<String, AppError> {
-        if !fixed.is_empty() {
-            return Ok(fixed.to_owned());
-        }
+    async fn gql_hash(&self, operation: &str, force_scrape: bool) -> Result<String, AppError> {
         if !force_scrape {
             if let Some(hash) =
                 self.0.cache.lock().ok().and_then(|cache| cache.hashes.get(operation).cloned())
@@ -343,13 +340,10 @@ impl Client {
             }
         }
         let _guard = self.0.hash_refresh.lock().await;
-        if !force_scrape
-            && let Some(hash) =
-                self.0.cache.lock().ok().and_then(|cache| cache.hashes.get(operation).cloned())
-        {
+        if let Some(hash) = self.0.cache.lock().ok().and_then(|cache| cache.hashes.get(operation).cloned()) {
             return Ok(hash);
         }
-        self.refresh_gql_hashes().await;
+        self.refresh_gql_hashes(operation).await;
         if let Some(hash) = self.0.cache.lock().ok().and_then(|cache| cache.hashes.get(operation).cloned()) {
             return Ok(hash);
         }
@@ -357,14 +351,13 @@ impl Client {
     }
 
     /// Scrapes the current web-player bundle for persisted-query hashes unless this bundle was
-    /// already scraped by this version of the core.
-    async fn refresh_gql_hashes(&self) {
+    /// already scraped with the needed operation by this version of the core.
+    async fn refresh_gql_hashes(&self, operation: &str) {
         let Ok(url) = auth::find_web_player_pack(&self.0.http, &self.0.endpoints).await else { return };
         let mark = auth::pack_mark(&url);
-        let unchanged =
-            self.0.cache.lock().ok().is_some_and(|cache| {
-                !cache.hashes.is_empty() && cache.pack.as_deref() == Some(mark.as_str())
-            });
+        let unchanged = self.0.cache.lock().ok().is_some_and(|cache| {
+            cache.hashes.contains_key(operation) && cache.pack.as_deref() == Some(mark.as_str())
+        });
         if unchanged {
             let touched = self.0.cache.lock().ok().is_some_and(|mut cache| {
                 if let Some(nuance) = &mut cache.nuance {
@@ -379,7 +372,7 @@ impl Client {
             }
             return;
         }
-        let Ok(scraped) = auth::scrape_pack(&self.0.http, &url).await else { return };
+        let Ok(scraped) = auth::scrape_pack(&self.0.http, &url, Some(operation)).await else { return };
         let updated = self.0.cache.lock().ok().is_some_and(|mut cache| {
             let mut changed = false;
             if !scraped.hashes.is_empty() {
@@ -400,10 +393,10 @@ impl Client {
         }
     }
 
-    async fn gql_post(&self, variables: Value, operation: &str, fixed_hash: &str) -> Result<Value, AppError> {
+    async fn gql_post(&self, variables: Value, operation: &str) -> Result<Value, AppError> {
         let mut retried_hash = false;
         loop {
-            let hash = self.gql_hash(operation, fixed_hash, retried_hash).await?;
+            let hash = self.gql_hash(operation, retried_hash).await?;
             let payload = json!({
                 "variables": variables,
                 "operationName": operation,
@@ -420,16 +413,18 @@ impl Client {
                 let token = self.access(Some(&token)).await?;
                 reply = gql_request(&self.0.http, &self.0.endpoints, &token, &payload).await?;
             }
+            if !retried_hash && is_stale_hash(reply.status, &reply.body) {
+                retried_hash = true;
+                if let Ok(mut cache) = self.0.cache.lock()
+                    && cache.hashes.get(operation).is_none_or(|cached| cached == &hash)
+                {
+                    cache.hashes.remove(operation);
+                    cache.pack = None;
+                }
+                continue;
+            }
             let body = reply.body()?;
             if let Some(message) = gql_error_message(&body) {
-                if !retried_hash && fixed_hash.is_empty() && message.contains("PersistedQueryNotFound") {
-                    retried_hash = true;
-                    if let Ok(mut cache) = self.0.cache.lock() {
-                        cache.hashes.remove(operation);
-                        cache.pack = None;
-                    }
-                    continue;
-                }
                 return Err(error(400, "spotify", message));
             }
             return Ok(body);
@@ -451,7 +446,7 @@ impl Client {
             "includeLocalConcertsField": false,
             "includeAuthors": false,
         });
-        let gql = self.gql_post(variables, "searchDesktop", "").await?;
+        let gql = self.gql_post(variables, "searchDesktop").await?;
         let data = &gql["data"]["searchV2"];
         let tracks = search_tracks(&data["tracksV2"]);
         let mut lists = search_albums(&data["albumsV2"]);
@@ -461,9 +456,7 @@ impl Client {
 
     /// The liked songs' count, the playlists and the saved albums.
     pub(crate) async fn library(&self) -> Result<SpotifyLibrary, AppError> {
-        let liked_gql = self
-            .gql_post(json!({ "offset": 0, "limit": 1 }), "fetchLibraryTracks", HASH_LIBRARY_TRACKS)
-            .await?;
+        let liked_gql = self.gql_post(json!({ "offset": 0, "limit": 1 }), "fetchLibraryTracks").await?;
         let liked = count(&liked_gql["data"]["me"]["library"]["tracks"]["totalCount"]).unwrap_or(0);
         let playlists = self.library_sets("Playlists", playlist_set).await?;
         let albums = self.library_sets("Albums", album_set).await?;
@@ -489,7 +482,7 @@ impl Client {
                 "folderUri": Value::Null,
                 "includeFoldersWhenFlattening": true,
             });
-            let gql = self.gql_post(variables, "libraryV3", HASH_LIBRARY_V3).await?;
+            let gql = self.gql_post(variables, "libraryV3").await?;
             let data = &gql["data"]["me"]["libraryV3"];
             let total = count(&data["totalCount"]).unwrap_or(0);
             let Some(items) = data["items"].as_array() else { return Err(AppError::InvalidResponse) };
@@ -544,7 +537,7 @@ impl Client {
         let mut offset = 0usize;
         loop {
             let variables = json!({ "offset": offset, "limit": PAGE });
-            let gql = self.gql_post(variables, "fetchLibraryTracks", HASH_LIBRARY_TRACKS).await?;
+            let gql = self.gql_post(variables, "fetchLibraryTracks").await?;
             let data = &gql["data"]["me"]["library"]["tracks"];
             let total = count(&data["totalCount"]).unwrap_or(0);
             let Some(items) = data["items"].as_array() else { return Err(AppError::InvalidResponse) };
@@ -575,7 +568,7 @@ impl Client {
                 "limit": PLAYLIST_PAGE,
                 "enableWatchFeedEntrypoint": false,
             });
-            let gql = self.gql_post(variables, "fetchPlaylist", "").await?;
+            let gql = self.gql_post(variables, "fetchPlaylist").await?;
             let data = &gql["data"]["playlistV2"];
             if data.is_null() || data["__typename"].as_str() != Some("Playlist") {
                 return Err(error(404, "spotify", "Su Spotify questo contenuto non c'è più."));
@@ -610,7 +603,7 @@ impl Client {
                 "offset": offset,
                 "limit": PAGE,
             });
-            let gql = self.gql_post(variables, "getAlbum", "").await?;
+            let gql = self.gql_post(variables, "getAlbum").await?;
             let data = &gql["data"]["albumUnion"];
             if data.is_null() || data["__typename"].as_str() != Some("Album") {
                 return Err(error(404, "spotify", "Su Spotify questo contenuto non c'è più."));
@@ -737,6 +730,14 @@ impl Reply {
     }
 }
 
+fn is_stale_hash(status: u16, body: &Value) -> bool {
+    if status == 412 {
+        return true;
+    }
+    let message = body.as_str().or_else(|| gql_error_message(body)).unwrap_or("");
+    message.contains("PersistedQueryNotFound") || message.contains("Invalid query hash")
+}
+
 fn gql_error_message(body: &Value) -> Option<&str> {
     if let Some(first) = body["errors"].as_array().and_then(|errors| errors.first()) {
         return first["message"].as_str().filter(|m| !m.is_empty()).or(Some("Errore Spotify."));
@@ -761,7 +762,13 @@ async fn gql_request(
     payload: &Value,
 ) -> Result<Reply, AppError> {
     send_with_retry(|| {
-        http.post(&endpoints.gql).bearer_auth(token).header("App-Platform", "WebPlayer").json(payload)
+        http.post(&endpoints.gql)
+            .bearer_auth(token)
+            .header("App-Platform", "WebPlayer")
+            .header("Accept", "application/json")
+            .header("Origin", "https://open.spotify.com")
+            .header("Referer", "https://open.spotify.com/")
+            .json(payload)
     })
     .await
 }
@@ -1362,10 +1369,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_412_hash_scrapes_fresh_hash_from_bundle_and_retries() {
+        let fresh = "9".repeat(64);
+        let fresh_for_gql = fresh.clone();
+        let fresh_for_pack = fresh.clone();
+        let gql_calls = Arc::new(AtomicUsize::new(0));
+        let gc = Arc::clone(&gql_calls);
+        let spotify = fake::start_handler(move |req| match fake::path(req) {
+            "/api/server-time" => ok(r#"{"serverTime":1700000000}"#),
+            "/api/token" => token_reply("tok"),
+            "/" => ok(r#"<script src="/cdn/web-player/web-player.v2.js"></script>"#),
+            "/cdn/web-player/web-player.v2.js" => {
+                ok(&format!(r#"ej=[{{secret:'Ab9_x"z',version:7}}];"getAlbum","query","{fresh_for_pack}""#))
+            }
+            "/gql" => {
+                gc.fetch_add(1, Ordering::SeqCst);
+                let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                let json: Value = serde_json::from_str(body).unwrap_or_default();
+                let hash = json["extensions"]["persistedQuery"]["sha256Hash"].as_str().unwrap_or("");
+                if hash != fresh_for_gql {
+                    reply(412, "", r#""Invalid query hash""#)
+                } else {
+                    ok(r#"{"data":{"albumUnion":{"__typename":"Album","coverArt":{"sources":[]},"tracksV2":{"totalCount":1,"items":[
+                        {"track":{"uri":"spotify:track:t9","name":"OK","duration":{"totalMilliseconds":120000},
+                        "artists":{"items":[{"uri":"spotify:artist:a1","profile":{"name":"Mina"}}]}}}
+                    ]}}}}"#)
+                }
+            }
+            _ => reply(404, "", "{}"),
+        })
+        .await;
+
+        let dir = temp_dir("stale412");
+        let client = saved(&dir, &spotify.endpoints);
+        let tracks = client.set("album/al9", true).await.expect("412 should recover via bundle scrape");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "t9");
+        assert_eq!(gql_calls.load(Ordering::SeqCst), 2, "stale 412 followed by refreshed hash");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "live network check against open.spotify.com and api-partner.spotify.com"]
     async fn live_anonymous_spotify_search_and_album_read() {
         let client = Client::anonymous(Endpoints::default()).expect("anonymous client");
-        let found = client.search("Daft Punk Get Lucky").await.expect("live Spotify search");
+        let found = client.search("naruto").await.expect("live Spotify search");
         eprintln!("LIVE SPOTIFY SEARCH: {} tracks, {} lists", found.tracks.len(), found.lists.len());
         for track in found.tracks.iter().take(3) {
             eprintln!(
@@ -1374,10 +1422,15 @@ mod tests {
             );
         }
         assert!(!found.tracks.is_empty(), "expected live Spotify tracks");
-        if let Some(album) = found.lists.iter().find(|list| list.id.starts_with("album/")) {
-            let tracks = client.set(&album.id, true).await.expect("live Spotify album read");
-            eprintln!("LIVE ALBUM {}: {} tracks", album.title, tracks.len());
-            assert!(!tracks.is_empty(), "expected live album tracks");
-        }
+        let album = found.lists.iter().find(|list| list.id.starts_with("album/")).expect("expected album");
+        let album_tracks = client.set(&album.id, true).await.expect("live Spotify album read");
+        eprintln!("LIVE ALBUM {}: {} tracks", album.title, album_tracks.len());
+        assert!(!album_tracks.is_empty(), "expected live album tracks");
+
+        let playlist =
+            found.lists.iter().find(|list| list.id.starts_with("playlist/")).expect("expected playlist");
+        let playlist_tracks = client.set(&playlist.id, true).await.expect("live Spotify playlist read");
+        eprintln!("LIVE PLAYLIST {}: {} tracks", playlist.title, playlist_tracks.len());
+        assert!(!playlist_tracks.is_empty(), "expected live playlist tracks");
     }
 }

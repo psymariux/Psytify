@@ -5,6 +5,14 @@ your own service. The client opens connections to **one** origin only (the `api_
 [README](../README.md#configuration)): audio, video, downloads and cover art are all fetched from that
 origin, never from third-party hosts.
 
+**One exception, configurable in *Settings › Fonti* (Spotify by default):** Search can use Spotify's web-player catalog
+even without signing in (or the Psytify server catalog when selected in *Settings › Fonti*), and desktop listeners can
+optionally connect their own Spotify library. The client then reads `open.spotify.com` (web-player token, server time,
+and bundle metadata), `api-partner.spotify.com` (GraphQL Pathfinder), `api.spotify.com` (account profile and top
+tracks), the TOTP fallback gist on `api.github.com`, and covers from Spotify's image hosts, read-only. Spotify gives
+names only: titles, artists, what is in a playlist. The audio still comes from the backend, song by song, through
+`GET /v1/meta/search` and `POST /v1/meta/tracks/{id}/resolve`. See [Your Spotify library](../README.md#configuration).
+
 The server is not part of this repository.
 
 ## Conventions

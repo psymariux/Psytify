@@ -6,6 +6,7 @@
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::identity;
+use psytify_design::identity::lacquer::ROW;
 use psytify_design::tokens::motion::{MOTION_BASE, MOTION_GLIDE, Motion};
 use psytify_design::tokens::space::SPACE_4;
 
@@ -122,12 +123,6 @@ impl NavigationItem {
     }
 }
 
-/// The soft item's washes of `text-primary` on the black room (D-021, D-055): the selected row comes out as
-/// `surface-elevated`, then the row under the pointer, and pressed.
-pub const SOFT_SELECTED: f32 = 0.16;
-pub const SOFT_HOVER: f32 = 0.105;
-pub const SOFT_PRESSED: f32 = 0.21;
-
 /// The selected bar grows in the component timing (`identity::motion::COMPONENT`); reduced motion cuts it.
 const BAR_MOTION: Motion = Motion {
     ms: identity::motion::COMPONENT.default_ms,
@@ -153,11 +148,11 @@ impl RenderOnce for NavigationItem {
         };
         let fill = if self.soft {
             if v.pressed {
-                Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+                Some(md::c(scheme.surface_container_highest))
             } else if self.selected && !self.bare {
-                Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.3 * v.hover_t))
-            } else if v.hover_t > 0.0 {
-                Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
+                Some(md::c(scheme.primary_container))
+            } else if v.hover_t > 0.0 && !self.selected {
+                Some(md::alpha(scheme.surface_container_high, v.hover_t))
             } else {
                 None
             }
@@ -183,7 +178,7 @@ impl RenderOnce for NavigationItem {
             cx,
         );
         let weight = if self.selected || self.soft { 500 } else { 400 };
-        let radius = if self.soft { identity::shape::TILE } else { identity::shape::S };
+        let radius = if self.soft { ROW } else { identity::shape::S };
         let glyph_side = if self.soft { 22.0 } else { identity::space::ICON_SMALL };
         let mut row = wired
             .element
@@ -266,8 +261,8 @@ pub fn gliding_pill(
         .absolute()
         .top(dp(at * pitch))
         .h(dp(height))
-        .rounded(r(identity::shape::TILE))
-        .bg(md::alpha(md::scheme().on_surface, SOFT_SELECTED * shown));
+        .rounded(r(ROW))
+        .bg(md::alpha(md::scheme().primary_container, shown));
     match width {
         Some(width) => pill.w(dp(width)),
         None => pill.left_0().right_0(),
@@ -299,25 +294,12 @@ pub struct Tabs {
     /// Side padding of each tab, in dp (`SPACE_4`; the sidebar uses `SPACE_3` to keep its left edge).
     inset: f32,
     previews: Vec<(usize, Preview)>,
-    /// The Moonlit pills (D-017) instead of the D-013 tags.
-    pills: bool,
     on_select: Option<OnSelect>,
 }
 
 impl Tabs {
     pub fn new(tabs: Vec<Tab>, selected: usize) -> Self {
-        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), pills: false, on_select: None }
-    }
-
-    /// The tabs as Moonlit filter pills (D-017, `Chip::pill`): same keys, focus and selection.
-    pub fn pills(mut self) -> Self {
-        self.pills = true;
-        self
-    }
-
-    pub fn inset(mut self, inset: f32) -> Self {
-        self.inset = inset;
-        self
+        Self { tabs, selected, inset: SPACE_4, previews: Vec::new(), on_select: None }
     }
 
     pub fn preview(mut self, index: usize, preview: Preview) -> Self {
@@ -332,7 +314,7 @@ impl Tabs {
 }
 
 impl RenderOnce for Tabs {
-    /// The reference design draws every filter and tab strip as a row of chips (`ChipGroup`): the selected one filled.
+    /// A row of chips: the chosen one filled.
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let mut row =
             div().flex().items_center().gap(dp(8.0)).py(dp(8.0)).px(dp(self.inset - 16.0).max(dp(0.0)));
@@ -342,9 +324,6 @@ impl RenderOnce for Tabs {
                 .selected(ix == self.selected)
                 .disabled(tab.disabled)
                 .preview(preview);
-            if self.pills {
-                chip = chip.pill();
-            }
             if let Some(on_select) = self.on_select.clone() {
                 chip = chip.on_click(move |_, w, c| on_select(ix, w, c));
             }

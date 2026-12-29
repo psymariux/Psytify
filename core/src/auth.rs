@@ -789,9 +789,8 @@ pub async fn oauth_begin(app: &ClerkApp, provider: Provider) -> Result<Oauth, Ap
 /// new account is registered on the fly (`transfer`).
 pub async fn oauth_finish(app: ClerkApp, oauth: Oauth) -> Result<Step, AppError> {
     let Oauth { listener, state, mut client, sign_in, url: _ } = oauth;
-    let nonce = tokio::time::timeout(LOGIN_TIMEOUT, receive_callback(&listener, &state))
-        .await
-        .map_err(|_| AppError::AuthCancelled)??;
+    let wait = receive_callback(&listener, |line| parse_callback(line, &state));
+    let nonce = tokio::time::timeout(LOGIN_TIMEOUT, wait).await.map_err(|_| AppError::AuthCancelled)??;
 
     let path = format!("/client/sign_ins/{sign_in}");
     let query: Vec<(&str, &str)> =
@@ -838,7 +837,7 @@ pub async fn restore(app: ClerkApp) -> Result<(Session, ClerkUser), AppError> {
     Ok((session, user))
 }
 
-fn random_state() -> Result<String, AppError> {
+pub(crate) fn random_state() -> Result<String, AppError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| AppError::AuthFailed)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -898,8 +897,12 @@ pub fn parse_callback(request_line: &str, expected_state: &str) -> Result<Option
     Ok(nonce)
 }
 
-/// Waits for the right callback: other requests (for example `favicon.ico`) get a `404`.
-async fn receive_callback(listener: &TcpListener, state: &str) -> Result<Option<String>, AppError> {
+/// Waits for the right callback: other requests (for example `favicon.ico`) get a `404`. `parse` reads the
+/// request line, and the page shown says whether it succeeded.
+pub(crate) async fn receive_callback<T>(
+    listener: &TcpListener,
+    parse: impl Fn(&str) -> Result<T, AppError>,
+) -> Result<T, AppError> {
     loop {
         let (mut socket, _) = listener.accept().await.map_err(|_| AppError::AuthFailed)?;
         let mut buffer = vec![0u8; MAX_CALLBACK_BYTES];
@@ -918,7 +921,7 @@ async fn receive_callback(listener: &TcpListener, state: &str) -> Result<Option<
                 .await;
             continue;
         }
-        let result = parse_callback(first_line, state);
+        let result = parse(first_line);
         let page = callback_page(result.is_ok());
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\

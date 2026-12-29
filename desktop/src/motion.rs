@@ -17,7 +17,7 @@ use gpui::{
     AnyElement, App, Context, ElementId, IntoElement, ParentElement, RenderOnce, Styled, Window, div,
 };
 use psytify_design::tokens::motion::{
-    ENTER_RISE_AP, MOTION_ENTER, Motion, STAGGER_MAX_STEPS, STAGGER_MS, ease_out,
+    ENTER_RISE_AP, MOTION_ENTER, MOTION_FAST, Motion, STAGGER_MAX_STEPS, STAGGER_MS, ease_out,
 };
 
 use crate::md::anim::MotionClock;
@@ -122,6 +122,20 @@ pub fn follow(
     let now = Instant::now();
     let tween = state.update(cx, |tween, _| {
         tween.set(target, ms, now);
+        *tween
+    });
+    keep_running(window, tween.running(now));
+    tween.value(now)
+}
+
+/// How far down the key `id` is, 0 (at rest) to 1 (pressed). Down at once, because a key answers the finger, and back
+/// up in `MOTION_FAST`.
+pub fn key_down(id: impl Into<ElementId>, pressed: bool, window: &mut Window, cx: &mut App) -> f32 {
+    let ms = if pressed { 0 } else { duration(MOTION_FAST, cx) };
+    let state = window.use_keyed_state(id.into(), cx, |_, _: &mut Context<Tween>| Tween::at(0.0));
+    let now = Instant::now();
+    let tween = state.update(cx, |tween, _| {
+        tween.set(if pressed { 1.0 } else { 0.0 }, ms, now);
         *tween
     });
     keep_running(window, tween.running(now));

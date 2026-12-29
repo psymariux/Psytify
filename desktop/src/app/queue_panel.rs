@@ -1,5 +1,6 @@
 //! The queue panel (320 dp on the right): header with count and duration, then the entries
-//! in listening order. The playing track has the equaliser in place of its number (lime only while it
+//! in listening order. A list of the official catalogue comes in a few songs ahead of the one that plays: the header says
+//! how many are still to come. The playing track has the equaliser in place of its number (lime only while it
 //! plays, `STONE` when paused, the loader while loading); a click on an entry plays it, «Rimuovi» removes
 //! it. The list is a `uniform_list`: only the visible rows are built, and the texts of each entry
 //! are rebuilt once when the queue changes, not at every draw.
@@ -47,6 +48,16 @@ pub fn added_positions(old: &[Uuid], new: &[Uuid]) -> Vec<usize> {
     new.iter().enumerate().filter(|(_, id)| !before.contains(id)).map(|(position, _)| position).collect()
 }
 
+/// The line under the title: how many songs, how long, and how many more are to come. Pure.
+fn summary(tracks: usize, time: &str, coming: usize) -> String {
+    let line = format!("{} · {time}", format::tracks(tracks));
+    match coming {
+        0 => line,
+        1 => format!("{line} · un altro in arrivo"),
+        n => format!("{line} · altri {n} in arrivo"),
+    }
+}
+
 /// Rows just added: when, and which (in listening order).
 struct Added {
     start: Instant,
@@ -67,6 +78,8 @@ pub struct QueuePanel {
     current: Option<(usize, PlayState)>,
     /// The text «N brani · duration» and the texts of each entry, rebuilt only when the queue changes.
     summary: SharedString,
+    /// Songs of the list one is listening to that are not in the queue yet.
+    coming: usize,
     rows: Vec<QueueRowData>,
     scroll: UniformListScrollHandle,
     /// The rows added to the queue and still sliding in.
@@ -88,7 +101,7 @@ impl QueuePanel {
 
     pub fn new(core: Entity<CoreModel>, cx: &mut Context<Self>) -> Self {
         let changes = cx.subscribe(&core, |this, core, changed: &Changed, cx| {
-            if changed.playback {
+            if changed.playback || changed.external {
                 this.refresh(&core, cx);
             }
         });
@@ -96,6 +109,7 @@ impl QueuePanel {
             queue: Arc::default(),
             current: None,
             summary: SharedString::default(),
+            coming: 0,
             rows: Vec::new(),
             added: None,
             ids: Vec::new(),
@@ -121,12 +135,6 @@ impl QueuePanel {
             self.added = (!positions.is_empty() && !motion::reduced(cx))
                 .then(|| Added { start: Instant::now(), positions });
             self.ids = ids;
-            self.summary = format!(
-                "{} · {}",
-                format::tracks(self.queue.len()),
-                format::clock_ms(self.queue.total_duration_ms())
-            )
-            .into();
             self.rows = self
                 .queue
                 .entries()
@@ -138,6 +146,13 @@ impl QueuePanel {
                     cover_url: track.cover_url.clone().map(SharedString::from),
                 })
                 .collect();
+            dirty = true;
+        }
+        let coming = snapshot.external.queued();
+        if dirty || coming != self.coming {
+            self.coming = coming;
+            let time = format::clock_ms(self.queue.total_duration_ms());
+            self.summary = summary(self.queue.len(), &time, coming).into();
             dirty = true;
         }
         let state = match view.state {
@@ -228,7 +243,10 @@ impl Render for QueuePanel {
                 .flex()
                 .justify_center()
                 .pt(dp(48.0))
-                .child(EmptyState::crate_("La coda è vuota", "Cerca un brano e premi invio per ascoltarlo."))
+                .child(EmptyState::nothing_yet(
+                    "La coda è vuota",
+                    "Cerca un brano e premi invio per ascoltarlo.",
+                ))
                 .into_any_element()
         } else {
             div()
@@ -317,6 +335,13 @@ mod tests {
 
     fn ids(n: usize) -> Vec<Uuid> {
         (0..n).map(|i| Uuid::from_u128(i as u128 + 1)).collect()
+    }
+
+    #[test]
+    fn the_header_says_how_many_are_still_to_come() {
+        assert_eq!(summary(5, "18:20", 0), "5 brani · 18:20");
+        assert_eq!(summary(1, "3:20", 1), "1 brano · 3:20 · un altro in arrivo");
+        assert_eq!(summary(5, "18:20", 24), "5 brani · 18:20 · altri 24 in arrivo");
     }
 
     #[test]

@@ -159,11 +159,6 @@ impl Bars {
     pub fn new(state: PlayState) -> Self {
         Self { state, side: BARS }
     }
-
-    pub fn side(mut self, side: f32) -> Self {
-        self.side = side;
-        self
-    }
 }
 
 impl RenderOnce for Bars {

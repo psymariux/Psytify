@@ -776,8 +776,9 @@ pub struct ArtistCard {
     pub tracks: usize,
 }
 
-/// The artists present in the given tracks, those with the most tracks first. An artist's image is the
-/// cover of one of their tracks.
+/// The artists present in the given tracks: the best known first, then those with the most tracks (the catalogue's recent
+/// tracks are what its users brought in last, and how many each has says who they listen to, not whom to start from). An
+/// artist's image is the cover of one of their tracks.
 pub fn artists(tracks: &[Track]) -> Vec<ArtistCard> {
     let mut found: Vec<ArtistCard> = Vec::new();
     for track in tracks {
@@ -795,7 +796,10 @@ pub fn artists(tracks: &[Track]) -> Vec<ArtistCard> {
             }),
         }
     }
-    found.sort_by(|a, b| b.tracks.cmp(&a.tracks).then_with(|| a.artist.name.cmp(&b.artist.name)));
+    let known = |card: &ArtistCard| card.artist.fans.unwrap_or(0);
+    found.sort_by(|a, b| {
+        (known(b), b.tracks).cmp(&(known(a), a.tracks)).then_with(|| a.artist.name.cmp(&b.artist.name))
+    });
     found
 }
 
@@ -1028,16 +1032,18 @@ mod tests {
     }
 
     #[test]
-    fn artists_with_more_tracks_come_first() {
+    fn the_best_known_artists_come_first_then_those_with_more_tracks() {
         let mut a = single(1, "2026-01-01");
         let mut b = single(2, "2026-01-01");
         let mut c = single(3, "2026-01-01");
         a.artist = ArtistRef::new(Uuid::from_u128(1), "Uno");
         b.artist = ArtistRef::new(Uuid::from_u128(2), "Due");
         c.artist = b.artist.clone();
-        let found = artists(&[a, b, c]);
+        let found = artists(&[a.clone(), b.clone(), c.clone()]);
         assert_eq!(found[0].artist.name, "Due");
         assert_eq!(found[0].tracks, 2);
+        a.artist.fans = Some(20_232_765);
+        assert_eq!(artists(&[b, c, a])[0].artist.name, "Uno");
     }
 
     #[test]

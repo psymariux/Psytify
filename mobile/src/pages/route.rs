@@ -12,6 +12,8 @@ pub enum Source {
     Bandcamp,
     /// The official catalogue (Deezer): the server finds the audio when a track is played.
     Official,
+    /// The listener's own Spotify library (`psytify_core::spotify`).
+    Spotify,
 }
 
 impl Source {
@@ -21,6 +23,7 @@ impl Source {
             SourceKind::SoundCloud => Self::SoundCloud,
             SourceKind::Bandcamp => Self::Bandcamp,
             SourceKind::Deezer => Self::Official,
+            SourceKind::Spotify => Self::Spotify,
         }
     }
 
@@ -30,6 +33,7 @@ impl Source {
             Self::SoundCloud => SourceKind::SoundCloud,
             Self::Bandcamp => SourceKind::Bandcamp,
             Self::Official => SourceKind::Deezer,
+            Self::Spotify => SourceKind::Spotify,
         }
     }
 }
@@ -186,9 +190,9 @@ pub fn route_of_key(key: &str) -> Option<Route> {
         "source" => {
             let fields: Vec<&str> = rest.split(SEP).collect();
             let [source, id, title, owner, cover, kind, released] = fields.as_slice() else { return None };
-            let source = [Source::YouTube, Source::SoundCloud, Source::Bandcamp, Source::Official]
-                .into_iter()
-                .find(|known| known.kind().as_str() == *source)?;
+            let known =
+                [Source::YouTube, Source::SoundCloud, Source::Bandcamp, Source::Official, Source::Spotify];
+            let source = known.into_iter().find(|known| known.kind().as_str() == *source)?;
             Route::Source {
                 source: SourceRef {
                     source,

@@ -1,36 +1,27 @@
-//! PersonRow: the 48 dp row (`crate::md::ROW_H`, `uniform_list`-ready) of a person (`PSYTIFY_ART_DIRECTION.md`,
-//! «Friends»): the avatar on the row art size (`ART_ROW` 40) in the pixel circle, the name and the status
-//! under it: «Sta ascoltando …» with the lime dot of the live badge (2 x 2 AP, 1 AP gap, the text) while the
-//! friend listens, «In pausa: …» without the dot, else `@name`. Actions on the right (Accetta secondary,
-//! Rifiuta ghost, Aggiungi…) do not start the row's gesture.
-//!
-//! States as `ListRow`'s soft (Moonlit, D-017) row: rest, hover (the row's hover fill eases in, rounded at
-//! `SOFT`), pressed (`surface-elevated`), focus (inner ring at the same corners). No hairline. The row has a
-//! `SPACE_3` inset: pages place it at the frame margin. Lime only in the live dot, which is round.
+//! PersonRow: a person in a list on a slab: the portrait, the name and the status under it: «Sta ascoltando …» with a dot
+//! in the action colour while the friend listens, «In pausa: …» without the dot, else `@name`. Actions on the right
+//! (Accetta, Rifiuta, Aggiungi…) do not start the row's gesture.
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
 };
-use psytify_design::identity;
-use psytify_design::tokens::color::{LIME, TEXT_PRIMARY, TEXT_SECONDARY};
+use psytify_design::identity::{self, typography};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::SPACE_3;
-use psytify_design::tokens::type_::{TYPE_ARTIST, TYPE_TRACK_TITLE};
 
 use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::tile::Cover;
 use super::track_row::row_hover_fill;
 use crate::md::shape::inset_ring;
-use crate::theme::md;
-use crate::theme::{TypeStyle, col, dp, r};
+use crate::theme::{IdText, dp, geist_weight, md, r};
 
 /// The second line: the person's status.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     /// `@name` (or another quiet line: «Richiesta inviata»).
     Plain(SharedString),
-    /// Listening now: the lime dot and the text («Sta ascoltando Title · Artist»).
+    /// Listening now: the dot and the text («Sta ascoltando Title · Artist»).
     Live(SharedString),
 }
 
@@ -105,23 +96,22 @@ impl RenderOnce for PersonRow {
         let v = wired.visual;
         let status = match self.status {
             Status::Plain(text) => div()
-                .type_role(TYPE_ARTIST)
-                .text_color(col(TEXT_SECONDARY))
+                .id_type(typography::SECONDARY_BODY)
+                .text_color(md::soft())
                 .truncate()
                 .child(text)
                 .into_any_element(),
-            // The live badge's anatomy in the row's type: a round lime dot, a small gap, the text.
             Status::Live(text) => div()
                 .flex()
                 .items_center()
                 .gap(dp(6.0))
                 .min_w_0()
-                .child(div().flex_none().size(dp(6.0)).rounded(r(identity::shape::ROUND)).bg(col(LIME)))
+                .child(div().flex_none().size(dp(6.0)).rounded(r(identity::shape::ROUND)).bg(md::primary()))
                 .child(
                     div()
                         .min_w_0()
-                        .type_role(TYPE_ARTIST)
-                        .text_color(col(TEXT_PRIMARY))
+                        .id_type(typography::SECONDARY_BODY)
+                        .text_color(md::on_surface())
                         .truncate()
                         .child(text),
                 )
@@ -137,7 +127,7 @@ impl RenderOnce for PersonRow {
             .items_center()
             .gap(dp(SPACE_3))
             .px(dp(SPACE_3))
-            .child(Cover::new(ART_ROW).url(self.avatar).circle())
+            .child(Cover::new(ART_ROW).url(self.avatar).named(self.name.clone()).circle())
             .child(
                 div()
                     .flex_1()
@@ -146,8 +136,9 @@ impl RenderOnce for PersonRow {
                     .flex_col()
                     .child(
                         div()
-                            .type_role(TYPE_TRACK_TITLE)
-                            .text_color(col(TEXT_PRIMARY))
+                            .id_type(typography::TRACK_TITLE)
+                            .font_weight(geist_weight(600))
+                            .text_color(md::on_surface())
                             .truncate()
                             .child(self.name),
                     )
@@ -161,12 +152,12 @@ impl RenderOnce for PersonRow {
                     .gap(dp(SPACE_3))
                     .children(self.actions.into_iter().map(isolated)),
             )
-            .child(inset_ring(identity::shape::SOFT, wired.focus.clone(), v.force_ring))
-            .rounded(r(identity::shape::SOFT));
+            .child(inset_ring(identity::lacquer::ROW, wired.focus.clone(), v.force_ring))
+            .rounded(r(identity::lacquer::ROW));
         if v.pressed {
             row = row.bg(md::c(md::scheme().surface_container_highest));
         } else if v.hover_t > 0.0 {
-            row = row.bg(md::alpha(row_hover_fill(false), v.hover_t));
+            row = row.bg(md::alpha(row_hover_fill(), v.hover_t));
         }
         with_click(with_secondary_click(row, self.on_menu), self.on_click)
     }

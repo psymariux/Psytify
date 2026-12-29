@@ -13,16 +13,21 @@
 //! The width eases in `MOTION_PANEL`. The sidebar is drawn by `Shell` in its cached `Chrome` view; what it
 //! shows is in `ChromeKey::Sidebar` (with `rev`, bumped whenever the library rows or the jam card change).
 
+use crate::components::press::Press as _;
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-    Window, div, uniform_list,
+    ParentElement, RenderOnce, SharedString, Styled, UniformListScrollHandle, Window, div, uniform_list,
 };
-use psytify_core::snapshot::{DjView, JamPhase, JamView, LibraryView, PlaybackView};
+use psytify_core::api::SourcePlaylist;
+use psytify_core::catalog::Load;
+use psytify_core::snapshot::{
+    DjView, JamPhase, JamView, LibraryView, PlaybackView, SpotifyLibrary, SpotifySet,
+};
 use psytify_design::identity;
+use psytify_design::identity::lacquer::{CARD_TITLE, GAP, ROW};
 use psytify_design::sprite;
 use psytify_design::tokens::motion::MOTION_BASE;
 use psytify_design::tokens::size::{BP_RAIL, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
@@ -30,12 +35,12 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::Shell;
-use super::nav::{Nav, Page};
+use super::nav::{Nav, Page, SourceKey};
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click};
 use crate::components::indicators::{Equalizer, PlayState};
-use crate::components::list_row::{RowArt, row_art_rounded};
-use crate::components::navigation::{NavigationItem, SOFT_HOVER, SOFT_PRESSED, SOFT_SELECTED};
+use crate::components::list_row::{RowArt, row_art};
+use crate::components::navigation::NavigationItem;
 use crate::components::search_field::SearchField;
 use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
@@ -44,12 +49,15 @@ use crate::md::icons::{self, Icon};
 use crate::md::shape::inset_ring;
 use crate::md::tap::Tap;
 use crate::theme::md;
-use crate::theme::{IdText, dp, r};
+use crate::theme::{DisplayText as _, IdText, dp, r};
 
 pub const MODE_KEY: &str = "sidebar";
-/// The reference design's sidebar widths (`DesktopSidebar.kt`).
-pub const EXPANDED_W: f32 = psytify_design::m3::space::SIDEBAR_W + 2.0 * psytify_design::identity::space::S2;
-pub const RAIL_W: f32 = psytify_design::m3::space::SIDEBAR_COLLAPSED_W;
+/// The room the sidebar's slab takes in the row, its gap from the window's edge included; the gap from the page is the
+/// page's own margin.
+pub const EXPANDED_W: f32 = 266.0;
+pub const RAIL_W: f32 = 86.0;
+/// The slab itself, expanded.
+pub const SLAB_W: f32 = EXPANDED_W - GAP;
 pub const WIDTH_KEY: &str = "sidebar_width";
 
 /// Avatars shown on the Jam card; the rest is a count.
@@ -176,6 +184,8 @@ pub struct Entry {
     pub meta: SharedString,
     pub art: Art,
     pub page: Page,
+    /// What to open for a set of the listener's Spotify library (its page needs the sheet).
+    pub sheet: Option<Arc<SourcePlaylist>>,
     /// Title and meta in lower case, for the filter.
     key: String,
 }
@@ -186,6 +196,8 @@ pub enum Art {
     Round(Option<SharedString>),
     Liked,
     Downloads,
+    /// The most played on Spotify.
+    Chart,
 }
 
 impl Art {
@@ -195,6 +207,7 @@ impl Art {
             Self::Round(url) => RowArt::Round(url.clone()),
             Self::Liked => RowArt::Accent(sprite::ICON_HEART_FILL),
             Self::Downloads => RowArt::Sprite(sprite::ICON_DOWNLOADED),
+            Self::Chart => RowArt::Glyph(icons::TRENDING_UP),
         }
     }
 }
@@ -202,11 +215,38 @@ impl Art {
 fn entry(title: impl Into<SharedString>, meta: String, art: Art, page: Page) -> Entry {
     let title = title.into();
     let key = format!("{title} {meta}").to_lowercase();
-    Entry { title, meta: meta.into(), art, page, key }
+    Entry { title, meta: meta.into(), art, page, sheet: None, key }
 }
 
-/// The rows of each tab, in order; "Brani che ti piacciono" is pinned first among the playlists. Pure.
-pub fn entries(view: &LibraryView) -> [Vec<Entry>; 4] {
+/// A set of the listener's Spotify library.
+fn spotify_entry(sheet: &SourcePlaylist, count: Option<usize>, art: Art) -> Entry {
+    let meta = count.map_or_else(|| "Spotify".to_owned(), |n| format!("Spotify · {}", format::tracks(n)));
+    let page = Page::Source(SourceKey::of(sheet.source, &sheet.id));
+    Entry { sheet: Some(Arc::new(sheet.clone())), ..entry(sheet.title.clone(), meta, art, page) }
+}
+
+/// The playlists and the albums of the listener's Spotify library that can be opened, in Spotify's order. Pure.
+fn spotify_entries(library: &SpotifyLibrary) -> (Vec<Entry>, Vec<Entry>) {
+    let of = |sets: &[SpotifySet]| -> Vec<Entry> {
+        let open = sets.iter().filter(|set| set.open);
+        open.map(|set| {
+            let cover = Art::Cover(set.sheet.cover_url.clone().map(SharedString::from));
+            spotify_entry(&set.sheet, set.count, cover)
+        })
+        .collect()
+    };
+    let mut playlists = vec![
+        spotify_entry(&psytify_core::spotify::liked_sheet(), Some(library.liked), Art::Liked),
+        spotify_entry(&psytify_core::spotify::top_sheet(), None, Art::Chart),
+    ];
+    playlists.extend(of(&library.playlists));
+    (playlists, of(&library.albums))
+}
+
+/// The rows of each tab, in order; "Brani che ti piacciono" is pinned first among the playlists, and what the listener has
+/// on Spotify comes after what they have here. Pure.
+pub fn entries(view: &LibraryView, spotify: Option<&SpotifyLibrary>) -> [Vec<Entry>; 4] {
+    let (their_playlists, their_albums) = spotify.map(spotify_entries).unwrap_or_default();
     let mut playlists = Vec::with_capacity(view.playlists.len() + 1);
     playlists.push(entry(
         "Brani che ti piacciono",
@@ -222,7 +262,8 @@ pub fn entries(view: &LibraryView) -> [Vec<Entry>; 4] {
             Page::Playlist(playlist.id),
         )
     }));
-    let albums: Vec<Entry> = view
+    playlists.extend(their_playlists);
+    let mut albums: Vec<Entry> = view
         .saved_albums
         .iter()
         .map(|album| {
@@ -234,6 +275,7 @@ pub fn entries(view: &LibraryView) -> [Vec<Entry>; 4] {
             )
         })
         .collect();
+    albums.extend(their_albums);
     let artists: Vec<Entry> = view
         .followed
         .iter()
@@ -304,6 +346,7 @@ pub struct Sidebar {
     /// What plays: the album and the artist of the track, its state, and whether the DJ put it on.
     pub on_air: Option<OnAir>,
     library: Arc<LibraryView>,
+    spotify: Option<Arc<SpotifyLibrary>>,
     /// A drag of the right edge: the pointer x and the width when it started, in dp.
     pub drag: Option<(f32, f32)>,
     /// The width drawn now, easing to the layout's.
@@ -357,7 +400,13 @@ impl Sidebar {
         changed
     }
 
-    pub fn new(prefs: Prefs, filter: Entity<SearchField>, library: Arc<LibraryView>, jam: &JamView) -> Self {
+    pub fn new(
+        prefs: Prefs,
+        filter: Entity<SearchField>,
+        library: Arc<LibraryView>,
+        spotify: &Load<Arc<SpotifyLibrary>>,
+        jam: &JamView,
+    ) -> Self {
         let mut sidebar = Self {
             prefs,
             tab: None,
@@ -370,6 +419,7 @@ impl Sidebar {
             jam: jam_card(jam),
             on_air: None,
             library: Arc::default(),
+            spotify: spotify.ready().map(Arc::clone),
             drag: None,
             width: None,
             scroll: UniformListScrollHandle::new(),
@@ -380,7 +430,7 @@ impl Sidebar {
     }
 
     fn rebuild(&mut self, view: Arc<LibraryView>) {
-        self.entries = entries(&view).map(Arc::from);
+        self.entries = entries(&view, self.spotify.as_deref()).map(Arc::from);
         self.library = view;
         self.refilter();
     }
@@ -402,6 +452,17 @@ impl Sidebar {
             return false;
         }
         self.rebuild(view);
+        true
+    }
+
+    /// What was found on Spotify; `true` if the rows changed. While it is read again the rows stay.
+    pub fn take_spotify(&mut self, library: &Load<Arc<SpotifyLibrary>>) -> bool {
+        let library = library.ready().map(Arc::clone);
+        if library == self.spotify {
+            return false;
+        }
+        self.spotify = library;
+        self.rebuild(Arc::clone(&self.library));
         true
     }
 
@@ -519,33 +580,27 @@ impl LibraryItem {
 }
 
 impl RenderOnce for LibraryItem {
-    /// The library row (D-017, reworked by D-021): 52 dp, the 40 dp art with `SOFT` corners (a circle for an
-    /// artist), the title in `text-primary` over its kind and count in `text-secondary`; no rule. Hover a faint
-    /// wash, the open page on the same soft filled row as the navigation (`TILE` corners) with its title in
-    /// medium weight; inset focus ring. The rail shows the 40 dp art alone in a 48 dp square, with a tooltip.
+    /// The library row: a small sleeve (a circle for an artist) and the title over its kind and count; no rule. The
+    /// open page is the chosen row, its title in medium weight; inset focus ring. The rail shows the sleeve alone,
+    /// with a tooltip.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
         let fill = if v.pressed {
-            Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
+            Some(md::c(scheme.surface_container_highest))
         } else if self.selected {
-            Some(md::alpha(scheme.on_surface, SOFT_SELECTED + SOFT_HOVER * 0.3 * v.hover_t))
+            Some(md::c(scheme.primary_container))
         } else if v.hover_t > 0.0 {
-            Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
+            Some(md::alpha(scheme.surface_container_high, v.hover_t))
         } else {
             None
         };
-        let mut row =
-            wired.element.relative().flex_none().flex().items_center().rounded(r(identity::shape::TILE));
+        let mut row = wired.element.relative().flex_none().flex().items_center().rounded(r(ROW));
         if self.rail {
-            row = row.size(dp(RAIL_ROW)).justify_center().child(row_art_rounded(
-                self.art,
-                ART,
-                identity::shape::SOFT,
-            ));
+            row = row.size(dp(RAIL_ROW)).justify_center().child(row_art(self.art, ART, &self.title));
         } else {
-            let art = div().flex_none().child(row_art_rounded(self.art, ART, identity::shape::SOFT));
+            let art = div().flex_none().child(row_art(self.art, ART, &self.title));
             let mut title = div()
                 .min_w_0()
                 .id_type(identity::typography::BODY)
@@ -576,7 +631,7 @@ impl RenderOnce for LibraryItem {
                 row = row.child(Icon::new(icons::PUSH_PIN, md::soft()).size(14.0));
             }
         }
-        row = row.child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
+        row = row.child(inset_ring(ROW, wired.focus.clone(), v.force_ring));
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
@@ -591,9 +646,11 @@ const ROW_H: f32 = identity::space::ROW;
 const ART: f32 = 40.0;
 /// The rail's library square and nav square.
 const RAIL_ROW: f32 = 48.0;
-/// The expanded sidebar's side margin and the inner padding of its rows: every glyph, cover and heading starts
-/// at `EDGE + INNER` (24 dp) from the window.
-const EDGE: f32 = identity::space::S3;
+/// The slab's side margin and the inner padding of its rows: every glyph, cover and heading starts at
+/// `EDGE + INNER` from the slab's edge.
+const EDGE: f32 = 10.0;
+/// The height over which the last row fades into the slab.
+const FADE: f32 = 22.0;
 const INNER: f32 = identity::space::S3;
 /// The round targets of the sidebar's icon actions.
 const TARGET: f32 = 40.0;
@@ -606,7 +663,10 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
     let extra = card.members.len().saturating_sub(JAM_AVATARS);
     let avatars = card.members.iter().take(JAM_AVATARS).enumerate().map(|(ix, name)| {
         with_tooltip(
-            div().id(("sidebar-jam-avatar", ix)).flex_none().child(Cover::new(JAM_AVATAR).circle()),
+            div()
+                .id(("sidebar-jam-avatar", ix))
+                .flex_none()
+                .child(Cover::new(JAM_AVATAR).named(name.clone()).circle()),
             name.clone(),
             None,
         )
@@ -621,8 +681,8 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
         .items_center()
         .gap(dp(12.0))
         .px(dp(INNER))
-        .rounded(r(identity::shape::TILE))
-        .bg(md::c(scheme.surface))
+        .rounded(r(ROW))
+        .bg(md::c(scheme.primary_container))
         .child(
             div()
                 .flex_1()
@@ -658,8 +718,8 @@ pub fn jam_card_element(card: &JamCard, on_click: OnClick, window: &mut Window, 
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(r(identity::shape::TILE))
-                .bg(md::hover_layer(scheme.on_surface, v.hover_t)),
+                .rounded(r(ROW))
+                .bg(md::alpha(scheme.surface_container_high, v.hover_t)),
         );
     }
     with_click(row, Some(on_click)).into_any_element()
@@ -705,7 +765,7 @@ fn side_button(
     // The open page's action sits on the same soft wash as a selected row: a shape, not colour alone.
     let mut slot = div().flex_none().rounded(r(identity::shape::ROUND));
     if on {
-        slot = slot.bg(md::alpha(scheme.on_surface, SOFT_SELECTED));
+        slot = slot.bg(md::c(scheme.primary_container));
     }
     slot.child(tap)
 }
@@ -796,10 +856,10 @@ impl Shell {
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .id_type(identity::typography::SECTION_TITLE)
+                .display(CARD_TITLE)
                 .text_color(md::c(scheme.on_surface))
                 .hover(|style| style.underline())
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)))
+                .on_press(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)))
                 .child(div().truncate().child("La tua libreria"));
             div().flex_1().min_w_0().h_full().flex().items_center().child(title).child(side_button(
                 "sidebar-search",
@@ -900,7 +960,7 @@ impl Shell {
                 let tab = *tab;
                 let shell = shell.clone();
                 crate::md::chip::Chip::new(("sidebar-chip", tab.ix()), tab.label())
-                    .pill()
+                    .compact()
                     .selected(side.tab == Some(tab))
                     .on_click(move |_, _, cx| {
                         shell
@@ -920,8 +980,8 @@ impl Shell {
                     .items_center()
                     .pt(dp(identity::space::S2))
                     .pb(dp(identity::space::S3))
-                    .px(dp(EDGE + INNER))
-                    .gap(dp(identity::space::S2))
+                    .px(dp(EDGE + INNER - 2.0))
+                    .gap(dp(6.0))
                     .overflow_hidden()
                     .children(chips),
             );
@@ -983,8 +1043,16 @@ impl Shell {
                             .pinned(pinned)
                             .live(live.filter(|(playing, _)| *playing == page).map(|(_, state)| state))
                             .rail(rail)
-                            .on_click(move |_, _, cx| {
-                                shell.update(cx, |shell, cx| shell.show(page, cx)).ok();
+                            .on_click({
+                                let sheet = entry.sheet.clone();
+                                move |_, _, cx| {
+                                    shell
+                                        .update(cx, |shell, cx| match &sheet {
+                                            Some(sheet) => shell.open_source((**sheet).clone(), cx),
+                                            None => shell.show(page, cx),
+                                        })
+                                        .ok();
+                                }
                             });
                             Some(if rail {
                                 div()
@@ -1002,10 +1070,17 @@ impl Shell {
                 },
             )
             .track_scroll(&side.scroll)
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .into_any_element()
         };
+        // The last row goes away under the edge instead of being cut.
+        let slab = md::planes().slab;
+        let edge = div().absolute().left_0().bottom_0().w_full().h(dp(FADE)).bg(gpui::linear_gradient(
+            0.0,
+            gpui::linear_color_stop(md::c(slab), 0.0),
+            gpui::linear_color_stop(md::alpha(slab, 0.0), 1.0),
+        ));
+        let body = div().relative().flex_1().min_h_0().child(body).child(edge);
         // A tab change cross-fades the list (one fade per tab: the id carries it).
         let body = crate::motion::Appear::new(("sidebar-list", list), MOTION_BASE, 0, body).cover();
         column = column.child(div().relative().flex_1().min_h_0().child(body));
@@ -1025,12 +1100,12 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(dp(6.0))
-                .rounded(r(identity::shape::TILE))
+                .rounded(r(ROW))
                 .id_type(identity::typography::SECONDARY_BODY)
                 .text_color(tone)
                 .child("Tutta la libreria")
                 .child(Icon::new(icons::ARROW_OUTWARD, tone).size(14.0))
-                .child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
+                .child(inset_ring(ROW, wired.focus.clone(), v.force_ring));
             let open: OnClick =
                 std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.show(Page::Library, cx)));
             column = column.child(with_click(link, Some(open)));
@@ -1102,7 +1177,7 @@ mod tests {
     #[test]
     fn liked_songs_come_first_and_the_filter_reads_title_and_meta() {
         let view = LibraryView { liked: vec![fixtures::track(1)].into(), ..LibraryView::default() };
-        let [playlists, albums, artists, all] = entries(&view);
+        let [playlists, albums, artists, all] = entries(&view, None);
         let titles: Vec<&str> = all.iter().map(|entry| entry.title.as_ref()).collect();
         assert_eq!(titles, ["Brani che ti piacciono", "Scaricati"], "no chip: the pinned rows first");
         assert_eq!(playlists.len(), 1);
@@ -1114,6 +1189,28 @@ mod tests {
         assert_eq!(filtered(&playlists, "playlist"), vec![0], "the meta line counts");
         assert!(filtered(&playlists, "jazz").is_empty());
         assert_eq!(filtered(&playlists, ""), vec![0]);
+    }
+
+    #[test]
+    fn spotify_comes_after_what_is_here_and_only_with_what_opens() {
+        let sheet = |id: &str, title: &str| SourcePlaylist {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            ..psytify_core::spotify::top_sheet()
+        };
+        let set = |id, title, open| SpotifySet { sheet: sheet(id, title), count: Some(3), open };
+        let library = SpotifyLibrary {
+            liked: 12,
+            playlists: vec![set("playlist/a", "Mare", true), set("playlist/b", "Di altri", false)],
+            albums: vec![set("album/c", "Disco", true)],
+        };
+        let [playlists, albums, _, all] = entries(&LibraryView::default(), Some(&library));
+        let titles: Vec<&str> = playlists.iter().map(|entry| entry.title.as_ref()).collect();
+        assert_eq!(titles, ["Brani che ti piacciono", "Brani che ti piacciono", "I più ascoltati", "Mare"]);
+        assert!(playlists[0].sheet.is_none() && playlists[1].sheet.is_some());
+        assert_eq!(playlists[1].meta, "Spotify · 12 brani");
+        assert_eq!((albums.len(), all.len()), (1, 6));
+        assert_eq!(filtered(&all, "spotify").len(), 4, "the filter finds them by where they are from");
     }
 
     #[test]

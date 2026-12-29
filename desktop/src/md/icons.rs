@@ -39,7 +39,6 @@ macro_rules! glyphs {
 
 glyphs! {
     ADD => "add",
-    ADD_CIRCLE_OUTLINE => "add_circle_outline",
     ADD_PHOTO_ALTERNATE => "add_photo_alternate",
     ALBUM => "album",
     ARROW_BACK_IOS_NEW => "arrow_back_ios_new",
@@ -50,10 +49,7 @@ glyphs! {
     CASSETTE => "cassette",
     CENTER_FOCUS => "center_focus",
     CHECK => "check",
-    CHECK_CIRCLE => "check_circle",
     CLOSE => "close",
-    CLOCK => "clock",
-    CLOUD_OFF => "cloud_off",
     CONTENT_COPY => "content_copy",
     CROP_SQUARE => "crop_square",
     DELETE => "delete",
@@ -63,9 +59,7 @@ glyphs! {
     DRAG_HANDLE => "drag_handle",
     EDIT => "edit",
     ERROR => "error",
-    EXPLICIT => "explicit",
     EXPLORE => "explore",
-    EYE_OFF => "eye_off",
     FAVORITE => "favorite",
     FAVORITE_BORDER => "favorite_border",
     FORMAT_LIST_BULLETED => "format_list_bulleted",
@@ -83,18 +77,14 @@ glyphs! {
     HOME_FILL => "home_fill",
     IMAGE_DOWN => "image_down",
     INFO => "info",
-    INSIGHTS => "insights",
     KEYBOARD => "keyboard",
     KEYBOARD_ARROW_DOWN => "keyboard_arrow_down",
-    LAPTOP => "laptop",
     LEFT_PANEL_CLOSE => "left_panel_close",
     LEFT_PANEL_OPEN => "left_panel_open",
     LIBRARY_MUSIC => "library_music",
     LIBRARY_MUSIC_FILL => "library_music_fill",
     LOCK => "lock",
-    LOGOUT => "logout",
     LYRICS => "lyrics",
-    LYRICS_FILL => "lyrics_fill",
     MAIL => "mail",
     MONITOR_SPEAKER => "monitor_speaker",
     MORE_VERT => "more_vert",
@@ -104,22 +94,17 @@ glyphs! {
     NOTIFICATIONS => "notifications",
     NOTIFICATIONS_FILL => "notifications_fill",
     OPEN_IN_FULL => "open_in_full",
-    OPEN_IN_NEW => "open_in_new",
     PALETTE => "palette",
     PAUSE => "pause",
-    PAUSE_CIRCLE => "pause_circle",
     PEOPLE_ALT => "people_alt",
     PEOPLE_ALT_FILL => "people_alt_fill",
     PERSON => "person",
     PERSON_FILL => "person_fill",
-    PERSON_ADD => "person_add",
-    PICTURE_IN_PICTURE_ALT => "picture_in_picture_alt",
     PLAY_ARROW => "play_arrow",
     PLAY_CIRCLE => "play_circle",
     PLAYLIST_ADD => "playlist_add",
     PUSH_PIN => "push_pin",
     QUEUE_MUSIC => "queue_music",
-    REFRESH => "refresh",
     REMOVE => "remove",
     REPEAT => "repeat",
     REPEAT_ONE => "repeat_one",
@@ -127,29 +112,21 @@ glyphs! {
     SEARCH => "search",
     SEARCH_FILL => "search_fill",
     SENSORS => "sensors",
-    SENSORS_FILL => "sensors_fill",
     SETTINGS => "settings",
     SETTINGS_FILL => "settings_fill",
     SHARE => "share",
-    SHARE_2 => "share_2",
     SHIELD_CHECK => "shield_check",
     SHUFFLE => "shuffle",
     SKIP_NEXT => "skip_next",
     SKIP_NEXT_OUTLINE => "skip_next_outline",
     SKIP_PREVIOUS => "skip_previous",
     SKIP_PREVIOUS_OUTLINE => "skip_previous_outline",
-    SLIDERS_HORIZONTAL => "sliders_horizontal",
-    SMARTPHONE => "smartphone",
-    SORT => "sort",
     SPARKLES => "sparkles",
     STOP => "stop",
     SPEAKER => "speaker",
-    STAR => "star",
-    STAR_BORDER => "star_border",
     SUN => "sun",
     SUNRISE => "sunrise",
     SUNSET => "sunset",
-    TROPHY => "trophy",
     TRENDING_UP => "trending_up",
     TUNE => "tune",
     UPDATE => "update",
@@ -157,7 +134,6 @@ glyphs! {
     VOLUME_DOWN => "volume_down",
     VOLUME_OFF => "volume_off",
     VOLUME_UP => "volume_up",
-    WIFI => "wifi",
     ZOOM_IN => "zoom_in",
     ZOOM_OUT => "zoom_out",
 }
@@ -187,6 +163,9 @@ pub const ICON_RESTART: &str = "icon_restart";
 pub const ICON_SPEAKER: &str = "icon_speaker";
 /// Share playlist link.
 pub const ICON_SHARE: &str = "icon_share_link";
+/// The library as rows, and as covers.
+pub const ICON_LIST_VIEW: &str = "icon_list_view";
+pub const ICON_GRID_VIEW: &str = "icon_grid_view";
 
 /// The glyph that replaces a pixel icon sprite (`psytify_design::sprite::ICON_*`); `None` for the
 /// sprites that are not icons (mascot, equaliser, loader, placeholders).
@@ -201,6 +180,8 @@ pub fn for_sprite(name: &str) -> Option<Glyph> {
         ICON_ZOOM_IN => ZOOM_IN,
         ICON_ZOOM_OUT => ZOOM_OUT,
         ICON_STOP => STOP,
+        ICON_LIST_VIEW => FORMAT_LIST_BULLETED,
+        ICON_GRID_VIEW => GRID_VIEW,
         ICON_IMAGE_ADD => ADD_PHOTO_ALTERNATE,
         ICON_IMAGE_OFF => HIDE_IMAGE,
         ICON_PLAYLIST_ADD => PLAYLIST_ADD,
@@ -295,12 +276,6 @@ impl Icon {
 
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
-        self
-    }
-
-    /// Scales the colour's alpha (a fade in or out).
-    pub fn opacity(mut self, alpha: f32) -> Self {
-        self.color.a *= alpha.clamp(0.0, 1.0);
         self
     }
 }

@@ -2,20 +2,20 @@
 //! reversible.
 //!
 //! Three things can put the window in full screen: F11 (or the title bar's button), the compositor (a window
-//! manager shortcut) and the full-screen clip, which asks for it so the video really covers the screen. Whoever
-//! entered it must be able to leave it: the clip leaves what it entered when it closes (Esc, F, V, the exit
-//! button, a double click, the stage closing), but never a full screen that the listener chose before it.
+//! manager shortcut) and the clip, which asks for it so the video really covers the screen. Whoever entered it must be
+//! able to leave it: the clip leaves what it entered when the listener leaves it (Esc, F, V, another picture, a page),
+//! but never a full screen that the listener chose before it.
 //! Esc always walks back one step, the last one being the window itself.
 
 /// Who put the window in full screen, as far as the app knows.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Fullscreen {
-    /// The full-screen clip entered the OS full screen (so it leaves it again).
+    /// The clip entered the OS full screen (so it leaves it again).
     by_clip: bool,
 }
 
 impl Fullscreen {
-    /// The full-screen clip turned `on` or off while the window's state is `os_fullscreen`. `true` means the
+    /// The clip turned `on` or off while the window's state is `os_fullscreen`. `true` means the
     /// window must be toggled: into full screen when the clip needs it, out of it only when the clip had
     /// entered it.
     pub fn clip(&mut self, on: bool, os_fullscreen: bool) -> bool {
@@ -38,9 +38,7 @@ impl Fullscreen {
 /// What Esc closes first, from the innermost layer to the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Escape {
-    /// The full-screen clip (back to the stage).
-    Clip,
-    /// The stage.
+    /// The stage, whatever it shows.
     Stage,
     /// The window's full screen.
     Window,
@@ -49,22 +47,14 @@ pub enum Escape {
 }
 
 /// The layer Esc closes now.
-pub fn escape(clip_full: bool, stage_open: bool, os_fullscreen: bool) -> Escape {
-    if clip_full {
-        Escape::Clip
-    } else if stage_open {
+pub fn escape(stage_open: bool, os_fullscreen: bool) -> Escape {
+    if stage_open {
         Escape::Stage
     } else if os_fullscreen {
         Escape::Window
     } else {
         Escape::Nothing
     }
-}
-
-/// The title bar goes away only while the clip fills a window that is in full screen: everywhere else the window
-/// controls stay, and in plain full screen they carry the exit button.
-pub fn hides_title_bar(clip_full: bool, os_fullscreen: bool) -> bool {
-    clip_full && os_fullscreen
 }
 
 /// What the title bar's window button does and shows, from the window's state.
@@ -123,17 +113,9 @@ mod tests {
 
     #[test]
     fn escape_walks_back_one_layer_at_a_time() {
-        assert_eq!(escape(true, true, true), Escape::Clip);
-        assert_eq!(escape(false, true, true), Escape::Stage);
-        assert_eq!(escape(false, false, true), Escape::Window);
-        assert_eq!(escape(false, false, false), Escape::Nothing);
-    }
-
-    #[test]
-    fn the_title_bar_hides_only_for_the_clip_in_full_screen() {
-        assert!(hides_title_bar(true, true));
-        assert!(!hides_title_bar(true, false));
-        assert!(!hides_title_bar(false, true), "plain full screen keeps the exit button");
+        assert_eq!(escape(true, true), Escape::Stage);
+        assert_eq!(escape(false, true), Escape::Window);
+        assert_eq!(escape(false, false), Escape::Nothing);
     }
 
     #[test]

@@ -137,6 +137,18 @@ pub fn is_allowed_cover_url(url: &reqwest::Url) -> bool {
         })
 }
 
+/// Spotify's pictures (the sets and tracks of the listener's library). The backend's proxy refuses them,
+/// so they are fetched directly, without any credential and without following redirects.
+pub fn is_spotify_cover_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.host_str().is_some_and(|host| {
+            host == "i.scdn.co" || host == "mosaic.scdn.co" || host.ends_with(".spotifycdn.com")
+        })
+}
+
 impl std::fmt::Debug for ApiClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiClient").field("base", &self.base).finish_non_exhaustive()
@@ -180,7 +192,10 @@ impl ApiClient {
             .connect_timeout(CONNECT_TIMEOUT)
             .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= MAX_COVER_REDIRECTS || !is_allowed_cover_url(attempt.url()) {
+                if attempt.previous().len() >= MAX_COVER_REDIRECTS
+                    || attempt.previous().first().is_some_and(is_spotify_cover_url)
+                    || !is_allowed_cover_url(attempt.url())
+                {
                     attempt.stop()
                 } else {
                     attempt.follow()
@@ -377,7 +392,7 @@ impl ApiClient {
         if source == SourceKind::Deezer {
             return self.meta_list(id).await;
         }
-        if !is_opaque_id(id) {
+        if source == SourceKind::Spotify || !is_opaque_id(id) {
             return Err(AppError::InvalidResponse);
         }
         let response = self
@@ -410,6 +425,8 @@ impl ApiClient {
                 id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             }
             SourceKind::SoundCloud | SourceKind::Bandcamp => is_opaque_id(id),
+            // Matched to the catalogue first: imported as a Deezer track.
+            SourceKind::Spotify => false,
         };
         if !valid {
             return Err(AppError::InvalidResponse);
@@ -436,7 +453,8 @@ impl ApiClient {
     }
 
     /// Bytes of a cover, from the backend (`/v1/cover`): the client opens no connections to Deezer
-    /// or Internet Archive. The original address is checked anyway before asking for it, at most
+    /// or Internet Archive (only to Spotify's image hosts, [`is_spotify_cover_url`]). The original
+    /// address is checked anyway before asking for it, at most
     /// `MAX_COVER_BYTES`. `side` asks a Deezer cover at that size (a 256 px tile is 6 KB instead of the
     /// 48-90 KB of the 1000 px original, and decodes in 0.5 ms instead of 15).
     pub async fn cover(&self, url: &str, side: u32) -> Result<Vec<u8>, AppError> {
@@ -445,12 +463,15 @@ impl ApiClient {
             self.covers.get(own)
         } else {
             let parsed = reqwest::Url::parse(url).map_err(|_| AppError::InvalidResponse)?;
-            if !is_allowed_cover_url(&parsed) {
+            if is_spotify_cover_url(&parsed) {
+                self.covers.get(parsed)
+            } else if is_allowed_cover_url(&parsed) {
+                self.covers
+                    .get(format!("{}/v1/cover", self.base))
+                    .query(&[("url", parsed.as_str()), ("size", &side.to_string())])
+            } else {
                 return Err(AppError::InvalidResponse);
             }
-            self.covers
-                .get(format!("{}/v1/cover", self.base))
-                .query(&[("url", parsed.as_str()), ("size", &side.to_string())])
         };
         let mut response = request.send().await.map_err(|e| AppError::from_http(&e))?;
         if !response.status().is_success() {
@@ -1490,6 +1511,24 @@ mod tests {
     #[test]
     fn host_includes_port() {
         assert_eq!(ApiClient::new("http://127.0.0.1:8080").unwrap().host(), "127.0.0.1:8080");
+    }
+
+    #[test]
+    fn spotify_pictures_are_fetched_only_from_its_own_image_hosts() {
+        let spotify = |url: &str| is_spotify_cover_url(&reqwest::Url::parse(url).unwrap());
+        assert!(spotify("https://i.scdn.co/image/ab67"));
+        assert!(spotify("https://mosaic.scdn.co/640/ab"));
+        assert!(spotify("https://image-cdn-ak.spotifycdn.com/image/ab"));
+        for url in [
+            "http://i.scdn.co/image/a",
+            "https://scdn.co/image/a",
+            "https://i.scdn.co.evil.example/a",
+            "https://evilspotifycdn.com/a",
+            "https://user@i.scdn.co/a",
+            "https://i.scdn.co:8443/a",
+        ] {
+            assert!(!spotify(url), "{url}");
+        }
     }
 
     #[test]

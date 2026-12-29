@@ -40,8 +40,6 @@ const TIER_512: u32 = 512;
 /// The largest: page heads and the full-screen player (D-055).
 const TIER_1024: u32 = 1024;
 const TIERS: [u32; 3] = [TIER_256, TIER_512, TIER_1024];
-/// The light a cover throws beside it: its nearest quarter, this many device pixels wide.
-const SPILL_W: u32 = 32;
 /// Tier images kept ready, at most: a full grid of large tiles on a 2560 px screen stays under it.
 pub const MAX_TIERS: usize = 112;
 /// Bytes of the tier images, at most (a 256 is 256 KiB, a 512 is 1 MiB, a 1024 is 4 MiB).
@@ -62,23 +60,9 @@ const IN_USE: Duration = Duration::from_millis(1_500);
 pub struct CoverArt {
     small: Arc<RenderImage>,
     medium: Arc<RenderImage>,
-    /// Its light on the left and on the right.
-    spill: [Arc<RenderImage>; 2],
-}
-
-/// The side of a cover its light falls from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Beside {
-    Left,
-    Right,
 }
 
 impl CoverArt {
-    /// The cover's nearest quarter, mirrored and blurred: what lies beside it (D-055).
-    pub fn spill(&self, beside: Beside) -> Arc<RenderImage> {
-        Arc::clone(&self.spill[usize::from(beside == Beside::Right)])
-    }
-
     /// The smallest version that covers `device_px` device pixels of side.
     pub fn for_device_px(&self, device_px: f32) -> Arc<RenderImage> {
         if device_px <= SMALL as f32 { Arc::clone(&self.small) } else { Arc::clone(&self.medium) }
@@ -226,7 +210,6 @@ impl Cache {
                 self.ready_count = self.ready_count.saturating_sub(1);
                 self.retired.push(art.small);
                 self.retired.push(art.medium);
-                self.retired.extend(art.spill);
             }
         }
         if self.entries.len() > MAX_KNOWN {
@@ -350,17 +333,22 @@ impl Cache {
     }
 }
 
+/// Covers whose world is remembered, at most: a few bytes each, and they outlive the images.
+const MAX_WORLDS: usize = 4096;
+
 /// The global cover deposit.
 pub struct Covers {
     core: Entity<CoreModel>,
     cache: Cache,
+    /// The world each cover chooses (`identity::world::of_cover`), by address.
+    worlds: HashMap<String, u8>,
 }
 
 impl Global for Covers {}
 
 impl Covers {
     pub fn install(cx: &mut App, core: Entity<CoreModel>) {
-        cx.set_global(Self { core, cache: Cache::default() });
+        cx.set_global(Self { core, cache: Cache::default(), worlds: HashMap::new() });
     }
 
     /// Reaches the deposit if it is installed (the gallery has none).
@@ -402,6 +390,17 @@ impl Covers {
         })
         .detach();
         None
+    }
+
+    /// The world the cover of `url` chooses (an index of `identity::world::WORLDS`), once it has been seen; the first
+    /// time the cover is asked for, as by [`Covers::art`].
+    pub fn world(url: &str, cx: &mut App) -> Option<usize> {
+        let known = Self::with(cx, |covers| covers.worlds.get(url).copied())?;
+        if known.is_none() {
+            // On arrival the window redraws, and this is asked again.
+            let _ = Self::art(url, cx);
+        }
+        known.map(usize::from)
     }
 
     /// The best tier of `url` for a cover drawn `device_px` device pixels wide, if one is ready; asks for
@@ -455,6 +454,7 @@ impl Covers {
 struct Built {
     art: CoverArt,
     whole: Option<Arc<RenderImage>>,
+    world: u8,
 }
 
 /// A cover arrived (or failed): it is kept and the window redraws.
@@ -464,6 +464,12 @@ fn arrived(cx: &AsyncApp, url: String, built: Option<Built>) {
             if covers.cache.tier_waits_on_base(&url) {
                 let whole = built.as_ref().and_then(|built| built.whole.clone());
                 covers.cache.tier_store(&url, TIER_256, whole);
+            }
+            if let Some(built) = &built {
+                if covers.worlds.len() >= MAX_WORLDS {
+                    covers.worlds.clear();
+                }
+                covers.worlds.insert(url.clone(), built.world);
             }
             covers.cache.store(url, built.map(|built| built.art));
         });
@@ -477,21 +483,11 @@ fn build(pixels: &CoverPixels, whole: bool) -> Option<Built> {
     let source = RgbaImage::from_raw(pixels.side, pixels.side, pixels.rgba.to_vec())?;
     let medium = scaled(&source, MEDIUM);
     let small = scaled(&medium, SMALL);
-    let spill = [texture(spill(&medium, Beside::Left))?, texture(spill(&medium, Beside::Right))?];
-    let art = CoverArt { small: texture(small)?, medium: texture(medium)?, spill };
+    let side = usize::try_from(medium.width()).ok()?;
+    let world = u8::try_from(psytify_design::identity::world::of_cover(side, medium.as_raw())).unwrap_or(0);
+    let art = CoverArt { small: texture(small)?, medium: texture(medium)? };
     let whole = if whole && source.width() > MEDIUM { texture(source) } else { None };
-    Some(Built { art, whole })
-}
-
-/// The quarter of `cover` nearest to `beside`, mirrored outwards and blurred.
-fn spill(cover: &RgbaImage, beside: Beside) -> RgbaImage {
-    let side = cover.width();
-    let quarter = (side / 4).max(1);
-    let from = if beside == Beside::Left { 0 } else { side - quarter };
-    let near = imageops::crop_imm(cover, from, 0, quarter, side).to_image();
-    // Small and smooth: the drawing stretches it, and the sampler finishes the blur.
-    let soft = imageops::resize(&imageops::flip_horizontal(&near), 6, 18, imageops::FilterType::Triangle);
-    imageops::blur(&imageops::resize(&soft, SPILL_W, SPILL_W * 4, imageops::FilterType::CatmullRom), 3.0)
+    Some(Built { art, whole, world })
 }
 
 /// The whole cover, as it came from the core. `None` if the pixels are not a valid square.
@@ -546,12 +542,15 @@ mod tests {
     }
 
     #[test]
-    fn the_light_beside_a_cover_starts_with_its_nearest_colours() {
-        let half =
-            |x: u32| if x < 64 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) };
-        let cover = RgbaImage::from_fn(128, 128, |x, _| half(x));
-        assert!(spill(&cover, Beside::Left).pixels().all(|p| p[0] > 200 && p[2] < 50));
-        assert!(spill(&cover, Beside::Right).pixels().all(|p| p[2] > 200 && p[0] < 50));
+    fn a_cover_chooses_its_world_as_it_arrives() {
+        let of = |rgb: [u8; 3]| {
+            let rgba: Vec<u8> = (0..64 * 64).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+            let built =
+                build(&CoverPixels { side: 64, rgba: rgba.into(), tint: rgb }, false).expect("a cover");
+            crate::world::of(usize::from(built.world)).label
+        };
+        assert_eq!(of([200, 200, 200]), "Sabbia", "no colour of its own");
+        assert_ne!(of([20, 60, 180]), "Sabbia");
     }
 
     #[test]
@@ -597,7 +596,7 @@ mod tests {
         assert!(matches!(cache.lookup("u0"), Lookup::Ready(_)));
         assert!(matches!(cache.lookup("u1"), Lookup::Unknown), "evicted");
         assert!(matches!(cache.lookup("new4"), Lookup::Ready(_)));
-        assert_eq!(cache.retired.len(), 20, "four images per evicted cover");
+        assert_eq!(cache.retired.len(), 10, "two images per evicted cover");
     }
 
     #[test]

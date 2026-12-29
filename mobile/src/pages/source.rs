@@ -89,6 +89,7 @@ fn kicker(playlist: &SourcePlaylist) -> &'static str {
     match playlist.source {
         SourceKind::Deezer => playlist.kind_label(),
         SourceKind::Bandcamp => "Album · Bandcamp",
+        SourceKind::Spotify => "Dalla tua libreria di Spotify",
         SourceKind::YouTube | SourceKind::SoundCloud => "Playlist · YouTube",
     }
 }

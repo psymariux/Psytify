@@ -1,65 +1,58 @@
-//! PageHeader: the head of a page that shows an object (album, artist, playlist, liked songs, a profile).
-//! D-013: flat on `background`, no cover wash, left-aligned on the 12-column grid. The art sits in the first
-//! four columns (a cover 232 dp `XS`, an artist photo or a person 160 dp round, a playlist's 2 x 2 mosaic or
-//! a sprite on `surface-elevated`), the text in the others, bottom-aligned: a mono kicker ("ALBUM · 2025"),
-//! the name in display type (two lines at most), an optional link (the album's artist), the mono data line
-//! with a quality badge, and the action row led by the labelled primary "Riproduci" (44 dp). A hairline
-//! closes the head, with 24 dp under it. When the page is too narrow for both, the text wraps under the art.
-//! Everything is in dp, so the head grows with the zoom.
+//! PageHeader: the head of a page about something, lying on the table (D-057). Each kind has its own composition:
 //!
-//! App screens (Libreria, Scaricati) keep `PageTitle::screen`. [`PageHeader::loading`] is the skeleton at the
-//! same size.
+//! - a release: its sleeve, the record coming out of it, with the bands of its real tracks;
+//! - a set of songs (a playlist, a mix, the liked songs): the sleeves of the set one behind the other, as in a crate;
+//! - an artist: a record with the portrait as its label, setting behind the list like a sun;
+//! - a person: the portrait, in a ring of lacquer.
+//!
+//! The title is the protagonist: as large as its room allows, on one or two lines. Then one key to listen, and the
+//! other actions as round keys. By day the head is printed on the table; by night it is a slab the lamp lights in the
+//! colour of the world. App screens (Libreria, Scaricati) have `PageTitle` instead. [`PageHeader::loading`] is the
+//! same head before its data.
+
+use crate::components::press::Press as _;
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, CursorStyle, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
+    AnyElement, App, ClickEvent, CursorStyle, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div,
 };
 use psytify_design::identity;
+use psytify_design::identity::lacquer::{LIP, POSTER, SLAB, SLEEVE, THROW_SLAB};
 use psytify_design::sprite;
+use psytify_design::tokens::motion::ease_out;
 use psytify_design::tokens::size::FRAME_MARGIN;
-use psytify_design::tokens::size::cover::{ART_HEADER, AVATAR_L};
 
 use super::badge::{Badge, BadgeKind};
 use super::button::Button;
-use super::collage::Collage;
 use super::control::OnClick;
-use super::cover_head::{self, CoverHead};
+use super::icon_button::IconButton;
 use super::indicators::Skeleton;
-use super::separator::Separator;
+use super::record::{Cut, OUT_HEAD, Record, SleeveAndRecord};
 use super::tile::Cover;
-use crate::theme::md;
-use crate::theme::{IdText, dp};
+use crate::covers::Covers;
+use crate::md::icons::{self, Glyph, Icon};
+use crate::md::lacquer::{standing, sun};
+use crate::theme::{IdText, TitleRoom, dp, fit_title, geist_weight, md, title_block};
+use crate::world::Look;
 
-/// The photo of an artist or a person: 160 dp, the circle.
-const PHOTO: f32 = AVATAR_L;
-
-/// The art on the left.
+/// What the page is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderArt {
-    /// A cover (the placeholder until it arrives, or if there is none).
+    /// A release: its cover (the placeholder until it arrives, or if there is none).
     Cover(Option<SharedString>),
-    /// An artist photo in the pixel circle.
+    /// An artist's portrait.
     Round(Option<SharedString>),
-    /// A person's avatar in the pixel circle (the profile).
+    /// A person's portrait (the profile).
     Avatar(Option<SharedString>),
-    /// The covers of a playlist's first tracks: a 2 x 2 mosaic with four different ones, else the first
-    /// (or the placeholder).
+    /// A set of songs: its covers, the first in front.
     Mosaic(Vec<SharedString>),
-    /// A sprite on a `surface-elevated` field (liked songs: the filled heart, `text-primary`).
+    /// A set with a drawn front (the liked songs' heart).
     Sprite(&'static str),
 }
 
-impl HeaderArt {
-    /// The side of the art: photos are smaller than covers.
-    fn side(&self) -> f32 {
-        match self {
-            Self::Round(_) | Self::Avatar(_) => PHOTO,
-            _ => ART_HEADER,
-        }
-    }
-}
-
-/// Up to four different covers, in track order: what the mosaic needs.
+/// Up to four different covers, in track order: what a set shows.
 pub fn mosaic_urls<'a>(urls: impl IntoIterator<Item = Option<&'a str>>) -> Vec<SharedString> {
     let mut found: Vec<SharedString> = Vec::with_capacity(4);
     for url in urls.into_iter().flatten() {
@@ -73,40 +66,11 @@ pub fn mosaic_urls<'a>(urls: impl IntoIterator<Item = Option<&'a str>>) -> Vec<S
     found
 }
 
-fn art(art: HeaderArt) -> AnyElement {
-    let side = art.side();
-    match art {
-        HeaderArt::Cover(url) => Cover::new(side).url(url).into_any_element(),
-        HeaderArt::Round(url) | HeaderArt::Avatar(url) => {
-            Cover::new(side).url(url).circle().into_any_element()
-        }
-        HeaderArt::Mosaic(urls) => Collage::new(side, urls).into_any_element(),
-        HeaderArt::Sprite(name) => div()
-            .flex_none()
-            .size(dp(side))
-            .rounded(crate::theme::r(identity::shape::XS))
-            .bg(md::c(md::scheme().primary))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                crate::md::icons::Icon::new(
-                    crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::LIBRARY_MUSIC),
-                    md::c(md::scheme().on_primary),
-                )
-                .size(112.0),
-            )
-            .into_any_element(),
-    }
-}
-
-/// Owner metadata strip under a playlist hero title: circular avatar (or initial fallback), bold owner
-/// name, and `• N brani, ...` summary.
+/// Whose set it is, beside the kind: the avatar (or the initial) and the name, which opens their page.
 pub struct OwnerStrip {
     pub name: SharedString,
     pub avatar: Option<SharedString>,
     pub owner_click: Option<(ElementId, OnClick)>,
-    pub details: SharedString,
 }
 
 /// The head of an object page.
@@ -114,7 +78,7 @@ pub struct OwnerStrip {
 pub struct PageHeader {
     art: HeaderArt,
     kicker: SharedString,
-    kicker_icon: Option<crate::md::icons::Glyph>,
+    kicker_icon: Option<Glyph>,
     kicker_action: Option<(ElementId, Option<OnClick>)>,
     /// Why the kicker pill does nothing (shown as its tooltip); set with [`PageHeader::kicker_locked`].
     kicker_hint: Option<SharedString>,
@@ -126,25 +90,24 @@ pub struct PageHeader {
     play: Option<(ElementId, OnClick)>,
     actions: Vec<AnyElement>,
     margin: f32,
-    /// The Moonlit hero (D-017), see [`PageHeader::hero`].
-    hero: bool,
     /// The art is a button too (a playlist's own image, D-026): its id, its label and what it does.
     art_action: Option<(ElementId, SharedString, OnClick)>,
-    /// The page's content width in dp (between the margins), for the hero title's size; see
-    /// [`PageHeader::room`].
-    room: Option<f32>,
-    /// The cover in the corner of the page, see [`PageHeader::cover_head`].
-    cover_head: bool,
-    /// The side of a cover head's cover, when the page has its own rule.
-    side: Option<f32>,
-    /// A line in the top left corner of a cover head.
-    over: Option<AnyElement>,
-    /// A sentence under a cover head's title.
-    caption: SharedString,
-    /// What the page shows is playing: its button pauses.
-    playing: bool,
-    /// A click on a cover head's cover.
     art_click: Option<(ElementId, OnClick)>,
+    /// The page's content width in dp, between the margins.
+    room: f32,
+    /// A sentence under the title.
+    caption: SharedString,
+    /// What the page shows is playing: its key pauses.
+    playing: bool,
+    /// The grooves of the record.
+    cut: Cut,
+    /// The covers behind the front one of a set.
+    behind: Vec<SharedString>,
+    /// The Home's: the words first and the art on the right, of this side.
+    first_words: Option<f32>,
+    /// See [`PageHeader::sets_behind_list`].
+    sets: bool,
+    look: Option<&'static Look>,
 }
 
 impl PageHeader {
@@ -163,30 +126,48 @@ impl PageHeader {
             play: None,
             actions: Vec::new(),
             margin: FRAME_MARGIN,
-            hero: false,
             art_action: None,
-            room: None,
-            cover_head: false,
-            side: None,
-            over: None,
+            art_click: None,
+            room: DEFAULT_ROOM,
             caption: SharedString::default(),
             playing: false,
-            art_click: None,
+            cut: Cut::plain(),
+            behind: Vec::new(),
+            first_words: None,
+            sets: false,
+            look: None,
         }
     }
 
-    /// Adds a leading icon beside the kicker text (for example globe/lock on playlists).
-    pub fn kicker_icon(mut self, glyph: crate::md::icons::Glyph) -> Self {
+    /// The head is followed by a title and a list on a slab: the artist's record, larger, sets behind it.
+    pub fn sets_behind_list(mut self, sets: bool) -> Self {
+        self.sets = sets;
+        self
+    }
+
+    /// The Home's composition: the words on the left, and on the right the sleeve, `side` dp wide, with its record.
+    pub fn first_words(mut self, side: f32) -> Self {
+        self.first_words = Some(side);
+        self
+    }
+
+    /// The colours of another world than the page's: what the lamp lights on the Home is the record's own.
+    pub fn look(mut self, look: &'static Look) -> Self {
+        self.look = Some(look);
+        self
+    }
+
+    /// A glyph beside the kicker (globe or lock on playlists).
+    pub fn kicker_icon(mut self, glyph: Glyph) -> Self {
         self.kicker_icon = Some(glyph);
         self
     }
 
-    /// Makes the hero kicker an interactive pill toggle (for example `PLAYLIST PUBBLICA` /
-    /// `PLAYLIST PRIVATA`) with a leading icon.
+    /// Makes the kicker a pill that toggles («Playlist pubblica» / «Playlist privata»).
     pub fn kicker_action(
         mut self,
         id: impl Into<ElementId>,
-        glyph: crate::md::icons::Glyph,
+        glyph: Glyph,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.kicker_icon = Some(glyph);
@@ -194,12 +175,12 @@ impl PageHeader {
         self
     }
 
-    /// The same pill without the toggle: dimmed, no hover and no click, and `hint` as its tooltip (for example
+    /// The same pill without the toggle: no hover, no click, and `hint` as its tooltip (for example
     /// «Accedi per pubblicare» when the playlist cannot be served without an account).
     pub fn kicker_locked(
         mut self,
         id: impl Into<ElementId>,
-        glyph: crate::md::icons::Glyph,
+        glyph: Glyph,
         hint: impl Into<SharedString>,
     ) -> Self {
         self.kicker_icon = Some(glyph);
@@ -208,15 +189,15 @@ impl PageHeader {
         self
     }
 
-    /// Shows the Spotify-style playlist owner metadata strip below the hero title.
+    /// Whose playlist it is, beside the kicker.
     pub fn owner_strip(mut self, strip: OwnerStrip) -> Self {
         self.owner_strip = Some(strip);
         self
     }
 
-    /// Makes the hero's art a button: on hover a veil with a glyph and `label` says what a click does
-    /// (a playlist's «Cambia immagine»). The same action must also be in the action row, which is what the
-    /// keyboard reaches.
+    /// Makes the art a button: under the pointer a veil with a glyph and `label` says what a click does (a
+    /// playlist's «Cambia immagine»). The same action must also be among the page's own, which is what the keyboard
+    /// reaches.
     pub fn art_action(
         mut self,
         id: impl Into<ElementId>,
@@ -227,55 +208,7 @@ impl PageHeader {
         self
     }
 
-    /// The Moonlit hero (D-017), as the Home's: a big cover at `HERO` corners with a deep soft shadow (an
-    /// artist's portrait round), the mono kicker in the accent, the display title, the link, the mono meta, the
-    /// pill «Riproduci» and the actions (round soft icon buttons, given by the page). No hairline: space under
-    /// it. The text wraps under the art on a narrow page.
-    pub fn hero(mut self) -> Self {
-        self.hero = true;
-        self
-    }
-
-    /// The page's content width in dp (`Frame::inner`): the hero title takes the largest size at which it fits
-    /// beside the art (or under it, on a narrow page) in two lines, else three, and never runs over the art.
-    pub fn room(mut self, inner: f32) -> Self {
-        self.room = Some(inner);
-        self
-    }
-
-    /// The cover whole in the page's top right corner, its light beside it, the words on the left (D-055): the head
-    /// of an album, an artist, a playlist. The page gives its content width with [`PageHeader::room`].
-    pub fn cover_head(mut self) -> Self {
-        self.hero = true;
-        self.cover_head = true;
-        self
-    }
-
-    /// The side of a cover head's cover, in dp, instead of the usual share of the page.
-    pub fn side(mut self, side: f32) -> Self {
-        self.side = Some(side);
-        self
-    }
-
-    /// A line in the top left corner of a cover head (the Home's greeting).
-    pub fn over(mut self, over: impl IntoElement) -> Self {
-        self.over = Some(over.into_any_element());
-        self
-    }
-
-    /// A sentence under a cover head's title, on two lines at most.
-    pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
-        self.caption = caption.into();
-        self
-    }
-
-    /// What the page shows is playing: «Riproduci» becomes «Pausa».
-    pub fn playing(mut self, playing: bool) -> Self {
-        self.playing = playing;
-        self
-    }
-
-    /// A click on a cover head's cover opens what it shows (nothing is drawn over it).
+    /// A press on the art opens what it is about (the Home's record).
     pub fn art_click(
         mut self,
         id: impl Into<ElementId>,
@@ -285,13 +218,43 @@ impl PageHeader {
         self
     }
 
+    /// The page's content width in dp (`Frame::inner`): the title takes the largest size that fits beside the art.
+    pub fn room(mut self, inner: f32) -> Self {
+        self.room = inner;
+        self
+    }
+
+    /// A sentence under the title, on one line.
+    pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
+        self.caption = caption.into();
+        self
+    }
+
+    /// What the page shows is playing: «Ascolta» becomes «Pausa».
+    pub fn playing(mut self, playing: bool) -> Self {
+        self.playing = playing;
+        self
+    }
+
+    /// The grooves of the record: an album's bands, a song's loudness.
+    pub fn cut(mut self, cut: Cut) -> Self {
+        self.cut = cut;
+        self
+    }
+
+    /// The covers behind a set's front, when the front is not one of them.
+    pub fn behind(mut self, covers: Vec<SharedString>) -> Self {
+        self.behind = covers;
+        self
+    }
+
     /// The page's canvas margin (`components::frame`).
     pub fn margin(mut self, margin: f32) -> Self {
         self.margin = margin;
         self
     }
 
-    /// The labelled primary "Riproduci" (44 dp) that leads the action row.
+    /// The one key of the head: «Ascolta».
     pub fn play(
         mut self,
         id: impl Into<ElementId>,
@@ -301,7 +264,7 @@ impl PageHeader {
         self
     }
 
-    /// A link under the title (an album's artist): underlined on hover.
+    /// A link after the kicker (an album's artist): underlined under the pointer.
     pub fn link(
         mut self,
         id: impl Into<ElementId>,
@@ -318,662 +281,546 @@ impl PageHeader {
         self
     }
 
-    /// A quality badge after the data (`LOSSLESS`): quality is not a state, so it is not accent.
+    /// A quality badge after the data (`LOSSLESS`).
     pub fn quality(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
         self
     }
 
-    /// A button of the action row, in reading order (after the play button).
+    /// An action after the key, in reading order: a [`hero_button`] or a [`head_button`].
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
         self
     }
 
-    /// The skeleton of the head at the same size: art, kicker, title, data and the action row.
-    pub fn loading(round: bool, margin: f32) -> impl IntoElement {
-        Self::skeleton(if round { PHOTO } else { ART_HEADER }, round, margin)
+    /// The head of a page with `inner` dp between its margins, before its data.
+    pub fn loading(inner: f32, margin: f32) -> impl IntoElement {
+        Self::loading_at(side_for(inner), inner, margin, false)
     }
 
-    /// The skeleton of a profile head (the avatar in the circle).
-    pub fn loading_person(margin: f32) -> impl IntoElement {
-        Self::skeleton(PHOTO, true, margin)
+    /// The Home's head before its data, its art `side` dp wide on the right.
+    pub fn loading_first_words(side: f32, inner: f32, margin: f32) -> impl IntoElement {
+        Self::loading_at(side, inner, margin, true)
     }
 
-    /// The skeleton of a hero head (`hero`): the art at the hero's size and its text, no hairline.
-    pub fn loading_hero(round: bool, margin: f32) -> impl IntoElement {
-        let side = if round { HERO_PHOTO } else { HERO_COVER };
-        let art = if round {
-            Cover::new(side).circle().into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .size(dp(side))
-                .rounded(crate::theme::r(identity::shape::HERO))
-                .overflow_hidden()
-                .child(Skeleton::new(side, side))
-                .into_any_element()
-        };
-        let text = div()
+    fn loading_at(side: f32, inner: f32, margin: f32, first_words: bool) -> Div {
+        let look = crate::world::lit();
+        let words = div()
+            .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap(dp(identity::space::S3))
-            .child(Skeleton::new(96.0, 12.0))
-            .child(Skeleton::new(320.0, 44.0))
-            .child(Skeleton::new(200.0, 12.0))
-            .child(
-                div().pt(dp(identity::space::S4)).child(Skeleton::new(132.0, identity::space::CONTROL_LARGE)),
-            );
-        div().flex_none().w_full().px(dp(margin)).child(hero_split(art, text))
-    }
-
-    /// The skeleton of a cover head (`cover_head`) on a page with `inner` dp between its margins.
-    pub fn loading_cover_head(inner: f32, margin: f32) -> impl IntoElement {
-        Self::loading_cover_head_at(cover_head::side_for(inner + 2.0 * margin), margin)
-    }
-
-    /// The same with a cover `side` dp wide.
-    pub fn loading_cover_head_at(side: f32, margin: f32) -> impl IntoElement {
-        let text = div()
-            .absolute()
-            .left(dp(margin))
-            .right(dp(side + cover_head::AIR))
-            .bottom(dp(cover_head::AIR))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap(dp(identity::space::S3))
-            .child(Skeleton::new(72.0, 12.0))
-            .child(Skeleton::new(280.0, 44.0))
-            .child(Skeleton::new(180.0, 12.0));
-        div()
-            .relative()
-            .flex_none()
-            .w_full()
             .h(dp(side))
-            .mb(dp(identity::space::S4))
-            .child(div().absolute().top_0().right_0().child(Skeleton::new(side, side)))
-            .child(text)
-    }
-
-    fn skeleton(side: f32, round: bool, margin: f32) -> impl IntoElement {
-        let art = if round {
-            Cover::new(side).circle().into_any_element()
-        } else {
-            Skeleton::new(side, side).into_any_element()
-        };
-        let text = div()
-            .min_w_0()
-            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(dp(identity::space::S3))
-            .child(Skeleton::new(64.0, 12.0))
-            .child(Skeleton::new(320.0, 36.0))
-            .child(Skeleton::new(200.0, 12.0))
-            .child(
-                div().pt(dp(identity::space::S3)).child(Skeleton::new(160.0, identity::space::CONTROL_LARGE)),
-            );
-        div().flex_none().w_full().px(dp(margin)).child(split(art, text)).child(rule())
+            .justify_between()
+            .child(Skeleton::new(160.0, 16.0))
+            .child(Skeleton::new((inner - side * (1.0 + OUT_HEAD) - AIR).clamp(120.0, 420.0), 72.0))
+            .child(Skeleton::new(168.0, 54.0));
+        let art = SleeveAndRecord::new(side, None).out(OUT_HEAD);
+        let row = div().w_full().flex().gap(dp(AIR));
+        let row = if first_words { row.child(words).child(art) } else { row.child(art).child(words) };
+        stand(look, margin, row, false)
     }
 }
 
-/// The head's split: the art in the first third (four of twelve columns), the text bottom-aligned in the rest.
-/// Under about 560 dp the text wraps below the art.
-fn split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .gap(dp(identity::space::GRID_GUTTER))
-        .pt(dp(identity::space::S6))
-        .pb(dp(identity::space::S5))
-        .child(div().flex_none().w(relative(1.0 / 3.0)).min_w(dp(ART_HEADER)).child(art))
-        .child(div().flex_1().min_w(dp(320.0)).child(text))
+/// A round key of a head's row of actions.
+pub fn hero_button(id: impl Into<ElementId>, icon: &'static str) -> IconButton {
+    hero_button_in(crate::world::lit(), id, icon)
 }
 
-/// A round action of a hero's button row (D-017, as the Home's): a soft 44 dp circle with a 20 dp glyph.
-pub fn hero_button(id: impl Into<ElementId>, icon: &'static str) -> super::icon_button::IconButton {
-    super::icon_button::IconButton::new(id, icon).soft().size(identity::space::CONTROL_LARGE).glyph_size(20.0)
+/// [`hero_button`] in the colours of another world.
+pub fn hero_button_in(look: &'static Look, id: impl Into<ElementId>, icon: &'static str) -> IconButton {
+    IconButton::new(id, icon).table().look(look).size(KEY_SIDE).glyph_size(21.0)
 }
 
-/// The content width assumed for the hero title when the page does not give its own ([`PageHeader::room`]).
+/// A key with a label in a head's row of actions.
+pub fn head_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label).large().table().look(crate::world::lit())
+}
+
+/// The content width assumed when the page does not give its own ([`PageHeader::room`]).
 const DEFAULT_ROOM: f32 = 760.0;
+/// The side of the art: a share of the page, between these.
+const SHARE: f32 = 0.235;
+const SIDE: (f32, f32) = (168.0, 272.0);
+/// The air between the art and the words.
+const AIR: f32 = 36.0;
+/// The round keys of the actions.
+const KEY_SIDE: f32 = 50.0;
+/// The air over and under the head, and inside it when it is a slab.
+const OVER: f32 = 14.0;
+const UNDER: f32 = 30.0;
+const INSIDE: f32 = 26.0;
+/// How long the record takes to come out when the page opens, and how long it waits for a cover still on its way.
+const OPENING: Duration = Duration::from_millis(620);
+const PATIENCE: Duration = Duration::from_millis(1200);
 
-/// The cover's side in the hero head (D-017).
-pub const HERO_COVER: f32 = 248.0;
-/// The artist's portrait in the hero head: a circle a little smaller than a cover.
-pub const HERO_PHOTO: f32 = 220.0;
-
-/// The least width of the hero's text beside the art; under it the text wraps below the art.
-const HERO_TEXT_MIN: f32 = 300.0;
-
-/// The width the hero's title has on a page `inner` dp wide with art `art` dp wide: beside the art when the
-/// text fits there, else the whole width under it. Pure.
-fn hero_title_room(inner: f32, art: f32) -> f32 {
-    let beside = inner - art - identity::space::S6;
-    if beside >= HERO_TEXT_MIN { beside } else { inner }
+/// The side of the art on a page `inner` dp wide. Pure.
+pub fn side_for(inner: f32) -> f32 {
+    (inner * SHARE).clamp(SIDE.0, SIDE.1).round()
 }
 
-/// The hero's split: the art, then the text centred beside it, airy; under about 600 dp the text wraps
-/// below the art.
-fn hero_split(art: AnyElement, text: impl IntoElement) -> gpui::Div {
-    div()
+/// The entrance of the head last opened. It is kept here and not on the element, which a list drops when the head
+/// scrolls away: coming back to it is not an entrance.
+struct Opened {
+    key: SharedString,
+    at: Instant,
+    /// When its cover was there to be shown.
+    shown: Option<Instant>,
+}
+
+thread_local! {
+    static OPENED: RefCell<Option<Opened>> = const { RefCell::new(None) };
+}
+
+/// How far the entrance of the page `key` is, 0 to 1.
+fn opening(key: &SharedString, ready: bool, now: Instant) -> f32 {
+    OPENED.with_borrow_mut(|opened| {
+        if opened.as_ref().is_none_or(|opened| opened.key != *key) {
+            *opened = Some(Opened { key: key.clone(), at: now, shown: None });
+        }
+        let Some(opened) = opened else { return 1.0 };
+        if opened.shown.is_none() && (ready || now.saturating_duration_since(opened.at) > PATIENCE) {
+            opened.shown = Some(now);
+        }
+        let since = opened.shown.map_or(Duration::ZERO, |shown| now.saturating_duration_since(shown));
+        ease_out((since.as_secs_f32() / OPENING.as_secs_f32()).min(1.0))
+    })
+}
+
+/// The ground a head stands on: a slab in the colour of its world, the one large colour of a page; the table itself
+/// where the world already fills the window. `flush`: what it holds reaches the slab's lower edge, and is cut there (an
+/// artist's record, which sets).
+pub fn stand(look: &Look, margin: f32, content: impl IntoElement, flush: bool) -> Div {
+    let outer = div().flex_none().w_full().px(dp(margin)).pt(dp(OVER)).pb(dp(UNDER));
+    if crate::world::is_full() {
+        return outer.child(content);
+    }
+    let window = md::planes();
+    let lip = md::c(md::lerp(look.planes.room, look.planes.text, 0.42));
+    let slab = div()
+        .relative()
         .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(dp(identity::space::S6))
-        .gap_y(dp(identity::space::S5))
-        .pt(dp(identity::space::S7))
-        .pb(dp(identity::space::S7))
-        .child(div().flex_none().child(art))
-        .child(div().flex_1().min_w(dp(HERO_TEXT_MIN)).child(text))
+        .rounded(dp(SLAB))
+        .bg(md::c(look.planes.room))
+        .shadow(standing(THROW_SLAB, LIP, lip, md::c(window.shadow)))
+        .px(dp(INSIDE))
+        .pt(dp(INSIDE))
+        .child(content);
+    outer.child(if flush { slab.overflow_hidden() } else { slab.pb(dp(INSIDE)) })
 }
 
-/// The hero's art: `HERO` corners (a collage rounds its outer corners), a portrait round, flat.
-fn hero_art(art: HeaderArt) -> AnyElement {
-    use identity::shape::HERO;
-    let side = HERO_COVER;
-    let holder = |radius: gpui::Pixels| div().flex_none().rounded(radius);
-    match art {
-        HeaderArt::Cover(url) => {
-            holder(crate::theme::r(HERO)).child(Cover::new(side).url(url).radius(HERO)).into_any_element()
+/// What a head loses of the page's width when it is a slab.
+pub fn stand_inset() -> f32 {
+    if crate::world::is_full() { 0.0 } else { 2.0 * INSIDE }
+}
+
+/// A cover on the table, `side` dp wide, or what stands for it.
+fn sleeve(look: &Look, side: f32, front: &Front) -> AnyElement {
+    match front {
+        Front::Cover(url, name) => {
+            Cover::new(side).url(url.clone()).named(name.clone()).radius(SLEEVE).into_any_element()
         }
-        HeaderArt::Round(url) | HeaderArt::Avatar(url) => holder(crate::theme::r(identity::shape::ROUND))
-            .child(Cover::new(HERO_PHOTO).url(url).circle())
-            .into_any_element(),
-        HeaderArt::Mosaic(urls) => {
-            holder(crate::theme::r(HERO)).child(Collage::new(side, urls).radius(HERO)).into_any_element()
-        }
-        HeaderArt::Sprite(name) => holder(crate::theme::r(HERO))
+        Front::Drawn(glyph) => div()
             .size(dp(side))
-            .bg(md::c(md::scheme().primary))
+            .rounded(dp(SLEEVE))
+            .bg(md::c(look.planes.mark))
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                crate::md::icons::Icon::new(
-                    crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::LIBRARY_MUSIC),
-                    md::c(md::scheme().on_primary),
-                )
-                .size(112.0),
-            )
+            .child(Icon::new(*glyph, md::c(look.planes.on_mark)).size(side * 0.46))
             .into_any_element(),
     }
 }
 
-/// The art of a cover head: square to the edge, `side` dp wide.
-fn corner_art(art: HeaderArt, side: f32) -> AnyElement {
-    match art {
-        HeaderArt::Cover(url) | HeaderArt::Round(url) | HeaderArt::Avatar(url) => {
-            Cover::new(side).url(url).radius(0.0).into_any_element()
-        }
-        HeaderArt::Mosaic(urls) => Collage::new(side, urls).radius(0.0).into_any_element(),
-        HeaderArt::Sprite(name) => {
-            let glyph = crate::md::icons::for_sprite(name).unwrap_or(crate::md::icons::LIBRARY_MUSIC);
-            let icon = crate::md::icons::Icon::new(glyph, md::c(md::scheme().on_primary)).size(side * 0.42);
+enum Front {
+    /// The cover, and the name printed in its place when there is none.
+    Cover(Option<SharedString>, SharedString),
+    Drawn(Glyph),
+}
+
+/// How far each sleeve of a set stands out of the one before, and how much smaller it is, over the side.
+const STEP: f32 = 0.15;
+const SMALLER: f32 = 0.09;
+/// Sleeves of a set, at most.
+const SLEEVES: usize = 4;
+
+/// The sleeves of a set, `out` (0 to 1) of the way out of the front one.
+fn crate_of(look: &'static Look, side: f32, front: Front, behind: &[SharedString], out: f32) -> Div {
+    let shade = md::c(look.planes.shadow);
+    let throw = side * 0.045;
+    let count = behind.len().min(SLEEVES - 1);
+    // The place of sleeve `k`: its side, its left and its top.
+    let place = |k: usize| {
+        let k = k as f32;
+        let own = side * (1.0 - SMALLER * k);
+        (own, side + side * STEP * k * out - own, (side - own) / 2.0)
+    };
+    let mut stack = div().relative().flex_none().w(dp(side * (1.0 + STEP * count as f32))).h(dp(side));
+    // First every shadow on the table, then the sleeves from the last to the front one.
+    for k in (0..=count).rev() {
+        let (own, left, top) = place(k);
+        stack = stack.child(
             div()
-                .size(dp(side))
-                .bg(md::c(md::scheme().primary))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon)
-                .into_any_element()
-        }
+                .absolute()
+                .left(dp(left))
+                .top(dp(top))
+                .size(dp(own))
+                .rounded(dp(SLEEVE))
+                .shadow(sun(throw, shade)),
+        );
     }
+    for k in (1..=count).rev() {
+        let (own, left, top) = place(k);
+        let cover = Cover::new(own).url(behind.get(k - 1).cloned()).radius(SLEEVE);
+        // The one in front throws its shadow on it.
+        let (front_side, front_left, front_top) = place(k - 1);
+        let edge = (front_left + front_side + throw - left).clamp(0.0, own);
+        let from = (front_top + throw * 0.72 - top).max(0.0);
+        let shadow = div()
+            .absolute()
+            .left_0()
+            .top(dp(from))
+            .w(dp(edge))
+            .h(dp((own - from).max(0.0)))
+            .bg(md::alpha(md::scheme().scrim, 0.34));
+        stack = stack
+            .child(div().absolute().left(dp(left)).top(dp(top)).size(dp(own)).child(cover).child(shadow));
+    }
+    stack.child(div().absolute().left_0().top_0().child(sleeve(look, side, &front)))
 }
 
-/// The sizes of a cover head's title, as (size, line height) in dp, largest first.
-const HEAD_STEPS: [(f32, f32); 4] = [(60.0, 62.0), (48.0, 52.0), (40.0, 44.0), (32.0, 36.0)];
+/// An artist's record over the side of the head, and at most over its width; how much of it is over the horizon; and the
+/// height of the section title between the head and the list.
+const SUN: f32 = 1.62;
+const SUN_SHARE: f32 = 0.40;
+const SUN_UP: f32 = 0.76;
+const TITLE_ROW: f32 = 68.0;
 
-/// The size of the title of a cover head: the largest that takes at most two lines in `room` dp and stays under
-/// `height`, else the smallest. Pure.
-fn head_title(title: &str, room: f32, height: f32) -> (f32, f32) {
-    HEAD_STEPS
-        .into_iter()
-        .find(|(size, line)| {
-            let lines = crate::md::moonlit::title_lines(title, *size, room);
-            lines <= 2 && lines as f32 * line <= height
-        })
-        .unwrap_or(HEAD_STEPS[3])
-}
-
-/// The hero's art as a button: a click runs `handler`; on hover (or focus) a veil of `scrim` at the cover's
-/// corners shows a glyph and `label`. No glow, no colour from the artwork (D-019).
-fn editable_art(
-    art: AnyElement,
-    id: ElementId,
-    label: SharedString,
-    handler: OnClick,
-    corner: f32,
-) -> AnyElement {
+/// The art as a button: under the pointer a veil shows a glyph and `label`.
+fn editable(art: AnyElement, id: ElementId, label: SharedString, handler: OnClick, side: f32) -> AnyElement {
     let scheme = md::scheme();
     let group: SharedString = format!("{id}-group").into();
+    let ink = md::c(crate::world::lit().planes.on_mark);
     let veil = div()
         .absolute()
-        .top(gpui::px(0.0))
-        .left(gpui::px(0.0))
-        .size_full()
+        .top_0()
+        .left_0()
+        .size(dp(side))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(dp(identity::space::S2))
-        .rounded(crate::theme::r(corner))
-        .bg(md::alpha(scheme.scrim, 0.55))
+        .rounded(dp(SLEEVE))
+        .bg(md::alpha(scheme.scrim, 0.58))
         .invisible()
         .group_hover(group.clone(), |style| style.visible())
-        .child(
-            crate::md::icons::Icon::new(crate::md::icons::ADD_PHOTO_ALTERNATE, md::c(scheme.on_surface))
-                .size(28.0),
-        )
-        .child(
-            div().id_type(identity::typography::METADATA).text_color(md::c(scheme.on_surface)).child(label),
-        );
+        .child(Icon::new(icons::ADD_PHOTO_ALTERNATE, ink).size(30.0))
+        .child(div().id_type(identity::typography::BODY).text_color(ink).child(label));
     div()
         .id(id)
         .group(group)
         .relative()
         .flex_none()
-        .overflow_hidden()
-        .rounded(crate::theme::r(corner))
         .cursor(CursorStyle::PointingHand)
-        .on_click(move |event, window, cx| handler(event, window, cx))
+        .on_press(move |event, window, cx| handler(event, window, cx))
         .child(art)
         .child(veil)
         .into_any_element()
 }
 
-/// The hairline under the head, between the margins, with 24 dp under it before the list starts.
-fn rule() -> gpui::Div {
-    div().w_full().pb(dp(identity::space::S5)).child(Separator::horizontal())
-}
-
-/// A mono line of the head (kicker, data): metadata role, upper case, `text-secondary`.
-fn mono_line(text: &SharedString) -> impl IntoElement {
+/// Words on the head, in one line.
+fn words(text: SharedString, color: gpui::Hsla) -> Div {
     div()
         .min_w_0()
-        .id_type(identity::typography::METADATA)
-        .text_color(md::c(md::scheme().on_surface_variant))
+        .id_type(identity::typography::TRACK_TITLE)
+        .font_weight(geist_weight(500))
+        .text_color(color)
         .truncate()
-        .child(SharedString::from(text))
+        .child(text)
+}
+
+/// A link among those words.
+fn link(id: ElementId, text: SharedString, handler: OnClick, color: gpui::Hsla) -> AnyElement {
+    words(text, color)
+        .font_weight(geist_weight(600))
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.underline())
+        .on_press(move |event, window, cx| handler(event, window, cx))
+        .into_any_element()
+}
+
+/// The avatar of an owner, or the initial of the name.
+fn owner_face(look: &Look, avatar: Option<SharedString>, name: &str) -> AnyElement {
+    if avatar.is_some() {
+        return Cover::new(26.0).url(avatar).circle().into_any_element();
+    }
+    let initial = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('P').to_uppercase().to_string();
+    div()
+        .flex_none()
+        .size(dp(26.0))
+        .rounded_full()
+        .bg(md::c(look.planes.slab))
+        .flex()
+        .items_center()
+        .justify_center()
+        .id_type(identity::typography::METADATA)
+        .font_weight(geist_weight(600))
+        .text_color(md::c(look.planes.text))
+        .child(initial)
+        .into_any_element()
 }
 
 impl PageHeader {
-    /// The Moonlit hero (see [`PageHeader::hero`]).
-    fn render_hero(self) -> AnyElement {
-        let scheme = md::scheme();
-        // Beside a cover every word is `text-primary`: its light may be bright under them.
-        let on_cover = self.cover_head;
-        let accent = if on_cover { scheme.on_surface } else { scheme.primary };
-        let soft = md::c(if on_cover { scheme.on_surface } else { scheme.on_surface_variant });
-        let mono = |text: &SharedString, color: gpui::Hsla| {
-            div()
-                .min_w_0()
-                .id_type(identity::typography::METADATA)
-                .text_color(color)
-                .truncate()
-                .child(SharedString::from(text))
-        };
-        // Every line of the text starts on one left edge, beside the art and never over it; a long title
-        // takes a smaller size so that it stays within two lines, or three at most.
-        let art_side = match self.art {
-            HeaderArt::Round(_) | HeaderArt::Avatar(_) => HERO_PHOTO,
-            _ => HERO_COVER,
-        };
-        let inner = self.room.unwrap_or(DEFAULT_ROOM);
-        let page = inner + 2.0 * self.margin;
-        let side = self.side.unwrap_or_else(|| cover_head::side_for(page));
-        let narrow = page < cover_head::NARROW;
-        let (title_size, title_line) = if on_cover {
-            let lines = usize::from(!self.kicker.is_empty())
-                + usize::from(self.link.is_some())
-                + usize::from(self.owner_strip.is_some() || !self.meta.is_empty() || self.badge.is_some());
-            let words = lines as f32 * 30.0
-                + if self.over.is_some() { 40.0 } else { 0.0 }
-                + if self.caption.is_empty() { 0.0 } else { 48.0 }
-                + if narrow { 0.0 } else { 72.0 };
-            let height = side - 2.0 * cover_head::AIR - words;
-            head_title(&self.title, inner - side - cover_head::AIR + self.margin, height)
-        } else {
-            let room = hero_title_room(inner, art_side);
-            crate::md::moonlit::title_step(&self.title, room, crate::md::moonlit::OBJECT_STEPS)
-        };
-        let full_title = on_cover
-            && crate::md::moonlit::title_lines(
-                &self.title,
-                title_size,
-                inner - side - cover_head::AIR + self.margin,
-            ) > crate::md::moonlit::TITLE_MAX_LINES;
-        let key = SharedString::from(format!("{}-{}", self.kicker, self.title));
-        let mut text = div().w_full().flex().flex_col().min_w_0();
-        if let Some((id, handler)) = self.kicker_action {
-            let tone = if handler.is_some() { accent } else { scheme.on_surface_variant };
+    /// The line over the title: whose it is, what it is, and by whom.
+    fn over_title(&mut self, look: &'static Look) -> Div {
+        let (ink, deep) = (md::c(look.planes.text), md::c(look.planes.soft));
+        let mut row = div().flex().items_center().gap(dp(8.0)).min_w_0().h(dp(30.0));
+        if let Some(strip) = self.owner_strip.take() {
+            row = row.child(owner_face(look, strip.avatar, &strip.name));
+            row = match strip.owner_click {
+                Some((id, handler)) => row.child(link(id, strip.name, handler, ink)),
+                None => row.child(words(strip.name, ink)),
+            };
+        }
+        let kicker = std::mem::take(&mut self.kicker);
+        if let Some((id, handler)) = self.kicker_action.take() {
             let mut pill = div()
                 .id(id)
-                .self_start()
+                .flex_none()
+                .h(dp(28.0))
+                .px(dp(11.0))
                 .flex()
                 .items_center()
-                .gap(dp(identity::space::S1 + 2.0))
-                .px(dp(identity::space::S2))
-                .py(dp(3.0))
+                .gap(dp(6.0))
                 .rounded_full()
-                .bg(md::c(scheme.surface_container_high))
-                .border_1()
-                .border_color(md::c(scheme.outline_variant));
+                .bg(md::c(look.scheme.surface_container_high));
             if let Some(handler) = handler {
+                let over = md::c(look.scheme.surface_container_highest);
                 pill = pill
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(md::c(scheme.surface_container_highest)))
-                    .on_click(move |event, window, cx| handler(event, window, cx));
+                    .hover(move |style| style.bg(over))
+                    .on_press(move |event, window, cx| handler(event, window, cx));
             }
-            if let Some(glyph) = self.kicker_icon {
-                pill = pill.child(crate::md::icons::Icon::new(glyph, md::c(tone)).size(13.0));
-            }
-            if !self.kicker.is_empty() {
-                pill = pill.child(mono(&self.kicker, md::c(tone)));
-            }
-            text = match self.kicker_hint {
-                Some(hint) => text.child(super::tooltip::with_tooltip(pill, hint, None)),
-                None => text.child(pill),
-            };
-        } else if !self.kicker.is_empty() {
-            if let Some(glyph) = self.kicker_icon {
-                text = text.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(dp(identity::space::S1 + 2.0))
-                        .min_w_0()
-                        .child(crate::md::icons::Icon::new(glyph, md::c(accent)).size(13.0))
-                        .child(mono(&self.kicker, md::c(accent))),
-                );
-            } else {
-                text = text.child(mono(&self.kicker, md::c(accent)));
-            }
-        }
-        let title = div()
-            .id("page-title")
-            .w_full()
-            .pt(dp(identity::space::S2))
-            .id_type(identity::typography::DISPLAY)
-            .text_size(dp(title_size))
-            .line_height(dp(title_line))
-            .text_color(md::c(scheme.on_surface))
-            .line_clamp(crate::md::moonlit::TITLE_MAX_LINES)
-            .text_ellipsis()
-            .child(self.title.clone());
-        text = if full_title {
-            text.child(super::tooltip::with_tooltip(title, self.title, None))
-        } else {
-            text.child(title)
-        };
-        if !self.caption.is_empty() {
-            text = text.child(
+            pill = pill.children(self.kicker_icon.map(|glyph| Icon::new(glyph, ink).size(15.0)));
+            pill = pill.child(
                 div()
-                    .pt(dp(identity::space::S2))
-                    .max_w(dp(520.0))
-                    .id_type(identity::typography::BODY)
-                    .text_color(md::c(scheme.on_surface))
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(self.caption),
+                    .id_type(identity::typography::SECONDARY_BODY)
+                    .font_weight(geist_weight(500))
+                    .text_color(ink)
+                    .child(kicker),
             );
-        }
-        if let Some(strip) = self.owner_strip {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(dp(identity::space::S2))
-                .min_w_0()
-                .pt(dp(identity::space::S3));
-            let avatar = match strip.avatar {
-                Some(url) => Cover::new(24.0).url(Some(url)).circle().into_any_element(),
-                None => {
-                    let initial = strip
-                        .name
-                        .chars()
-                        .find(|c| c.is_alphanumeric())
-                        .unwrap_or('P')
-                        .to_uppercase()
-                        .to_string();
-                    div()
-                        .flex_none()
-                        .size(dp(24.0))
-                        .rounded_full()
-                        .bg(md::c(scheme.surface_container_highest))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .id_type(identity::typography::METADATA)
-                        .text_size(dp(11.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(md::c(scheme.on_surface))
-                        .child(initial)
-                        .into_any_element()
-                }
+            row = match self.kicker_hint.take() {
+                Some(hint) => row.child(super::tooltip::with_tooltip(pill, hint, None)),
+                None => row.child(pill),
             };
-            row = row.child(avatar);
-            let owner_text = div()
-                .min_w_0()
-                .id_type(identity::typography::BODY)
-                .text_size(dp(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(md::c(scheme.on_surface))
-                .truncate()
-                .child(strip.name);
-            let owner_el = match strip.owner_click {
-                Some((owner_id, owner_handler)) => owner_text
-                    .id(owner_id)
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.underline())
-                    .on_click(move |event, window, cx| owner_handler(event, window, cx))
-                    .into_any_element(),
-                None => owner_text.into_any_element(),
-            };
-            row = row.child(owner_el);
-            if !strip.details.is_empty() {
-                row = row.child(
-                    div()
-                        .min_w_0()
-                        .id_type(identity::typography::BODY)
-                        .text_size(dp(14.0))
-                        .text_color(soft)
-                        .truncate()
-                        .child(format!("· {}", strip.details)),
-                );
-            }
-            text = text.child(row);
-        } else {
-            if let Some((id, label, handler)) = self.link {
-                text = text.child(
-                    div().flex().min_w_0().pt(dp(identity::space::S3)).child(
-                        div()
-                            .id(id)
-                            .min_w_0()
-                            .id_type(identity::typography::TRACK_TITLE)
-                            .text_size(dp(identity::typography::SECTION_TITLE.min_size))
-                            .text_color(md::c(scheme.on_surface))
-                            .truncate()
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.underline())
-                            .on_click(move |event, window, cx| handler(event, window, cx))
-                            .child(label),
-                    ),
-                );
-            }
-            if !self.meta.is_empty() || self.badge.is_some() {
-                let mut meta = div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(identity::space::S2))
-                    .min_w_0()
-                    .pt(dp(identity::space::S2));
-                if !self.meta.is_empty() {
-                    meta = meta.child(mono(&self.meta, soft));
-                }
-                if let Some(badge) = self.badge {
-                    meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
-                }
-                text = text.child(meta);
-            }
+        } else if !kicker.is_empty() {
+            row = row.children(self.kicker_icon.map(|glyph| Icon::new(glyph, deep).size(17.0)));
+            row = row.child(words(kicker, deep).flex_none());
         }
-        let (play_label, play_icon) =
-            if self.playing { ("Pausa", sprite::ICON_PAUSE) } else { ("Riproduci", sprite::ICON_PLAY) };
-        let play = self.play.map(|(id, handler)| {
-            Button::new(id, play_label)
+        if let Some((id, text, handler)) = self.link.take() {
+            row = row.child(link(id, text, handler, ink));
+        }
+        row
+    }
+
+    /// The keys, then the data.
+    fn keys(&mut self, look: &'static Look) -> Option<Div> {
+        let (label, icon) =
+            if self.playing { ("Pausa", sprite::ICON_PAUSE) } else { ("Ascolta", sprite::ICON_PLAY) };
+        let play = self.play.take().map(|(id, handler)| {
+            Button::new(id, label)
                 .primary()
-                .icon(play_icon)
-                .large()
+                .hero()
+                .look(look)
+                .icon(icon)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let buttons = (play.is_some() || !self.actions.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(dp(identity::space::S2))
-                .children(play)
-                .children(self.actions)
-        });
-        if on_cover {
-            let light = match &self.art {
-                HeaderArt::Cover(url) | HeaderArt::Round(url) | HeaderArt::Avatar(url) => url.clone(),
-                HeaderArt::Mosaic(urls) => urls.first().cloned(),
-                HeaderArt::Sprite(_) => None,
-            };
-            let art = corner_art(self.art, side);
-            let art = match self.art_action {
-                Some((id, label, handler)) => editable_art(art, id, label, handler, 0.0),
-                None => art,
-            };
-            let art = match self.art_click {
-                Some((id, handler)) => div()
-                    .id(id)
-                    .cursor(CursorStyle::PointingHand)
-                    .on_click(move |event, window, cx| handler(event, window, cx))
-                    .child(art)
-                    .into_any_element(),
-                None => art,
-            };
-            let over = self
-                .over
-                .map(|over| div().absolute().top(dp(identity::space::S5)).left_0().right_0().child(over));
-            let (beside, under) = if narrow { (None, buttons) } else { (buttons, None) };
-            let body = div()
-                .relative()
-                .size_full()
-                .pb(dp(cover_head::AIR))
-                .flex()
-                .flex_col()
-                .justify_end()
-                .children(over)
-                .child(text)
-                .children(beside.map(|buttons| buttons.pt(dp(identity::space::S5))));
-            let head = CoverHead::new(key, side, self.margin, art, body)
-                .light(light)
-                .under(under.map(IntoElement::into_any_element));
-            return div().flex_none().w_full().pb(dp(identity::space::S4)).child(head).into_any_element();
+        let actions = std::mem::take(&mut self.actions);
+        let meta = std::mem::take(&mut self.meta);
+        if play.is_none() && actions.is_empty() && meta.is_empty() {
+            return None;
         }
-        if let Some(buttons) = buttons {
-            text = text.child(buttons.pt(dp(identity::space::S5 + 4.0)));
+        let mut data = div().flex().items_center().gap(dp(identity::space::S2)).min_w_0();
+        if !meta.is_empty() {
+            data = data.child(words(meta, md::c(look.planes.soft)));
         }
-        div()
-            .flex_none()
-            .w_full()
-            .px(dp(self.margin))
-            .child(hero_split(
-                match self.art_action {
-                    Some((id, label, handler)) => {
-                        editable_art(hero_art(self.art), id, label, handler, identity::shape::HERO)
-                    }
-                    None => hero_art(self.art),
-                },
-                text,
-            ))
-            .into_any_element()
+        if let Some(badge) = self.badge.take() {
+            data = data.child(Badge::new(badge, BadgeKind::Quality).look(look));
+        }
+        let mut row = div().flex().flex_wrap().items_center().gap_x(dp(12.0)).gap_y(dp(8.0));
+        if play.is_some() || !actions.is_empty() {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(dp(12.0))
+                    .mr(dp(8.0))
+                    .children(play)
+                    .children(actions),
+            );
+        }
+        Some(row.child(data))
     }
 }
 
 impl RenderOnce for PageHeader {
-    /// The flat head (D-013): art left, text bottom-aligned right, a hairline under it; or the Moonlit hero.
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        if self.hero {
-            return self.render_hero();
-        }
-        let scheme = md::scheme();
-        let mut text = div().w_full().flex().flex_col().gap(dp(identity::space::S2)).min_w_0();
-        if !self.kicker.is_empty() {
-            text = text.child(mono_line(&self.kicker));
-        }
-        text = text.child(
-            div()
-                .w_full()
-                .id_type(identity::typography::DISPLAY)
-                .text_color(md::c(scheme.on_surface))
-                .line_clamp(2)
-                .text_ellipsis()
-                .child(self.title),
-        );
-        if let Some((id, label, handler)) = self.link {
-            text = text.child(
-                div().flex().min_w_0().child(
-                    div()
-                        .id(id)
-                        .min_w_0()
-                        .id_type(identity::typography::TRACK_TITLE)
-                        .text_size(dp(15.0))
-                        .text_color(md::c(scheme.on_surface_variant))
-                        .truncate()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.underline().text_color(md::c(md::scheme().on_surface)))
-                        .on_click(move |event, window, cx| handler(event, window, cx))
-                        .child(label),
-                ),
-            );
-        }
-        if !self.meta.is_empty() || self.badge.is_some() {
-            let mut meta = div().flex().items_center().gap(dp(identity::space::S2)).min_w_0();
-            if !self.meta.is_empty() {
-                meta = meta.child(mono_line(&self.meta));
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = self.look.unwrap_or_else(crate::world::lit);
+        let inner = self.room - stand_inset();
+        let side = self.first_words.unwrap_or_else(|| side_for(self.room));
+        let key = SharedString::from(format!("{}-{}", self.kicker, self.title));
+        let cover = match &self.art {
+            HeaderArt::Cover(url) | HeaderArt::Round(url) | HeaderArt::Avatar(url) => url.clone(),
+            HeaderArt::Mosaic(urls) => urls.first().cloned(),
+            HeaderArt::Sprite(_) => self.behind.first().cloned(),
+        };
+        let ready = cover.as_ref().is_none_or(|url| Covers::art(url, cx).is_some());
+        let out = if crate::motion::reduced(cx) { 1.0 } else { opening(&key, ready, Instant::now()) };
+        crate::motion::keep_running(window, out < 1.0);
+
+        // The art, the width it takes beside the words, and whether it stands on the right, behind the list.
+        let (art, taken, setting) = match std::mem::replace(&mut self.art, HeaderArt::Cover(None)) {
+            HeaderArt::Cover(url) if self.behind.is_empty() => {
+                let art = SleeveAndRecord::new(side, url)
+                    .named(self.title.clone())
+                    .out(OUT_HEAD * out)
+                    .cut(self.cut.clone())
+                    .look(look);
+                (art.into_any_element(), SleeveAndRecord::width(side, OUT_HEAD), false)
             }
-            if let Some(badge) = self.badge {
-                meta = meta.child(div().flex_none().child(Badge::new(badge, BadgeKind::Quality)));
+            HeaderArt::Cover(url) => {
+                let behind: Vec<_> =
+                    self.behind.iter().filter(|cover| Some(*cover) != url.as_ref()).cloned().collect();
+                let taken = side * (1.0 + STEP * behind.len().min(SLEEVES - 1) as f32);
+                (
+                    crate_of(look, side, Front::Cover(url, self.title.clone()), &behind, out)
+                        .into_any_element(),
+                    taken,
+                    false,
+                )
             }
-            text = text.child(meta);
-        }
-        let play = self.play.map(|(id, handler)| {
-            Button::new(id, "Riproduci")
-                .primary()
-                .icon(sprite::ICON_PLAY)
-                .large()
-                .on_click(move |event, window, cx| handler(event, window, cx))
-        });
-        if play.is_some() || !self.actions.is_empty() {
-            text = text.child(
-                div()
-                    .pt(dp(identity::space::S3))
+            HeaderArt::Mosaic(urls) => {
+                let mut urls = urls.into_iter();
+                let front = Front::Cover(urls.next(), self.title.clone());
+                let behind: Vec<_> = urls.collect();
+                let taken = side * (1.0 + STEP * behind.len().min(SLEEVES - 1) as f32);
+                (crate_of(look, side, front, &behind, out).into_any_element(), taken, false)
+            }
+            HeaderArt::Sprite(name) => {
+                let glyph = icons::for_sprite(name).unwrap_or(icons::LIBRARY_MUSIC);
+                let taken = side * (1.0 + STEP * self.behind.len().min(SLEEVES - 1) as f32);
+                let art = crate_of(look, side, Front::Drawn(glyph), &self.behind, out);
+                (art.into_any_element(), taken, false)
+            }
+            HeaderArt::Round(url) => {
+                let across = if self.sets || !crate::world::is_full() {
+                    (side * SUN).min(inner * SUN_SHARE)
+                } else {
+                    side
+                };
+                let art = Record::new(across)
+                    .cut(self.cut.clone())
+                    .label(url)
+                    .portrait()
+                    .rim(md::c(look.planes.slab));
+                (art.into_any_element(), across, true)
+            }
+            HeaderArt::Avatar(url) => {
+                let ring = 6.0;
+                let art = div()
+                    .flex_none()
+                    .size(dp(side))
+                    .rounded_full()
+                    .bg(md::c(look.planes.slab))
+                    .shadow(standing(THROW_SLAB, LIP, md::c(look.planes.lip), md::c(look.planes.shadow)))
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(dp(identity::space::S2))
-                    .children(play)
-                    .children(self.actions),
-            );
+                    .justify_center()
+                    .child(Cover::new(side - 2.0 * ring).url(url).named(self.title.clone()).circle());
+                (art.into_any_element(), side, false)
+            }
+        };
+        let art = match self.art_action.take() {
+            Some((id, label, handler)) => editable(art, id, label, handler, side),
+            None => art,
+        };
+        let art = match self.art_click.take() {
+            Some((id, handler)) => div()
+                .id(id)
+                .flex_none()
+                .cursor(CursorStyle::PointingHand)
+                .on_press(move |event, window, cx| handler(event, window, cx))
+                .child(art)
+                .into_any_element(),
+            None => art,
+        };
+
+        let width = (inner - taken - AIR).max(160.0);
+        let title = std::mem::take(&mut self.title);
+        let caption = std::mem::take(&mut self.caption);
+        let over = self.over_title(look);
+        let keys = self.keys(look);
+        // What is left between the line over the title and the keys.
+        let tall = side - 30.0 - 58.0 - 24.0 - if caption.is_empty() { 0.0 } else { 30.0 };
+        let (lines, size) =
+            fit_title(&title, POSTER, TitleRoom { width, height: tall, lines: 2, least: 32.0 }, cx);
+        let ink = md::c(look.planes.text);
+        let cut_short = lines
+            .iter()
+            .any(|line| crate::theme::display_ems(line, size.weight, cx) * size.size > width + 1.0);
+        let block = title_block(lines, size, width, ink, cx).id("page-title");
+        let block = if cut_short {
+            super::tooltip::with_tooltip(block, title, None).into_any_element()
+        } else {
+            block.into_any_element()
+        };
+        let mut middle = div().flex().flex_col().gap(dp(10.0)).child(block);
+        if !caption.is_empty() {
+            middle = middle.child(words(caption, md::c(look.planes.soft)));
         }
-        div()
-            .flex_none()
-            .w_full()
-            .px(dp(self.margin))
-            .child(split(art(self.art), text))
-            .child(rule())
-            .into_any_element()
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .min_h(dp(side))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(dp(10.0))
+            .child(over)
+            .child(middle)
+            .children(keys);
+
+        if setting {
+            // The record rises to its place. Its horizon is the edge of the head's own slab; where the head is the table
+            // itself it is the slab of the list, one title under the head, which is drawn over it, and without a list
+            // the record stands on the table.
+            let across = taken;
+            let bare = crate::world::is_full();
+            let horizon = match (bare, self.sets) {
+                (false, _) => 0.0,
+                (true, true) => -(UNDER + TITLE_ROW),
+                (true, false) => across * (1.0 - SUN_UP),
+            };
+            let sun =
+                div().absolute().right_0().bottom(dp(horizon - across + across * SUN_UP * out)).child(
+                    div().rounded_full().shadow(sun(THROW_SLAB, md::c(look.planes.shadow))).child(art),
+                );
+            let content = div()
+                .relative()
+                .w_full()
+                .pb(dp(if bare { 0.0 } else { INSIDE }))
+                .child(sun)
+                .child(div().relative().pr(dp(across + AIR)).child(text));
+            return stand(look, self.margin, content, true).into_any_element();
+        }
+        let row = div().w_full().flex().gap(dp(AIR));
+        let row =
+            if self.first_words.is_some() { row.child(text).child(art) } else { row.child(art).child(text) };
+        stand(look, self.margin, row, false).into_any_element()
     }
 }
 
@@ -991,25 +838,26 @@ mod tests {
     }
 
     #[test]
-    fn the_hero_title_has_the_room_beside_the_art_or_the_whole_width_under_it() {
-        assert_eq!(hero_title_room(900.0, HERO_COVER), 900.0 - HERO_COVER - identity::space::S6);
-        assert_eq!(hero_title_room(500.0, HERO_COVER), 500.0, "the text wraps under the art");
+    fn the_art_is_a_share_of_the_page_within_its_bounds() {
+        assert_eq!(side_for(400.0), SIDE.0);
+        assert_eq!(side_for(1000.0), 235.0);
+        assert_eq!(side_for(3000.0), SIDE.1);
     }
 
     #[test]
-    fn a_head_title_takes_the_largest_size_that_fits() {
-        assert_eq!(head_title("Mizu", 400.0, 200.0).0, 60.0);
-        assert_eq!(head_title("Mizu", 400.0, 50.0).0, 40.0, "a low head");
-        assert_eq!(head_title("Yoru no Naviglio (Notte Lunga)", 291.0, 120.0).0, 32.0);
-        let long = "Concerto per pianoforte e orchestra n. 21 in do maggiore";
-        assert_eq!(head_title(long, 291.0, 120.0).0, 32.0);
-    }
-
-    #[test]
-    fn an_artist_photo_is_smaller_than_a_cover() {
-        assert_eq!(HeaderArt::Round(None).side(), PHOTO);
-        assert_eq!(HeaderArt::Cover(None).side(), ART_HEADER);
-        assert_eq!(HeaderArt::Sprite("x").side(), ART_HEADER);
-        assert_eq!(HeaderArt::Avatar(None).side(), PHOTO, "a profile: a 160 avatar");
+    fn the_entrance_waits_for_the_cover_and_plays_once() {
+        let (key, t0) = (SharedString::from("entrance"), Instant::now());
+        assert_eq!(opening(&key, false, t0), 0.0);
+        assert_eq!(opening(&key, false, t0 + PATIENCE / 2), 0.0, "still arriving");
+        let shown = t0 + PATIENCE / 2;
+        assert_eq!(opening(&key, true, shown), 0.0);
+        let half = opening(&key, true, shown + OPENING / 2);
+        assert!(half > 0.5 && half < 1.0, "{half}");
+        assert_eq!(opening(&key, true, shown + OPENING), 1.0);
+        assert_eq!(opening(&key, true, shown + OPENING * 90), 1.0, "scrolling back to it is no entrance");
+        let other = SharedString::from("another page");
+        assert_eq!(opening(&other, false, shown), 0.0);
+        assert_eq!(opening(&other, false, shown + PATIENCE * 2), 0.0);
+        assert_eq!(opening(&other, false, shown + PATIENCE * 2 + OPENING), 1.0, "a cover that never came");
     }
 }

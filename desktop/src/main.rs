@@ -5,7 +5,6 @@
 // for the logs and `--help`.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod accent;
 mod actions;
 mod app;
 mod components;
@@ -21,7 +20,7 @@ mod life;
 mod md;
 mod motion;
 mod notices;
-mod style;
+mod scene;
 mod theme;
 mod titlebar;
 mod tray;
@@ -29,6 +28,7 @@ mod tray;
 mod video;
 #[cfg(windows)]
 mod win_frame;
+mod world;
 mod zoom;
 
 use gpui::{App, AppContext};
@@ -249,6 +249,13 @@ fn main() {
             Mode::App(launch) => {
                 actions::bind_shell(cx);
                 let core = core_model::CoreModel::start(cx);
+                let clicks = core.clone();
+                components::press::install(cx, move |cx| {
+                    let core = clicks.read(cx);
+                    if life::click_sound(&core.snapshot().settings.ui) {
+                        core.playback(psytify_core::command::PlaybackCmd::Click);
+                    }
+                });
                 #[cfg(feature = "fixtures")]
                 if let Some(view) = launch.fixture.as_deref().and_then(fixtures::social) {
                     core.update(cx, |model, _| model.set_social_fixture(view));
@@ -287,10 +294,8 @@ fn main() {
                     }
                 }
                 covers::Covers::install(cx, core.clone());
-                // The interface style (Material, AMOLED), before the first draw and then live.
-                style::follow_style(&core, cx);
-                // The accent colour, likewise.
-                accent::follow_accent(&core, cx);
+                // The light and the house colour, before the first draw and then live.
+                world::follow(&core, cx);
                 // The settings' «Riduci il movimento», before the first draw, and then live when
                 // what the system asks changes.
                 app::settings_page::follow_motion(&core, cx);

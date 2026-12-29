@@ -108,7 +108,7 @@ impl Tray {
     }
 }
 
-/// The Kiku app icon (D-018) at fixed tray sizes, rasterised from `design/assets/brand/psytify-icon-small.svg`
+/// The Kaki app icon (D-059) at fixed tray sizes, rasterised from `design/assets/brand/psytify-icon-small.svg`
 /// (below 32 px) and `psytify-icon.svg` with `design/tools/rasterize.js` (see `design/assets/brand/LOGO.md`).
 const TRAY_PNGS: [(u32, &[u8]); 8] = [
     (16, include_bytes!("../../../design/assets/icons/tray/psytify-16.png")),

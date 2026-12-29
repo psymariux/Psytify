@@ -43,7 +43,7 @@ use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::playlist_dialog::DialogRequest;
 use super::track_list::{
     HeaderDownloadAction, RowText, all_downloaded, batch_label, download_all_label, download_command,
-    download_state, now_playing, plays, with_links,
+    download_state, now_playing, on_air, plays, with_links,
 };
 use super::track_menu::TrackMenu;
 use super::{ContextMenu, ContextMenuKind, Page, PageEvent};
@@ -57,6 +57,7 @@ use crate::components::section::note_at;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::lacquer::Place;
 use crate::notices::Notice;
 use crate::theme::{TypeStyle, col, dp};
 
@@ -224,6 +225,18 @@ impl EventEmitter<PageEvent> for CollectionPage {}
 
 impl CollectionPage {
     /// This view's equalizer spot, for `Shell`'s layer.
+    /// The cover of the playlist on the page (the window enters its world); the liked songs are at home.
+    pub fn art_url(&self) -> Option<SharedString> {
+        match self.collection {
+            Collection::Playlist(id) => {
+                let playlist = self.library.playlists.iter().find(|playlist| playlist.id == id)?;
+                playlist.art_url().map(Into::into)
+            }
+            Collection::Liked => None,
+            Collection::Public(_) => self.mosaic.first().cloned(),
+        }
+    }
+
     pub fn spot(&self) -> PlayingSpot {
         self.spot.clone()
     }
@@ -531,7 +544,8 @@ impl CollectionPage {
         {
             row = row.playing_at(state, &self.spot);
         }
-        Some(self.frame.row(row))
+        let rows = self.found.as_ref().map_or(0, |found| found.tracks.len());
+        Some(self.frame.slice(Place::of(position, rows), row))
     }
 
     /// Toggles `Playlist::public` via `LibraryCmd::SetPlaylistPublic` (synced to the server via `put_playlist`)
@@ -563,8 +577,8 @@ impl CollectionPage {
         };
         let mut title = PageHeader::new(art, kicker, found.name.clone())
             .margin(self.frame.margin())
-            .cover_head()
             .room(self.frame.frame.inner)
+            .behind(self.mosaic.clone())
             .meta(self.meta.clone());
         match self.collection {
             Collection::Liked => {}
@@ -599,7 +613,6 @@ impl CollectionPage {
                     name: own_owner_name(&self.social),
                     avatar: found.owner_avatar.clone(),
                     owner_click: owner_link,
-                    details: self.meta.clone(),
                 });
             }
             Collection::Public(_) => {
@@ -614,21 +627,22 @@ impl CollectionPage {
                                 cx.emit(PageEvent::OpenProfile(handle.clone()))
                             })),
                         )),
-                        details: self.meta.clone(),
                     });
                 }
             }
         }
         if !found.tracks.is_empty() {
             title = title
+                .playing(on_air(&found.tracks, self.now) == Some(PlayState::Playing))
                 .play(
                     "col-play",
                     cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(tracks) = this.tracks() {
-                            this.core
-                                .read(cx)
-                                .playback(PlaybackCmd::Play { tracks: Arc::clone(tracks), start: 0 });
-                        }
+                        let Some(tracks) = this.tracks() else { return };
+                        let command = match on_air(tracks, this.now) {
+                            Some(_) => PlaybackCmd::Toggle,
+                            None => PlaybackCmd::Play { tracks: Arc::clone(tracks), start: 0 },
+                        };
+                        this.core.read(cx).playback(command);
                     }),
                 )
                 .action(
@@ -742,7 +756,6 @@ impl Render for CollectionPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         let Some(found) = self.found.as_ref() else {
             if let Collection::Public(id) = self.collection {
@@ -773,12 +786,11 @@ impl Render for CollectionPage {
                             this.core.read(cx).collab(CollabCmd::OpenShared { handle, id });
                         }),
                     )),
-                    _ => page
-                        .child(PageHeader::loading_cover_head(self.frame.frame.inner, self.frame.margin())),
+                    _ => page.child(PageHeader::loading(self.frame.frame.inner, self.frame.margin())),
                 };
             }
             return page.child(centered(
-                EmptyState::crate_("Questa playlist non esiste più", "Forse è stata eliminata.").action(
+                EmptyState::lost("Questa playlist non esiste più", "Forse è stata eliminata.").action(
                     Button::new("col-back", "Vai alla libreria").on_click(
                         cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Library))),
                     ),
@@ -788,15 +800,15 @@ impl Render for CollectionPage {
         if found.tracks.is_empty() && found.pending.is_none() {
             let title = self.header(found, cx);
             let empty = match self.collection {
-                Collection::Liked => EmptyState::crate_(
+                Collection::Liked => EmptyState::nothing_yet(
                     "Ancora nessun cuore",
                     "Premi il cuore accanto a un brano e lo ritrovi qui, su questo computer.",
                 ),
-                Collection::Playlist(_) => EmptyState::crate_(
+                Collection::Playlist(_) => EmptyState::nothing_yet(
                     "Questa playlist è vuota",
                     "Aggiungi i brani dal menu «Altro» di un brano: lo trovi passando sulla riga.",
                 ),
-                Collection::Public(_) => EmptyState::crate_(
+                Collection::Public(_) => EmptyState::lost(
                     "Nessun brano da ascoltare",
                     "I brani di questa playlist non sono più nel catalogo.",
                 ),

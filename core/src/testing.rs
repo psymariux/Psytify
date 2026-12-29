@@ -88,6 +88,10 @@ pub enum PendingJob {
     Home(Section),
     /// The Home's albums.
     HomeAlbums,
+    /// An official chart: the world's, or the listener's own.
+    Chart {
+        world: bool,
+    },
     /// The backend's new releases, for these followed artists; `ticket` goes back with the reply.
     HomeReleases {
         ticket: u64,
@@ -630,10 +634,19 @@ impl LocalCore {
                     external::Job::Link { ticket, url, save_as, .. } => {
                         PendingJob::ImportLink { url: url.clone(), ticket: *ticket, save_as: *save_as }
                     }
+                    external::Job::SpotifySet { ticket, id, .. } => {
+                        let (source, id) = (SourceKind::Spotify, id.clone());
+                        PendingJob::ExternalPlaylist { source, id, ticket: *ticket }
+                    }
+                    external::Job::Match { target, item, video, .. } => {
+                        let key = Importing::Source(SourceKind::Spotify, item.id.clone());
+                        PendingJob::Import { target: *target, key, video: *video }
+                    }
                 }),
                 effect::Job::Catalog(job) => Some(match job {
                     catalog::Job::Home { section, .. } => PendingJob::Home(*section),
                     catalog::Job::HomeAlbums { .. } => PendingJob::HomeAlbums,
+                    catalog::Job::Chart { world, .. } => PendingJob::Chart { world: *world },
                     catalog::Job::HomeReleases { ticket, artists, .. } => {
                         PendingJob::HomeReleases { ticket: *ticket, artists: artists.clone() }
                     }

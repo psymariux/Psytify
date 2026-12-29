@@ -1,9 +1,9 @@
-//! The opening animation's timelines (D-025). One signature sequence around the Kiku mark, in two timings: the
+//! The opening animation's timelines (D-025). One signature sequence around the Kaki mark, in two timings: the
 //! desktop's (a large window, a wordmark, the mark gliding to the title bar) and the phone's (a tall screen, the
 //! mark gliding to the top bar, shorter, starting from the whole mark of the system splash). Plain milliseconds: each frontend draws its own
 //! version; neither waits for the network, and both start the hand-off as soon as the core has published.
 //!
-//! Draw phase: three layers of the mark appear in turn (the band, the fringe, the closed eye); the wordmark
+//! Draw phase: three layers of the mark appear in turn (the headphones, the fruit, its crown); the wordmark
 //! follows on the desktop. Hold: nothing moves until `hold_ms` and, if the core has not published yet, until it
 //! does, at most `wait_ms`. Hand-off: the mark glides to its place in the interface while the veil over the
 //! interface lifts and the interface settles in; it lasts `handoff_ms`.
@@ -46,9 +46,9 @@ pub struct Timeline {
     pub name: &'static str,
     /// The headphone band draws in (the layer that carries the cups).
     pub band: Span,
-    /// The fringe sweeps in, ending at its swallowtail.
+    /// The fruit sweeps in (the middle layer; the field keeps the name of the mark before Kaki).
     pub fringe: Span,
-    /// The eye closes: the lid, then the two lashes.
+    /// The crown lands on the fruit (the last layer; the field keeps the name of the mark before Kaki).
     pub eye: Span,
     /// The wordmark wipes in.
     pub word: Span,

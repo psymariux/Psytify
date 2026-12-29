@@ -16,6 +16,7 @@ pub mod library;
 pub mod playback;
 pub mod settings;
 pub mod social;
+pub mod spotify;
 pub mod system;
 #[cfg(feature = "video")]
 pub mod video;
@@ -190,6 +191,7 @@ pub(crate) struct CoreState {
     pub(crate) dj: dj::Dj,
     pub(crate) connect: connect::Connect,
     pub(crate) collab: collab::Collab,
+    pub(crate) spotify: spotify::Spotify,
     pub(crate) wrapped: Arc<WrappedReport>,
     pub(crate) mixes: Arc<[PersonalMix]>,
     server_wrapped: Option<ServerWrapped>,
@@ -236,7 +238,7 @@ impl CoreState {
         let mixes_key = Some(MixesKey::from_view(&library.view, seed));
         #[cfg(feature = "video")]
         let video = video::Video::new(config.core.server.clone());
-        Self {
+        let mut state = Self {
             settings: settings::Settings::new(config, path),
             library,
             playback,
@@ -248,6 +250,7 @@ impl CoreState {
             dj,
             connect,
             collab,
+            spotify: spotify::Spotify::default(),
             wrapped,
             mixes,
             server_wrapped: None,
@@ -256,7 +259,15 @@ impl CoreState {
             mixes_key,
             #[cfg(feature = "video")]
             video,
-        }
+        };
+        state.sync_spotify_clients();
+        state
+    }
+
+    fn sync_spotify_clients(&mut self) {
+        let public = self.spotify.public_client();
+        self.catalog.set_catalog_source(self.settings.view.config.catalog_source, public.clone());
+        self.external.set_public_spotify(public);
     }
 
     /// The folders where downloads are written: the tracks and the update packages. They are chosen by
@@ -281,6 +292,16 @@ impl CoreState {
     pub(crate) fn with_collab(mut self, file: Option<PathBuf>) -> Self {
         let share_base = self.settings.view.config.share_base_url.clone();
         self.collab = collab::Collab::new(share_base, file);
+        self
+    }
+
+    /// Where `spotify.json` sits (in this core's data folder): an account saved there is connected from
+    /// the start.
+    #[must_use]
+    pub(crate) fn with_spotify(mut self, file: Option<PathBuf>) -> Self {
+        self.spotify = std::mem::take(&mut self.spotify).with_file(file);
+        self.external.set_spotify(self.spotify.client());
+        self.sync_spotify_clients();
         self
     }
 
@@ -347,8 +368,14 @@ impl CoreState {
                         self.playback.apply(command, now, &mut effects);
                     }
                 }
-                Command::Catalog(command) => self.catalog.apply(command, now, &mut effects),
-                Command::External(command) => self.external.apply(command, now, &mut effects),
+                Command::Catalog(command) => {
+                    self.sync_spotify_clients();
+                    self.catalog.apply(command, now, &mut effects);
+                }
+                Command::External(command) => {
+                    self.sync_spotify_clients();
+                    self.external.apply(command, now, &mut effects);
+                }
                 Command::Downloads(command) => self.downloads.apply(command, now, &mut effects),
                 Command::Social(command) => self.social.apply(command, now, &mut effects),
                 Command::Jam(command) => self.jam.apply(command, now, &mut effects),
@@ -376,6 +403,7 @@ impl CoreState {
                     now,
                     &mut effects,
                 ),
+                Command::Spotify(command) => self.spotify.apply(command, &mut effects),
                 #[cfg(feature = "video")]
                 Command::Video(command) => self.video.apply(command, now, &mut effects),
             },
@@ -383,7 +411,10 @@ impl CoreState {
                 TimerKey::Settings(timer) => self.settings.fire(timer, now, &mut effects),
                 TimerKey::Library(timer) => self.library.fire(timer, now, &mut effects),
                 TimerKey::Playback(timer) => self.playback.fire(timer, now, &mut effects),
-                TimerKey::Catalog(timer) => self.catalog.fire(timer, now, &mut effects),
+                TimerKey::Catalog(timer) => {
+                    self.sync_spotify_clients();
+                    self.catalog.fire(timer, now, &mut effects);
+                }
                 TimerKey::External(timer) => self.external.fire(timer, now, &mut effects),
                 TimerKey::Downloads(timer) => self.downloads.fire(timer, now, &mut effects),
                 TimerKey::Social(timer) => self.social.fire(timer, now, &mut effects),
@@ -421,6 +452,7 @@ impl CoreState {
                     now,
                     &mut effects,
                 ),
+                Done::Spotify(done) => self.spotify.done(done, &mut effects),
                 Done::Collab(done) => {
                     self.collab.done(done, &self.library.view.playlists, now, &mut effects);
                 }
@@ -437,6 +469,7 @@ impl CoreState {
             // the saved tracks without a cover.
             Input::Start => {
                 self.catalog.start();
+                self.spotify.start(&mut effects);
                 self.external.start();
                 self.downloads.start(&mut effects);
                 self.social.start(&mut effects);
@@ -448,6 +481,7 @@ impl CoreState {
                 // Before playback: stopping at close is not to be told to the room.
                 self.connect.close(&mut effects);
                 self.jam.close();
+                self.spotify.close();
                 self.playback.close(now, &mut effects);
                 self.handoff(now, &mut effects);
                 self.settings.close(&mut effects);
@@ -466,6 +500,9 @@ impl CoreState {
         // domains in the same round, here and in the passes that follow. The next import starts
         // only afterwards, with the library already updated.
         self.external.set_server(&self.settings.view.config.server);
+        self.spotify.settle();
+        self.external.set_spotify(self.spotify.client());
+        self.sync_spotify_clients();
         self.external.settle(&self.library.view, &self.catalog.view, &self.playback.view, effects);
         for command in self.external.take_library() {
             self.library.apply(command, now, effects);
@@ -476,7 +513,8 @@ impl CoreState {
         for command in self.external.take_catalog() {
             self.catalog.apply(command, now, effects);
         }
-        self.external.pace(&self.library.view, effects);
+        self.external.pace(&self.library.view, &self.playback.view, effects);
+        self.playback.set_more_coming(self.external.view.queued() > 0);
         // The catalog: finds again the tracks that playback says have vanished, rereads the one just
         // started, and hands to the library and playback what it has asked to change (the recent
         // tracks the feed comes from, the correct covers, the tracks found again).
@@ -664,6 +702,7 @@ impl CoreState {
             jam: Arc::clone(&self.jam.view),
             dj: Arc::clone(&self.dj.view),
             collab: Arc::clone(&self.collab.view),
+            spotify: Arc::clone(&self.spotify.view),
             wrapped: Arc::clone(&self.wrapped),
             mixes: Arc::clone(&self.mixes),
             connect: Arc::clone(&self.connect.view),
@@ -688,6 +727,7 @@ impl CoreState {
         changed |= bump(&previous.jam, &self.jam.view, &mut versions.jam);
         changed |= bump(&previous.dj, &self.dj.view, &mut versions.dj);
         changed |= bump(&previous.collab, &self.collab.view, &mut versions.collab);
+        changed |= bump(&previous.spotify, &self.spotify.view, &mut versions.spotify);
         changed |= bump(&previous.wrapped, &self.wrapped, &mut versions.wrapped);
         changed |= bump(&previous.mixes, &self.mixes, &mut versions.mixes);
         changed |= bump(&previous.connect, &self.connect.view, &mut versions.connect);

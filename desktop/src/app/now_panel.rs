@@ -1,20 +1,16 @@
-//! The right panel's *In riproduzione*, the desktop's player stage (D-016, restyled by D-017 «Moonlit»):
-//! opened by the shell with the first track, frameless on the page's background. A top bar (the jam mark, more,
-//! close; no equaliser or kicker, D-030, only «NON RIPRODUCIBILE» when the track cannot play); the cover with round corners on its own, flat, with
-//! no light (D-019) and no arch or moon around it (D-021); with a music video on offer the clip takes the
-//! cover's place (D-027), in the same slot, and a small Cover / Video switch sits on it; the title at
-//! page-title size, the artist, a mono meta line (album and place in the queue) and the heart;
-//! then the lyrics first (D-022): a soft card with the synced lines that takes the rest
-//! of the deck's height, and «Ingrandisci», which opens the stage (F) with the lyrics at 32 / 40; at the foot one
-//! slim line, «Dopo» folded into the queue entry (a click opens *Coda*).
+//! The right panel's *In riproduzione*, opened by the shell with the first track on a wide window: a slab with the
+//! sleeve of what plays (or its clip, whole, in the same place, with a small Cover / Video switch), the title as large
+//! as it fits, the artist, a line with the album and the place in the queue, the heart; then the synced lyrics, which
+//! take the rest of the height, and «Ingrandisci», which opens the full screen with them; at the foot one slim line,
+//! what comes next, which opens *Coda*.
 //!
-//! The transport and the volume are not here: the player bar under the whole window has them and is always on
-//! screen (D-024), so the deck keeps what is about this track: the cover or clip, the titles, the heart,
-//! the lyrics and what comes next. One seek line on the screen, the bar's (D-049).
+//! The transport, the seek line and the volume are not here: the player bar has them and is always on screen, so this
+//! keeps what is about the track.
 //!
-//! The card's lyrics have their own next-line timer, which runs only while the track plays and the panel shows; the clip's frames are painted by the `VideoStage` over
-//! the cover slot's well; the lyrics card is always the lyrics.
+//! The lyrics have their own next-line timer, which runs only while the track plays and the panel shows; the clip's
+//! frames are painted by the `VideoStage` over the cover slot's well.
 
+use crate::components::press::Press as _;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -30,6 +26,7 @@ use psytify_core::api::Track;
 use psytify_core::command::LibraryCmd;
 use psytify_core::player::{PlaybackState, Queue};
 use psytify_core::snapshot::PlaybackView;
+use psytify_design::identity::lacquer::{CARD_TITLE, SLEEVE, SUNG};
 use psytify_design::tokens::motion::{MOTION_TRACK, ease_out};
 use psytify_design::{identity, m3, sprite};
 use uuid::Uuid;
@@ -40,15 +37,15 @@ use super::player_bar::{JamChip, jam_chip};
 use super::track_menu::TrackMenu;
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::control::{OnClick, Preview, wire, with_click, with_secondary_click};
+use crate::components::heart::Heart;
 use crate::components::icon_button::{IconButton, OnStyle};
-use crate::components::now_playing::UpNext;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::icons::{self, Icon};
 use crate::md::shape::inset_ring;
 use crate::theme::md;
-use crate::theme::{IdText, dp, r, to_dp};
+use crate::theme::{DisplayText as _, IdText, TitleRoom, dp, fit_title, title_block, to_dp};
 #[cfg(feature = "video")]
 use crate::video::stage::{StageEvent, Surface, VideoStage};
 
@@ -138,6 +135,16 @@ impl NowTrack {
     }
 }
 
+/// Texts of a song that comes next, ready made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpNext {
+    /// Position in the play order (for `PlayAt`).
+    pub position: usize,
+    pub title: SharedString,
+    pub artist: SharedString,
+    pub cover_url: Option<SharedString>,
+}
+
 /// The next `count` tracks after the playing one, in play order. Pure.
 pub fn up_next(queue: &Queue, count: usize) -> Vec<UpNext> {
     queue
@@ -152,8 +159,9 @@ pub fn up_next(queue: &Queue, count: usize) -> Vec<UpNext> {
         .collect()
 }
 
-/// The playing title's size and line height.
-const TITLE_SIZE: (f32, f32) = (28.0, 34.0);
+/// The playing title: its largest size, and the height it may take on two lines.
+const TITLE_MAX: f32 = 34.0;
+const TITLE_H: f32 = 72.0;
 
 /// How far a new track's texts rise.
 const TEXT_RISE: f32 = 14.0;
@@ -310,10 +318,6 @@ impl NowPanel {
 }
 
 impl Render for NowPanel {
-    /// The Moonlit stage (D-017): frameless on the page. A 48 dp top bar (the jam mark, more, close;
-    /// no equaliser or kicker, D-030); the cover with `HERO` corners on its own, flat (D-019, D-021); the
-    /// title at page-title size, the artist, a mono meta line and the heart in a round button; the lyrics card with
-    /// «Ingrandisci», which takes the rest of the height (D-022); at the foot «Dopo» as the queue's line.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "video")]
         self.spot.clear();
@@ -449,7 +453,7 @@ impl Render for NowPanel {
             on_toggle: Rc::new(move |video, _, cx| {
                 entity.update(cx, |_, cx| cx.emit(NowEvent::Video(video))).ok();
             }),
-            radius: identity::shape::HERO,
+            radius: SLEEVE,
             ground: md::c(scheme.surface_container),
         };
         let media = media_slot(
@@ -459,10 +463,6 @@ impl Render for NowPanel {
             window,
             cx,
         );
-        // Flat (D-019): no shadow or halo; the cover keeps its `HERO` corners.
-        let media = div().relative().rounded(r(identity::shape::HERO)).child(media);
-
-        // The cover stands on its own (D-021): no arch, no moon, a short breath under the top bar.
         let stage = div()
             .relative()
             .w(dp(cover_w))
@@ -472,12 +472,15 @@ impl Render for NowPanel {
             .gap(dp(identity::space::S3))
             .child(media);
 
-        // Title, artist, the mono meta line (album and place in the queue) and the heart in a round button.
+        // The title as large as it fits beside the heart, the artist, the album and the place in the queue.
+        let title_w = art_w - identity::space::CONTROL_LARGE - identity::space::S3;
+        let room = TitleRoom { width: title_w, height: TITLE_H, lines: 2, least: CARD_TITLE.size };
+        let (lines, size) = fit_title(&now.title, SUNG.at(TITLE_MAX), room, cx);
         let artist_id = now.artist_id;
         let liked = self.liked.contains(&now.id);
         let like_core = self.core.clone();
         let like_track = now.track.clone();
-        let heart = IconButton::new("now-like", sprite::ICON_HEART)
+        let button = IconButton::new("now-like", sprite::ICON_HEART)
             .icon_on(sprite::ICON_HEART_FILL)
             .selected(liked)
             .on_style(OnStyle::Active)
@@ -487,6 +490,7 @@ impl Render for NowPanel {
             .glyph_size(20.0)
             .tooltip(if liked { "Togli dai preferiti" } else { "Mi piace" }, None)
             .on_click(move |_, _, cx| like_core.read(cx).library(LibraryCmd::ToggleLike(like_track.clone())));
+        let heart = Heart::new(("now-heart", now.id.as_u64_pair().0), liked, button);
         let meta = [
             now.album.clone(),
             place(self.queue.position(), self.queue.len()),
@@ -506,15 +510,7 @@ impl Render for NowPanel {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .id_type(identity::typography::PAGE_TITLE)
-                        .text_size(dp(TITLE_SIZE.0))
-                        .line_height(dp(TITLE_SIZE.1))
-                        .text_color(primary)
-                        .truncate()
-                        .child(now.title.clone()),
-                )
+                .child(title_block(lines, size, title_w, primary, cx))
                 .child(
                     div().flex().min_w_0().pt(dp(identity::space::S1)).child(
                         div()
@@ -526,7 +522,7 @@ impl Render for NowPanel {
                             .truncate()
                             .cursor_pointer()
                             .hover(|style| style.underline())
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            .on_press(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.emit(NowEvent::OpenArtist(artist_id))
                             }))
                             .child(now.artist.clone()),
@@ -559,7 +555,7 @@ impl Render for NowPanel {
             .child(track_info)
             .child(div().flex_none().child(heart));
 
-        // The lyrics on the black (D-055): they take the rest of the panel's height, «Testo» and «Ingrandisci»
+        // The lyrics take the rest of the panel's height, «Testo» and «Ingrandisci»
         // over the synced lines. A click anywhere on them enlarges the lyrics
         // (the stage, F); the button is the keyboard's way in.
         let expand = IconButton::new("now-lyrics-expand", sprite::ICON_FOCUS)
@@ -579,21 +575,14 @@ impl Render for NowPanel {
             .flex()
             .flex_col()
             .cursor_pointer()
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::Expand)))
+            .on_press(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::Expand)))
             .child(
                 div()
                     .flex_none()
                     .h(dp(identity::space::CONTROL_LARGE + identity::space::S1))
                     .flex()
                     .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .id_type(identity::typography::METADATA)
-                            .text_color(secondary)
-                            .child("Testo"),
-                    )
+                    .child(div().flex_1().min_w_0().display(CARD_TITLE).text_color(primary).child("Testo"))
                     .child(expand),
             )
             // The verses pad themselves by `SPACE_4` (12 dp), taken back here to put them on «Testo»'s edge. The frame
@@ -619,7 +608,7 @@ impl Render for NowPanel {
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NowEvent::OpenQueue)));
         let foot = div().w(dp(art_w)).flex_none().pt(dp(identity::space::S2)).child(queue_line);
 
-        // Frameless on the page (D-017): no fill, no rule. The column is at least the deck's height, so the
+        // The column is at least the deck's height, so the
         // lyrics card grows into what is left; a short deck scrolls with the card at its least.
         let deck_h = Rc::clone(&self.deck_h);
         let measure = gpui::canvas(
@@ -681,7 +670,7 @@ const LYRICS_MIN: f32 = 192.0;
 /// so the artwork/video fills `art_w` cleanly on normal windows while `#now-scroll` handles vertical scroll.
 const BESIDE_COVER: f32 = TOP_BAR_H + STAGE_TOP + 116.0 + 24.0;
 /// The least room beside the stage cover.
-const STAGE_SIDE: f32 = identity::space::S2;
+const STAGE_SIDE: f32 = identity::space::S4;
 /// The room between the top bar and the cover.
 const STAGE_TOP: f32 = 0.0;
 
@@ -694,9 +683,8 @@ pub fn place(position: Option<usize>, len: usize) -> Option<SharedString> {
     (len > 0).then(|| SharedString::from(format!("{} di {}", position + 1, len)))
 }
 
-/// «Dopo» folded into the queue's entry (D-022): one slim 40 dp line at the deck's foot, the queue glyph, the
-/// mono «DOPO» and the next title (or «fine della coda»), the artist after it. Hover a faint pill of light,
-/// pressed `surface-elevated`, the inset focus ring, the tooltip «Coda» (Q); a click (or Enter) opens *Coda*.
+/// The queue's entry: one slim line at the foot, the next title (or «fine della coda») and its artist. The tooltip is
+/// «Coda» (Q); a click (or Enter) opens *Coda*.
 struct QueueLine {
     title: Option<SharedString>,
     artist: Option<SharedString>,
@@ -771,7 +759,7 @@ impl RenderOnce for QueueLineClick {
             .w_full()
             .ml(dp(-identity::space::S2))
             .px(dp(identity::space::S2))
-            .rounded(r(identity::shape::PILL))
+            .rounded(dp(identity::lacquer::ROW))
             .flex()
             .items_center()
             .gap(dp(identity::space::S2))
@@ -783,7 +771,7 @@ impl RenderOnce for QueueLineClick {
         if let Some(fill) = fill {
             row = row.bg(fill);
         }
-        let row = row.child(inset_ring(identity::shape::PILL, wired.focus.clone(), v.force_ring));
+        let row = row.child(inset_ring(identity::lacquer::ROW, wired.focus.clone(), v.force_ring));
         with_tooltip(with_click(row, Some(self.on_click)), "Coda", Some(SharedString::new_static("Q")))
     }
 }

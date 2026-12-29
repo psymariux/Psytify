@@ -17,9 +17,13 @@ use psytify_core::api::models::{
     Album, AlbumRef, AlbumSummary, ArtistAlbum, ArtistPage, ArtistRef, ArtistSummary, Licence, MetaArtist,
     SearchResults, TopHit, TopKind, Track,
 };
-use psytify_core::api::{DownloadQuality, NewReleases, Sort, SourceItem, SourceKind};
+use psytify_core::api::{
+    DownloadQuality, NewReleases, Sort, SourceItem, SourceKind, SourcePlaylist, SourcePlaylistPage,
+};
 use psytify_core::catalog::{Load, clean_query};
-use psytify_core::command::{CatalogCmd, DjCmd, ExternalCmd, LibraryCmd, PlaybackCmd, Resource, SocialCmd};
+use psytify_core::command::{
+    CatalogCmd, DjCmd, ExternalCmd, LibraryCmd, PlaybackCmd, Resource, SocialCmd, SpotifyCmd,
+};
 use psytify_core::config::{FollowedArtist, PlayStat, Playlist, SavedAlbum};
 use psytify_core::error::AppError;
 use psytify_core::feed::Feed;
@@ -31,6 +35,7 @@ use psytify_core::shared::Shared;
 use psytify_core::snapshot::{
     ArtistExtras, CatalogView, DjAsk, DjAskState, DjPhase, DjVibe, DjView, DownloadsView, ExternalView, Item,
     ItemState, LibraryView, LyricsState, LyricsView, OpenPlaylist, PlaybackView, SavedTrack, SearchView,
+    SpotifyAccount, SpotifyEvent, SpotifyLibrary, SpotifyRaised, SpotifySet, SpotifyStatus, SpotifyView,
     WrappedReport,
 };
 use uuid::Uuid;
@@ -338,6 +343,18 @@ impl Data {
         self.albums.iter().chain(self.listed.iter().map(|(_, album)| album)).find(|album| album.id == id)
     }
 
+    /// A chart of the test songs, as the official catalogue would give it: one of every few, from `first` on.
+    fn chart(&self, first: usize) -> SourcePlaylistPage {
+        let songs = self.tracks.iter().skip(first).step_by(3).take(20);
+        SourcePlaylistPage {
+            source: SourceKind::Deezer,
+            id: "playlist/1".to_owned(),
+            title: "Classifica di prova".to_owned(),
+            owner: "Classifica di prova".to_owned(),
+            items: songs.map(source_item).collect(),
+        }
+    }
+
     /// The listed official album with this sheet id (`album/<number>`).
     fn official(&self, sheet: &str) -> Option<&Album> {
         let number: u64 = sheet.strip_prefix("album/")?.parse().ok()?;
@@ -445,6 +462,7 @@ pub struct Views {
     pub catalog: Arc<CatalogView>,
     pub external: Arc<ExternalView>,
     pub dj: Arc<DjView>,
+    pub spotify: Arc<SpotifyView>,
     /// The year in listening, computed from the stage's own play counts (as the core does from the real ones).
     pub wrapped: Arc<WrappedReport>,
 }
@@ -460,6 +478,7 @@ pub struct Stage {
     /// The DJ: idle, or (`--fixture catalog-dj`) already on air. Its commands are answered here, with no voice
     /// and no server (the caption is a fixed Italian line).
     dj: Arc<DjView>,
+    spotify: Arc<SpotifyView>,
     /// The personal mixes of the test library (the Home's *Creati per te*), never those of the machine's own
     /// listens.
     mixes: Arc<[psytify_core::mixes::PersonalMix]>,
@@ -472,6 +491,18 @@ Si parte con \"Mizu\", poi un po' di Kaze e un finale lento sul lago.";
 
 /// The query the search page starts with, so `--page search` is filled without typing.
 const FIRST_SEARCH: &str = "mare";
+
+/// A test song as the official catalogue lists it.
+fn source_item(track: &Track) -> SourceItem {
+    SourceItem {
+        source: SourceKind::Deezer,
+        id: track.id.as_u128().to_string(),
+        title: track.title.clone(),
+        artist: track.artist.name.clone(),
+        duration_ms: Some(track.duration_ms),
+        cover_url: track.cover_url.clone(),
+    }
+}
 
 fn search_view(data: &Data, query: &str) -> SearchView {
     SearchView {
@@ -521,6 +552,84 @@ impl Stage {
         let mut stage = Self::build(false);
         stage.dj_command(DjCmd::Start);
         stage
+    }
+
+    /// With a Spotify account connected: its sets are the test albums and playlists under other names.
+    pub fn with_spotify() -> Self {
+        let mut stage = Self::build(false);
+        let sheet =
+            |id: String, title: &str, owner: &str, kind: &str, cover: Option<String>| SourcePlaylist {
+                source: SourceKind::Spotify,
+                id,
+                title: title.to_owned(),
+                owner: owner.to_owned(),
+                cover_url: cover,
+                kind: kind.to_owned(),
+                released_on: None,
+            };
+        let names = ["Viaggio in macchina", "Domenica mattina", "Cena con gli amici", "Per correre"];
+        let covers = stage.data.albums.iter().skip(4).map(|album| album.cover_url.clone());
+        let mut playlists: Vec<SpotifySet> = names
+            .iter()
+            .zip(covers)
+            .enumerate()
+            .map(|(n, (name, cover))| SpotifySet {
+                sheet: sheet(format!("playlist/prova{n}"), name, "Prova", "playlist", cover),
+                count: Some(24 + 13 * n),
+                open: true,
+            })
+            .collect();
+        playlists.push(SpotifySet {
+            sheet: sheet("playlist/altrui".into(), "Di qualcun altro", "Sconosciuto", "playlist", None),
+            count: None,
+            open: false,
+        });
+        let albums = stage.data.albums.iter().skip(8).take(3).enumerate();
+        let albums = albums
+            .map(|(n, album)| SpotifySet {
+                sheet: sheet(
+                    format!("album/prova{n}"),
+                    &album.title,
+                    &album.artist.name,
+                    "album",
+                    album.cover_url.clone(),
+                ),
+                count: Some(10),
+                open: true,
+            })
+            .collect();
+        stage.spotify = Arc::new(SpotifyView {
+            status: SpotifyStatus::On,
+            account: Some(SpotifyAccount { id: "prova".into(), name: "Prova".into() }),
+            library: Load::Ready(Arc::new(SpotifyLibrary { liked: 132, playlists, albums })),
+            ..SpotifyView::default()
+        });
+        stage
+    }
+
+    /// The account as the core would answer, without Spotify: connecting stops at the cookie check.
+    fn spotify_command(&mut self, command: SpotifyCmd) -> Changed {
+        let view = Arc::make_mut(&mut self.spotify);
+        match command {
+            SpotifyCmd::Login => {
+                view.status = SpotifyStatus::Waiting;
+            }
+            SpotifyCmd::Connect { cookie } => {
+                if psytify_core::spotify::clean_cookie(cookie.expose()).is_some() {
+                    view.status = SpotifyStatus::Waiting;
+                } else {
+                    let seq = view.events.back().map_or(1, |raised| raised.seq + 1);
+                    let raised = SpotifyRaised { seq, event: SpotifyEvent::InvalidCookie };
+                    Arc::make_mut(&mut view.events).push_back(raised);
+                }
+            }
+            SpotifyCmd::Cancel | SpotifyCmd::Disconnect => {
+                let events = Arc::clone(&view.events);
+                *view = SpotifyView { events, ..SpotifyView::default() };
+            }
+            SpotifyCmd::Refresh => return Changed::default(),
+        }
+        Changed { spotify: true, ..Changed::default() }
     }
 
     fn build(clips: bool) -> Self {
@@ -599,6 +708,10 @@ impl Stage {
                 albums: Load::Ready(data.summaries().into()),
                 ..psytify_core::snapshot::LibraryListing::default()
             },
+            charts: psytify_core::snapshot::ChartsView {
+                own: Load::Ready(Arc::new(data.chart(0))),
+                world: Load::Ready(Arc::new(data.chart(5))),
+            },
             search: search_view(&data, FIRST_SEARCH),
             genre_covers: Arc::new(genre_covers),
             ..CatalogView::default()
@@ -633,6 +746,7 @@ impl Stage {
             catalog: Arc::new(catalog),
             external: Arc::new(ExternalView::default()),
             dj: Arc::new(DjView::default()),
+            spotify: Arc::default(),
             wrapped,
         }
     }
@@ -650,6 +764,7 @@ impl Stage {
             catalog: Arc::clone(&self.catalog),
             external: Arc::clone(&self.external),
             dj: Arc::clone(&self.dj),
+            spotify: Arc::clone(&self.spotify),
             wrapped: Arc::clone(&self.wrapped),
         }
     }
@@ -703,6 +818,7 @@ impl Stage {
             Command::Social(command) => self.cover_command(command),
             Command::External(command) => self.external_command(command),
             Command::Dj(command) => self.dj_command(command),
+            Command::Spotify(command) => self.spotify_command(command),
             _ => Changed::default(),
         }
     }
@@ -784,6 +900,13 @@ impl Stage {
     /// The official albums of the new releases list, as the external domain would answer: the sheet opens with
     /// its tracks, and playing it plays them (the resolve flow imports them first; here they are at hand).
     fn external_command(&mut self, command: ExternalCmd) -> Changed {
+        if let ExternalCmd::PlayItems { items, start } = &command {
+            let ids: Vec<&str> = items.iter().skip(*start).map(|item| item.id.as_str()).collect();
+            let found =
+                |id: &&str| self.data.tracks.iter().find(|t| t.id.as_u128().to_string() == **id).cloned();
+            let tracks: Vec<Track> = ids.iter().filter_map(found).collect();
+            return self.playback_command(PlaybackCmd::Play { tracks: tracks.into(), start: 0 });
+        }
         let (playlist, start, play) = match command {
             ExternalCmd::OpenPlaylist(playlist) => (playlist, 0, false),
             ExternalCmd::PlayRelease { playlist, .. } => (playlist, 0, true),
@@ -794,18 +917,7 @@ impl Stage {
             _ => return Changed::default(),
         };
         let album = self.data.official(&playlist.id).cloned();
-        let items: Vec<SourceItem> = album
-            .iter()
-            .flat_map(|album| &album.tracks)
-            .map(|track| SourceItem {
-                source: SourceKind::Deezer,
-                id: track.id.as_u128().to_string(),
-                title: track.title.clone(),
-                artist: track.artist.name.clone(),
-                duration_ms: Some(track.duration_ms),
-                cover_url: track.cover_url.clone(),
-            })
-            .collect();
+        let items: Vec<SourceItem> = album.iter().flat_map(|album| &album.tracks).map(source_item).collect();
         let load =
             if album.is_some() { Load::Ready(Arc::from(items)) } else { Load::Failed(AppError::Network) };
         let mut external = (*self.external).clone();
@@ -872,8 +984,8 @@ impl Stage {
                         found.map_or(Load::Failed(AppError::Network), |a| Load::Ready(Arc::new(a))),
                     ));
                 }
-                // Home and library are ready from the start.
-                Resource::Home | Resource::Library => return Changed::default(),
+                // Home, charts and library are ready from the start.
+                Resource::Home | Resource::Charts | Resource::Library => return Changed::default(),
             },
             CatalogCmd::Search(text) | CatalogCmd::SearchInput(text) => match clean_query(&text) {
                 Some(query) if query != view.search.submitted => {

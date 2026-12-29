@@ -16,6 +16,7 @@ pub use crate::state::{
     playback::{Align, PlaybackCmd, SleepChoice},
     settings::SettingsCmd,
     social::SocialCmd,
+    spotify::SpotifyCmd,
     system::Artwork,
 };
 
@@ -34,6 +35,7 @@ pub enum Command {
     Dj(DjCmd),
     Connect(ConnectCmd),
     Collab(CollabCmd),
+    Spotify(SpotifyCmd),
     #[cfg(feature = "video")]
     Video(VideoCmd),
 }

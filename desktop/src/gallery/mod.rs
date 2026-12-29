@@ -2,7 +2,6 @@
 //! side by side without holding the mouse), the 10 000-row list and all the sprites at the
 //! current scale. It is opened with `psytify --gallery` (today also without arguments).
 
-mod now_playing;
 mod sections;
 
 use std::time::Duration;
@@ -174,6 +173,12 @@ impl Render for Gallery {
                 on_news: None,
                 on_settings: None,
                 on_account: None,
+                on_light: Some(std::rc::Rc::new(|_, cx| {
+                    crate::world::apply_light(crate::world::other_light(), cx);
+                })),
+                lead: 0.0,
+                stage: None,
+                over_clip: false,
             },
             window,
             cx,

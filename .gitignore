@@ -28,3 +28,6 @@ flamegraph.svg
 
 # Python bytecode from the design tools
 __pycache__/
+
+# Obsidian workspace opened on the repository
+.obsidian/

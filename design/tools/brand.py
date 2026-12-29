@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-"""Psytify brand: the R3 Kiku mark (headphones over a ribbon fringe with a swallowtail, a closed listening eye).
+"""Psytify brand: Kaki, the persimmon in headphones (D-059).
 
-The mark is drawn once, as filled paths on a 128 canvas, and those four files are the hand-authored sources this
-tool reads (it never rewrites them):
+The drawings come from design/tools/kaki.py, their source of truth; this tool reads them (it never rewrites them):
 
-  design/assets/brand/psytify-mark.svg              the mark in three layers (headphones, fringe, eye), light on dark
+  design/assets/brand/psytify-mark.svg              the mark in three layers (headphones, fruit, crown), light on dark
   design/assets/brand/psytify-mark-mono.svg         the same silhouette as one path, currentColor
-  design/assets/brand/psytify-mark-mono-small.svg   the dedicated 16 to 32 px drawing (bolder lid, one path), currentColor
-  design/assets/brand/psytify-wordmark-on-dark.svg  mark + "Psytify" (Geist SemiBold outlined, record tittle), on dark
+  design/assets/brand/psytify-mark-mono-small.svg   the dedicated 16 to 31 px drawing, one path, currentColor
+  design/assets/brand/psytify-face.svg              Kaki's face and headphones in colour, without the fruit
+  design/assets/brand/psytify-icon.svg, -small.svg  the app icon: the tile is the fruit
+  design/assets/brand/psytify-wordmark-on-dark.svg  mark + "Psytify" in Gabarito Black, on dark
 
 From them it writes the derived files:
 
-  design/assets/brand/psytify-mark-small.svg, psytify-wordmark.svg (one colour, for light backgrounds),
-  psytify-icon.svg, psytify-icon-small.svg, psytify-icon-{foreground,background,monochrome}.svg (Android, 108 x 108),
-  design/assets/psytify.svg (the desktop app icon) and design/assets/icons/{psytify.ico, psytify-256.png, psytify-512.png}.
+  design/assets/brand/psytify-mark-small.svg, psytify-wordmark.svg (ink, for light backgrounds),
+  psytify-icon-{foreground,background,monochrome}.svg (Android, 108 x 108), design/assets/psytify.svg (the desktop app
+  icon) and design/assets/icons/{psytify.ico, psytify-256.png, psytify-512.png, tray/psytify-*.png}.
 
-The Android launcher files come from design/tools/launcher.py, which imports this module. Colours are the Psytify
-palette only (docs/design/PSYTIFY_DESIGN_CONSTITUTION.md section 3).
+The Android launcher files come from design/tools/launcher.py, which imports this module. Colours are those of
+design/src/identity/world.rs (docs/design/PSYTIFY_DESIGN_CONSTITUTION.md section 3).
 
 Usage: python3 -I design/tools/brand.py
-Needs Pillow (not even that for the SVGs) and a rasteriser: rsvg-convert, or Node with Playwright (design/tools/rasterize.js).
+Needs a rasteriser: rsvg-convert, or Node with Playwright (design/tools/rasterize.js).
 """
 import json
 import math
@@ -36,17 +37,14 @@ REPO = TOOLS.parents[1]
 ASSETS = REPO / "design" / "assets"
 BRAND = ASSETS / "brand"
 
-# Palette (Constitution section 3). The mark is one colour; the warm accent only dots the "i" of the wordmark on dark.
-BACKGROUND = "#0B0B0C"  # app icon tile and Android adaptive background
-TEXT = "#EAE9E6"  # the mark on dark
-ACCENT = "#FF8552"  # the record tittle of the wordmark on dark
+# identity::world: Kaki's ground, glow and accent, and the desktop's text by night and by day.
+GROUND = "#F87A3A"  # the Android adaptive background
+TEXT = "#F6EFE6"  # the mark on dark
+INK = "#201713"  # the mark and the wordmark on light
+TITTLE, TITTLE_DAY = "#FF8C56", "#C84400"  # the persimmon on the "i" of the wordmark
 
-# The 128 canvas: the full mark and the small mark are centred on this point and scaled by these factors in the tiles.
-CENTRE = (64.0, 65.0)  # one unit below the middle: the headphones' cups hang low, this sits the mass at the optical centre
-ICON_SCALE = 0.8255  # full mark in the 128 tile: about 68 % of the tile's width
-ICON_SMALL_SCALE = 0.78  # small mark in the small tile (16 to 32 px)
-TILE_RADIUS = 28.5  # 22.3 % of the tile: the iOS-style squircle approximation used by the icon master
 SAFE_RADIUS = 32.6  # Android adaptive: 66 dp safe circle is radius 33, keep a little under
+TRAY_SIZES = (16, 20, 22, 24, 32, 40, 48, 64)
 
 
 # ---------------------------------------------------------------- reading the sources
@@ -176,47 +174,53 @@ def small_box():
 
 
 def icon_svg(small=False):
-    tile = f'<rect width="128" height="128" rx="{f(TILE_RADIUS)}" fill="{BACKGROUND}"/>'
-    if small:
-        body = f'<g {place(small_box(), CENTRE, ICON_SMALL_SCALE)}>{path(mark_mono_small(), TEXT)}</g>'
-    else:
-        body = f'<g {place(full_box(), CENTRE, ICON_SCALE)}>' + "".join(path(d, TEXT) for d in mark_layers()) + "</g>"
-    return svg("0 0 128 128", tile + "\n" + body)
+    name = "psytify-icon-small.svg" if small else "psytify-icon.svg"
+    return (BRAND / name).read_text(encoding="utf-8")
 
 
-def adaptive_scale():
-    """Largest scale at which every point of the mark stays inside the 66 dp safe circle of the 108 dp layer."""
-    d = mark_mono()
-    box = full_box()
-    centre = (54.0, 54.0)
+def inner(name):
+    """The drawing inside a source SVG, without its root and title."""
+    text = (BRAND / name).read_text(encoding="utf-8")
+    return text.split("</title>", 1)[1].rsplit("</svg>", 1)[0].strip()
+
+
+def fit(paths, centre=(54.0, 54.0)):
+    """The box of `paths` and the largest scale that keeps their every point inside the 66 dp safe circle of an
+    Android adaptive layer, with that box centred."""
+    boxes = [bbox(d) for d in paths]
+    box = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
     lo, hi = 0.3, 1.5
     for _ in range(30):
         mid = (lo + hi) / 2
-        if max_radius(d, mid, box, centre, centre) <= SAFE_RADIUS:
+        if max(max_radius(d, mid, box, centre, centre) for d in paths) <= SAFE_RADIUS:
             lo = mid
         else:
             hi = mid
-    return math.floor(lo * 1000) / 1000
+    return box, math.floor(lo * 1000) / 1000
 
 
-def adaptive_fg_svg(scale, mono=False):
-    colour = TEXT
-    body = f'<g {place(full_box(), (54.0, 54.0), scale)}>' + "".join(path(d, colour) for d in mark_layers()) + "</g>"
+def adaptive_fg_svg(mono=False):
+    """The launcher's foreground: the face and headphones in colour (the kaki ground is the fruit); for the themed
+    icon, the mono mark."""
     if mono:
-        body = f'<g {place(full_box(), (54.0, 54.0), scale)}>{path(mark_mono(), colour)}</g>'
-    return svg("0 0 108 108", body)
+        box, scale = fit([mark_mono()])
+        body = path(mark_mono(), TEXT)
+    else:
+        box, scale = fit(read_paths("psytify-face.svg"))
+        body = inner("psytify-face.svg")
+    return svg("0 0 108 108", f'<g {place(box, (54.0, 54.0), scale)}>{body}</g>')
 
 
 def adaptive_bg_svg():
-    return svg("0 0 108 108", f'<rect width="108" height="108" fill="{BACKGROUND}"/>')
+    return svg("0 0 108 108", f'<rect width="108" height="108" fill="{GROUND}"/>')
 
 
 def wordmark_svg(on_dark):
-    """The wordmark: on dark it is the source file; for light backgrounds every fill becomes the one ink colour."""
+    """The wordmark: on dark it is the source file; for light backgrounds, in ink with the day accent on the i."""
     text = (BRAND / "psytify-wordmark-on-dark.svg").read_text(encoding="utf-8")
     if on_dark:
         return text
-    return text.replace(f'fill="{TEXT}"', f'fill="{BACKGROUND}"').replace(f'fill="{ACCENT}"', f'fill="{BACKGROUND}"')
+    return text.replace(f'fill="{TEXT}"', f'fill="{INK}"').replace(f'fill="{TITTLE}"', f'fill="{TITTLE_DAY}"')
 
 
 def wordmark_view_box():
@@ -242,11 +246,11 @@ class Rasterizer:
             Path(job["out"]).parent.mkdir(parents=True, exist_ok=True)
         if shutil.which("rsvg-convert"):
             for j in self.jobs:
-                subprocess.run(["rsvg-convert", "-w", str(j["size"]), "-h", str(j["size"]), j["svg"], "-o", j["out"]], check=True)
+                subprocess.run(["rsvg-convert", "-w", str(j["size"]), "-h", str(j["size"]), j["svg"], "-o", j["out"]], check=True, timeout=60)
         else:
             manifest = Path(self.tmp.name) / "jobs.json"
             manifest.write_text(json.dumps(self.jobs))
-            subprocess.run(["node", str(TOOLS / "rasterize.js"), str(manifest)], check=True)
+            subprocess.run(["node", str(TOOLS / "rasterize.js"), str(manifest)], check=True, timeout=300)
         self.jobs = []
 
 
@@ -271,30 +275,31 @@ ICO_SIZES = (16, 24, 32, 48, 256)
 
 def main():
     w = lambda name, text: (BRAND / name).write_text(text, encoding="utf-8")
-    for name in ("psytify-mark.svg", "psytify-mark-mono.svg", "psytify-mark-mono-small.svg", "psytify-wordmark-on-dark.svg"):
+    sources = ("psytify-mark.svg", "psytify-mark-mono.svg", "psytify-mark-mono-small.svg", "psytify-face.svg",
+               "psytify-icon.svg", "psytify-icon-small.svg", "psytify-wordmark-on-dark.svg")
+    for name in sources:
         if not (BRAND / name).exists():
-            raise SystemExit(f"missing source {name}")
+            raise SystemExit(f"missing source {name}: run design/tools/kaki.py first")
     w("psytify-mark-small.svg", mark_small_svg())
     w("psytify-wordmark.svg", wordmark_svg(False))
     icon, small = icon_svg(), icon_svg(small=True)
-    w("psytify-icon.svg", icon)
-    w("psytify-icon-small.svg", small)
     (ASSETS / "psytify.svg").write_text(icon, encoding="utf-8")
-    scale = adaptive_scale()
-    w("psytify-icon-foreground.svg", adaptive_fg_svg(scale))
-    w("psytify-icon-monochrome.svg", adaptive_fg_svg(scale, mono=True))
+    w("psytify-icon-foreground.svg", adaptive_fg_svg())
+    w("psytify-icon-monochrome.svg", adaptive_fg_svg(mono=True))
     w("psytify-icon-background.svg", adaptive_bg_svg())
-    print(f"adaptive foreground scale {scale}")
     icons = ASSETS / "icons"
     r = Rasterizer()
     r.add(icon, 256, icons / "psytify-256.png")
     r.add(icon, 512, icons / "psytify-512.png")
+    for side in TRAY_SIZES:
+        r.add(small if side < 32 else icon, side, icons / "tray" / f"psytify-{side}.png")
     parts = Path(r.tmp.name) / "ico"
     for side in ICO_SIZES:
         r.add(small if side <= 32 else icon, side, parts / f"{side}.png")
     r.run()
     ico([(side, (parts / f"{side}.png").read_bytes()) for side in ICO_SIZES], icons / "psytify.ico")
-    print("wrote brand/*.svg, psytify.svg, icons/psytify.ico (" + "/".join(map(str, ICO_SIZES)) + "), psytify-256.png, psytify-512.png")
+    print("wrote brand/*.svg, psytify.svg, icons/psytify.ico (" + "/".join(map(str, ICO_SIZES)) + "), psytify-256.png, "
+          "psytify-512.png and tray/ (" + "/".join(map(str, TRAY_SIZES)) + ")")
     return 0
 
 

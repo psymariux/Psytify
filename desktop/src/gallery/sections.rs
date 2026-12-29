@@ -11,7 +11,7 @@ use psytify_design::tokens::type_::{TYPE_HEADING, TYPE_LABEL, TYPE_META};
 
 use super::Gallery;
 use crate::components::badge::{Badge, BadgeKind};
-use crate::components::card::{Card, Panel};
+use crate::components::card::Card;
 use crate::components::indicators::{
     DownloadIndicator, DownloadState, DownloadSteps, Equalizer, LoadingIndicator, PlayState, Skeleton,
 };
@@ -20,9 +20,8 @@ use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::navigation::{NavigationItem, Tab, Tabs};
 use crate::components::overlay::{EmptyState, Toast};
 use crate::components::page_header::{HeaderArt, PageHeader};
-use crate::components::player_control::{PlayerControl, Repeat, Transport};
 use crate::components::progress::ProgressBar;
-use crate::components::section::{PageTitle, note, section_heading};
+use crate::components::section::{PageTitle, note, title_at, title_meta_at};
 use crate::components::select::Select;
 use crate::components::separator::Separator;
 use crate::components::setting_row::{SettingRow, setting_gap};
@@ -95,7 +94,7 @@ const STATES: [(&str, Preview); 4] = [
 
 pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let sections: Vec<AnyElement> = vec![
-        section("Marchio · Kiku", brand()),
+        section("Marchio · Kaki", brand()),
         section("Button · primary, secondary, ghost, destructive", buttons()),
         section("IconButton", icon_buttons(g, cx)),
         section("Badge, Separator, Tooltip", badges()),
@@ -108,7 +107,6 @@ pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> 
         section("Toggle", toggles(g, cx)),
         section("Impostazioni · SettingRow, Select e SliderBank (bande dell'equalizzatore)", settings(g, cx)),
         section("NavigationItem e Tabs", navigation(g, cx)),
-        section("PlayerControl", player(g, cx)),
         section("TrackRow", track_rows()),
         section("Titolo di pagina, intestazione di sezione, riga di lista e nota", page_parts()),
         section("AlbumTile e ArtistTile", tiles()),
@@ -117,7 +115,6 @@ pub fn body(g: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> 
         section("Equalizer, LoadingIndicator, DownloadIndicator", indicators()),
         section("Toast e Dialog", overlays(cx)),
         section("EmptyState", empty_states()),
-        section("Now playing v2 · side panel, stage, dissolve and like", super::now_playing::now_playing()),
     ];
     div().flex().flex_col().children(sections).into_any_element()
 }
@@ -242,22 +239,6 @@ fn cards() -> AnyElement {
         card("card-pressed", "pressed", |c| c.preview(Preview::Pressed)),
         card("card-focus", "focused", |c| c.preview(Preview::Focused)),
         card("card-sel", "selected", |c| c.selected(true)),
-        card("card-dis", "disabled", |c| c.disabled(true)),
-        cell(
-            "panel",
-            div().w(dp(240.0)).h(dp(120.0)).child(
-                Panel::new()
-                    .title("In riproduzione")
-                    .action(IconButton::new("panel-x", sprite::ICON_CLOSE).tooltip("Chiudi", None))
-                    .child(
-                        div()
-                            .p(dp(SPACE_5))
-                            .type_role(TYPE_META)
-                            .text_color(col(TEXT_TERTIARY))
-                            .child("Regione del chrome"),
-                    ),
-            ),
-        ),
     ])
 }
 
@@ -503,7 +484,7 @@ fn settings(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         .w(dp(720.0))
         .flex()
         .flex_col()
-        .child(section_heading(2, "Qualità".into(), SharedString::default()))
+        .child(title_at("Qualità".into(), SPACE_6))
         .child(
             SettingRow::new("Qualità dei download")
                 .description("AAC 256 kbps: alta qualità, circa 8 MB a brano. Dal menu di un brano si sceglie caso per caso.")
@@ -515,7 +496,7 @@ fn settings(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
                 .control(toggle),
         )
         .child(setting_gap())
-        .child(section_heading(3, "Informazioni".into(), SharedString::default()))
+        .child(title_at("Informazioni".into(), SPACE_6))
         .child(SettingRow::new("Server").description("Indirizzo non valido.").error(true).control(Button::new("set-use", "Usa").secondary()));
     let gains = g.bands;
     let bank = SliderBank::new("gal-bands", gains.to_vec())
@@ -623,29 +604,6 @@ fn navigation(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     ])
 }
 
-fn player(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
-    let transport = if g.playing { Transport::Playing } else { Transport::Stopped };
-    row(vec![
-        cell(
-            "live (play avvia il conteggio e l'equalizzatore)",
-            PlayerControl::new("pc-live")
-                .transport(transport)
-                .shuffle(g.toggles[0])
-                .repeat(Repeat::All)
-                .on_play(cx.listener(|this, _, _, cx| {
-                    let next = !this.playing;
-                    this.set_playing(next, cx);
-                })),
-        ),
-        cell("repeat one, shuffle off", PlayerControl::new("pc-one").repeat(Repeat::One)),
-        cell("play hover", PlayerControl::new("pc-hover").play_preview(Preview::Hover)),
-        cell("play pressed", PlayerControl::new("pc-press").play_preview(Preview::Pressed)),
-        cell("play focused", PlayerControl::new("pc-focus").play_preview(Preview::Focused)),
-        cell("loading", PlayerControl::new("pc-load").transport(Transport::Loading)),
-        cell("disabled (coda vuota)", PlayerControl::new("pc-dis").disabled(true)),
-    ])
-}
-
 fn track_rows() -> AnyElement {
     let one = |id: &'static str, label: &'static str, f: fn(TrackRow) -> TrackRow| {
         cell(label, div().w(dp(760.0)).child(f(TrackRow::new(id, sample(1)))))
@@ -727,7 +685,7 @@ fn page_parts() -> AnyElement {
                     .meta("300 brani · 17 h 2 min")
                     .into_any_element(),
                 ))
-                .child(framed(PageHeader::loading(false, 24.0).into_any_element()))
+                .child(framed(PageHeader::loading(712.0, 24.0).into_any_element()))
                 .into_any_element(),
         ))
         .child(cell(
@@ -753,7 +711,7 @@ fn page_parts() -> AnyElement {
         ))
         .child(cell(
             "intestazione di sezione (48 dp, come una riga)",
-            framed(section_heading(2, "Sul dispositivo".into(), "12 brani".into()).into_any_element()),
+            framed(title_meta_at("Sul dispositivo".into(), "12 brani".into(), SPACE_6).into_any_element()),
         ))
         .child(cell(
             "riga di lista: playlist, sprite, scaricato in corso, file perso, in hover",
@@ -960,8 +918,7 @@ fn shelves(g: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         }
         tile.into_any_element()
     });
-    let shelf = Shelf::new("shelf-demo", 2, "Novità dai tuoi artisti", page)
-        .meta(format!("{}–{} di {}", page.range().start + 1, page.range().end, SHELF_DEMO.len()))
+    let shelf = Shelf::new("shelf-demo", "Novità dai tuoi artisti", page)
         .tiles(tiles)
         .on_page(value_cb(cx, |g, start, cx| {
             g.shelf_start = start;
@@ -1060,22 +1017,18 @@ fn overlays(cx: &mut Context<Gallery>) -> AnyElement {
 fn empty_states() -> AnyElement {
     row(vec![
         cell(
-            "empty_crate",
-            EmptyState::crate_("Ancora nessun disco", "Cerca un artista e salva un album.")
+            "nothing yet",
+            EmptyState::nothing_yet("Ancora nessun disco", "Cerca un artista e salva un album.")
                 .action(Button::new("es-1", "Sfoglia")),
         ),
         cell(
-            "nastro_idle",
-            EmptyState::new(sprite::NASTRO_IDLE, "Psytify", "Il player che ascolta con te.")
-                .action(Button::new("es-2", "Informazioni")),
+            "somebody is awaited",
+            EmptyState::waiting("Ancora nessun amico", "Cerca qualcuno per nome utente."),
         ),
         cell(
-            "nastro_listen",
-            EmptyState::new(sprite::NASTRO_LISTEN, "Nessun testo", "Per questo brano non c'è un testo."),
-        ),
-        cell(
-            "nastro_sleep",
-            EmptyState::new(sprite::NASTRO_SLEEP, "Sei offline", "Suonano solo i brani scaricati."),
+            "it did not work",
+            EmptyState::lost("Il server non risponde", "Suonano solo i brani scaricati.")
+                .action(Button::new("es-2", "Riprova")),
         ),
     ])
 }

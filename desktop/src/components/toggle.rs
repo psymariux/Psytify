@@ -1,6 +1,5 @@
-//! Toggle (interruttore): binario 16 x 8 AP con bordo di 1 AP, pomello quadrato 6 x 6 AP rientrato
-//! di 1 AP. Spento: bordo `CONTROL_BORDER`, pomello `STONE` a sinistra. Acceso: bordo e pomello
-//! `LIME`, knob on the right (the position says the state even without colour).
+//! Toggle: a round track with a knob. On, the track takes the action colour and the knob goes to the right: the
+//! position says the state even without colour. Pressed, the knob widens under the finger.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::identity;
@@ -62,40 +61,39 @@ impl Toggle {
 }
 
 impl RenderOnce for Toggle {
-    /// The Material 3 switch: a 52 x 32 track, `primary` with a 24 dp `onPrimary` thumb when on, an `outline`
-    /// border and a 16 dp `outline` thumb when off; the thumb slides in `MOTION_FAST`.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scheme = md::scheme();
+        const TRACK: (f32, f32) = (50.0, 30.0);
+        const KNOB: f32 = 22.0;
+        const PAD: f32 = 4.0;
+        let (scheme, planes) = (md::scheme(), md::planes());
         let wired = wire(&self.id, self.disabled, self.preview, window, cx);
         let v = wired.visual;
         let knob_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "knob".into());
         let travel = follow(knob_id, if self.on { 1.0 } else { 0.0 }, MOTION_FAST, window, cx);
-        let knob = 16.0 + 8.0 * travel + if v.pressed { 4.0 } else { 0.0 };
-        let left = 8.0 + (28.0 - 8.0) * travel - (knob - 16.0) / 2.0;
-        let alpha = if self.disabled { 0.38 } else { 1.0 };
-        let (track, border, thumb) = if self.on {
-            (md::alpha(scheme.primary, alpha), None, md::alpha(scheme.on_primary, alpha))
-        } else {
-            (
-                md::alpha(scheme.surface_container_highest, alpha),
-                Some(md::alpha(scheme.outline, alpha)),
-                md::alpha(if v.hovered { scheme.on_surface_variant } else { scheme.outline }, alpha),
-            )
-        };
-        let mut switch = div().relative().flex_none().w(dp(52.0)).h(dp(32.0)).rounded_full().bg(track);
-        if let Some(border) = border {
-            switch = switch.border_2().border_color(border);
-        }
-        // The keyboard focus ring around the track (a pill), so Tab shows where it is.
-        let switch =
-            switch.child(crate::md::shape::focus_ring(identity::shape::PILL, wired.focus.clone())).child(
+        let alpha = if self.disabled { 0.45 } else { 1.0 };
+        let wide = KNOB + if v.pressed && !self.disabled { 4.0 } else { 0.0 };
+        let left = PAD + (TRACK.0 - 2.0 * PAD - wide) * travel;
+        let rest =
+            md::lerp(scheme.surface_container_high, scheme.surface_container_highest, 0.5 + 0.5 * v.hover_t);
+        let track = md::c(md::lerp(rest, planes.mark, travel)).opacity(alpha);
+        let knob = md::c(md::lerp(planes.soft, planes.on_mark, travel)).opacity(alpha);
+        let switch = div()
+            .relative()
+            .flex_none()
+            .w(dp(TRACK.0))
+            .h(dp(TRACK.1))
+            .rounded_full()
+            .bg(track)
+            .child(crate::md::shape::focus_ring(identity::shape::PILL, wired.focus.clone()))
+            .child(
                 div()
                     .absolute()
-                    .left(dp(left - if self.on { 0.0 } else { 2.0 }))
-                    .top(dp((32.0 - knob) / 2.0 - if self.on { 0.0 } else { 2.0 }))
-                    .size(dp(knob))
+                    .left(dp(left))
+                    .top(dp((TRACK.1 - KNOB) / 2.0))
+                    .w(dp(wide))
+                    .h(dp(KNOB))
                     .rounded_full()
-                    .bg(thumb),
+                    .bg(knob),
             );
         let bare = self.label.is_none() && self.description.is_none();
         let mut text = div().flex_1().min_w_0().flex().flex_col();

@@ -37,7 +37,7 @@ either): the app has no `AVPlayer`. It only keeps the audio session in the `play
 - `Psytify/Design/PsytifyIdentity.swift` and `Assets.xcassets/LaunchBackground.colorset` are **generated** from
   `design/src/identity` by `cargo run -p psytify-mobile-gen --bin swift-tokens`; a test in `mobile/gen` fails
   when they are stale. Screens read colours, radii, sizes and type roles from there and never write a hex value.
-- `Assets.xcassets/AppIcon.appiconset/icon-1024.png` comes from the Kiku logo with
+- `Assets.xcassets/AppIcon.appiconset/icon-1024.png` comes from the Kaki logo with
   `python3 -I design/tools/ios_icon.py` (a square, full-bleed tile: iOS rounds it, and it has no alpha channel).
 - `Generated/` (not committed): the Rust static library and the Swift bindings, from `scripts/ios-rust.sh`.
 

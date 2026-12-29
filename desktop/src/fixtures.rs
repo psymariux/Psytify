@@ -50,15 +50,19 @@ use crate::notices::Notice;
 pub const CATALOG: &str = "catalog";
 /// The filled catalogue with the DJ already on air (`--fixture catalog-dj`): for the DJ page's screenshots.
 pub const CATALOG_DJ: &str = "catalog-dj";
+/// The filled catalogue with a Spotify account connected (`--fixture catalog-spotify`); in `catalog` there is none, and
+/// connecting one stops at the wait for the browser.
+pub const CATALOG_SPOTIFY: &str = "catalog-spotify";
 /// The filled catalogue whose playing tracks have a music video: the one of `PSYTIFY_VIDEO_FIXTURE` (the
 /// `video-ready` file) takes the lyrics' place (D-027). Only with the `video` feature.
 #[cfg(feature = "video")]
 pub const CATALOG_VIDEO: &str = "catalog-video";
 
 /// I nomi accettati da `--fixture`.
-pub const NAMES: [&str; 22] = [
+pub const NAMES: [&str; 23] = [
     CATALOG,
     CATALOG_DJ,
+    CATALOG_SPOTIFY,
     "signin-form",
     "signin-success",
     "signin-code",
@@ -404,12 +408,13 @@ pub fn catalog(name: &str) -> Option<catalog::Stage> {
     match name {
         CATALOG => Some(catalog::Stage::new()),
         CATALOG_DJ => Some(catalog::Stage::with_dj()),
+        CATALOG_SPOTIFY => Some(catalog::Stage::with_spotify()),
         _ => None,
     }
 }
 
 /// The answer to a cover request for one of the test covers (`fixture://cover/N`).
-pub use art::{pixels_answer, theme_answer};
+pub use art::pixels_answer;
 
 /// The notice that goes with the test data, if there is one (as the core's event would give it).
 pub fn notice(name: &str) -> Option<Notice> {
@@ -477,10 +482,7 @@ mod tests {
 
     #[test]
     fn every_named_fixture_exists() {
-        for name in NAMES
-            .iter()
-            .filter(|name| !name.starts_with("update-") && **name != CATALOG && **name != CATALOG_DJ)
-        {
+        for name in NAMES.iter().filter(|name| !name.starts_with("update-") && !name.starts_with(CATALOG)) {
             assert!(social(name).is_some(), "{name}");
         }
         assert!(known(CATALOG) && social(CATALOG).is_none() && update(CATALOG).is_none());

@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, IntoElement, ListState, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, div, list,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, IntoElement, ListState, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::Track;
 use psytify_core::api::social::{NowPlaying, Relation, UserPage};
@@ -34,8 +34,8 @@ use super::Page;
 use super::PageEvent;
 use super::album_page::failure;
 use super::page_frame::PageFrame;
-use super::page_list::{new_list, remeasure_header, set_rows, to_top};
-use super::people::{QuickMenu, at, attach_menu, copy_handle, friends, plays};
+use super::page_list::{ending, new_list, remeasure_header, set_rows, to_top};
+use super::people::{QuickMenu, attach_menu, copy_handle, friends, plays};
 use super::playlist_dialog::DialogRequest;
 use super::track_list::{
     RowText, download_command, download_state, now_playing, plays as row_plays, with_links,
@@ -44,31 +44,26 @@ use super::track_menu::TrackMenu;
 use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
-use crate::components::control::{OnClick, Preview, wire, with_click};
 use crate::components::frame::{Frame, measure};
 use crate::components::indicators::PlayState;
 use crate::components::list_row::{ListRow, RowArt};
 use crate::components::menu::{MenuItem, MenuPanel};
-use crate::components::navigation::{SOFT_HOVER, SOFT_PRESSED};
 use crate::components::overlay::EmptyState;
-use crate::components::page_header::{HeaderArt, PageHeader};
+use crate::components::page_header::{HeaderArt, PageHeader, head_button};
 use crate::components::person_row::{PersonRow, Status};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::{Note, note_at, title_meta_at};
-use crate::components::tile::Cover;
+use crate::components::tile::{AlbumTile, Cover, TILE_PAD};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
-use crate::md::shape::inset_ring;
-use crate::theme::{IdText, TypeStyle, col, dp, md, r};
+use crate::theme::{TypeStyle, col, dp};
 
 /// The album column of the recent listens shows from this inner width (dp) up.
 const ALBUM_COLUMN_MIN: f32 = 640.0;
 /// The «Sta ascoltando» card keeps a readable width on a wide canvas.
 const PRESENCE_MAX_W: f32 = 640.0;
-/// Top-artist circular card portrait diameter and card padding.
+/// Diameter of a top artist's portrait; the first's is larger.
 const ARTIST_PHOTO: f32 = 148.0;
-const ARTIST_CARD_PAD: f32 = 10.0;
-const ARTIST_CARD_W: f32 = ARTIST_PHOTO + 2.0 * ARTIST_CARD_PAD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -552,24 +547,20 @@ impl ProfilePage {
         let mut header =
             PageHeader::new(HeaderArt::Avatar(self.texts.avatar.clone()), "Profilo", self.texts.name.clone())
                 .margin(self.frame.margin())
-                .hero()
                 .room(self.frame.frame.inner)
                 .meta(self.texts.meta.clone());
         let relation = open.page.relation;
         match relation_action(relation) {
             None => {
                 header = header.action(
-                    Button::new("profile-edit", "Modifica profilo")
-                        .secondary()
-                        .icon(sprite::ICON_EDIT)
-                        .on_click(
-                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)),
-                        ),
+                    head_button("profile-edit", "Modifica profilo").icon(sprite::ICON_EDIT).on_click(
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::OpenAccountSettings)),
+                    ),
                 );
                 // Only while the Wrapped is open (28 November to 15 January).
                 if psytify_core::wrapped::wrapped_available() {
                     header = header.action(
-                        Button::new("profile-wrapped", "Il tuo Wrapped")
+                        head_button("profile-wrapped", "Il tuo Wrapped")
                             .primary()
                             .icon(sprite::ICON_SPARKLE)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_wrapped(cx))),
@@ -579,7 +570,7 @@ impl ProfilePage {
             Some((label, icon, click)) => {
                 let handle = open.page.profile.handle.clone();
                 let name = open.page.profile.display_name.clone();
-                let mut button = Button::new("profile-relation", label)
+                let mut button = head_button("profile-relation", label)
                     .loading(self.busy)
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match click {
@@ -595,7 +586,6 @@ impl ProfilePage {
                             }));
                         }
                     }));
-                button = if relation == Relation::Outgoing { button.ghost() } else { button.secondary() };
                 if let Some(icon) = icon {
                     button = button.icon(icon);
                 }
@@ -610,7 +600,7 @@ impl ProfilePage {
         // The state as a quiet mono kicker: a round dot while it plays (a shape and a word), none in pause.
         let kicker = live_kicker(if now.paused { "In pausa" } else { "Sta ascoltando" }, !now.paused);
         let track = now.track.clone();
-        let card = Card::new().soft().child(
+        let card = Card::new().child(
             div()
                 .flex()
                 .items_center()
@@ -700,7 +690,7 @@ impl ProfilePage {
         {
             row = row.playing_at(state, &self.spot);
         }
-        Some(self.frame.row(row))
+        Some(row.into_any_element())
     }
 
     /// Double click on a listen: the queue becomes the recent listens from there; on the playing track,
@@ -713,110 +703,48 @@ impl ProfilePage {
         }
     }
 
-    fn top_artists_grid(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let scheme = md::scheme();
-        let margin = self.frame.margin();
-        let cards = self.texts.artists.iter().enumerate().map(|(ix, artist)| {
+    /// The faces of who plays most here, the first a little larger than the others.
+    fn top_artists_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tiles = self.texts.artists.iter().enumerate().map(|(ix, artist)| {
             let id = artist.id;
-            let wired = wire(&ElementId::from(("profile-artist", ix)), false, Preview::Live, window, cx);
-            let v = wired.visual;
-            let bg = if v.pressed {
-                Some(md::alpha(scheme.on_surface, SOFT_PRESSED))
-            } else if v.hover_t > 0.0 {
-                Some(md::alpha(scheme.on_surface, SOFT_HOVER * v.hover_t))
-            } else {
-                None
-            };
-            let photo_veil = if v.pressed {
-                Some(md::alpha(scheme.on_surface, 0.10))
-            } else if v.hover_t > 0.0 {
-                Some(md::alpha(scheme.on_surface, 0.06 * v.hover_t))
-            } else {
-                None
-            };
-            let rank = div()
-                .px(dp(6.0))
-                .h(dp(20.0))
-                .rounded(r(identity::shape::PILL))
-                .bg(md::alpha(scheme.surface_container_highest, 0.92))
-                .flex()
-                .items_center()
-                .justify_center()
-                .id_type(identity::typography::METADATA)
-                .text_color(md::c(if ix == 0 { scheme.primary } else { scheme.on_surface }))
-                .child((ix + 1).to_string());
-            let mut portrait = div()
-                .relative()
-                .flex_none()
-                .size(dp(ARTIST_PHOTO))
-                .child(Cover::new(ARTIST_PHOTO).url(artist.cover_url.clone()).circle());
-            if let Some(veil) = photo_veil {
-                portrait = portrait.child(
-                    div().absolute().top_0().left_0().size_full().rounded(r(identity::shape::ROUND)).bg(veil),
-                );
-            }
-            portrait = portrait.child(div().absolute().top_0().left_0().child(rank));
-            let mut name = div()
-                .w_full()
-                .pt(dp(identity::space::S3))
-                .id_type(identity::typography::TRACK_TITLE)
-                .text_color(md::c(scheme.on_surface))
-                .truncate()
-                .text_center()
-                .child(artist.name.clone());
-            if v.hovered {
-                name = name.underline();
-            }
-            let plays_label = div()
-                .w_full()
-                .id_type(identity::typography::METADATA)
-                .text_color(md::c(scheme.on_surface_variant))
-                .truncate()
-                .text_center()
-                .child(artist.plays.clone());
-            let mut card = wired
-                .element
-                .relative()
-                .flex_none()
-                .w(dp(ARTIST_CARD_W))
-                .p(dp(ARTIST_CARD_PAD))
-                .rounded(r(identity::shape::TILE))
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(portrait)
-                .child(name)
-                .child(plays_label)
-                .child(inset_ring(identity::shape::TILE, wired.focus.clone(), v.force_ring));
-            if let Some(bg) = bg {
-                card = card.bg(bg);
-            }
-            let on_click = Some(std::rc::Rc::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                cx.emit(PageEvent::Open(Page::Artist(id)));
-            })) as OnClick);
-            with_click(card, on_click).into_any_element()
+            AlbumTile::new(("profile-artist", ix), artist.name.clone(), artist.plays.clone())
+                .round()
+                .side(if ix == 0 { ARTIST_PHOTO + 26.0 } else { ARTIST_PHOTO })
+                .cover_url(artist.cover_url.clone())
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(PageEvent::Open(Page::Artist(id)));
+                }))
         });
         div()
             .w_full()
-            .px(dp((margin - ARTIST_CARD_PAD).max(0.0)))
-            .pt(dp(identity::space::S2))
+            .px(dp((self.frame.margin() - TILE_PAD).max(0.0)))
             .pb(dp(identity::space::S5))
             .flex()
             .flex_wrap()
-            .gap(dp(identity::space::S2))
-            .children(cards)
+            .items_end()
+            .gap(dp(identity::space::S4))
+            .children(tiles)
             .into_any_element()
     }
 
-    fn row(&self, row: Row, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Row `at` on its slab: rows of one kind share it.
+    fn on_slab(&self, at: usize, row: impl IntoElement) -> AnyElement {
+        let on_slab = |row: &Row| matches!(row, Row::Recent(_) | Row::Playlist(_) | Row::Mutual(_));
+        self.frame.slab_row(&self.rows, at, on_slab, row)
+    }
+
+    fn row(&self, at: usize, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let margin = self.frame.margin();
-        Some(match row {
+        Some(match *self.rows.get(at)? {
             Row::Presence => return self.presence(cx),
             Row::Heading(section) => {
                 title_meta_at(section.title().into(), section.meta().into(), margin).into_any_element()
             }
-            Row::TopArtistsGrid => self.top_artists_grid(window, cx),
-            Row::Recent(ix) => return self.recent(ix, wide, cx),
+            Row::TopArtistsGrid => self.top_artists_grid(cx),
+            Row::Recent(ix) => {
+                let row = self.recent(ix, wide, cx)?;
+                self.on_slab(at, row)
+            }
             Row::NoListens => note_at(Note::empty("Ancora nessun ascolto."), margin)
             .into_any_element(),
             Row::Private => div()
@@ -838,7 +766,8 @@ impl ProfilePage {
             Row::Playlist(ix) => {
                 let (id, name, detail) = self.texts.playlists.get(ix)?.clone();
                 let handle = self.handle.clone();
-                self.frame.row(
+                self.on_slab(
+                    at,
                     ListRow::new(("profile-playlist", ix), RowArt::Sprite(sprite::ICON_LIST), name)
                         .inset(SPACE_3)
                         .soft()
@@ -850,8 +779,9 @@ impl ProfilePage {
             }
             Row::Mutual(ix) => {
                 let (handle, name, avatar) = self.texts.mutual.get(ix)?.clone();
-                self.frame.row(
-                    PersonRow::new(("profile-mutual", ix), name, Status::Plain(at(&handle)))
+                self.on_slab(
+                    at,
+                    PersonRow::new(("profile-mutual", ix), name, Status::Plain(super::people::at(&handle)))
                         .avatar(avatar)
                         .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             this.menu.open(ix, event.position(), window, cx);
@@ -870,7 +800,7 @@ impl ProfilePage {
             None => self.open().cloned().map(|open| self.header(&open, cx)),
             Some(row) => {
                 let wide = self.frame.frame.inner >= ALBUM_COLUMN_MIN;
-                self.rows.get(row).copied().and_then(|r| self.row(r, wide, window, cx))
+                self.row(row, wide, cx)
             }
         };
         let element = element.unwrap_or_else(|| div().into_any_element());
@@ -878,7 +808,7 @@ impl ProfilePage {
         let section = ix.checked_sub(1).map_or(0, |row| {
             1 + self.rows.iter().take(row + 1).filter(|row| matches!(row, Row::Heading(_))).count()
         });
-        self.frame.wrap(element, section, window)
+        self.frame.wrap(ending(element, ix > 0 && ix == self.rows.len()), section, window)
     }
 }
 
@@ -891,13 +821,12 @@ impl Render for ProfilePage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
-            Shown::Loading => page.child(PageHeader::loading_hero(true, self.frame.margin())),
+            Shown::Loading => page.child(PageHeader::loading(self.frame.frame.inner, self.frame.margin())),
             Shown::Missing => page.child(
                 div().flex_1().flex().justify_center().pt(dp(SPACE_9)).child(
-                    EmptyState::crate_(
+                    EmptyState::nothing_yet(
                         "Questa persona non esiste più",
                         "Forse ha chiuso l'account o cambiato nome utente.",
                     )

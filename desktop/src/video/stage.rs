@@ -75,8 +75,9 @@ struct Place {
     veil: u8,
     radius: f32,
     ground: Hsla,
-    /// The frame fills the place and is cropped (a backdrop), instead of fitting whole inside it (a slot).
-    fill: bool,
+    /// `None`: a slot, the frame is whole inside it. Else the clip is on its way between a sleeve (1: it fills the square,
+    /// cropped) and the whole window (0: it fills it if little is lost, or is whole).
+    crop: Option<f32>,
 }
 
 /// The shape of a clip slot: its box in dp, the corner radius and the ground the frame sits on (the bars of a
@@ -254,20 +255,6 @@ impl VideoStage {
         }
     }
 
-    /// The video as the backdrop of the whole of `bounds` (the immersive stage, D-027): the frame fills it, cropped,
-    /// and the view above paints its scrims, text and buttons over it. Called by the view at each of its draws, so
-    /// the frame has its place before it is first painted; `Shell` puts this stage under that view.
-    pub fn set_backdrop(&self, surface: Surface, bounds: Bounds<Pixels>) {
-        let mask = ContentMask { bounds };
-        let place = Place { bounds, mask, veil: 0, radius: 0.0, ground: gpui::black(), fill: true };
-        self.spot(surface).0.set(Some(place));
-    }
-
-    /// Where the video shows now, if anywhere.
-    pub fn surface(&self) -> Option<Surface> {
-        self.surface
-    }
-
     /// The well of the slot `shape` in `surface`: the ground, the cover until a frame exists, and the mark of the
     /// place where the stage paints the frame (whole, with its own proportions, centred: bars of the ground above
     /// and below a 16:9 frame in a square slot) and then `veil` (a dissolve step, 0..=4).
@@ -283,7 +270,7 @@ impl VideoStage {
                     veil,
                     radius,
                     ground,
-                    fill: false,
+                    crop: None,
                 }));
             },
         )
@@ -305,6 +292,19 @@ impl VideoStage {
         let cover = (!self.has_frame()).then(|| self.track.as_ref().and_then(|(_, url)| url.clone()));
         well.when_some(cover, |well, cover| well.child(Cover::new(height).url(cover).radius(radius)))
             .child(marker)
+    }
+
+    /// The clip has `bounds` of the window, `t` 0 (the sleeve on the turntable) to 1 (everything): the place of the full
+    /// screen, said at every draw of the window. `None`: it is not there.
+    pub fn grow(&self, place: Option<(Bounds<Pixels>, f32)>) {
+        self.stage_spot.0.set(place.map(|(bounds, t)| Place {
+            bounds,
+            mask: ContentMask { bounds },
+            veil: 0,
+            radius: 0.0,
+            ground: gpui::transparent_black(),
+            crop: Some(1.0 - t),
+        }));
     }
 
     fn send(&self, command: VideoCmd, cx: &App) {
@@ -583,20 +583,26 @@ fn fitted(bounds: Bounds<Pixels>, image: &RenderImage, scale: f32) -> Bounds<Pix
     fit_frame(bounds, i32::from(frame.width) as f32, i32::from(frame.height) as f32, scale)
 }
 
+/// A clip loses at most this much of itself on a side to fill the window (16:9 in a 16:10 window); beyond, it is whole.
+const CROP: f32 = 0.13;
+
 /// The frame over the whole of `bounds`, with its proportions, centred, the overflow cropped by the mask.
-fn covering(bounds: Bounds<Pixels>, image: &RenderImage, scale: f32) -> Bounds<Pixels> {
+fn covering(bounds: Bounds<Pixels>, image: &RenderImage, crop: f32, scale: f32) -> Bounds<Pixels> {
     let frame = image.size(0);
-    cover_frame(bounds, i32::from(frame.width) as f32, i32::from(frame.height) as f32, scale)
+    cover_frame(bounds, (i32::from(frame.width) as f32, i32::from(frame.height) as f32), crop, scale)
 }
 
-/// The `fw` x `fh` frame scaled to cover `bounds` (the larger of the two ratios), centred, on the grid of physical
-/// pixels. Pure.
-fn cover_frame(bounds: Bounds<Pixels>, fw: f32, fh: f32, scale: f32) -> Bounds<Pixels> {
+/// The `fw` x `fh` frame over `bounds`, centred, on the grid of physical pixels. With `crop` 1 it covers them (the larger
+/// of the two ratios); with 0 it covers them only if it loses no more than [`CROP`], else it is whole; between the two it
+/// is on its way. Pure.
+fn cover_frame(bounds: Bounds<Pixels>, (fw, fh): (f32, f32), crop: f32, scale: f32) -> Bounds<Pixels> {
     let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if fw <= 0.0 || fh <= 0.0 || bw <= 0.0 || bh <= 0.0 {
         return bounds;
     }
-    let ratio = (bw / fw).max(bh / fh);
+    let (whole, cover) = ((bw / fw).min(bh / fh), (bw / fw).max(bh / fh));
+    let rest = if cover / whole - 1.0 <= CROP { cover } else { whole };
+    let ratio = rest + (cover - rest) * crop.clamp(0.0, 1.0);
     let (w, h) = (fw * ratio, fh * ratio);
     let snap = |value: f32| (value * scale).round() / scale;
     let x = snap(f32::from(bounds.origin.x) + (bw - w) / 2.0);
@@ -665,7 +671,7 @@ impl Render for VideoStage {
                 for old in retired {
                     let _ = window.drop_image(old);
                 }
-                let Some(Place { bounds, mask, veil, radius, ground, fill }) =
+                let Some(Place { bounds, mask, veil, radius, ground, crop }) =
                     spot.and_then(|spot| spot.0.get())
                 else {
                     return;
@@ -673,10 +679,9 @@ impl Render for VideoStage {
                 let mask = ContentMask { bounds: mask.bounds.intersect(&bounds) };
                 window.with_content_mask(Some(mask), |window| {
                     if let Some(image) = image {
-                        let target = if fill {
-                            covering(bounds, &image, scale)
-                        } else {
-                            fitted(bounds, &image, scale)
+                        let target = match crop {
+                            Some(crop) => covering(bounds, &image, crop, scale),
+                            None => fitted(bounds, &image, scale),
                         };
                         let corners = frame_corners(bounds, target, dp(radius));
                         // A frame that does not fit the atlas leaves the ground.
@@ -720,19 +725,26 @@ mod tests {
     }
 
     #[test]
-    fn a_backdrop_frame_covers_the_box_and_is_cropped_on_one_axis() {
-        // 16:9 over a wider 1440 x 736 box: the width fits and the height overflows, centred.
-        let backdrop = bounds(0.0, 36.0, 1440.0, 736.0);
-        let target = cover_frame(backdrop, 1280.0, 720.0, 1.0);
-        assert_eq!(target.size.width, px(1440.0));
-        assert_eq!(target.size.height, px(810.0));
-        assert_eq!(target.origin.y, px(36.0 - 37.0), "centred: 37 dp over at the top and at the bottom");
-        // A taller box than 16:9: the height fits and the sides overflow.
-        let tall = bounds(0.0, 0.0, 900.0, 900.0);
-        let target = cover_frame(tall, 1280.0, 720.0, 1.0);
-        assert_eq!((target.size.width, target.size.height), (px(1600.0), px(900.0)));
-        assert_eq!(target.origin.x, px(-350.0));
-        assert_eq!(cover_frame(tall, 0.0, 0.0, 1.0), tall);
+    fn a_clip_fills_the_sleeve_then_the_window_when_little_is_lost() {
+        let hd = (1280.0, 720.0);
+        // In the square sleeve: the height fits and the sides overflow.
+        let sleeve = bounds(0.0, 0.0, 900.0, 900.0);
+        let target = cover_frame(sleeve, hd, 1.0, 1.0);
+        assert_eq!(
+            (target.size.width, target.size.height, target.origin.x),
+            (px(1600.0), px(900.0), px(-350.0))
+        );
+        // A 16:10 window: a tenth of the width goes, and there are no bars.
+        let target = cover_frame(bounds(0.0, 0.0, 1440.0, 900.0), hd, 0.0, 1.0);
+        assert_eq!(
+            (target.size.width, target.size.height, target.origin.x),
+            (px(1600.0), px(900.0), px(-80.0))
+        );
+        // A window much taller than the clip: the clip is whole, with the ground above and below.
+        let tall = bounds(0.0, 0.0, 900.0, 1200.0);
+        let target = cover_frame(tall, hd, 0.0, 1.0);
+        assert_eq!((target.size.width, target.size.height), (px(900.0), px(506.0)));
+        assert_eq!(cover_frame(tall, (0.0, 0.0), 1.0, 1.0), tall);
     }
 
     #[test]

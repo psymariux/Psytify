@@ -31,6 +31,7 @@ use psytify_core::auth::{Provider, Secret};
 use psytify_core::command::SocialCmd;
 use psytify_core::snapshot::{Account, SocialView};
 use psytify_design::brand;
+use psytify_design::identity::lacquer::PAGE;
 
 use super::PageEvent;
 use super::page_frame::PageFrame;
@@ -41,8 +42,9 @@ use crate::components::search_field::SearchField;
 use crate::components::tile::Cover;
 use crate::core_model::{Changed, CoreModel};
 use crate::md::icons::{self, Glyph, Icon};
-use crate::theme::dp;
+use crate::md::lacquer::Lacquer as _;
 use crate::theme::md::{self, MdText};
+use crate::theme::{DisplayText as _, dp};
 
 /// The card's width, and the width of what it holds (24 dp of padding each side).
 const CARD_W: f32 = 400.0;
@@ -634,7 +636,7 @@ impl SignInPage {
             .child(CheckMark::new(88.0, done.since, still))
             .child(
                 div()
-                    .md(md::type_::HEADLINE_MEDIUM)
+                    .display(PAGE.at(32.0))
                     .text_color(md::c(scheme.on_surface))
                     .text_center()
                     .child("Accesso effettuato"),
@@ -715,12 +717,7 @@ impl Render for SignInPage {
                     .items_center()
                     .gap(dp(8.0))
                     .child(crate::md::brand::mark(88.0))
-                    .child(
-                        div()
-                            .md(md::type_::TITLE_LARGE)
-                            .text_color(md::c(scheme.on_surface))
-                            .child("Psytify"),
-                    )
+                    .child(div().display(PAGE.at(52.0)).text_color(md::c(scheme.on_surface)).child("Psytify"))
                     .child(
                         div()
                             .md(md::type_::BODY_LARGE)
@@ -729,9 +726,7 @@ impl Render for SignInPage {
                             .child(tagline),
                     ),
             )
-            .child(
-                div().w_full().p(dp(24.0)).rounded(dp(28.0)).bg(md::c(scheme.surface_container)).child(body),
-            )
+            .child(div().w_full().lacquer().p(dp(24.0)).child(body))
             .child(
                 div()
                     .md(md::type_::BODY_SMALL)
@@ -739,7 +734,7 @@ impl Render for SignInPage {
                     .text_center()
                     .child("Catalogo e ascolto restano liberi anche senza account."),
             );
-        div().id("signin-page").track_focus(&self.focus).size_full().relative().bg(md::window()).child(
+        div().id("signin-page").track_focus(&self.focus).size_full().relative().child(
             div()
                 .id("signin-scroll")
                 .size_full()

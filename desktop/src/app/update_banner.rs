@@ -15,18 +15,19 @@ use gpui::{
 };
 use psytify_core::command::DownloadsCmd;
 use psytify_core::snapshot::{UpdateState, UpdateStatus, UpdateView};
+use psytify_design::identity::lacquer::GAP;
 use psytify_design::sprite;
-use psytify_design::tokens::size::TITLE_BAR_H;
 
 use crate::components::button::Button;
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
-use crate::components::separator::Separator;
 use crate::core_model::CoreModel;
+use crate::md::lacquer::Lacquer as _;
 use crate::theme::dp;
 
-/// The banner's height: that of the title bar, above which it sits.
-pub const BANNER_H: f32 = TITLE_BAR_H;
+/// The strip, and the banner's height: the strip and the gap over the slabs under it.
+const STRIP: f32 = 46.0;
+pub const BANNER_H: f32 = STRIP + GAP;
 
 /// Where the update is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,12 +145,10 @@ impl Render for UpdateBanner {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::theme::md::{self, MdText};
         let scheme = md::scheme();
-        // A tonal Material banner on the black window strip (the reference design shows its update notice as a card).
+        // A card lying on the table between the title bar and the page.
         let strip =
-            div().size_full().flex().items_center().gap(dp(12.0)).pl(dp(16.0)).pr(dp(4.0)).bg(md::panel());
-        let outer = |strip: gpui::Div| {
-            div().size_full().flex().flex_col().bg(md::window()).child(strip).child(Separator::horizontal())
-        };
+            div().size_full().lacquer_card().flex().items_center().gap(dp(12.0)).pl(dp(18.0)).pr(dp(8.0));
+        let outer = |strip: gpui::Div| div().size_full().px(dp(GAP)).pb(dp(GAP)).child(strip);
         let Some(line) = &self.line else { return outer(strip) };
         let control = line.control.and_then(|control| match control {
             UpdateControl::Download => Some(

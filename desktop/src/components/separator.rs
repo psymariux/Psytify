@@ -18,10 +18,6 @@ impl Separator {
         Self { vertical: false, strong: false }
     }
 
-    pub fn vertical() -> Self {
-        Self { vertical: true, strong: false }
-    }
-
     pub fn strong(mut self) -> Self {
         self.strong = true;
         self

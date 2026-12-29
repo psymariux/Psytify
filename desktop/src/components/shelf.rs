@@ -1,9 +1,8 @@
-//! Shelf: a section of covers in a single row (Home, «Novità»), as in `PSYTIFY_ART_DIRECTION.md`
-//! (Home): the header with the title, the arrows and «Mostra tutto», then as many whole covers as fit
-//! in the width. The arrows (and the horizontal wheel,
-//! or with Shift) move the row of whole covers, and «Mostra tutto» opens it in a grid (what
-//! decides whoever uses the shelf). Only the visible covers are built: whoever uses the shelf asks
-//! [`ShelfPage::range`] which ones and passes only those.
+//! Shelf: a section of covers in a single row, lying on the table (Home, «Novità», Cerca): the title, two round keys to
+//! turn the page and «Mostra tutto», then as many whole covers as fit in the width. The keys (and the horizontal
+//! wheel, or the wheel with Shift) move the row by whole covers, and «Mostra tutto» opens it in a grid (whoever uses
+//! the shelf decides how). Only the visible covers are built: whoever uses the shelf asks [`ShelfPage::range`] which
+//! ones and passes only those.
 //!
 //! The counting part is pure ([`ShelfPage`], [`Wheel`], [`fit`]), so it can be tested without a window.
 
@@ -18,24 +17,14 @@ use gpui::{
 use psytify_design::sprite;
 use psytify_design::tokens::motion::{MOTION_ENTER, ease_out};
 use psytify_design::tokens::size::GRID_GAP;
-use psytify_design::tokens::space::{SPACE_1, SPACE_6};
+use psytify_design::tokens::space::{SPACE_3, SPACE_6};
 
 use super::button::Button;
 use super::control::OnClick;
 use super::icon_button::IconButton;
-use super::section::section_heading_at;
+use super::section::title_at;
 use crate::motion;
 use crate::theme::dp;
-
-/// How many whole tiles `side` dp wide fit a row `width` dp wide, with the page margins (`SPACE_6` each side)
-/// and `gap` between them. At least one. (Fluid grids use `components::frame::TileGrid` instead.)
-pub fn fit(width: f32, side: f32, gap: f32) -> usize {
-    let inner = (width - 2.0 * SPACE_6).max(side);
-    // The count is on small, positive numbers: the truncation is intended.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let columns = ((inner + gap) / (side + gap)).floor() as usize;
-    columns.max(1)
-}
 
 /// The shelf's window: where it starts from, how many fit, how many there are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,7 +42,7 @@ impl ShelfPage {
         Self { start: start.min(count.saturating_sub(columns)), columns, count }
     }
 
-    /// Le copertine da costruire.
+    /// The covers to build.
     pub fn range(&self) -> Range<usize> {
         self.start..(self.start + self.columns).min(self.count)
     }
@@ -77,18 +66,18 @@ impl ShelfPage {
         self.start.saturating_add_signed(steps).min(last)
     }
 
-    /// Una pagina indietro (la freccia sinistra).
+    /// A page back (the left key).
     pub fn back(&self) -> usize {
         self.moved(-isize::try_from(self.columns).unwrap_or(isize::MAX))
     }
 
-    /// Una pagina avanti (la freccia destra).
+    /// A page forward (the right key).
     pub fn forward(&self) -> usize {
         self.moved(isize::try_from(self.columns).unwrap_or(isize::MAX))
     }
 }
 
-/// La rotella in orizzontale: somma i pixel e dice quante copertine intere spostare. Un touchpad manda
+/// The horizontal wheel: it sums the pixels and says how many whole covers to move. A touchpad sends
 /// many small moves, a few large ones for the wheel: one cover every `unit` pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wheel(f32);
@@ -131,9 +120,7 @@ type OnWheel = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Shelf {
     id: ElementId,
-    number: u32,
     title: SharedString,
-    meta: SharedString,
     page: ShelfPage,
     tiles: Vec<AnyElement>,
     gap: f32,
@@ -144,23 +131,13 @@ pub struct Shelf {
     more: Option<(SharedString, OnClick)>,
     on_page: Option<OnPage>,
     on_wheel: Option<OnWheel>,
-    /// A plain section title instead of the numbered mono label (D-017).
-    plain: bool,
 }
 
 impl Shelf {
-    /// A shelf: `number` is its section number on the page ("04 — NOVITÀ").
-    pub fn new(
-        id: impl Into<ElementId>,
-        number: u32,
-        title: impl Into<SharedString>,
-        page: ShelfPage,
-    ) -> Self {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, page: ShelfPage) -> Self {
         Self {
             id: id.into(),
-            number,
             title: title.into(),
-            meta: SharedString::default(),
             page,
             tiles: Vec::new(),
             gap: GRID_GAP,
@@ -170,7 +147,6 @@ impl Shelf {
             more: None,
             on_page: None,
             on_wheel: None,
-            plain: false,
         }
     }
 
@@ -188,19 +164,7 @@ impl Shelf {
         self
     }
 
-    /// A plain section title (the section-title role, no number, no count) and round arrows (D-017).
-    pub fn plain(mut self) -> Self {
-        self.plain = true;
-        self
-    }
-
-    /// The count next to the title, already ready.
-    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
-        self.meta = meta.into();
-        self
-    }
-
-    /// Le copertine visibili, nell'ordine.
+    /// The visible covers, in order.
     pub fn tiles(mut self, tiles: impl IntoIterator<Item = AnyElement>) -> Self {
         self.tiles.extend(tiles);
         self
@@ -228,7 +192,7 @@ impl Shelf {
         self
     }
 
-    /// La rotella in orizzontale sopra le copertine: i pixel, da passare a [`Wheel::step`].
+    /// The horizontal wheel over the covers: the pixels, for [`Wheel::step`].
     pub fn on_wheel(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_wheel = Some(Rc::new(handler));
         self
@@ -239,17 +203,14 @@ impl RenderOnce for Shelf {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let page = self.page;
         let turn = Turned::of(ElementId::from((self.id.clone(), "turn")), page, window, cx);
-        let heading = if self.plain {
-            super::section::title_at(self.title, self.margin)
-        } else {
-            section_heading_at(self.number, self.title, self.meta, self.margin)
-        };
-        let mut heading = heading.child(div().flex_1()).children(self.actions);
+        let mut heading = title_at(self.title, self.margin).child(div().flex_1()).children(self.actions);
         if page.overflows() {
             if let Some(on_page) = self.on_page.clone() {
                 let arrow = |suffix: &str, icon: &'static str, label: &str, enabled: bool, to: usize| {
                     let on_page = Rc::clone(&on_page);
                     IconButton::new(SharedString::from(format!("{:?}-{suffix}", self.id)), icon)
+                        .table()
+                        .size(36.0)
                         .tooltip(label.to_owned(), None)
                         .disabled(!enabled)
                         .on_click(move |_, window, cx| on_page(to, window, cx))
@@ -258,7 +219,7 @@ impl RenderOnce for Shelf {
                     div()
                         .flex()
                         .flex_none()
-                        .gap(dp(SPACE_1))
+                        .gap(dp(SPACE_3))
                         .child(arrow(
                             "back",
                             sprite::ICON_CHEVRON_LEFT,
@@ -289,7 +250,7 @@ impl RenderOnce for Shelf {
             .flex()
             .gap(dp(self.gap - 2.0 * self.bleed))
             .px(dp(self.margin - self.bleed))
-            .pb(dp(if self.plain { 2.0 * SPACE_6 - 16.0 } else { SPACE_6 }))
+            .pb(dp(2.0 * SPACE_6 - 16.0))
             .children(self.tiles.into_iter().enumerate().map(|(ix, tile)| match &turn {
                 Some(turn) => {
                     let (dx, opacity) = turn.tile(ix, page.columns);
@@ -371,14 +332,6 @@ mod tests {
         assert!(turn(false, 60.0).tile(3, 4).1 > turn(false, 60.0).tile(0, 4).1);
         let end = MOTION_ENTER.ms as f32 + TURN_STAGGER * 4.0;
         assert!((0..4).all(|ix| turn(true, end).tile(ix, 4) == (0.0, 1.0)));
-    }
-
-    #[test]
-    fn only_whole_tiles_fit() {
-        let width = |n: f32| 2.0 * SPACE_6 + n * 160.0 + (n - 1.0) * GRID_GAP;
-        assert_eq!(fit(width(4.0), 160.0, GRID_GAP), 4);
-        assert_eq!(fit(width(4.0) - 1.0, 160.0, GRID_GAP), 3);
-        assert_eq!(fit(10.0, 160.0, GRID_GAP), 1);
     }
 
     #[test]

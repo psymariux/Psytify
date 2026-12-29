@@ -2,12 +2,11 @@
 //! network and nothing copyrighted. The same number always gives the same picture.
 //!
 //! The covers of the test data have the address `fixture://cover/N`. [`CoreModel`](crate::core_model::CoreModel)
-//! answers `artwork`, `artwork_side` and `artwork_theme` for those addresses with the pixels made here, so
-//! the real cover pipeline (the deposit, the tiers, the tints, the blurred backdrop) runs on them untouched.
+//! answers `artwork` and `artwork_side` for those addresses with the pixels made here, so the real cover pipeline (the
+//! deposit, the tiers, the worlds) runs on them untouched.
 
 use std::sync::Arc;
 
-use psytify_core::artwork::theme::{ArtworkTheme, theme_of};
 use psytify_core::artwork::{COVER_SIDE_MAX, CoverPixels};
 use tokio::sync::oneshot;
 
@@ -95,18 +94,6 @@ pub fn pixels_answer(url: &str, side: u32) -> oneshot::Receiver<Option<CoverPixe
     let _ = done.send(any_pixels(url, side));
     answer
 }
-
-/// The theme of the cover at `url` (colours of the page, glow, blurred backdrop), computed on a small
-/// picture: the backdrop is blurred anyway.
-pub fn theme_answer(url: &str) -> oneshot::Receiver<Option<Arc<ArtworkTheme>>> {
-    let (done, answer) = oneshot::channel();
-    let pixels = any_pixels(url, THEME_SIDE);
-    let _ = done.send(pixels.map(|pixels| Arc::new(theme_of(&pixels))));
-    answer
-}
-
-/// Side of the picture the theme is taken from.
-const THEME_SIDE: u32 = 128;
 
 type Rgb = [f32; 3];
 

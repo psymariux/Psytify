@@ -57,7 +57,7 @@ footprint even while it plays.
 
 Psytify follows **Contemporary Japanese Music Design**: a quiet interface that lets the music be expressive,
 built on Japanese editorial minimalism and Swiss grid discipline, with controlled asymmetry and generous
-negative space. The logo is *Kiku*, headphones over a ribbon fringe with a closed, listening eye ([`design/assets/brand`](design/assets/brand), see
+negative space. The logo is *Kaki*, the persimmon the house colour is named after, in headphones with its eyes shut ([`design/assets/brand`](design/assets/brand), see
 [`LOGO.md`](design/assets/brand/LOGO.md)). Animations stop under *Reduce motion*, which follows the system
 setting by default. The full rules are in the
 [Design Constitution](docs/design/PSYTIFY_DESIGN_CONSTITUTION.md); the other design notes are in
@@ -228,6 +228,22 @@ stored in `session.json` next to the configuration, readable only by your user.
 
 The backend must accept Clerk session tokens for profiles and friends to work; see
 [docs/API.md](docs/API.md), section "Profili e amici".
+
+</details>
+
+<details>
+<summary><b>Your Spotify library (optional, desktop)</b></summary>
+
+*Settings › Fonti* lets you choose the song and catalog source for Search (**Spotify** by default, working even without
+signing in via anonymous web-player queries, or the **server catalog** as the selectable alternative), and optionally
+connect your Spotify library (playlists, saved albums, liked songs and most played). It is read-only, and only names
+come from Spotify: every song is looked up and played by your own backend, so a song the backend does not have does not
+play.
+
+Open [open.spotify.com](https://open.spotify.com) in your browser, sign in, copy the value of the `sp_dc` cookie from
+the browser's developer tools, and paste it in Psytify. No developer app or Client ID is required. The cookie (together
+with the cached web-player TOTP secret and GraphQL hashes) is kept in `spotify.json` next to the configuration, readable
+only by your user, and is never sent to your Psytify backend; *Scollega* deletes it.
 
 </details>
 

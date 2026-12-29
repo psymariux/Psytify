@@ -16,7 +16,7 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Task};
 use psytify_core::artwork::CoverPixels;
 use psytify_core::command::{
     CatalogCmd, CollabCmd, ConnectCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd,
-    SettingsCmd, SocialCmd,
+    SettingsCmd, SocialCmd, SpotifyCmd,
 };
 use psytify_core::config;
 use psytify_core::snapshot::{ConnectView, DomainVersions, JamView, SocialView, UpdateView};
@@ -47,6 +47,7 @@ pub struct Changed {
     pub wrapped: bool,
     pub mixes: bool,
     pub connect: bool,
+    pub spotify: bool,
     #[cfg(feature = "video")]
     pub video: bool,
 }
@@ -68,6 +69,7 @@ impl Changed {
             wrapped: old.wrapped != new.wrapped,
             mixes: old.mixes != new.mixes,
             connect: old.connect != new.connect,
+            spotify: old.spotify != new.spotify,
             #[cfg(feature = "video")]
             video: old.video != new.video,
         }
@@ -87,7 +89,8 @@ impl Changed {
             || self.collab
             || self.wrapped
             || self.mixes
-            || self.connect;
+            || self.connect
+            || self.spotify;
         #[cfg(feature = "video")]
         let any = any || self.video;
         any
@@ -245,6 +248,7 @@ impl CoreModel {
         snapshot.catalog = views.catalog;
         snapshot.external = views.external;
         snapshot.dj = views.dj;
+        snapshot.spotify = views.spotify;
         snapshot.mixes = link.stage.mixes();
         snapshot.wrapped = views.wrapped;
         if let Some(downloads) = link.stage.downloads(&snapshot.downloads) {
@@ -257,6 +261,7 @@ impl CoreModel {
                 playback: false,
                 catalog: false,
                 external: false,
+                spotify: false,
                 dj: false,
                 mixes: false,
                 ..changed
@@ -292,6 +297,7 @@ impl CoreModel {
         next.catalog = views.catalog;
         next.external = views.external;
         next.dj = views.dj;
+        next.spotify = views.spotify;
         next.mixes = link.stage.mixes();
         next.wrapped = views.wrapped;
         if let Some(downloads) = link.stage.downloads(&next.downloads) {
@@ -460,6 +466,11 @@ impl CoreModel {
         self.downloads(DownloadsCmd::DismissUpdate);
     }
 
+    /// A command for the listener's Spotify account.
+    pub fn spotify(&self, command: SpotifyCmd) {
+        self.send(Command::Spotify(command));
+    }
+
     pub fn external(&self, command: ExternalCmd) {
         self.send(Command::External(command));
     }
@@ -541,19 +552,6 @@ impl CoreModel {
             return true;
         }
         self.snapshot().social.account.me().is_some()
-    }
-
-    /// The colours and the blurred backdrop of a cover (`Core::artwork_theme`, cached by the core). `None` if
-    /// the core is no longer there.
-    pub fn artwork_theme(
-        &self,
-        url: String,
-    ) -> Option<oneshot::Receiver<Option<Arc<psytify_core::artwork::theme::ArtworkTheme>>>> {
-        #[cfg(feature = "fixtures")]
-        if self.stage.is_some() {
-            return Some(crate::fixtures::theme_answer(&url));
-        }
-        self.core.as_ref().map(|core| core.artwork_theme(url))
     }
 
     /// Stops the core after it has written `config.json`: the receiver resolves when the work is done. From here

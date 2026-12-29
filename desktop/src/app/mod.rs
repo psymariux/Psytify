@@ -23,7 +23,10 @@ mod connect_panel;
 mod cover_dialog;
 mod dj_page;
 mod downloads_page;
+mod field;
 mod friends_page;
+#[cfg(feature = "video")]
+mod full_clip;
 mod home_page;
 mod intro;
 mod jam_page;
@@ -41,11 +44,13 @@ mod player_bar;
 mod playlist_dialog;
 mod profile_page;
 mod queue_panel;
+mod release_tile;
 mod search_page;
 pub mod settings_page;
 pub mod sidebar;
 mod sign_in_page;
 mod source_page;
+pub mod stage_face;
 mod stage_view;
 mod track_list;
 mod track_menu;
@@ -53,6 +58,7 @@ mod update_banner;
 pub mod window_mode;
 mod wrapped_page;
 
+use crate::components::press::Press as _;
 pub use nav::{Page, PageArg};
 
 use std::cell::Cell;
@@ -63,16 +69,17 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Render, StatefulInteractiveElement, StyleRefinement,
-    Styled, Subscription, Window, deferred, div,
+    MouseButton, NavigationDirection, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Window, deferred, div,
 };
 use psytify_core::api::{SourcePlaylist, Track};
 use psytify_core::command::{CatalogCmd, DownloadsCmd, ExternalCmd, JamCmd, LibraryCmd, PlaybackCmd};
 use psytify_core::config::{FollowedArtist, SavedAlbum};
 use psytify_core::player::PlaybackState;
 use psytify_core::snapshot::{Account, PlaybackView, Snapshot, SocialView};
+use psytify_design::identity::lacquer::{GAP, SLAB};
 use psytify_design::sprite;
-use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, MOTION_PANEL, TOAST_HOLD_MS};
+use psytify_design::tokens::motion::{MOTION_BASE, MOTION_FAST, MOTION_PANEL, MOTION_TRACK, TOAST_HOLD_MS};
 use psytify_design::tokens::size::BP_RAIL;
 
 use crate::actions::{
@@ -88,11 +95,12 @@ use crate::components::overlay::{Toast, scrim};
 use crate::components::playing_spot::{PlayingSpot, overlay as spot_overlay};
 use crate::components::search_field::SearchField;
 use crate::core_model::{Changed, CoreModel};
+use crate::md::lacquer::Lacquer as _;
 use crate::motion::{Appear, Tween};
 use crate::notices::{Notice, Pushed, Seen, Toasts};
 use crate::theme::{Ap, dp, to_dp};
 use crate::titlebar::{
-    AccountChip, HistoryButtons, OnClose, TitleBarState, TitleUtility, title_row, window_frame,
+    AccountChip, HistoryButtons, OnClose, StageKeys, TitleBarState, TitleUtility, title_row, window_frame,
 };
 use crate::zoom::ZoomPref;
 use album_page::AlbumPage;
@@ -120,6 +128,7 @@ use settings_page::SettingsPage;
 use sidebar::{Layout as SidebarLayout, Mode as SidebarMode, Prefs as SidebarPrefs, Sidebar};
 use sign_in_page::SignInPage;
 use source_page::SourcePage;
+use stage_face::Face;
 use stage_view::{StageView, StageViewEvent};
 use track_menu::{
     DownloadItems, MenuChoice, MenuLevel, SIDE_GAP, TrackMenu, choice_notice, copy_text, download_label,
@@ -159,24 +168,14 @@ impl SidePanel {
     }
 }
 
-/// Where the clip shows: the stage's media slot while the stage is open, else the side panel's on
-/// *In riproduzione*; only with the clip on and a track that has one. Pure.
+/// Where the clip shows: on the stage when it is open and its picture is the clip (`stage`, `None` while it is shut), else
+/// in the side panel's slot on *In riproduzione*, when it is on there (`deck`). Pure.
 #[cfg(feature = "video")]
-pub fn video_surface(panel: Option<SidePanel>, stage_open: bool, video_on: bool) -> Option<Surface> {
-    if !video_on {
-        None
-    } else if stage_open {
-        Some(Surface::Stage)
-    } else {
-        (panel == Some(SidePanel::Now)).then_some(Surface::Panel)
+pub fn video_surface(panel: Option<SidePanel>, stage: Option<bool>, deck: bool) -> Option<Surface> {
+    match stage {
+        Some(clip) => clip.then_some(Surface::Stage),
+        None => (deck && panel == Some(SidePanel::Now)).then_some(Surface::Panel),
     }
-}
-
-/// What the clip flags `(video_on, video_full)` become when the stage opens or closes. Opening it on a track
-/// whose clip is on offer (`offered`: it has one and the listener has not turned it off) plays the clip full
-/// screen; otherwise the clip stays as it was and is never full screen. Pure.
-pub fn focus_video_state(open: bool, offered: bool, video_on: bool) -> (bool, bool) {
-    if open && offered { (true, true) } else { (video_on, false) }
 }
 
 /// The panel after the button of `kind`: it opens on that tab, or closes if it was that one.
@@ -282,6 +281,7 @@ struct Spots {
     collection: PlayingSpot,
     album: PlayingSpot,
     artist: PlayingSpot,
+    source: PlayingSpot,
     profile: PlayingSpot,
     dj: PlayingSpot,
     mixes: PlayingSpot,
@@ -429,22 +429,30 @@ pub struct Shell {
     stage_reveal: stage_view::Reveal,
     /// The stage was moving at the last draw (its end notifies the cached view once).
     stage_moving: bool,
+    /// The queue or the devices beside the turntable. The page's own panel waits as it was.
+    stage_panel: Option<SidePanel>,
+    stage_panel_last: SidePanel,
     /// The window's single clip stage.
     #[cfg(feature = "video")]
     video: Entity<VideoStage>,
-    /// The clip is on in the media slot (panel or stage).
+    /// The clip is on in the side panel's slot.
     video_on: bool,
-    /// The listener turned the clip off: opening the stage no longer starts it full screen (until they turn
-    /// it on again). Kept for the session.
-    video_declined: bool,
-    /// The clip fills the stage (needs the stage open and the clip on).
-    video_full: bool,
+    /// What the listener wants as the picture of the full screen, and whether the song has a clip to show there.
+    stage_face: Face,
+    clip_offered: bool,
+    /// The picture chosen is still on its way: the clip's first frame, or the scene's first table.
+    face_waiting: bool,
+    /// How much of the window the clip had at the last draw (0: none, 1: all of it), and whether it was alone in it.
+    clip_share: f32,
+    clip_alone: bool,
+    /// The pointer is on the clip's controls.
+    clip_touched: bool,
     /// Who put the window in full screen (`window_mode`): the clip leaves only what it entered.
     fullscreen: window_mode::Fullscreen,
-    /// The clip's full-screen state at the last draw: the window follows its changes.
-    clip_seen: bool,
-    /// (stage open, clip full) at the last draw: the keyboard comes back to `Shell` when it changes.
-    layers_seen: (bool, bool),
+    /// The clip has had the screen since the listener chose it: the window's own full screen follows.
+    clip_covers: bool,
+    /// (stage open, clip alone, its controls up) at the last draw: the keyboard comes back to `Shell` when it changes.
+    layers_seen: (bool, bool, bool),
     /// The window's own state at the last bounds change: (maximized, full screen). The title bar shows it.
     mode: (bool, bool),
     /// The core knows that someone shows the lyrics (`PlaybackCmd::Lyrics`).
@@ -548,9 +556,12 @@ pub struct Shell {
     sidebar: Sidebar,
     /// The sidebar showed the rail at the last draw (for `ChromeKey::Sidebar`).
     sidebar_rail: bool,
+    /// Where the page's left edge is, in dp: the search in the title bar starts there.
+    title_lead: f32,
     /// A track is queued: the capsule player shows.
     has_track: bool,
-    /// The room (D-050): the colour of the window around the page, from the cover that plays.
+    /// The colour under everything, and the new one flooding it (D-057).
+    field: field::Field,
     /// The opening animation, while it runs (`intro.rs`), and how far it holds the sidebar out of place.
     intro: Option<intro::Intro>,
     intro_nudge: gpui::Pixels,
@@ -563,8 +574,14 @@ impl Shell {
         let initial = launch.search.clone().unwrap_or_default();
         let search = cx.new(|cx| {
             SearchField::new("title-search", "Cerca brani, album, artisti", cx)
-                .large()
+                .on_table()
                 .with_text(initial)
+                .on_press({
+                    let shell = this.clone();
+                    move |_, cx| {
+                        shell.update(cx, |shell, cx| shell.show(Page::Search, cx)).ok();
+                    }
+                })
                 .on_change({
                     let core = core.clone();
                     let shell = this.clone();
@@ -648,6 +665,7 @@ impl Shell {
             StageView::new(
                 core.clone(),
                 Rc::clone(&stage_reveal),
+                bar.read(cx).sleeve_spot(),
                 #[cfg(feature = "video")]
                 video.clone(),
                 cx,
@@ -678,6 +696,7 @@ impl Shell {
             collection: collection_page.read(cx).spot(),
             album: album_page.read(cx).spot(),
             artist: artist_page.read(cx).spot(),
+            source: source_page.read(cx).spot(),
             profile: profile_page.read(cx).spot(),
             dj: dj_page.read(cx).spot(),
             mixes: mixes_page.read(cx).spot(),
@@ -708,15 +727,21 @@ impl Shell {
             stage_t: Tween::at(0.0),
             stage_reveal,
             stage_moving: false,
+            stage_panel: None,
+            stage_panel_last: SidePanel::Queue,
             #[cfg(feature = "video")]
             video,
             // The clip takes the cover's place by default (D-027); the person can choose the cover.
             video_on: true,
-            video_declined: false,
-            video_full: false,
+            stage_face: Face::saved(&snapshot.settings.ui),
+            clip_offered: false,
+            face_waiting: false,
+            clip_share: 0.0,
+            clip_alone: false,
+            clip_touched: false,
             fullscreen: window_mode::Fullscreen::default(),
-            clip_seen: false,
-            layers_seen: (false, false),
+            clip_covers: false,
+            layers_seen: (false, false, false),
             mode: (false, false),
             lyrics_wanted: false,
             search_page,
@@ -786,10 +811,13 @@ impl Shell {
                 SidebarPrefs::read(&snapshot.settings.ui),
                 filter,
                 Arc::clone(&snapshot.library),
+                &snapshot.spotify.library,
                 &core.read(cx).jam_view(),
             ),
             sidebar_rail: false,
+            title_lead: 0.0,
             has_track: core.read(cx).snapshot().playback.queue.current().is_some(),
+            field: field::Field::new(crate::theme::md::planes().room),
             intro: launch.wants_intro().then(|| intro::Intro::begin(cx)),
             intro_nudge: gpui::px(0.0),
             _subscriptions: Vec::new(),
@@ -809,6 +837,12 @@ impl Shell {
         shell
             ._subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| this.apply_zoom(window, cx)));
+        // What had the keyboard has left the window (a row removed, a menu closed): the window takes it back, or its
+        // shortcuts would reach nobody.
+        shell._subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            let back = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
+            window.focus(&back, cx);
+        }));
         shell.apply_zoom(window, cx);
         shell
             ._subscriptions
@@ -831,14 +865,17 @@ impl Shell {
             BarEvent::OpenJam => this.show(Page::Jam, cx),
             BarEvent::Menu(menu) => this.open_track_menu(menu, cx),
             #[cfg(feature = "video")]
-            BarEvent::ToggleVideo => this.toggle_video(cx),
+            BarEvent::ToggleVideo => {
+                this.toggle_video(cx);
+            }
             #[cfg(feature = "video")]
-            BarEvent::FullVideo => this.set_video_full(true, cx),
+            BarEvent::FullVideo => this.open_clip(cx),
         }));
         shell._subscriptions.push(cx.subscribe(&shell.connect_panel, |this, _, event: &ConnectEvent, cx| {
             match event {
                 ConnectEvent::Close => {
-                    if this.panel == Some(SidePanel::Connect) {
+                    if this.panel == Some(SidePanel::Connect) || this.stage_panel == Some(SidePanel::Connect)
+                    {
                         this.toggle_panel(SidePanel::Connect, cx);
                     }
                 }
@@ -853,15 +890,21 @@ impl Shell {
         shell._subscriptions.push(cx.subscribe(&shell.stage_view, |this, _, event: &StageViewEvent, cx| {
             match event {
                 StageViewEvent::Close => this.set_focus(false, cx),
-                StageViewEvent::Video(on) => this.choose_video(*on, cx),
-                StageViewEvent::Full(on) => this.set_video_full(*on, cx),
+                StageViewEvent::OpenArtist(id) => this.leave_stage_for(Page::Artist(*id), cx),
+                StageViewEvent::OpenAlbum(id) => this.leave_stage_for(Page::Album(*id), cx),
+                StageViewEvent::OpenQueue => this.toggle_panel(SidePanel::Queue, cx),
+                StageViewEvent::NoScene => {
+                    this.notify(Notice::error("La scena 3D non parte su questa scheda video."), cx);
+                    this.sync_panels(cx);
+                    cx.notify();
+                }
             }
         }));
         shell._subscriptions.push(cx.subscribe(
             &shell.now_panel,
             |this, _, event: &NowEvent, cx| match event {
                 NowEvent::OpenArtist(id) => this.show(Page::Artist(*id), cx),
-                NowEvent::Video(on) => this.choose_video(*on, cx),
+                NowEvent::Video(on) => this.set_video_on(*on, cx),
                 NowEvent::OpenQueue => this.select_tab(SidePanel::Queue, cx),
                 NowEvent::Close => {
                     if let Some(panel) = this.panel {
@@ -881,11 +924,13 @@ impl Shell {
         #[cfg(feature = "video")]
         {
             // A clip that stops is a notice like any other.
-            shell._subscriptions.push(cx.subscribe(&shell.video, |this, _, event: &StageEvent, cx| {
-                if let StageEvent::Notice(notice) = event {
-                    this.notify(notice.clone(), cx);
-                }
-            }));
+            shell._subscriptions.push(cx.subscribe(
+                &shell.video,
+                |this, _, event: &StageEvent, cx| match event {
+                    StageEvent::Notice(notice) => this.notify(notice.clone(), cx),
+                    StageEvent::Status => cx.notify(),
+                },
+            ));
         }
         shell._subscriptions.push(cx.subscribe_in(
             &shell.search_page,
@@ -991,6 +1036,7 @@ impl Shell {
         #[cfg(feature = "video")]
         if launch.video {
             shell.video_on = true;
+            shell.stage_face = Face::Clip;
             if !shell.stage_open && shell.panel.is_none() {
                 shell.panel = Some(SidePanel::Now);
             }
@@ -1167,6 +1213,10 @@ impl Shell {
         }
         // The setting, or the server's video turning out unsuitable, changes what the lyrics areas show.
         #[cfg(feature = "video")]
+        if changed.settings && !self.stage_open {
+            self.stage_face = Face::saved(&snapshot.settings.ui);
+        }
+        #[cfg(feature = "video")]
         if changed.settings || changed.video {
             self.sync_panels(cx);
         }
@@ -1179,6 +1229,9 @@ impl Shell {
             self.show(Page::Playlist(id), cx);
         }
         if changed.library && self.sidebar.take_library(Arc::clone(&snapshot.library)) {
+            cx.notify();
+        }
+        if changed.spotify && self.sidebar.take_spotify(&snapshot.spotify.library) {
             cx.notify();
         }
         if changed.jam && self.sidebar.take_jam(&core.read(cx).jam_view()) {
@@ -1553,6 +1606,9 @@ impl Shell {
             // Leaving «Novità» counts what was there as seen.
             self.core.read(cx).library(LibraryCmd::MarkNewsSeen);
         }
+        if self.shown == Page::Wrapped && current != Page::Wrapped {
+            self.wrapped_page.update(cx, |page, _| page.leave());
+        }
         self.shown = current;
         match current {
             Page::Liked => self.collection_page.update(cx, |page, cx| page.show(Collection::Liked, cx)),
@@ -1588,7 +1644,59 @@ impl Shell {
             Page::Search | Page::Library | Page::Downloads | Page::Jam | Page::Dj | Page::Wrapped => {}
         }
         self.enter_page(current, rise, cx);
+        self.sync_world(cx);
         cx.notify();
+    }
+
+    /// The cover whose world the window should be in: the song's in full screen, the record's on its page. `None`
+    /// is home. A mix has a world without asking its pictures ([`Shell::sync_world`]).
+    fn world_cover(&self, cx: &App) -> Option<SharedString> {
+        if self.stage_open {
+            let snapshot = self.core.read(cx).snapshot();
+            let track = snapshot.playback.queue.current()?;
+            return track.cover_url.clone().map(Into::into);
+        }
+        match self.history.current() {
+            Page::Album(_) => self.album_page.read(cx).art_url(),
+            Page::Artist(_) => self.artist_page.read(cx).art_url(),
+            Page::Playlist(_) | Page::FriendPlaylist(..) => self.collection_page.read(cx).art_url(),
+            Page::Source(_) => self.source_page.read(cx).art_url(),
+            _ => None,
+        }
+    }
+
+    /// Takes the window into the world of what it shows. Every view redraws when it changes. A cover that has not
+    /// arrived yet leaves the window where it is: it asks again when it does.
+    fn sync_world(&mut self, cx: &mut Context<Self>) {
+        let story = !self.stage_open && matches!(self.history.current(), Page::Wrapped);
+        // By day the song's world fills the full screen; by night it is in the lamp's pool.
+        let day = crate::world::light() == psytify_design::identity::world::Light::Day;
+        let lit = crate::world::show_full(story || (self.stage_open && day));
+        let printed = match self.history.current() {
+            Page::Source(_) if !self.stage_open => self.source_page.read(cx).printed_world(),
+            _ => None,
+        };
+        let wanted = match self.world_cover(cx) {
+            _ if printed.is_some() => printed,
+            _ if story => {
+                let (report, slide) = self.wrapped_page.read(cx).on_page();
+                Some(wrapped_page::world_of(&report, slide, cx))
+            }
+            // Until its cover is here the page stays in the world the listener comes from.
+            Some(url) => match crate::covers::Covers::world(&url, cx) {
+                Some(world) => Some(world),
+                None => Some(crate::world::current_ix()),
+            },
+            None if !self.stage_open && matches!(self.history.current(), Page::Mix(_)) => {
+                let (mixes, selected) = self.mixes_page.read(cx).on_page();
+                selected.and_then(|ix| mixes_page::mix_worlds(&mixes, cx).get(ix).copied())
+            }
+            None => None,
+        };
+        if crate::world::enter(wanted) || lit {
+            // Also while drawing (a cover that has just arrived): the refresh waits for the draw to end.
+            cx.defer(|cx| cx.refresh_windows());
+        }
     }
 
     /// The page enter (desktop v2 §3) of the view that shows `page` (the Home starts its own above).
@@ -2520,15 +2628,36 @@ impl Shell {
         if self.history.current() == Page::Wrapped && !self.stage_open {
             return;
         }
+        if self.stage_open {
+            self.toggle_stage_panel(kind, cx);
+            return;
+        }
         self.deck_auto = false;
         self.deck_away = false;
         self.panel = toggled(self.panel, kind);
-        if self.panel.is_some() && self.stage_open {
-            // A panel button under the stage leaves it for the panel.
-            self.set_focus(false, cx);
+        self.sync_panels(cx);
+        cx.notify();
+    }
+
+    /// The same buttons in full screen: the lyrics are the turntable's own, the queue and the devices open beside it, and
+    /// *In riproduzione* goes back to the page with its deck.
+    fn toggle_stage_panel(&mut self, kind: SidePanel, cx: &mut Context<Self>) {
+        match kind {
+            SidePanel::Lyrics => self.stage_view.update(cx, |view, cx| view.toggle_lyrics(cx)),
+            SidePanel::Queue | SidePanel::Connect => self.stage_panel = toggled(self.stage_panel, kind),
+            SidePanel::Now => {
+                self.panel = Some(SidePanel::Now);
+                self.set_focus(false, cx);
+            }
         }
         self.sync_panels(cx);
         cx.notify();
+    }
+
+    /// A page asked for in full screen: the turntable goes back to the bar.
+    fn leave_stage_for(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.set_focus(false, cx);
+        self.show(page, cx);
     }
 
     /// A tab of the open panel.
@@ -2543,36 +2672,80 @@ impl Shell {
         }
     }
 
+    /// Tab and Maiusc+Tab. On a clip the first one brings the controls up.
+    fn move_focus(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clip_alone {
+            self.stage_view.update(cx, |view, cx| view.show_overlay(cx));
+        }
+        if next {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+    }
+
     /// F: opens the stage if a track is queued, closes it if open.
     fn toggle_focus(&mut self, cx: &mut Context<Self>) {
-        if self.video_full {
-            // F leaves the full-screen clip for the stage.
-            self.set_video_full(false, cx);
-            return;
-        }
         let open = !self.stage_open && self.core.read(cx).snapshot().playback.queue.current().is_some();
         self.set_focus(open, cx);
     }
 
     fn set_focus(&mut self, open: bool, cx: &mut Context<Self>) {
-        let offered = self.has_video(cx) && !self.video_declined;
-        let (video_on, video_full) = focus_video_state(open, offered, self.video_on);
+        if self.stage_open == open {
+            return;
+        }
+        self.stage_open = open;
+        self.stage_panel = None;
+        if open {
+            self.retry_clip(cx);
+        } else {
+            // A clip asked for once ([`Self::open_clip`]) is not a choice: the saved one is back.
+            self.stage_face = Face::saved(&self.core.read(cx).snapshot().settings.ui);
+        }
+        let ms = crate::motion::duration(MOTION_TRACK, cx);
+        self.stage_t.set(if open { 1.0 } else { 0.0 }, ms, std::time::Instant::now());
+        self.sync_panels(cx);
+        self.sync_world(cx);
+        cx.notify();
+    }
+
+    /// What the full screen's picture is for the song that plays: the listener's choice, when the song has it.
+    fn face(&self, cx: &App) -> Face {
+        self.stage_face.shown(self.has_video(cx))
+    }
+
+    /// The listener's choice of picture, kept in the settings.
+    fn choose_face(&mut self, face: Face, cx: &mut Context<Self>) {
+        self.stage_face = face;
+        self.core.read(cx).settings(psytify_core::command::SettingsCmd::SaveUiPrefs(face.prefs()));
+        self.retry_clip(cx);
+        self.sync_panels(cx);
+        cx.notify();
+    }
+
+    /// Whether the picture chosen for the full screen is still on its way.
+    fn face_on_its_way(&self, cx: &App) -> bool {
+        match self.face(cx) {
+            _ if !self.stage_open => false,
+            Face::Table => false,
+            Face::Scene => self.stage_view.read(cx).scene_waiting(),
+            #[cfg(feature = "video")]
+            Face::Clip => matches!(self.video.read(cx).status(), crate::video::stage::Status::Loading),
+            #[cfg(not(feature = "video"))]
+            Face::Clip => false,
+        }
+    }
+
+    /// A clip that did not open is tried again when it is asked for.
+    fn retry_clip(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "video")]
-        if video_on && matches!(self.video.read(cx).status(), crate::video::stage::Status::Failed) {
+        if self.face(cx) == Face::Clip
+            && matches!(self.video.read(cx).status(), crate::video::stage::Status::Failed)
+        {
             self.video.read(cx).retry(cx);
         }
-        let changed = self.stage_open != open || self.video_on != video_on || self.video_full != video_full;
-        self.video_on = video_on;
-        self.video_full = video_full;
-        if self.stage_open != open {
-            self.stage_open = open;
-            let ms = crate::motion::duration(MOTION_PANEL, cx);
-            self.stage_t.set(if open { 1.0 } else { 0.0 }, ms, std::time::Instant::now());
-        }
-        if changed {
-            self.sync_panels(cx);
-            cx.notify();
-        }
+        #[cfg(not(feature = "video"))]
+        let _ = cx;
     }
 
     /// The playing track has a clip that may take the cover's place: the setting «Videoclip al posto della copertina»
@@ -2595,64 +2768,45 @@ impl Shell {
         true
     }
 
-    /// The bar's «Videoclip» and V: off if the clip is on screen; else on, in the stage's slot when the stage
-    /// is open, or in the panel's (opened on *In riproduzione* if it is not there). A clip that failed retries.
+    /// The bar's «Videoclip» and V. In full screen: the clip in the whole window, or the turntable again. On a page: the clip
+    /// in the side panel's slot (opened on *In riproduzione* if it is not there), or the cover again.
     #[cfg(feature = "video")]
     fn toggle_video(&mut self, cx: &mut Context<Self>) {
         if !self.has_video(cx) {
             return;
         }
-        if self.video_full {
-            self.set_video_full(false, cx);
+        if self.stage_open {
+            self.choose_face(if self.face(cx) == Face::Clip { Face::Table } else { Face::Clip }, cx);
             return;
         }
-        let shown = video_surface(self.panel, self.stage_open, self.video_on).is_some();
-        if shown && self.stage_open {
-            // V on the stage with the clip showing: the clip fills the stage.
-            self.set_video_full(true, cx);
-            return;
-        }
-        if shown {
-            self.choose_video(false, cx);
-            return;
-        }
-        if !self.stage_open && self.panel != Some(SidePanel::Now) {
+        let shown = self.video_on && self.panel == Some(SidePanel::Now);
+        if !shown && self.panel != Some(SidePanel::Now) {
             self.panel = Some(SidePanel::Now);
         }
-        self.choose_video(true, cx);
-        cx.notify();
-    }
-
-    /// The full-screen clip: opens the stage and turns the clip on, or goes back to the stage's slot. Only
-    /// for a track with a clip. Preserves the open side panel so exiting full screen returns cleanly to it.
-    fn set_video_full(&mut self, on: bool, cx: &mut Context<Self>) {
-        let on = on && self.has_video(cx);
-        if on {
-            // Asked for by the listener: the clip is welcome again.
-            self.video_declined = false;
-            self.set_focus(true, cx);
-            self.set_video_on(true, cx);
-        }
-        self.video_full = on;
+        self.set_video_on(!shown, cx);
         self.sync_panels(cx);
         cx.notify();
     }
 
-    /// The listener's own Cover / Video choice: turning the clip off is remembered, so the stage stops
-    /// opening it full screen by itself.
-    fn choose_video(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.video_declined = !on;
-        self.set_video_on(on, cx);
+    /// «Videoclip» with Shift: the clip in the whole window from wherever the listener is, this time only. Only for a song
+    /// that has one. The side panel stays as it was, for when the full screen closes.
+    #[cfg(feature = "video")]
+    fn open_clip(&mut self, cx: &mut Context<Self>) {
+        if !self.has_video(cx) {
+            return;
+        }
+        self.stage_face = Face::Clip;
+        self.set_focus(true, cx);
+        self.retry_clip(cx);
+        self.sync_panels(cx);
+        cx.notify();
     }
 
-    /// The Cover / Video switch of a media slot (and the stage's clip button).
+    /// The Cover / Video switch of the side panel.
     fn set_video_on(&mut self, on: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "video")]
         if on && matches!(self.video.read(cx).status(), crate::video::stage::Status::Failed) {
             self.video.read(cx).retry(cx);
-        }
-        if !on {
-            self.video_full = false;
         }
         if self.video_on != on {
             self.video_on = on;
@@ -2671,33 +2825,46 @@ impl Shell {
         self.lyrics.update(cx, |lyrics, cx| lyrics.set_visible(shown(SidePanel::Lyrics), cx));
         let now_shown = shown(SidePanel::Now);
         let offered = self.has_video(cx);
-        let video_on = self.video_on && offered;
-        let full = self.video_full && stage && video_on;
-        self.video_full = full;
-        // The bar is always on screen (D-024), also under the stage; only the clip alone in the window hides it.
+        self.clip_offered = offered;
+        let deck_clip = self.video_on && offered;
+        let face = self.face(cx);
+        let stage_clip = stage && face == Face::Clip;
+        // The bar is always on screen (D-024), also under the stage, where its buttons are for what is on it.
+        let lit = if stage {
+            player_bar::Lit {
+                lyrics: self.stage_view.read(cx).lyrics_on(),
+                queue: self.stage_panel == Some(SidePanel::Queue),
+                connect: self.stage_panel == Some(SidePanel::Connect),
+            }
+        } else {
+            player_bar::Lit {
+                lyrics: panel == Some(SidePanel::Lyrics),
+                queue: panel == Some(SidePanel::Queue),
+                connect: panel == Some(SidePanel::Connect),
+            }
+        };
         self.bar.update(cx, |bar, cx| {
-            bar.set_panel(panel, cx);
+            bar.set_lit(lit, cx);
             bar.set_stage(stage, cx);
-            bar.set_hidden(full, cx);
         });
         self.now_panel.update(cx, |view, cx| {
             view.set_visible(now_shown, cx);
             view.set_video_offered(offered, cx);
-            view.set_video(video_on, cx);
+            view.set_video(deck_clip, cx);
         });
         self.stage_view.update(cx, |view, cx| {
             view.set_open(stage, cx);
-            view.set_inset_bottom(if full { 0.0 } else { player_bar::BAR_H }, cx);
             view.set_video_offered(offered, cx);
-            view.set_video(video_on, cx);
-            view.set_full(full, cx);
+            view.set_video(stage_clip, cx);
+            view.set_scene(face == Face::Scene, cx);
         });
         #[cfg(feature = "video")]
         {
-            // The clip takes the cover's place wherever the cover is: the deck's slot, the stage's left half (or its
-            // large cover with the lyrics off) and the full-screen clip.
-            let surface = video_surface(panel, stage, video_on);
-            self.video.update(cx, |video, cx| video.set_surface(surface, cx));
+            let surface = video_surface(panel, stage.then_some(stage_clip), deck_clip);
+            // On its way back into the sleeve the clip still has its picture.
+            let leaving = !stage_clip && self.clip_share > 0.0;
+            let drawn = if leaving { Some(Surface::Stage) } else { surface };
+            self.video.update(cx, |video, cx| video.set_surface(drawn, cx));
             self.bar.update(cx, |bar, cx| {
                 bar.set_video_offered(offered, cx);
                 bar.set_video_shown(surface.is_some(), cx);
@@ -2744,24 +2911,52 @@ impl Shell {
         cx.notify();
     }
 
-    /// The full-screen clip follows the window: opening it asks for the OS full screen, closing it gives back what
-    /// it entered. Done at the draw, where the window is at hand, once for each change.
+    /// The clip has this much of the window now: with all of it the lights go down, the bars leave the window's own layout
+    /// for the clip's controls, and what is under it is not drawn.
+    fn clip_moved(&mut self, share: f32, cx: &mut Context<Self>) {
+        let alone = share >= 1.0;
+        let (was, was_alone) = (std::mem::replace(&mut self.clip_share, share), self.clip_alone);
+        self.clip_alone = alone;
+        if crate::world::dim(alone) {
+            cx.defer(|cx| cx.refresh_windows());
+        }
+        if alone != was_alone || (was > 0.0 && share <= 0.0) {
+            self.clip_touched = false;
+            self.sync_panels(cx);
+            self.title_view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// The clip covers the screen, not only the window: from its first picture until the listener leaves it the window is in
+    /// the OS full screen, also between one song and the next. Done at the draw, where the window is at hand, once for
+    /// each change.
     ///
-    /// The control that was clicked to open or close the stage or the clip (the stage's full-screen button, the
-    /// bar's buttons) leaves the tree and takes the keyboard focus with it: Esc, F, V and F11 would then reach no
-    /// one and there would be no way back to the window. Each change gives the focus back to `Shell`.
+    /// The control that was clicked to open or close the stage or the clip leaves the tree and takes the keyboard focus
+    /// with it, and so do the clip's controls when they hide: Esc, F, V and F11 would then reach no one and there would be
+    /// no way back to the window. Each change gives the focus back to `Shell`.
     fn sync_clip_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.clip_seen != self.video_full {
-            self.clip_seen = self.video_full;
-            if self.fullscreen.clip(self.video_full, window.is_fullscreen()) {
+        let wanted = self.stage_open && self.stage_face == Face::Clip;
+        let covers = wanted && (self.clip_covers || self.clip_share > 0.0);
+        if self.clip_covers != covers {
+            self.clip_covers = covers;
+            if self.fullscreen.clip(covers, window.is_fullscreen()) {
                 window.toggle_fullscreen();
             }
         }
-        if self.layers_seen != (self.stage_open, self.video_full) {
-            self.layers_seen = (self.stage_open, self.video_full);
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        let layers = (self.stage_open, self.clip_alone, self.clip_alone && self.clip_held(cx));
+        if self.layers_seen != layers {
+            self.layers_seen = layers;
+            if self.dialog.is_none() {
+                let focus = self.focus.clone();
+                window.defer(cx, move |window, cx| window.focus(&focus, cx));
+            }
         }
+    }
+
+    /// The clip's controls are up: the mouse has just moved, the music is stopped, or something is open on them.
+    fn clip_held(&self, cx: &App) -> bool {
+        let busy = self.menu.is_some() || self.dialog.is_some() || self.stage_panel.is_some();
+        busy || self.clip_touched || !self.playing || self.stage_view.read(cx).overlay()
     }
 
     /// Ctrl+= / Ctrl+- (`Some(true)` / `Some(false)`) pin the next preset, Ctrl+0 (`None`) goes back to `Auto`.
@@ -2788,6 +2983,7 @@ impl Shell {
                 current: self.history.current(),
                 unread_news: self.unread_news,
                 account: self.account.clone(),
+                stage: self.stage_open.then_some((self.clip_offered, self.stage_face, self.face_waiting)),
             },
             Part::Sidebar => ChromeKey::Sidebar {
                 current: self.history.current(),
@@ -2864,6 +3060,35 @@ impl Shell {
                     on_news: open(Page::News),
                     on_settings: open(Page::Settings(None)),
                     on_account,
+                    on_light: Some({
+                        let core = self.core.clone();
+                        std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                            let light = crate::world::other_light();
+                            crate::world::apply_light(light, cx);
+                            core.read(cx).settings(psytify_core::command::SettingsCmd::SaveUiPrefs(
+                                crate::world::light_prefs(light),
+                            ));
+                        })
+                    }),
+                    lead: self.title_lead,
+                    over_clip: self.clip_alone,
+                    stage: self.stage_open.then(|| {
+                        let (leave, choose) = (shell.clone(), shell.clone());
+                        StageKeys {
+                            on_leave: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                                leave.update(cx, |shell, cx| shell.set_focus(false, cx)).ok();
+                            }),
+                            faces: Face::ALL
+                                .into_iter()
+                                .filter(|face| face.possible(self.clip_offered))
+                                .collect(),
+                            face: self.stage_face.shown(self.clip_offered),
+                            waiting: self.face_waiting,
+                            on_face: std::rc::Rc::new(move |face, _: &mut Window, cx: &mut App| {
+                                choose.update(cx, |shell, cx| shell.choose_face(face, cx)).ok();
+                            }),
+                        }
+                    }),
                 };
                 title_row(state, window, cx).into_any_element()
             }
@@ -2891,8 +3116,8 @@ impl Shell {
         self.toast_last = current.clone();
         crate::motion::keep_running(window, exiting.is_some());
         let (turn, notice) = current.or_else(|| self.toast_exit.value().cloned())?;
-        // It floats above the player bar (the full-screen clip has none).
-        let bottom = (if self.video_full { 0.0 } else { player_bar::BAR_H }) + 16.0;
+        // It floats above the player bar, or where it would be on a clip.
+        let bottom = player_bar::BAR_H + 16.0;
         // Each notice rises 4 AP into place with opacity (`MOTION_BASE`) and leaves the same way backwards.
         let appear = Appear::new(
             ("toast", turn),
@@ -2912,79 +3137,70 @@ impl Shell {
         std::rc::Rc::new(crate::life::close)
     }
 
-    /// The desktop body (D-013, D-016, D-017 «Moonlit»): open planes on the background, no hairlines between
-    /// them. The sidebar and the page on the background, the open side panel beside the page if there is room,
-    /// otherwise over it. The deck is a frameless stage, flat (D-019). The player bar is not part of the body: it
-    /// has its own row under it (D-024).
+    /// The desktop body (D-057): lacquer on a coloured table. The sidebar is a slab, the page is printed on the table
+    /// itself and fades into it at its edges, the open side panel is a slab beside the page if there is room and over
+    /// it otherwise. The player bar is not part of the body: it has its own row under it (D-024).
     #[allow(clippy::too_many_arguments)]
     fn body(
         &mut self,
         layout: SidebarLayout,
         width: f32,
-        window: &mut Window,
         docked: bool,
         panel_w: f32,
         panel_full: f32,
+        still: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let line = crate::theme::hairline(window);
-        let plane = crate::theme::md::window();
-        // Under the overlay the row keeps a plain rail-wide strip: the view draws once, over the canvas.
+        // Under the overlay the row keeps an empty rail-wide strip: the view draws once, over the canvas.
         // Fully eased away (the Wrapped story, D-039), the sidebar is not drawn at all: no hidden tab stops.
-        let sidebar = if layout.overlay.is_some() || width <= 0.5 {
-            div().size_full().into_any_element()
-        } else {
+        let mut slot = div().relative().flex_none().h_full().w(dp(width));
+        if layout.overlay.is_none() && width > 0.5 {
             let view = if self.sidebar_rail {
                 self.sidebar_view.clone().cached(fill()).into_any_element()
             } else {
                 // Expanded content keeps its width while the slot eases open or shut.
                 div()
-                    .w(dp(sidebar::EXPANDED_W - 2.0 * SHEET_GAP))
+                    .w(dp(sidebar::SLAB_W))
                     .h_full()
                     .child(self.sidebar_view.clone().cached(fill()))
                     .into_any_element()
             };
+            let mut inside = div().size_full().overflow_hidden().child(view);
             if !self.sidebar_rail && width < sidebar::EXPANDED_W {
                 let t = ((width - sidebar::RAIL_W) / (sidebar::EXPANDED_W - sidebar::RAIL_W)).clamp(0.0, 1.0);
-                div().size_full().opacity(0.35 + 0.65 * t).child(view).into_any_element()
-            } else {
-                view
+                inside = inside.opacity(0.35 + 0.65 * t);
             }
-        };
-        // The page is the one rounded sheet in the black room: the sidebar and the side panel lie on the black (D-055).
-        let mut slot = div().relative().flex_none().h_full().w(dp(width)).overflow_hidden();
-        slot = if layout.overlay.is_some() || width <= 0.5 {
-            slot.child(sidebar)
-        } else {
-            slot.px(dp(SHEET_GAP)).pb(dp(SHEET_GAP)).child(sidebar)
-        };
+            slot = slot.pl(dp(GAP)).pb(dp(GAP)).child(div().relative().size_full().lacquer().child(inside));
+        }
         if self.intro_nudge > gpui::px(0.0) {
             slot = slot.left(-self.intro_nudge);
         }
         // The Wrapped story takes the whole canvas, edge to edge.
         let story = layout.flow <= 0.0 && layout.overlay.is_none() && width <= 0.5;
-        let page = div().relative().flex_1().min_w_0().min_h_0().w_full().overflow_hidden().bg(plane);
-        let page =
-            page.child(self.page_with_search(width_dp(window))).children(self.page_spot().map(spot_overlay));
         // The page column: just the page. The player is not in it: the bar has a row of its own under the whole
         // body (`render`), so no panel opening beside the page can move, clip or cover it (D-024).
-        let mut sheet = div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(page);
-        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
-        if !story {
-            sheet = sheet.child(crate::md::paint::corner_mask(SHEET_RADIUS, crate::theme::md::room()));
-            column = column.pr(dp(SHEET_GAP)).pb(dp(SHEET_GAP));
+        let mut page = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(self.page_content())
+            .children(self.page_spot().map(spot_overlay));
+        if !story && still {
+            page = page.child(edge(true)).child(edge(false));
         }
-        let column = column.child(sheet);
-        let left = div().relative().flex_1().min_w_0().h_full().flex().child(slot).child(column);
+        let left = div().relative().flex_1().min_w_0().h_full().flex().child(slot).child(page);
         let mut body = div().relative().flex_1().min_h_0().flex().child(left);
         if panel_w > 0.0 {
-            let side = self.side_panel(panel_w, panel_full, docked, cx);
+            let side =
+                self.side_panel(self.panel.unwrap_or(self.panel_last), panel_w, panel_full, docked, cx);
             body = if docked {
                 body.child(side)
             } else {
                 // Floating: a veil over the page (fading with the slide) closes the panel on a click.
                 let veil_t = if panel_full > 0.0 { (panel_w / panel_full).clamp(0.0, 1.0) } else { 0.0 };
-                let mut veil = crate::components::overlay::scrim().id("panel-veil").opacity(veil_t);
+                let mut veil = crate::components::overlay::clear_scrim().id("panel-veil").opacity(veil_t);
                 if self.panel.is_some() {
                     let tab = self.panel.unwrap_or(self.panel_last);
                     veil = veil.on_mouse_down(
@@ -2998,23 +3214,13 @@ impl Shell {
         if let Some(over) = layout.overlay {
             // A click beside the laid-over sidebar closes it.
             body = body
-                .child(
-                    div()
-                        .id("sidebar-veil")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .left(dp(over))
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.sidebar.overlay = false;
-                                cx.notify();
-                            }),
-                        ),
-                )
+                .child(crate::components::overlay::clear_scrim().id("sidebar-veil").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.sidebar.overlay = false;
+                        cx.notify();
+                    }),
+                ))
                 .child(
                     div()
                         .absolute()
@@ -3022,22 +3228,185 @@ impl Shell {
                         .bottom_0()
                         .left_0()
                         .w(dp(over))
+                        .pl(dp(GAP))
+                        .pb(dp(GAP))
                         .occlude()
-                        .bg(crate::theme::md::c(crate::theme::md::scheme().surface_container_highest))
-                        .border_r(line)
-                        .border_color(crate::theme::md::c(crate::theme::md::scheme().outline_variant))
-                        .overflow_hidden()
-                        .child(self.sidebar_view.clone().cached(fill())),
+                        .child(
+                            div().relative().size_full().floating(SLAB).child(
+                                div()
+                                    .size_full()
+                                    .overflow_hidden()
+                                    .child(self.sidebar_view.clone().cached(fill())),
+                            ),
+                        ),
                 );
         }
         body
     }
 
+    /// The key that closes the side panel.
+    fn panel_close(&self, tab: SidePanel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        crate::md::tap::Tap::new(
+            "panel-close",
+            crate::md::icons::ARROW_FORWARD_IOS,
+            crate::theme::md::on_surface(),
+        )
+        .sized(22.0, 40.0)
+        .tip("Chiudi")
+        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.toggle_panel(tab, cx)))
+    }
+
+    /// The queue or the devices in full screen, `None` while they are shut, and the width they take when open.
+    fn stage_side(
+        &mut self,
+        width: f32,
+        beside: impl Fn(f32) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(gpui::Div, bool)> {
+        let full = psytify_design::m3::space::now_panel_width(width).clamp(FLOATING_PANEL_W, PANEL_AUTO_MAX)
+            + PANEL_GAP;
+        let target = if self.stage_panel.is_some() { full } else { 0.0 };
+        let open = crate::motion::follow("stage-panel", target, MOTION_PANEL, window, cx).round();
+        if let Some(panel) = self.stage_panel {
+            self.stage_panel_last = panel;
+        }
+        let docked = beside(full);
+        (open > 0.0).then(|| (self.side_panel(self.stage_panel_last, open, full, docked, cx), docked))
+    }
+
+    /// The full screen: the turntable, and the queue or the devices beside it when they are asked for (over it in a
+    /// narrow window).
+    fn stage_row(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        /// The least room the turntable and its words keep beside a panel.
+        const STAGE_LEAST: f32 = 760.0;
+        let row = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(div().flex_1().min_w_0().h_full().child(self.stage_view.clone().cached(fill())));
+        match self.stage_side(width, |full| width - full >= STAGE_LEAST, window, cx) {
+            Some((side, true)) => row.child(side),
+            Some((side, false)) => {
+                row.child(div().absolute().top_0().bottom_0().right_0().occlude().child(side))
+            }
+            None => row,
+        }
+    }
+
+    /// The clip over everything, and what goes on it: the black it lies on, its frame, the song's label or the line being
+    /// sung, and the controls. Without a clip there, only the frame of the side panel's slot.
+    #[cfg(feature = "video")]
+    fn clip_layer(
+        &mut self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let video = self.video.clone().into_any_element();
+        if self.clip_share <= 0.0 {
+            self.bar.update(cx, |bar, cx| bar.set_hidden(false, cx));
+            return vec![video];
+        }
+        let ground = div()
+            .id("clip")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(crate::theme::md::alpha(crate::theme::md::scheme().scrim, self.clip_share))
+            .occlude()
+            .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| this.show_clip_controls(cx)))
+            // As on any player: a double click covers the screen, or gives it back.
+            .on_press(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.toggle_fullscreen(window, cx);
+                }
+            }));
+        let up = self.clip_alone && self.clip_held(cx);
+        let shown =
+            crate::motion::follow("clip-controls", if up { 1.0 } else { 0.0 }, MOTION_PANEL, window, cx);
+        let hidden = self.clip_alone && shown <= 0.01;
+        self.bar.update(cx, |bar, cx| bar.set_hidden(hidden, cx));
+        let mut layer = vec![ground.into_any_element(), video];
+        let lift = shown * player_bar::BAR_H;
+        layer.extend(self.stage_view.update(cx, |view, cx| view.on_clip(lift, window, cx)));
+        if self.clip_alone && !hidden {
+            layer.push(self.clip_controls(shown, width, window, cx));
+        }
+        layer
+    }
+
+    #[cfg(feature = "video")]
+    fn show_clip_controls(&mut self, cx: &mut Context<Self>) {
+        self.stage_view.update(cx, |view, cx| view.show_overlay(cx));
+    }
+
+    /// The controls of the clip: the title bar and the player bar as everywhere else, sliding in over it from their
+    /// edges, and the queue or the devices between them. They stay while the pointer is on them.
+    #[cfg(feature = "video")]
+    fn clip_controls(
+        &mut self,
+        shown: f32,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::titlebar::TITLE_H;
+        let away = 1.0 - shown;
+        let rail = |id: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .absolute()
+                .right_0()
+                .occlude()
+                .on_mouse_move(
+                    cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| this.show_clip_controls(cx)),
+                )
+                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                    this.clip_touched = *inside;
+                    this.show_clip_controls(cx);
+                }))
+        };
+        let side = self.stage_side(width, |_| false, window, cx);
+        let side = side.map(|(side, _)| {
+            rail("clip-side", cx).top(dp(TITLE_H)).bottom(dp(player_bar::BAR_H)).opacity(shown).child(side)
+        });
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .children(side)
+            .child(
+                rail("clip-title", cx)
+                    .left_0()
+                    .top(dp(-away * TITLE_H))
+                    .h(dp(TITLE_H))
+                    .child(self.title_view.clone().cached(title_style())),
+            )
+            .child(
+                rail("clip-bar", cx)
+                    .left_0()
+                    .bottom(dp(-away * player_bar::BAR_H))
+                    .h(dp(player_bar::BAR_H))
+                    .child(self.bar.clone().cached(bar_style())),
+            )
+            .into_any_element()
+    }
+
     /// The right panel, `width` dp of its `full` width while it slides open (the content keeps the full width
     /// and is clipped, so the cached views keep their size). *In riproduzione* has its own top bar; *Testo*
     /// and *Coda* show the three chips and a close button above their view.
-    fn side_panel(&self, width: f32, full: f32, docked: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let tab = self.panel.unwrap_or(self.panel_last);
+    fn side_panel(
+        &self,
+        tab: SidePanel,
+        width: f32,
+        full: f32,
+        docked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let content = match tab {
             SidePanel::Queue => div()
                 .relative()
@@ -3049,7 +3418,12 @@ impl Shell {
             SidePanel::Connect => div().size_full().child(self.connect_panel.clone().cached(fill())),
         };
         let mut column = div().size_full().flex().flex_col();
-        if tab != SidePanel::Now && tab != SidePanel::Connect {
+        if self.stage_open && tab == SidePanel::Queue {
+            // In full screen the song and its words are on the table: the panel is the queue alone, under its own title.
+            column = column.child(
+                div().flex_none().h(dp(44.0)).flex().items_end().px(dp(8.0)).child(self.panel_close(tab, cx)),
+            );
+        } else if tab != SidePanel::Now && tab != SidePanel::Connect {
             let shell = cx.entity().downgrade();
             let tabs = Tabs::new(
                 SidePanel::ALL
@@ -3058,19 +3432,10 @@ impl Shell {
                     .collect(),
                 tab.ix(),
             )
-            .pills()
             .on_select(move |ix, _, cx| {
                 let tab = SidePanel::ALL.get(ix).copied().unwrap_or(SidePanel::Now);
                 shell.update(cx, |this, cx| this.select_tab(tab, cx)).ok();
             });
-            let close = crate::md::tap::Tap::new(
-                "panel-close",
-                crate::md::icons::ARROW_FORWARD_IOS,
-                crate::theme::md::on_surface(),
-            )
-            .sized(22.0, 40.0)
-            .tip("Chiudi")
-            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.toggle_panel(tab, cx)));
             column = column.child(
                 div()
                     .flex_none()
@@ -3079,7 +3444,7 @@ impl Shell {
                     .items_center()
                     .gap(dp(4.0))
                     .px(dp(8.0))
-                    .child(close)
+                    .child(self.panel_close(tab, cx))
                     .child(div().flex_1().min_w_0().child(tabs)),
             );
         }
@@ -3089,16 +3454,19 @@ impl Shell {
                 .min_h_0()
                 .child(Appear::new(("panel-content", tab.ix()), MOTION_BASE, 0, content).cover()),
         );
-        let mut inner = div().absolute().top_0().bottom_0().left_0().w(dp(full)).overflow_hidden();
-        inner = if docked {
-            inner.pr(dp(SHEET_GAP)).pb(dp(SHEET_GAP))
-        } else {
-            // Over the page it keeps a rim of room around it.
-            inner.bg(crate::theme::md::room()).p(dp(SHEET_GAP))
-        };
+        let slab = div().relative().size_full();
+        let slab = if docked { slab.lacquer() } else { slab.floating(SLAB) };
+        let inner = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(dp(full))
+            .pr(dp(GAP))
+            .pb(dp(GAP))
+            .child(slab.child(div().size_full().overflow_hidden().child(column)));
         let scheme = crate::theme::md::scheme();
         let dragging = self.panel_drag.is_some();
-        let hover_edge = crate::theme::md::alpha(scheme.on_surface, 0.35);
         // The panel's left edge: drag to resize, double click for the automatic width, arrow keys when focused.
         let mut resize_handle = div()
             .id("panel-resize-handle")
@@ -3107,21 +3475,12 @@ impl Shell {
             .absolute()
             .top_0()
             .bottom_0()
-            .left_0()
-            .w(dp(8.0))
+            .left(dp(-10.0))
+            .w(dp(6.0))
             .cursor(gpui::CursorStyle::ResizeLeftRight)
-            .hover(move |style| {
-                style
-                    .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
-                    .border_l_2()
-                    .border_color(hover_edge)
-            })
-            .focus_visible(move |style| {
-                style
-                    .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
-                    .border_l_2()
-                    .border_color(crate::theme::md::c(scheme.primary))
-            })
+            .rounded(dp(4.0))
+            .hover(move |style| style.bg(crate::theme::md::c(scheme.surface_container_highest)))
+            .focus_visible(move |style| style.bg(crate::theme::md::c(scheme.primary)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -3152,13 +3511,14 @@ impl Shell {
             None,
         );
         if dragging {
-            resize_handle = resize_handle
-                .bg(crate::theme::md::alpha(scheme.on_surface, 0.04))
-                .border_l_2()
-                .border_color(crate::theme::md::c(scheme.primary));
+            resize_handle = resize_handle.bg(crate::theme::md::c(scheme.primary));
         }
-        let inner = inner.child(column).child(resize_handle);
-        div().relative().flex_none().h_full().w(dp(width)).overflow_hidden().child(inner)
+        // While it slides it is clipped on the side it comes from; settled, its handle lies in the gap beside it.
+        let mut side = div().relative().flex_none().h_full().w(dp(width)).child(inner.child(resize_handle));
+        if width < full {
+            side = side.overflow_hidden();
+        }
+        side
     }
 
     /// The equaliser spot of the current page, if it is a page with track rows.
@@ -3171,62 +3531,33 @@ impl Shell {
             Page::Profile(_) => &self.spots.profile,
             Page::Album(_) => &self.spots.album,
             Page::Artist(_) => &self.spots.artist,
+            Page::Source(_) => &self.spots.source,
             Page::Dj => &self.spots.dj,
             Page::Mix(_) => &self.spots.mixes,
             Page::Wrapped => &self.spots.wrapped,
-            Page::Library
-            | Page::News
-            | Page::Source(_)
-            | Page::Settings(_)
-            | Page::SignIn
-            | Page::Friends
-            | Page::Jam => {
+            Page::Library | Page::News | Page::Settings(_) | Page::SignIn | Page::Friends | Page::Jam => {
                 return None;
             }
         };
         Some(spot.clone())
     }
 
-    /// The page; on *Cerca* under the search pill (the field is `Shell`'s, Ctrl+K focuses it), open on the
-    /// page's own plane and on its margin (D-017: no band behind it).
-    fn page_with_search(&self, window_w: f32) -> gpui::AnyElement {
-        if self.history.current() != Page::Search {
-            return self.page_content();
-        }
-        let margin = psytify_design::tokens::size::frame_margin(window_w);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(crate::theme::md::window())
-            .child(
-                div()
-                    .flex_none()
-                    .px(dp(margin))
-                    .pt(dp(psytify_design::identity::space::S6))
-                    .pb(dp(psytify_design::identity::space::S2))
-                    .child(self.search.clone()),
-            )
-            .child(div().flex_1().min_h_0().child(self.page_content()))
-            .into_any_element()
-    }
-
     fn page_content(&self) -> gpui::AnyElement {
         match self.history.current() {
             Page::Home => self.home_page.clone().cached(fill()).into_any_element(),
-            Page::News => column(self.news_page.clone().cached(fill()).into_any_element(), 1000.0),
+            Page::News => self.news_page.clone().cached(fill()).into_any_element(),
             Page::Search => self.search_page.clone().cached(fill()).into_any_element(),
-            Page::Downloads => column(self.downloads_page.clone().cached(fill()).into_any_element(), 1000.0),
-            Page::Library => column(self.library_page.clone().cached(fill()).into_any_element(), 1040.0),
+            Page::Downloads => self.downloads_page.clone().cached(fill()).into_any_element(),
+            Page::Library => self.library_page.clone().cached(fill()).into_any_element(),
             Page::Liked | Page::Playlist(_) | Page::FriendPlaylist(..) => {
                 self.collection_page.clone().cached(fill()).into_any_element()
             }
             Page::Album(_) => self.album_page.clone().cached(fill()).into_any_element(),
             Page::Artist(_) => self.artist_page.clone().cached(fill()).into_any_element(),
             Page::Source(_) => self.source_page.clone().cached(fill()).into_any_element(),
-            Page::Settings(_) => column(self.settings_page.clone().cached(fill()).into_any_element(), 900.0),
+            Page::Settings(_) => column(self.settings_page.clone().cached(fill()).into_any_element(), 920.0),
             Page::SignIn => self.sign_in_page.clone().cached(fill()).into_any_element(),
-            Page::Friends => column(self.friends_page.clone().cached(fill()).into_any_element(), 840.0),
+            Page::Friends => column(self.friends_page.clone().cached(fill()).into_any_element(), 920.0),
             Page::Profile(_) => self.profile_page.clone().cached(fill()).into_any_element(),
             Page::Jam => self.jam_page.clone().cached(fill()).into_any_element(),
             Page::Dj => self.dj_page.clone().cached(fill()).into_any_element(),
@@ -3236,15 +3567,10 @@ impl Shell {
     }
 }
 
-/// A page of text and lists in a centred column of at most `max_w` dp: on a wide window the content stays
-/// readable instead of hugging the left edge (pages made of grids and banners keep the full width).
+/// A page of short lines (settings, people) in a column of at most `max_w` dp. It starts where every other page does,
+/// under the search field: a title never jumps from one page to the next.
 fn column(page: gpui::AnyElement, max_w: f32) -> gpui::AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .justify_center()
-        .child(div().h_full().w_full().max_w(dp(max_w)).child(page))
-        .into_any_element()
+    div().h_full().w_full().max_w(dp(max_w)).child(page).into_any_element()
 }
 
 /// The account as the title bar shows it.
@@ -3280,11 +3606,6 @@ fn incoming(social: &SocialView) -> usize {
 /// that painted them (`md::anim`).
 fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
-}
-
-/// The window's width in dp.
-fn width_dp(window: &Window) -> f32 {
-    to_dp(window.viewport_size().width)
 }
 
 /// The player bar in `.cached()`: as wide as the window, `BAR_H` high.
@@ -3330,13 +3651,35 @@ struct PanelFit {
     max: f32,
     docked: bool,
 }
-/// The side panel's gutter: its width is its sheet's plus this.
-const PANEL_GAP: f32 = SHEET_GAP;
+/// The side panel's gutter: its width is its slab's plus this.
+const PANEL_GAP: f32 = GAP;
 /// The widest the side panel opens by itself: the page is what the window is for (D-053).
-const PANEL_AUTO_MAX: f32 = 336.0;
-/// The panels' corners, and the gutter of room between them.
-const SHEET_RADIUS: f32 = psytify_design::identity::shape::TILE;
-const SHEET_GAP: f32 = psytify_design::identity::space::S2;
+const PANEL_AUTO_MAX: f32 = 352.0;
+/// The deck opens by itself only in a window at least this wide: in a smaller one the page needs the room.
+const DECK_AUTO_W: f32 = 1680.0;
+/// How far a page fades into the table at its top and at its bottom, in dp.
+const EDGE_TOP: f32 = 18.0;
+const EDGE_BOTTOM: f32 = 30.0;
+
+/// The edge of a page, where what scrolls away fades into the table.
+fn edge(top: bool) -> gpui::Div {
+    let room = crate::theme::md::planes().room;
+    let (from, to) = (crate::theme::md::c(room), crate::theme::md::alpha(room, 0.0));
+    let strip = div().absolute().left_0().right_0();
+    if top {
+        strip.top_0().h(dp(EDGE_TOP)).bg(gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(from, 0.0),
+            gpui::linear_color_stop(to, 1.0),
+        ))
+    } else {
+        strip.bottom_0().h(dp(EDGE_BOTTOM)).bg(gpui::linear_gradient(
+            0.0,
+            gpui::linear_color_stop(from, 0.0),
+            gpui::linear_color_stop(to, 1.0),
+        ))
+    }
+}
 /// The width the player bar assumes before it has measured itself.
 pub(crate) const BAR_ASSUMED_W: f32 = 1280.0;
 
@@ -3390,13 +3733,19 @@ impl Render for Shell {
             self.last_now_panel_w = content_w;
             self.now_panel.update(cx, |panel, cx| panel.set_panel_width(content_w, cx));
         }
-        if !docked && self.deck_auto && self.panel == Some(SidePanel::Now) {
+        if (!docked || width < DECK_AUTO_W) && self.deck_auto && self.panel == Some(SidePanel::Now) {
             // Too narrow for the deck: the capsule is the player.
             self.deck_auto = false;
             self.deck_away = true;
             self.panel = None;
             self.sync_panels(cx);
-        } else if docked && self.deck_away && self.panel.is_none() && self.has_track && !self.stage_open {
+        } else if docked
+            && width >= DECK_AUTO_W
+            && self.deck_away
+            && self.panel.is_none()
+            && self.has_track
+            && !self.stage_open
+        {
             // Wide again: the deck comes back.
             self.deck_away = false;
             self.deck_auto = true;
@@ -3417,17 +3766,41 @@ impl Render for Shell {
         self.stage_reveal.set(reveal);
         crate::motion::keep_running(window, stage_moving);
         if self.stage_moving && !stage_moving {
-            // Landed: the cached stage view redraws once with the final reveal.
-            self.stage_view.update(cx, |_, cx| cx.notify());
+            // Landed: the cached stage view redraws once with the final reveal, or puts its things away.
+            let open = self.stage_open;
+            self.stage_view.update(cx, |view, cx| if open { cx.notify() } else { view.put_away(window) });
         }
         self.stage_moving = stage_moving;
+        #[cfg(feature = "video")]
+        let clip = self.stage_view.update(cx, |view, cx| view.follow_clip(window, cx));
+        #[cfg(not(feature = "video"))]
+        let clip = 0.0;
+        self.clip_moved(clip, cx);
+        // The clip has the whole window: nothing under it is drawn, and the bars are its controls.
+        let alone = self.clip_alone;
+        // The sleeve is in one place: in the bar, on its way or on the table.
+        let away = (self.stage_open || stage_moving) && !alone;
+        self.bar.update(cx, |bar, cx| bar.set_sleeve_away(away, cx));
         let stage_shown = self.stage_open && !stage_moving;
         self.sync_clip_fullscreen(window, cx);
-        // The clip alone in a full-screen window: no title bar (its controls come back with the clip's exit).
-        let hide_title = window_mode::hides_title_bar(self.video_full, window.is_fullscreen());
         self.panel_floats = !docked && self.panel.is_some() && !story;
         // In cache like the pages: they redraw only when what they show changes (`sync_chrome`), not at every
         // frame of the equaliser that `Shell` paints over the pages (BACKLOG 23).
+        let lead = layout.flow + psytify_design::tokens::size::frame_margin(width);
+        if (lead - self.title_lead).abs() > 0.5 {
+            self.title_lead = lead;
+            self.title_view.update(cx, |_, cx| cx.notify());
+        }
+        // A cover that has just arrived may have opened its world.
+        self.sync_world(cx);
+        let flood_ms = if crate::motion::reduced(cx) { 0 } else { field::FLOOD_MS };
+        let ground = self.field.follow(crate::theme::md::planes().room, flood_ms, window);
+        let pool = self.stage_view.update(cx, |view, cx| view.ground(window, cx));
+        let waiting = self.face_on_its_way(cx);
+        if waiting != self.face_waiting {
+            self.face_waiting = waiting;
+            self.title_view.update(cx, |_, cx| cx.notify());
+        }
         let bar = self.title_view.clone().cached(title_style());
         let mut root = div()
             .id("shell")
@@ -3436,9 +3809,11 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::md::room())
-            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
+            .bg(ground.base)
+            .children((!alone).then(|| ground.paint()).into_iter().flatten())
+            .children(pool)
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.move_focus(true, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrev, window, cx| this.move_focus(false, window, cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| crate::life::quit(cx)))
             .on_action(
@@ -3464,15 +3839,26 @@ impl Render for Shell {
                 } else if event.keystroke.key == "escape" && this.menu.is_some() {
                     this.close_menu(cx);
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.panel_floats && this.dialog.is_none() {
+                } else if event.keystroke.key == "escape"
+                    && this.stage_open
+                    && this.dialog.is_none()
+                    && let Some(panel) = this.stage_panel
+                {
+                    // In full screen the queue closes first.
+                    this.toggle_panel(panel, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && this.panel_floats
+                    && !this.stage_open
+                    && this.dialog.is_none()
+                {
                     this.panel = None;
                     this.sync_panels(cx);
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.dialog.is_none() {
-                    // Esc walks back one layer: the full-screen clip, the stage, the window's full screen.
-                    match window_mode::escape(this.video_full, this.stage_open, window.is_fullscreen()) {
-                        window_mode::Escape::Clip => this.set_video_full(false, cx),
+                    // Esc walks back one layer: the stage, whatever it shows, then the window's full screen.
+                    match window_mode::escape(this.stage_open, window.is_fullscreen()) {
                         window_mode::Escape::Stage => this.set_focus(false, cx),
                         window_mode::Escape::Window => this.toggle_fullscreen(window, cx),
                         window_mode::Escape::Nothing => return,
@@ -3505,14 +3891,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
                 this.core.read(cx).playback(psytify_core::command::PlaybackCmd::CycleRepeat);
             }))
-            .children((!hide_title).then_some(bar));
+            .children((!alone).then_some(bar));
         #[cfg(feature = "video")]
         {
             root = root.on_action(cx.listener(|this, _: &ToggleVideoFocus, _, cx| this.toggle_video(cx)));
         }
         // The update strip slides open and shut (its height eases in `MOTION_BASE`); cached at its own height,
         // so the download loader redraws only the banner.
-        let banner_target = if self.banner_shown && !stage_shown { BANNER_H } else { 0.0 };
+        let banner_target = if self.banner_shown && !stage_shown && !alone { BANNER_H } else { 0.0 };
         let banner_h = crate::motion::follow("banner-height", banner_target, MOTION_BASE, window, cx);
         if banner_h > 0.5 {
             root = root.child(
@@ -3524,27 +3910,19 @@ impl Render for Shell {
                     .child(self.banner.clone().cached(banner_style())),
             );
         }
-        // The clip as the stage's backdrop (D-027): its frames are painted before the stage view, which leaves its own
-        // backdrop clear and goes over them with its scrims, lyrics and buttons. While the stage moves the stage view
-        // has the cover as backdrop and the clip waits.
-        #[cfg(feature = "video")]
-        let clip_backdrop =
-            self.stage_open && !self.video_full && self.video.read(cx).surface() == Some(Surface::Stage);
-        #[cfg(feature = "video")]
-        if clip_backdrop && stage_shown {
-            root = root.child(self.video.clone());
-        }
-        root = if stage_shown {
-            // The stage takes everything between the title bar and the player bar.
-            root.child(div().flex_1().min_h_0().child(self.stage_view.clone().cached(fill())))
+        root = if alone {
+            root
+        } else if stage_shown {
+            // The stage takes everything between the title bar and the player bar, with the queue beside it.
+            root.child(self.stage_row(width, window, cx))
         } else {
-            let mut below = div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(self.body(layout, side_w, window, docked, panel_w, panel_full, cx));
+            // The page leaves as the sleeve comes, and comes back as it goes.
+            let page = (1.0 - reveal * 1.7).max(0.0);
+            let mut below = div().relative().flex_1().min_h_0().flex().flex_col();
+            if page > 0.0 {
+                let body = self.body(layout, side_w, docked, panel_w, panel_full, ground.still(), cx);
+                below = below.child(if stage_moving { body.opacity(page) } else { body });
+            }
             if stage_moving {
                 below = below.child(
                     div().absolute().top_0().left_0().size_full().occlude().child(self.stage_view.clone()),
@@ -3555,9 +3933,13 @@ impl Render for Shell {
         // The player bar (D-024): its own row at the foot of the window, under the sidebar, the page, the panel and
         // the stage alike, so nothing opening above it can cover, move or clip it. Cached like the pages: it redraws
         // when it notifies itself (a state change, or a frame while the track plays), not at every `Shell` draw
-        // (BACKLOG 23). Only the clip alone in the window has none.
-        if !self.video_full && !story {
+        // (BACKLOG 23). Over a clip it is one of its controls.
+        if !alone && !story {
             root = root.child(self.bar.clone().cached(bar_style()));
+        }
+        if stage_moving {
+            // The sleeve on its way between the bar and the table, over both.
+            root = root.children(self.stage_view.update(cx, |view, cx| view.flying(window, cx)));
         }
         // The video stage after the page, panels and immersive view: it paints the frame in the well that the
         // panel or the immersive view marked in this same draw (`VideoStage::well`). A
@@ -3618,11 +4000,7 @@ impl Render for Shell {
         }
         #[cfg(feature = "video")]
         {
-            if !clip_backdrop {
-                root = root.child(self.video.clone());
-            }
-            // The full-screen clip's controls go over its frame.
-            root = root.children(self.stage_view.update(cx, |view, cx| view.full_overlay(window, cx)));
+            root = root.children(self.clip_layer(width, window, cx));
         }
 
         if let Some(open) = &self.menu {
@@ -3780,14 +4158,14 @@ mod tests {
     #[test]
     fn the_clip_shows_in_one_media_slot_at_a_time() {
         let now = Some(SidePanel::Now);
-        assert_eq!(video_surface(now, false, true), Some(Surface::Panel));
-        assert_eq!(video_surface(now, false, false), None, "the clip is off: the cover");
-        assert_eq!(video_surface(Some(SidePanel::Queue), false, true), None, "another tab hides the slot");
-        assert_eq!(video_surface(None, false, true), None);
-        // The stage covers the panel: the clip moves to the stage's slot.
-        assert_eq!(video_surface(now, true, true), Some(Surface::Stage));
-        assert_eq!(video_surface(None, true, true), Some(Surface::Stage));
-        assert_eq!(video_surface(None, true, false), None);
+        assert_eq!(video_surface(now, None, true), Some(Surface::Panel));
+        assert_eq!(video_surface(now, None, false), None, "the clip is off: the cover");
+        assert_eq!(video_surface(Some(SidePanel::Queue), None, true), None, "another tab hides the slot");
+        assert_eq!(video_surface(None, None, true), None);
+        // The stage covers the panel, and has a choice of its own.
+        assert_eq!(video_surface(now, Some(true), true), Some(Surface::Stage));
+        assert_eq!(video_surface(None, Some(true), false), Some(Surface::Stage));
+        assert_eq!(video_surface(now, Some(false), true), None, "the turntable: no clip is decoded");
     }
 
     #[test]
@@ -3805,14 +4183,6 @@ mod tests {
         assert_eq!(toggled(Some(SidePanel::Queue), SidePanel::Lyrics), Some(SidePanel::Lyrics));
         assert_eq!(toggled(Some(SidePanel::Lyrics), SidePanel::Lyrics), None);
         assert_eq!(toggled(Some(SidePanel::Lyrics), SidePanel::Queue), Some(SidePanel::Queue));
-    }
-
-    #[test]
-    fn opening_the_stage_plays_an_offered_clip_full_screen_and_closing_keeps_the_choice() {
-        assert_eq!(focus_video_state(true, true, false), (true, true));
-        assert_eq!(focus_video_state(true, false, true), (true, false));
-        assert_eq!(focus_video_state(false, true, true), (true, false));
-        assert_eq!(focus_video_state(false, true, false), (false, false));
     }
 
     #[test]

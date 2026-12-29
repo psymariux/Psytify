@@ -1,9 +1,8 @@
 //! «Novità»: the releases of the artists you follow.
-//! The title and a line that says how many releases wait; the followed artists on a shelf of the fluid tile
-//! grid; then *Da ascoltare* (releases that arrived after the last visit, with «Nuovo») and *Uscite
-//! precedenti*, rows with the cover, kind, artist and date that flow into columns (desktop v2 §2). Without
-//! followed artists the page says so and offers the catalogue's; with artists but no releases it says so,
-//! with «Vai alla Home». The page fills the frame and enters with the page-enter move.
+//! The title and a line that says how many releases wait; the followed artists on a shelf; then *Da ascoltare*, the
+//! releases that arrived after the last visit, as sleeves on the table with «Nuovo», and *Uscite precedenti*, a list on
+//! a slab with the kind, the artist and the date. Without followed artists the page says so and offers the catalogue's;
+//! with artists but no releases it says so, with «Vai alla Home».
 //!
 //! The catalogue does not know who follows whom: the list is the library domain's feed
 //! (`LibraryView::feed.news`), made from the Home's recent tracks. Leaving the page, `Shell` sends
@@ -20,29 +19,27 @@ use psytify_core::catalog::Load;
 use psytify_core::command::{CatalogCmd, ExternalCmd, PlaybackCmd, Resource};
 use psytify_core::feed::{ArtistCard, Opens, Release};
 use psytify_core::snapshot::{LibraryView, PlaybackView};
-use psytify_design::identity;
 use psytify_design::sprite;
 use psytify_design::tokens::size::TILE_GAP;
-use psytify_design::tokens::space::{SPACE_3, SPACE_5};
+use psytify_design::tokens::space::{SPACE_3, SPACE_5, SPACE_6};
 use uuid::Uuid;
 
 use super::page_frame::PageFrame;
-use super::page_list::{new_list, remeasure_header, set_rows, to_top};
+use super::page_list::{ending, new_list, remeasure_header, set_rows, to_top};
 use super::track_list::now_playing;
 use super::{Page, PageEvent};
-use crate::components::badge::BadgeKind;
 use crate::components::button::Button;
-use crate::components::frame::{Flow, Frame};
+use crate::components::frame::{Frame, TileGrid};
 use crate::components::icon_button::IconButton;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::list_row::{ListRow, RowArt};
+use crate::components::overlay::EmptyState;
 use crate::components::section::{Note, PageTitle, note_at, title_at};
 use crate::components::shelf::{Shelf, ShelfPage, Wheel};
 use crate::components::tile::{AlbumTile, TILE_PAD};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
-use crate::md::icons::{self, Icon};
-use crate::theme::{IdText, dp, md, r};
+use crate::theme::dp;
 
 /// Skeleton rows while the Home arrives.
 const SKELETON: usize = 6;
@@ -59,8 +56,10 @@ enum Row {
     /// Followed artists, but no release.
     NoNews,
     Heading(Group),
-    /// A line of releases: one per flowing column.
-    Release(Group, usize),
+    /// A line of sleeves: the fresh releases.
+    Sleeves(usize),
+    /// An earlier release, on the slab.
+    Release(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,14 +68,14 @@ enum Group {
     Earlier,
 }
 
-/// The page's rows. Pure: `loaded` is the state of the Home's recent tracks, `flow` the release columns.
+/// The page's rows. Pure: `loaded` is the state of the Home's recent tracks, `columns` how many sleeves are in a line.
 fn plan(
     loaded: Option<bool>,
     following: usize,
     suggestions: usize,
     fresh: usize,
     earlier: usize,
-    flow: Flow,
+    columns: usize,
 ) -> Vec<Row> {
     match loaded {
         None => return (0..SKELETON).map(|_| Row::Skeleton).collect(),
@@ -95,11 +94,13 @@ fn plan(
         rows.push(Row::NoNews);
         return rows;
     }
-    for (group, count) in [(Group::Fresh, fresh), (Group::Earlier, earlier)] {
-        if count > 0 {
-            rows.push(Row::Heading(group));
-            rows.extend((0..flow.rows(count)).map(|line| Row::Release(group, line)));
-        }
+    if fresh > 0 {
+        rows.push(Row::Heading(Group::Fresh));
+        rows.extend((0..fresh.div_ceil(columns.max(1))).map(Row::Sleeves));
+    }
+    if earlier > 0 {
+        rows.push(Row::Heading(Group::Earlier));
+        rows.extend((0..earlier).map(Row::Release));
     }
     rows
 }
@@ -118,6 +119,7 @@ fn subline(following: usize, unread: usize) -> String {
 struct Item {
     release: Release,
     title: SharedString,
+    artist: SharedString,
     detail: SharedString,
     cover: Option<SharedString>,
 }
@@ -135,6 +137,7 @@ impl Item {
         }
         Self {
             title: release.title.clone().into(),
+            artist: release.artist.name.clone().into(),
             detail: detail.into(),
             cover: release.cover_url.clone().map(SharedString::from),
             release: release.clone(),
@@ -279,7 +282,7 @@ impl NewsPage {
             self.artists.len(),
             self.fresh.len(),
             self.earlier.len(),
-            self.frame.frame.flow,
+            self.frame.frame.grid.columns,
         );
         set_rows(&self.list, self.rows.len());
         remeasure_header(&self.list);
@@ -346,7 +349,6 @@ impl NewsPage {
         let element = match ix.checked_sub(1) {
             None => Some(
                 PageTitle::screen("Novità")
-                    .plain()
                     .meta(self.subline.clone())
                     .margin(self.frame.margin())
                     .into_any_element(),
@@ -363,7 +365,7 @@ impl NewsPage {
                 .filter(|row| matches!(row, Row::Heading(_) | Row::Artists))
                 .count()
         });
-        self.frame.wrap(element, section, window)
+        self.frame.wrap(ending(element, ix > 0 && ix == self.rows.len()), section, window)
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -390,26 +392,18 @@ impl NewsPage {
                 margin,
             )
             .into_any_element(),
-            Row::NoFollow => empty_band(
-                margin,
-                icons::USER_PLUS,
+            Row::NoFollow => alone(EmptyState::waiting(
                 "Non segui ancora nessuno",
                 "Quando segui un artista, le sue nuove uscite arrivano qui e la Home le mette in primo piano.",
-                None,
-            ),
-            Row::NoNews => empty_band(
-                margin,
-                icons::ALBUM,
-                "Ancora nessuna uscita",
-                "Gli artisti che segui non hanno brani recenti nel catalogo. Appena ne esce uno, lo trovi qui.",
-                Some(
-                    Button::new("news-home", "Vai alla Home")
-                        .secondary()
-                        .on_click(
-                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Home))),
-                        )
-                        .into_any_element(),
-                ),
+            )),
+            Row::NoNews => alone(
+                EmptyState::nothing_yet(
+                    "Ancora nessuna uscita",
+                    "Gli artisti che segui non hanno brani recenti nel catalogo. Appena ne esce uno, lo trovi qui.",
+                )
+                .action(Button::new("news-home", "Vai alla Home").on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Home))),
+                )),
             ),
             Row::Artists => self.artists_shelf(cx),
             Row::Heading(group) => title_at(
@@ -421,15 +415,16 @@ impl NewsPage {
                 margin,
             )
             .into_any_element(),
-            Row::Release(group, line) => {
-                let flow = self.frame.frame.flow;
-                let count = match group {
-                    Group::Fresh => self.fresh.len(),
-                    Group::Earlier => self.earlier.len(),
-                };
-                let cells =
-                    flow.cells(line, count).filter_map(|position| self.release_row(group, position, cx));
-                flow.row(margin - SPACE_3, cells).into_any_element()
+            Row::Sleeves(line) => {
+                let columns = self.frame.frame.grid.columns.max(1);
+                let first = line * columns;
+                let sleeves =
+                    (first..self.fresh.len().min(first + columns)).filter_map(|at| self.sleeve(at, cx));
+                TileGrid::row(margin, sleeves.collect::<Vec<_>>()).pb(dp(SPACE_5)).into_any_element()
+            }
+            Row::Release(position) => {
+                let release = self.release_row(position, cx)?;
+                self.frame.slab_row(&self.rows, ix, |row| matches!(row, Row::Release(_)), release)
             }
         })
     }
@@ -453,8 +448,7 @@ impl NewsPage {
             });
         let title = if self.library.followed.is_empty() { "Da cui iniziare" } else { "Artisti che segui" };
         let (paged, wheeled) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Shelf::new("news-artists", 0, title, page)
-            .plain()
+        Shelf::new("news-artists", title, page)
             .frame(self.frame.margin(), TILE_GAP)
             .bleed(TILE_PAD)
             .tiles(tiles.collect::<Vec<_>>())
@@ -475,104 +469,61 @@ impl NewsPage {
             .into_any_element()
     }
 
-    fn release_row(&self, group: Group, position: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let items = match group {
-            Group::Fresh => &self.fresh,
-            Group::Earlier => &self.earlier,
-        };
-        let item = items.get(position)?;
-        let (open, play) = (item.release.clone(), item.release.clone());
-        let mut row = ListRow::new(
-            (SharedString::from(format!("news-{group:?}")), position),
-            RowArt::Cover(item.cover.clone()),
-            item.title.clone(),
-        )
-        .inset(SPACE_3)
-        .soft()
-        .detail(item.detail.clone())
-        .hover_action(
-            IconButton::new(
-                (SharedString::from(format!("news-play-{group:?}")), position),
-                sprite::ICON_PLAY,
-            )
-            .tooltip("Riproduci", None)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.play(&play, cx))),
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match open.opens() {
+    /// A press on a release opens its page; a single song has none, and plays.
+    fn open(&self, release: &Release, cx: &mut Context<Self>) {
+        match release.opens() {
             Some(Opens::Album(id)) => cx.emit(PageEvent::Open(Page::Album(id))),
             Some(Opens::Official(playlist)) => cx.emit(PageEvent::OpenSource(Box::new(playlist))),
-            Some(Opens::Track(_)) | None => this.play(&open, cx),
-        }));
-        if group == Group::Fresh {
-            row = row.badge("Nuovo", BadgeKind::New);
+            Some(Opens::Track(_)) | None => self.play(release, cx),
         }
-        Some(row.into_any_element())
+    }
+
+    /// A release to listen to: its sleeve.
+    fn sleeve(&self, position: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let item = self.fresh.get(position)?;
+        let (open, play) = (item.release.clone(), item.release.clone());
+        let mut tile = AlbumTile::new(("news-fresh", position), item.title.clone(), item.artist.clone())
+            .side(self.frame.frame.grid.tile)
+            .cover_url(item.cover.clone())
+            .badge("Nuovo")
+            .on_play(cx.listener(move |this, _: &ClickEvent, _, cx| this.play(&play, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&open, cx)));
+        if let Some(state) = self.release_playing(&item.release) {
+            tile = tile.playing(state);
+        }
+        Some(tile.into_any_element())
+    }
+
+    /// An earlier release: a row of the slab.
+    fn release_row(&self, position: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let item = self.earlier.get(position)?;
+        let (open, play) = (item.release.clone(), item.release.clone());
+        Some(
+            ListRow::new(("news-earlier", position), RowArt::Cover(item.cover.clone()), item.title.clone())
+                .inset(SPACE_3)
+                .soft()
+                .detail(item.detail.clone())
+                .hover_action(
+                    IconButton::new(("news-play", position), sprite::ICON_PLAY)
+                        .tooltip("Riproduci", None)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.play(&play, cx))),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&open, cx)))
+                .into_any_element(),
+        )
     }
 }
 
-/// Grounded, left-aligned empty state band sitting on the page margin so the page keeps one column edge.
-fn empty_band(
-    margin: f32,
-    glyph: icons::Glyph,
-    title: &'static str,
-    body: &'static str,
-    action: Option<AnyElement>,
-) -> AnyElement {
-    let scheme = md::scheme();
-    let badge = div()
-        .flex_none()
-        .size(dp(identity::space::CONTROL_LARGE))
-        .rounded(r(identity::shape::ROUND))
-        .bg(md::c(scheme.surface_container_high))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(glyph, md::c(scheme.on_surface_variant)).size(identity::space::ICON));
-    let text = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(dp(identity::space::S1))
-        .child(
-            div()
-                .id_type(identity::typography::SECTION_TITLE)
-                .text_color(md::c(scheme.on_surface))
-                .child(title),
-        )
-        .child(
-            div()
-                .id_type(identity::typography::BODY)
-                .text_color(md::c(scheme.on_surface_variant))
-                .child(body),
-        );
-    div()
-        .w_full()
-        .px(dp(margin))
-        .pt(dp(identity::space::S3))
-        .pb(dp(identity::space::S4))
-        .child(
-            div()
-                .w_full()
-                .p(dp(identity::space::S5))
-                .rounded(r(identity::shape::TILE))
-                .bg(md::c(scheme.surface_container))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(dp(identity::space::S4))
-                .child(badge)
-                .child(text)
-                .children(action),
-        )
-        .into_any_element()
+/// An empty state in the middle of the page.
+fn alone(state: EmptyState) -> AnyElement {
+    div().w_full().py(dp(SPACE_6)).flex().justify_center().child(state).into_any_element()
 }
 
 impl Render for NewsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame.begin(window, Some(&self.list));
         let measure = self.frame.measure(cx.entity().downgrade(), Self::set_frame);
-        div().relative().size_full().bg(crate::theme::md::window()).child(measure).child(
+        div().relative().size_full().child(measure).child(
             list(
                 self.list.clone(),
                 cx.processor(|this: &mut Self, ix: usize, window, cx| this.item(ix, window, cx)),
@@ -587,28 +538,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_follows_the_iced_states() {
-        let one = Flow { columns: 1 };
-        assert_eq!(plan(None, 1, 1, 1, 1, one).len(), SKELETON);
-        assert_eq!(plan(Some(false), 1, 1, 1, 1, one), vec![Row::Failed]);
-        assert_eq!(plan(Some(true), 0, 3, 0, 0, one), vec![Row::NoFollow, Row::Artists]);
-        assert_eq!(plan(Some(true), 0, 0, 0, 0, one), vec![Row::NoFollow]);
-        assert_eq!(plan(Some(true), 2, 2, 0, 0, one), vec![Row::Artists, Row::NoNews]);
+    fn the_page_follows_what_there_is() {
+        assert_eq!(plan(None, 1, 1, 1, 1, 4).len(), SKELETON);
+        assert_eq!(plan(Some(false), 1, 1, 1, 1, 4), vec![Row::Failed]);
+        assert_eq!(plan(Some(true), 0, 3, 0, 0, 4), vec![Row::NoFollow, Row::Artists]);
+        assert_eq!(plan(Some(true), 0, 0, 0, 0, 4), vec![Row::NoFollow]);
+        assert_eq!(plan(Some(true), 2, 2, 0, 0, 4), vec![Row::Artists, Row::NoNews]);
         assert_eq!(
-            plan(Some(true), 2, 2, 1, 2, one),
+            plan(Some(true), 2, 2, 5, 2, 4),
             vec![
                 Row::Artists,
                 Row::Heading(Group::Fresh),
-                Row::Release(Group::Fresh, 0),
+                Row::Sleeves(0),
+                Row::Sleeves(1),
                 Row::Heading(Group::Earlier),
-                Row::Release(Group::Earlier, 0),
-                Row::Release(Group::Earlier, 1),
+                Row::Release(0),
+                Row::Release(1),
             ]
         );
-        assert_eq!(plan(Some(true), 2, 2, 0, 1, one)[1], Row::Heading(Group::Earlier));
-        // Three columns: five releases take two lines.
-        let rows = plan(Some(true), 2, 2, 0, 5, Flow { columns: 3 });
-        assert_eq!(&rows[2..], [Row::Release(Group::Earlier, 0), Row::Release(Group::Earlier, 1)]);
+        assert_eq!(plan(Some(true), 2, 2, 0, 1, 4)[1], Row::Heading(Group::Earlier));
     }
 
     #[test]

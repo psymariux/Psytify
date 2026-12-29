@@ -5,26 +5,22 @@
 use std::sync::Arc;
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div,
+    ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, Window, div,
 };
-use psytify_core::api::Track;
+use psytify_core::api::{SourceItem, Track};
 use psytify_core::command::DownloadsCmd;
-use psytify_core::snapshot::{DownloadsView, ItemState, PlaybackView};
-use psytify_design::{identity, sprite};
+use psytify_core::snapshot::{DownloadsView, ImportLinks, Importing, ItemState, PlaybackView};
+use psytify_design::sprite;
 use uuid::Uuid;
 
 use super::{Page, PageEvent, play_state};
-use crate::components::control::{Preview, wire, with_click};
 use crate::components::indicators::{DownloadState, PlayState};
-use crate::components::page_header::hero_button;
+use crate::components::page_header::{head_button, hero_button};
 use crate::components::tooltip::with_tooltip;
 use crate::components::track_row::TrackRow;
 use crate::core_model::CoreModel;
 use crate::format;
-use crate::md::icons::{self, Icon};
-use crate::md::shape::{focus_ring, static_ring};
-use crate::theme::{IdText, dp, md, r};
 
 /// A row's texts, ready: the view does not format or allocate strings at every draw.
 #[derive(Clone, Debug)]
@@ -49,6 +45,17 @@ impl RowText {
             cover_url: track.cover_url.clone().map(SharedString::from),
         }
     }
+}
+
+/// The state of a song of the catalogue that is the track playing now: an import of this session became that track.
+pub fn item_playing(
+    links: &ImportLinks,
+    item: &SourceItem,
+    now: Option<(Uuid, PlayState)>,
+) -> Option<PlayState> {
+    let (id, state) = now?;
+    let track = links.track(&Importing::Source(item.source, item.id.clone()))?;
+    (track.id == id).then_some(state)
 }
 
 /// A track's download state, like a track cell: first the queue (queued, running,
@@ -109,9 +116,9 @@ pub fn saved_track_ids(downloads: &DownloadsView, tracks: &[Track]) -> Arc<[Uuid
 }
 
 /// Shared header download action for playlists and albums:
-/// - Active batch: interactive Cancel Batch pill (`count` + `X` icon, `"Annulla download in corso"`).
-/// - All downloadable tracks saved: Remove-All button (`ICON_DOWNLOADED` -> `ICON_TRASH` on hover, `"Rimuovi tutti i download"`).
-/// - Otherwise: `Scarica tutto` / `Scarica i brani disponibili` hero button.
+/// - Active batch: a key with the count that cancels it.
+/// - All downloadable tracks saved: the key that removes them all.
+/// - Otherwise: `Scarica tutto` / `Scarica i brani disponibili`.
 #[derive(IntoElement)]
 pub struct HeaderDownloadAction {
     id_prefix: &'static str,
@@ -140,96 +147,37 @@ impl HeaderDownloadAction {
 }
 
 impl RenderOnce for HeaderDownloadAction {
-    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
-        let scheme = md::scheme();
+    fn render(self, _window: &mut Window, _cx: &mut gpui::App) -> impl IntoElement {
         if let Some(count) = self.batch {
-            let id = gpui::ElementId::from(SharedString::from(format!("{}-cancel-batch", self.id_prefix)));
-            let wired = wire(&id, false, Preview::Live, window, cx);
-            let v = wired.visual;
-            let fill = if v.pressed {
-                md::c(scheme.surface_container_highest)
-            } else {
-                md::alpha(scheme.on_surface, 0.08 + 0.06 * v.hover_t)
-            };
-            let close_color =
-                if v.hovered || v.pressed { md::c(scheme.error) } else { md::c(scheme.on_surface_variant) };
-            let height = identity::space::CONTROL_LARGE + 4.0;
-            let radius = identity::shape::PILL;
-            let ring =
-                if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
-            let pill = wired
-                .element
-                .relative()
-                .flex_none()
-                .h(dp(height))
-                .px(dp(identity::space::S4))
-                .rounded(r(radius))
-                .bg(fill)
-                .flex()
-                .items_center()
-                .gap(dp(identity::space::S2))
-                .child(
-                    div()
-                        .id_type(identity::typography::NUMERIC)
-                        .text_color(md::c(scheme.on_surface))
-                        .child(count),
-                )
-                .child(Icon::new(icons::CLOSE, close_color).size(16.0))
-                .child(ring);
+            let id = SharedString::from(format!("{}-cancel-batch", self.id_prefix));
             let core = self.core;
             let track_ids: Arc<[Uuid]> = self.tracks.iter().map(|t| t.id).collect();
-            let clickable = with_click(
-                pill,
-                Some(std::rc::Rc::new(move |_: &ClickEvent, _, cx| {
-                    core.read(cx).downloads(DownloadsCmd::CancelBatch(Arc::clone(&track_ids)));
-                })),
-            );
-            return with_tooltip(clickable, "Annulla download in corso", None).into_any_element();
+            return with_tooltip(
+                div().id(SharedString::from(format!("{id}-tip"))).child(
+                    head_button(id, count).icon(sprite::ICON_CLOSE).on_click(move |_: &ClickEvent, _, cx| {
+                        core.read(cx).downloads(DownloadsCmd::CancelBatch(Arc::clone(&track_ids)));
+                    }),
+                ),
+                "Annulla download in corso",
+                None,
+            )
+            .into_any_element();
         }
 
         if self.all_saved {
-            let id = gpui::ElementId::from(SharedString::from(format!("{}-remove-all", self.id_prefix)));
-            let wired = wire(&id, false, Preview::Live, window, cx);
-            let v = wired.visual;
-            let side = identity::space::CONTROL_LARGE + 4.0;
-            let radius = identity::shape::ROUND;
-            let fill = if v.pressed {
-                md::c(scheme.surface_container_highest)
-            } else {
-                md::alpha(scheme.on_surface, 0.08 + 0.06 * v.hover_t)
-            };
-            let glyph = if v.hovered || v.pressed {
-                Icon::new(icons::DELETE, md::c(scheme.error)).size(20.0)
-            } else {
-                Icon::new(icons::DOWNLOAD_FOR_OFFLINE, md::c(scheme.on_surface)).size(20.0)
-            };
-            let ring =
-                if v.force_ring { static_ring(radius) } else { focus_ring(radius, wired.focus.clone()) };
-            let btn = wired
-                .element
-                .relative()
-                .flex_none()
-                .size(dp(side))
-                .rounded(r(radius))
-                .bg(fill)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(glyph)
-                .child(ring);
+            let id = SharedString::from(format!("{}-remove-all", self.id_prefix));
             let core = self.core;
             let tracks = self.tracks;
-            let clickable = with_click(
-                btn,
-                Some(std::rc::Rc::new(move |_: &ClickEvent, _, cx| {
+            return hero_button(id, sprite::ICON_DOWNLOADED)
+                .tooltip("Rimuovi tutti i download", None)
+                .on_click(move |_: &ClickEvent, _, cx| {
                     let downloads = Arc::clone(&core.read(cx).snapshot().downloads);
                     let ids = saved_track_ids(&downloads, &tracks);
                     if !ids.is_empty() {
                         core.read(cx).downloads(DownloadsCmd::RemoveTracks(ids));
                     }
-                })),
-            );
-            return with_tooltip(clickable, "Rimuovi tutti i download", None).into_any_element();
+                })
+                .into_any_element();
         }
 
         if let Some(label) = self.download_label {
@@ -268,6 +216,12 @@ pub fn now_playing(view: &PlaybackView) -> Option<(Uuid, PlayState)> {
     play_state(view).and_then(|state| view.queue.current().map(|track| (track.id, state)))
 }
 
+/// How the list `tracks` is on air: one of its tracks is what plays. Then the key of its page pauses and resumes
+/// instead of starting it again. Pure.
+pub fn on_air(tracks: &[Track], now: Option<(Uuid, PlayState)>) -> Option<PlayState> {
+    now.and_then(|(id, state)| tracks.iter().any(|track| track.id == id).then_some(state))
+}
+
 /// The artist's name and the album's title on the row open their pages (a single has no album).
 pub fn with_links<T: EventEmitter<PageEvent>>(row: TrackRow, track: &Track, cx: &mut Context<T>) -> TrackRow {
     let artist = track.artist.id;
@@ -287,7 +241,7 @@ pub fn with_links<T: EventEmitter<PageEvent>>(row: TrackRow, track: &Track, cx: 
 /// server to turn a catalogue track into a playable one.
 pub fn prefetch(
     core: &gpui::Entity<crate::core_model::CoreModel>,
-    item: &psytify_core::api::models::SourceItem,
+    item: &SourceItem,
 ) -> impl Fn(&mut gpui::App) + 'static {
     let (core, source, id) = (core.clone(), item.source, item.id.clone());
     move |cx| {
@@ -304,7 +258,7 @@ const MENU_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// menu opens where the right click was as soon as the track arrives ([`SourceMenu::arrived`]).
 #[derive(Default)]
 pub struct SourceMenu {
-    waiting: Option<(psytify_core::snapshot::Importing, gpui::Point<gpui::Pixels>, std::time::Instant)>,
+    waiting: Option<(Importing, gpui::Point<gpui::Pixels>, std::time::Instant)>,
 }
 
 impl SourceMenu {
@@ -312,12 +266,12 @@ impl SourceMenu {
     pub fn ask(
         &mut self,
         core: &gpui::Entity<crate::core_model::CoreModel>,
-        item: &psytify_core::api::models::SourceItem,
+        item: &SourceItem,
         at: gpui::Point<gpui::Pixels>,
-        links: &psytify_core::snapshot::ImportLinks,
+        links: &ImportLinks,
         cx: &gpui::App,
     ) -> Option<super::TrackMenu> {
-        let key = psytify_core::snapshot::Importing::Source(item.source, item.id.clone());
+        let key = Importing::Source(item.source, item.id.clone());
         if let Some(track) = links.track(&key) {
             self.waiting = None;
             return Some(super::TrackMenu { track: track.clone(), at, from_playlist: None });
@@ -331,7 +285,7 @@ impl SourceMenu {
     }
 
     /// After each change of the external view: the menu that was waiting for its track, once it is there.
-    pub fn arrived(&mut self, links: &psytify_core::snapshot::ImportLinks) -> Option<super::TrackMenu> {
+    pub fn arrived(&mut self, links: &ImportLinks) -> Option<super::TrackMenu> {
         let (key, at, since) = self.waiting.as_ref()?;
         if since.elapsed() > MENU_WAIT {
             self.waiting = None;
@@ -362,7 +316,6 @@ mod tests {
     #[test]
     fn a_right_click_waits_for_its_track_then_gives_up() {
         use psytify_core::api::models::SourceKind;
-        use psytify_core::snapshot::{ImportLinks, Importing};
         let key = Importing::Source(SourceKind::YouTube, "abc".to_owned());
         let at = gpui::point(gpui::px(10.0), gpui::px(20.0));
         let mut menu = SourceMenu { waiting: Some((key.clone(), at, std::time::Instant::now())) };

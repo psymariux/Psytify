@@ -1,13 +1,13 @@
 //! Settings: a list of categories (icon, name, a one-line summary of what is set), each opening its own
 //! page with «back» (`Page::Settings(Some(section))`, so the history's Back and Forward work too): Aspetto,
-//! Riproduzione, Suono, Download, Account, Sistema, Informazioni. A category's page has groups of rows with
+//! Riproduzione, Suono, Fonti, Download, Account, Sistema, Informazioni. A category's page has groups of rows with
 //! the name and the explanation on the left and the control on the right (`SettingRow`), a separator between
 //! one group and the next.
 //!
 //! Each choice is a command to the core that already existed: quality and autoplay, sleep
 //! timer and equaliser are `PlaybackCmd`; download quality and folder and updates are
 //! `DownloadsCmd`; signing out is `SocialCmd::SignOut`; Discord and the server are among the core's fields
-//! that the frontend writes with `SettingsCmd::Store`; the interface style (`crate::style`) and motion are preferences of this
+//! that the frontend writes with `SettingsCmd::Store`; the light and the house (`crate::world`) and motion are preferences of this
 //! interface (`SettingsCmd::SaveUiPrefs`, key [`MOTION_KEY`]: follow the system, reduced or full) and
 //! applies at once to the sprite store; when following the system, the core listens to what it asks
 //! (`SettingsCmd::WatchSystemMotion`, `SettingsView::system_motion`) and [`follow_motion`] applies it live. What the
@@ -15,6 +15,10 @@
 //! On the Account page, once signed in, there is the profile: username and name
 //! (`SocialCmd::SaveProfile`; the core's notice says if a name is taken or too short),
 //! «Condividi cosa ascolti» and «Il tuo profilo»; without sign-in, «Accedi».
+//!
+//! *Fonti* selects the search catalog source (`CatalogSource`, Spotify by default) and connects the
+//! listener's Spotify library (`SpotifyCmd`): one click opens Spotify's login window and captures
+//! `sp_dc` automatically, with manual cookie paste as fallback.
 //!
 //! The page keeps a mirror of the values it shows ([`Mirror`]) and the texts ready: it rebuilds them only when
 //! a value really changes, and only then does it redraw (the summaries too). The list is GPUI's `list`
@@ -27,23 +31,31 @@ use gpui::{
     ListState, ParentElement, Render, SharedString, Styled, Subscription, Window, div, list,
 };
 use psytify_core::api::{DownloadQuality, Quality, base_host};
-use psytify_core::command::{DownloadsCmd, PlaybackCmd, SettingsCmd, SleepChoice, SocialCmd, UpdateCheck};
+use psytify_core::catalog::Load;
+use psytify_core::command::{
+    DownloadsCmd, PlaybackCmd, SettingsCmd, SleepChoice, SocialCmd, SpotifyCmd, UpdateCheck,
+};
 use psytify_core::config::{self, CoreConfig, DEFAULT_DISCORD_APP_ID};
 use psytify_core::discord::DiscordStatus;
 use psytify_core::player::eq::{self, PRESETS};
-use psytify_core::snapshot::{Account, Snapshot, SocialView, UpdateView};
+use psytify_core::snapshot::{
+    Account, Snapshot, SocialView, SpotifyLibrary, SpotifyStatus, SpotifyView, UpdateView,
+};
 use psytify_core::system_motion::{Reason, SystemMotion};
-use psytify_design::tokens::color::{TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
-use psytify_design::tokens::size::{CONTROL_H, CONTROL_H_LARGE, MENU_W};
-use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7};
+use psytify_design::identity::lacquer::PAGE;
+use psytify_design::identity::world::{Light, WORLDS};
+use psytify_design::tokens::color::TEXT_TERTIARY;
+use psytify_design::tokens::size::{CONTROL_H_LARGE, MENU_W};
+use psytify_design::tokens::space::{SPACE_3, SPACE_4, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
 use serde_json::{Map, Value};
 
 use super::page_frame::PageFrame;
-use super::page_list::{new_list, set_rows, to_top};
+use super::page_list::{ending, new_list, set_rows, to_top};
+use super::playlist_dialog::DialogRequest;
+use super::stage_face::Face;
 use super::update_banner::{Place, UpdateControl, update_line};
 use super::{Page, PageEvent};
-use crate::accent::Choice;
 use crate::components::badge::{Badge, BadgeKind};
 use crate::components::button::Button;
 use crate::components::frame::Frame;
@@ -51,19 +63,17 @@ use crate::components::indicators::{DownloadSteps, LoadingIndicator};
 use crate::components::search_field::SearchField;
 use crate::components::section::PageTitle;
 use crate::components::select::Select;
-use crate::components::setting_row::{
-    CardPlace, SettingCategory, SettingRow, setting_gap, soft_shortcut_row,
-};
+use crate::components::setting_row::{SettingCategory, SettingRow, setting_gap, shortcut_row};
 use crate::components::slider::SliderBank;
-use crate::components::swatches::{Fill, Swatch, Swatches};
+use crate::components::swatches::{Swatch, Swatches};
 use crate::components::toggle::Toggle;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::anim::MotionClock;
 use crate::md::icons::{self, Glyph};
 use crate::notices::Notice;
-use crate::style::Style;
-use crate::theme::{TypeStyle, col, dp};
+use crate::theme::{DisplayText as _, TypeStyle, col, dp, md};
+use crate::world::LIGHTS;
 use crate::zoom::ZoomPref;
 
 /// The key of the «Riduci il movimento» preference in `config.json` (among the frontends' keys):
@@ -163,12 +173,14 @@ fn motion_detail(pref: MotionPref, system: SystemMotion) -> &'static str {
 const BAND_LABELS: [&str; eq::BANDS] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
 /// The desktop shortcuts, in the order they are learned (`actions.rs`).
-const SHORTCUTS: [(&str, &[&str]); 13] = [
+const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Riproduci o metti in pausa", &["Spazio"]),
     ("Brano successivo e precedente", &["Ctrl →", "Ctrl ←"]),
     ("Cerca", &["Ctrl K"]),
     ("Coda e testo nel pannello laterale", &["Q", "T"]),
-    ("Vista immersiva", &["F"]),
+    ("Il brano a schermo intero", &["F"]),
+    #[cfg(feature = "video")]
+    ("Videoclip", &["V"]),
     ("Indietro e avanti fra le pagine", &["Alt ←", "Alt →"]),
     ("Riproduzione casuale e ripetizione", &["Ctrl S", "Ctrl R"]),
     ("Impostazioni", &["Ctrl ,"]),
@@ -189,6 +201,8 @@ pub enum Section {
     Appearance,
     Playback,
     Sound,
+    /// Where else the music can come from: the listener's Spotify library, a link.
+    Sources,
     Downloads,
     Account,
     /// The window and the system: tray, Discord, server, updates, shortcuts.
@@ -197,10 +211,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Playback,
         Self::Sound,
+        Self::Sources,
         Self::Downloads,
         Self::Account,
         Self::System,
@@ -212,6 +227,7 @@ impl Section {
             Self::Appearance => "Aspetto",
             Self::Playback => "Riproduzione",
             Self::Sound => "Suono",
+            Self::Sources => "Fonti",
             Self::Downloads => "Download",
             Self::Account => "Account",
             Self::System => "Sistema",
@@ -224,6 +240,7 @@ impl Section {
             Self::Appearance => icons::PALETTE,
             Self::Playback => icons::PLAY_CIRCLE,
             Self::Sound => icons::TUNE,
+            Self::Sources => icons::LIBRARY_MUSIC,
             Self::Downloads => icons::DOWNLOAD_FOR_OFFLINE,
             Self::Account => icons::PERSON,
             Self::System => icons::SETTINGS,
@@ -237,6 +254,7 @@ impl Section {
             "appearance" => Self::Appearance,
             "playback" => Self::Playback,
             "sound" => Self::Sound,
+            "sources" => Self::Sources,
             "downloads" => Self::Downloads,
             "account" => Self::Account,
             "system" => Self::System,
@@ -261,16 +279,32 @@ enum Row {
     Quality,
     Autoplay,
     VideoInsteadOfLyrics,
+    /// What the full screen's picture is.
+    StageFace,
     Sleep,
+    ClickSound,
     CloseToTray,
     Zoom,
-    Style,
-    Colour,
+    Light,
+    House,
     ReduceMotion,
     EqEnabled,
     EqAuto,
     EqPreset,
     EqBands,
+    /// Choice of song/catalog search source (Spotify by default, or the Psytify server catalog).
+    CatalogSource,
+    /// What connecting Spotify gives, before the steps.
+    Spotify,
+    /// One-click Spotify login window, plus manual `sp_dc` cookie paste fallback.
+    SpotifyLogin,
+    SpotifyCookie,
+    SpotifyWait,
+    /// Who is connected, and what was found.
+    SpotifyAccount,
+    SpotifyLibrary,
+    /// A playlist from the link of a streaming service.
+    ImportLink,
     DownloadQuality,
     Folder,
     Space,
@@ -291,13 +325,13 @@ enum Row {
 }
 
 /// The rows of the category list (`None`) or of a category, in display order. Pure.
-fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
+fn plan(section: Option<Section>, profile: ProfileForm, spotify: &SpotifyShown) -> Vec<Row> {
     let Some(section) = section else { return Section::ALL.iter().copied().map(Row::Category).collect() };
     match section {
         Section::Appearance => vec![
             Row::Heading("Interfaccia"),
-            Row::Style,
-            Row::Colour,
+            Row::Light,
+            Row::House,
             Row::Gap,
             Row::Heading("Movimento"),
             Row::ReduceMotion,
@@ -312,10 +346,26 @@ fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
             Row::Heading("Riproduzione"),
             Row::Autoplay,
             Row::VideoInsteadOfLyrics,
+            Row::StageFace,
             Row::Sleep,
         ],
         Section::Sound => {
             vec![Row::Heading("Equalizzatore"), Row::EqEnabled, Row::EqAuto, Row::EqPreset, Row::EqBands]
+        }
+        Section::Sources => {
+            let mut rows = vec![
+                Row::Heading("Ricerca e catalogo"),
+                Row::CatalogSource,
+                Row::Gap,
+                Row::Heading("Spotify"),
+            ];
+            rows.extend_from_slice(match spotify {
+                SpotifyShown::Off => &[Row::Spotify, Row::SpotifyLogin, Row::SpotifyCookie][..],
+                SpotifyShown::Waiting => &[Row::SpotifyWait],
+                SpotifyShown::On { .. } => &[Row::SpotifyAccount, Row::SpotifyLibrary],
+            });
+            rows.extend([Row::Gap, Row::Heading("Da un link"), Row::ImportLink]);
+            rows
         }
         Section::Downloads => {
             vec![Row::Heading("Download"), Row::DownloadQuality, Row::Folder, Row::Space]
@@ -334,7 +384,7 @@ fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
             rows
         }
         Section::System => {
-            let mut rows = vec![Row::Heading("Finestra"), Row::CloseToTray];
+            let mut rows = vec![Row::Heading("Finestra"), Row::CloseToTray, Row::ClickSound];
             rows.extend([
                 Row::Gap,
                 Row::Heading("Discord"),
@@ -356,6 +406,58 @@ fn plan(section: Option<Section>, profile: ProfileForm) -> Vec<Row> {
             rows
         }
     }
+}
+
+/// Spotify's web player, where the listener copies their `sp_dc` cookie.
+const SPOTIFY_WEB: &str = "https://open.spotify.com";
+
+/// The Spotify account as the page shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SpotifyShown {
+    #[default]
+    Off,
+    /// Exchanging the cookie for a web-player token.
+    Waiting,
+    On {
+        name: String,
+        library: LibraryShown,
+    },
+}
+
+/// What was found on Spotify.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LibraryShown {
+    Reading,
+    Failed(String),
+    /// «4 playlist · 12 album · 132 brani che ti piacciono».
+    Found(String),
+}
+
+impl SpotifyShown {
+    fn of(view: &SpotifyView) -> Self {
+        match view.status {
+            SpotifyStatus::Off => Self::Off,
+            SpotifyStatus::Waiting => Self::Waiting,
+            SpotifyStatus::On => Self::On {
+                name: view.account.as_ref().map(|account| account.name.clone()).unwrap_or_default(),
+                library: match &view.library {
+                    Load::Idle | Load::Loading => LibraryShown::Reading,
+                    Load::Failed(err) => LibraryShown::Failed(err.to_string()),
+                    Load::Ready(library) => LibraryShown::Found(found(library)),
+                },
+            },
+        }
+    }
+}
+
+/// What there is of the listener on Spotify, in a line. Pure.
+fn found(library: &SpotifyLibrary) -> String {
+    let playlists = library.playlists.iter().filter(|set| set.open).count();
+    let liked = match library.liked {
+        1 => "1 brano che ti piace".to_owned(),
+        liked => format!("{liked} brani che ti piacciono"),
+    };
+    format!("{playlists} playlist · {} album · {liked}", library.albums.len())
 }
 
 /// The profile form on the Account page.
@@ -412,6 +514,8 @@ struct Mirror {
     autoplay: bool,
     /// «Videoclip al posto della copertina» (D-027; the config key keeps its first name, `video_instead_of_lyrics`).
     video_instead_of_lyrics: bool,
+    /// What the full screen's picture is, by choice.
+    face: Face,
     sleep: Option<SleepChoice>,
     eq: eq::Settings,
     auto_eq_gains: Option<[f32; eq::BANDS]>,
@@ -420,6 +524,8 @@ struct Mirror {
     saved: usize,
     used_bytes: u64,
     update: UpdateView,
+    catalog_source: psytify_core::config::CatalogSource,
+    spotify: SpotifyShown,
     account: AccountShown,
     profile_form: ProfileForm,
     profile: Option<SavedProfile>,
@@ -432,8 +538,10 @@ struct Mirror {
     system_motion: SystemMotion,
     zoom: ZoomPref,
     close_to_tray: bool,
-    style: Style,
-    accent: Choice,
+    click_sound: bool,
+    light: Light,
+    /// Psytify's own world (index in `WORLDS`).
+    house: usize,
 }
 
 impl Mirror {
@@ -453,6 +561,7 @@ impl Mirror {
             quality: snapshot.playback.quality,
             autoplay: snapshot.playback.autoplay,
             video_instead_of_lyrics: config.video_instead_of_lyrics,
+            face: Face::saved(&snapshot.settings.ui),
             sleep: snapshot.playback.sleep.map(|timer| timer.choice),
             eq: snapshot.playback.equalizer,
             auto_eq_gains: snapshot.playback.auto_eq_gains,
@@ -461,6 +570,8 @@ impl Mirror {
             saved: snapshot.downloads.saved.len(),
             used_bytes: snapshot.downloads.used_bytes,
             update: update.clone(),
+            catalog_source: config.catalog_source,
+            spotify: SpotifyShown::of(&snapshot.spotify),
             account: AccountShown::of(&social.account),
             profile_form,
             profile,
@@ -473,8 +584,9 @@ impl Mirror {
             system_motion: snapshot.settings.system_motion,
             zoom: ZoomPref::read(&snapshot.settings.ui),
             close_to_tray: crate::life::close_to_tray(&snapshot.settings.ui),
-            style: Style::read(&snapshot.settings.ui),
-            accent: Choice::read(&snapshot.settings.ui),
+            click_sound: crate::life::click_sound(&snapshot.settings.ui),
+            light: crate::world::saved_light(&snapshot.settings.ui),
+            house: crate::world::saved_house(&snapshot.settings.ui),
         }
     }
 }
@@ -539,6 +651,11 @@ fn sleep_notice(choice: Option<SleepChoice>) -> String {
 }
 
 /// The explanation of the listening quality.
+/// What the full screen can show, with the clips on or off.
+fn stage_faces(clips: bool) -> Vec<Face> {
+    Face::ALL.into_iter().filter(|face| face.possible(clips)).collect()
+}
+
 fn quality_detail(quality: Quality) -> &'static str {
     match quality {
         Quality::Lossless => {
@@ -655,7 +772,11 @@ fn summary(section: Section, m: &Mirror, update: &str) -> String {
                 MotionPref::Reduce => "ridotto",
                 MotionPref::Full => "completo",
             };
-            format!("{} · movimento {motion} · dimensione {}", m.style.label(), m.zoom.label().to_lowercase())
+            format!(
+                "{} · movimento {motion} · dimensione {}",
+                crate::world::light_label(m.light),
+                m.zoom.label().to_lowercase()
+            )
         }
         Section::Playback => {
             let auto = if m.autoplay { "riproduzione automatica" } else { "si ferma a fine coda" };
@@ -673,6 +794,17 @@ fn summary(section: Section, m: &Mirror, update: &str) -> String {
             } else {
                 let preset = preset_index(&m.eq.gains).and_then(|ix| PRESETS.get(ix)).map(|(name, _)| *name);
                 format!("Equalizzatore acceso · {}", preset.unwrap_or("personalizzato"))
+            }
+        }
+        Section::Sources => {
+            let source = m.catalog_source.label();
+            match &m.spotify {
+                SpotifyShown::Off => format!("{source} · account Spotify non collegato"),
+                SpotifyShown::Waiting => format!("{source} · in attesa di Spotify…"),
+                SpotifyShown::On { name, library: LibraryShown::Found(found) } => {
+                    format!("{source} · {name} · {found}")
+                }
+                SpotifyShown::On { name, .. } => format!("{source} · Spotify: {name}"),
             }
         }
         Section::Downloads => {
@@ -725,16 +857,19 @@ pub struct SettingsPage {
     server: Entity<SearchField>,
     /// The Discord Application ID field.
     discord_id: Entity<SearchField>,
+    /// The `sp_dc` cookie of the listener's browser session on Spotify (masked).
+    spotify_cookie: Entity<SearchField>,
     /// The profile fields: username and name.
     handle: Entity<SearchField>,
     name: Entity<SearchField>,
     quality_options: Vec<SharedString>,
+    catalog_source_options: Vec<SharedString>,
     download_options: Vec<SharedString>,
     sleep_options: Vec<SharedString>,
     preset_options: Vec<SharedString>,
     motion_options: Vec<SharedString>,
     zoom_options: Vec<SharedString>,
-    style_options: Vec<SharedString>,
+    light_options: Vec<SharedString>,
     version: SharedString,
     _changes: Subscription,
 }
@@ -770,6 +905,18 @@ impl SettingsPage {
                     submit_id.update(cx, |page, cx| page.apply_discord_id(&text, cx)).ok();
                 })
         });
+        let submit_cookie = page.clone();
+        let spotify_cookie = cx.new(|cx| {
+            SearchField::new("settings-spotify-cookie", "Cookie sp_dc", cx)
+                .masked()
+                .max_chars(1024)
+                .on_submit(move |_, _, cx| {
+                    let page = submit_cookie.clone();
+                    cx.defer(move |cx| {
+                        page.update(cx, |page, cx| page.connect_spotify(cx)).ok();
+                    });
+                })
+        });
         let saved = mirror.profile.clone().unwrap_or_default();
         let (save_handle, save_name) = (page.clone(), page.clone());
         let handle = cx.new(|cx| {
@@ -800,7 +947,7 @@ impl SettingsPage {
                     });
                 })
         });
-        let rows = plan(None, mirror.profile_form);
+        let rows = plan(None, mirror.profile_form, &mirror.spotify);
         let list = new_list(rows.len());
         let texts = Texts::of(&mirror);
         let _ = page;
@@ -814,9 +961,14 @@ impl SettingsPage {
             rows,
             server,
             discord_id,
+            spotify_cookie,
             handle,
             name,
             quality_options: vec!["Lossless".into(), "Standard".into()],
+            catalog_source_options: psytify_core::config::CatalogSource::ALL
+                .iter()
+                .map(|source| SharedString::from(source.label()))
+                .collect(),
             download_options: DownloadQuality::ALL
                 .iter()
                 .map(|quality| SharedString::from(format!("{} · {}", quality.label(), quality.detail())))
@@ -828,7 +980,10 @@ impl SettingsPage {
                 .into_iter()
                 .map(|pref| SharedString::from(pref.label()))
                 .collect(),
-            style_options: Style::ALL.iter().map(|style| SharedString::from(style.label())).collect(),
+            light_options: LIGHTS
+                .iter()
+                .map(|light| SharedString::from(crate::world::light_label(*light)))
+                .collect(),
             version: format!(
                 "Versione {}",
                 psytify_core::api::update::BUILD_TAG.unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -839,7 +994,7 @@ impl SettingsPage {
     }
 
     fn refresh(&mut self, core: &Entity<CoreModel>, changed: Changed, cx: &mut Context<Self>) {
-        if !(changed.playback || changed.downloads || changed.settings || changed.social) {
+        if !(changed.playback || changed.downloads || changed.settings || changed.social || changed.spotify) {
             return;
         }
         let snapshot = core.read(cx).snapshot();
@@ -868,7 +1023,7 @@ impl SettingsPage {
         }
         self.texts = Texts::of(&mirror);
         self.mirror = mirror;
-        self.rows = plan(self.section, self.mirror.profile_form);
+        self.rows = plan(self.section, self.mirror.profile_form, &self.mirror.spotify);
         // The rows are all measured again (there are few): a changed explanation can change the height.
         set_rows(&self.list, self.rows.len());
         cx.notify();
@@ -891,7 +1046,7 @@ impl SettingsPage {
     pub fn show(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
         if section != self.section {
             self.section = section;
-            self.rows = plan(section, self.mirror.profile_form);
+            self.rows = plan(section, self.mirror.profile_form, &self.mirror.spotify);
             set_rows(&self.list, self.rows.len());
             to_top(&self.list);
             cx.notify();
@@ -913,6 +1068,14 @@ impl SettingsPage {
         let mut config = (*core.snapshot().settings.config).clone();
         change(&mut config);
         core.settings(SettingsCmd::Store(Box::new(config)));
+    }
+
+    fn set_catalog_source(&mut self, source: psytify_core::config::CatalogSource, cx: &mut Context<Self>) {
+        if source == self.mirror.catalog_source {
+            return;
+        }
+        self.notice(Notice::info(format!("Fonte catalogo: {}", source.label())), cx);
+        self.store(move |config| config.catalog_source = source, cx);
     }
 
     fn set_quality(&mut self, quality: Quality, cx: &mut Context<Self>) {
@@ -942,28 +1105,28 @@ impl SettingsPage {
         self.take(mirror, cx);
     }
 
-    /// «Stile»: saved with the frontend preferences and applied at once (the publication applies it again,
-    /// which changes nothing).
-    fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
-        if style == self.mirror.style {
+    /// «Luce»: saved with the frontend preferences and applied at once (the publication applies it again, which
+    /// changes nothing).
+    fn set_light(&mut self, light: Light, cx: &mut Context<Self>) {
+        if light == self.mirror.light {
             return;
         }
-        self.core.read(cx).settings(SettingsCmd::SaveUiPrefs(style.prefs()));
-        crate::style::apply(style, cx);
+        self.core.read(cx).settings(SettingsCmd::SaveUiPrefs(crate::world::light_prefs(light)));
+        crate::world::apply_light(light, cx);
         let mut mirror = self.mirror.clone();
-        mirror.style = style;
+        mirror.light = light;
         self.take(mirror, cx);
     }
 
-    /// «Colore»: saved with the frontend preferences and applied at once.
-    fn set_accent(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        if choice == self.mirror.accent {
+    /// «Colore di casa»: saved with the frontend preferences and applied at once.
+    fn set_house(&mut self, house: usize, cx: &mut Context<Self>) {
+        if house == self.mirror.house {
             return;
         }
-        self.core.read(cx).settings(SettingsCmd::SaveUiPrefs(choice.prefs()));
-        crate::accent::apply(choice, cx);
+        self.core.read(cx).settings(SettingsCmd::SaveUiPrefs(crate::world::house_prefs(house)));
+        crate::world::apply_house(house, cx);
         let mut mirror = self.mirror.clone();
-        mirror.accent = choice;
+        mirror.house = house;
         self.take(mirror, cx);
     }
 
@@ -1005,7 +1168,7 @@ impl SettingsPage {
             return div()
                 .w_full()
                 .pb(dp(SPACE_5))
-                .child(PageTitle::screen("Impostazioni").plain().margin(margin))
+                .child(PageTitle::screen("Impostazioni").margin(margin))
                 .into_any_element();
         };
         use crate::theme::md::{self, MdText};
@@ -1033,7 +1196,7 @@ impl SettingsPage {
                             .child("Impostazioni"),
                     ),
             )
-            .child(PageTitle::screen(section.label()).plain().margin(margin))
+            .child(PageTitle::screen(section.label()).margin(margin))
             .into_any_element()
     }
 
@@ -1056,17 +1219,17 @@ impl SettingsPage {
             return self.frame.wrap(header, 0, window);
         }
         let section = 1 + self.rows.iter().take(ix).filter(|row| matches!(row, Row::Heading(_))).count();
-        let element = match self.rows.get(ix - 1).copied() {
-            // Rows carry `SPACE_6` each side: the rest of the frame margin goes around them.
-            Some(row @ (Row::Heading(_) | Row::Category(_))) => self.row(row, window, cx),
-            Some(row) => div()
-                .w_full()
-                .px(dp((self.frame.margin() - SPACE_6).max(0.0)))
-                .child(self.row(row, window, cx))
-                .into_any_element(),
+        let on_table = |row: &Row| matches!(row, Row::Heading(_) | Row::Gap);
+        let at = ix - 1;
+        let element = match self.rows.get(at).copied() {
+            Some(row) if on_table(&row) => self.row(row, window, cx),
+            Some(row) => {
+                let content = self.row(row, window, cx);
+                self.frame.slab_row(&self.rows, at, |row| !on_table(row), content)
+            }
             None => div().into_any_element(),
         };
-        self.frame.wrap(element, section, window)
+        self.frame.wrap(ending(element, ix == self.rows.len()), section, window)
     }
 
     fn row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1081,52 +1244,38 @@ impl SettingsPage {
                     section.label(),
                     self.texts.summaries.get(ix).cloned().unwrap_or_default(),
                 )
-                .place(CardPlace { first: ix == 0, last: ix + 1 == Section::ALL.len() })
-                .soft()
-                .margin(margin)
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(PageEvent::Open(Page::Settings(Some(section))))
                 }))
                 .into_any_element()
             }
-            Row::Style => {
-                let current = Style::ALL.iter().position(|style| *style == m.style);
-                SettingRow::new("Stile")
-                    .description(m.style.detail())
+            Row::Light => {
+                let current = LIGHTS.iter().position(|light| *light == m.light);
+                SettingRow::new("Luce")
+                    .description(crate::world::light_detail(m.light))
                     .control(
-                        Select::new("set-style", self.style_options.clone(), current)
-                            .pill()
+                        Select::new("set-light", self.light_options.clone(), current)
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
-                                if let Some(style) = Style::ALL.get(ix) {
-                                    this.set_style(*style, cx);
+                                if let Some(light) = LIGHTS.get(ix) {
+                                    this.set_light(*light, cx);
                                 }
                             }, cx)),
                     )
                     .into_any_element()
             }
-            Row::Colour => {
-                let choices: Vec<Choice> = Choice::all().collect();
-                let items = choices
+            Row::House => {
+                let items = WORLDS
                     .iter()
-                    .map(|choice| Swatch {
-                        label: choice.label().into(),
-                        fill: crate::accent::swatch(choice.index())
-                            .map_or(Fill::Glyph(icons::ALBUM), Fill::Colour),
-                    })
+                    .map(|world| Swatch { label: world.label.into(), fill: world.ground, ink: world.ink })
                     .collect();
-                let current = choices.iter().position(|choice| *choice == m.accent);
-                SettingRow::new("Colore")
-                    .description(match m.accent.index() {
-                        0 => "Psytify: un accento caldo e discreto, solo dove serve.".to_owned(),
-                        _ => format!("{}: tutta l'app usa questo colore.", m.accent.label()),
-                    })
-                    .control(Swatches::new("set-accent", items, current).on_select(self.select(
-                        move |this, ix, cx| {
-                            if let Some(choice) = choices.get(ix) {
-                                this.set_accent(*choice, cx);
-                            }
-                        },
+                SettingRow::new("Colore di casa")
+                    .description(format!(
+                        "{}. Ogni disco apre comunque il mondo della sua copertina.",
+                        crate::world::of(m.house).label
+                    ))
+                    .control(Swatches::new("set-house", items, Some(m.house)).on_select(self.select(
+                        |this, ix, cx| this.set_house(ix, cx),
                         cx,
                     )))
                     .into_any_element()
@@ -1141,7 +1290,6 @@ impl SettingsPage {
                     .description(quality_detail(m.quality))
                     .control(
                         Select::new("set-quality", self.quality_options.clone(), Some(current))
-                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 let quality = if ix == 0 { Quality::Lossless } else { Quality::Standard };
@@ -1178,11 +1326,27 @@ impl SettingsPage {
                     },
                 )))
                 .into_any_element(),
+            Row::StageFace => {
+                let faces = stage_faces(m.video_instead_of_lyrics);
+                let current = faces.iter().position(|face| *face == m.face.shown(m.video_instead_of_lyrics));
+                let labels: Vec<SharedString> = faces.iter().map(|face| face.label().into()).collect();
+                SettingRow::new("A schermo intero")
+                    .description("Il giradischi, il videoclip su tutto lo schermo o la scena 3D. Si cambia anche da lì, in alto.")
+                    .control(
+                        Select::new("set-stage", labels, current)
+                            .min_width(MENU_W / 2.0)
+                            .on_select(self.select(|this, ix, cx| {
+                                if let Some(face) = stage_faces(this.mirror.video_instead_of_lyrics).get(ix) {
+                                    this.core.read(cx).settings(SettingsCmd::SaveUiPrefs(face.prefs()));
+                                }
+                            }, cx)),
+                    )
+                    .into_any_element()
+            }
             Row::Sleep => SettingRow::new("Timer di spegnimento")
                 .description("Ferma la musica dopo un tempo o alla fine del brano.")
                 .control(
                     Select::new("set-sleep", self.sleep_options.clone(), Some(sleep_index(m.sleep)))
-                        .pill()
                         .min_width(MENU_W / 2.0)
                         .on_select(self.select(|this, ix, cx| {
                             let choice = ix.checked_sub(1).and_then(|ix| SleepChoice::ALL.get(ix).copied());
@@ -1202,6 +1366,15 @@ impl SettingsPage {
                     },
                 )))
                 .into_any_element(),
+            Row::ClickSound => SettingRow::new("Suono dei pulsanti")
+                .description("Un tocco discreto quando premi pulsanti e selezioni.")
+                .control(Toggle::new("set-click-sound", m.click_sound).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        let on = !this.mirror.click_sound;
+                        this.core.read(cx).settings(SettingsCmd::SaveUiPrefs(crate::life::click_sound_prefs(on)));
+                    },
+                )))
+                .into_any_element(),
             Row::Zoom => {
                 let current = ZoomPref::options().iter().position(|pref| *pref == m.zoom);
                 SettingRow::new("Dimensione dell'interfaccia")
@@ -1210,7 +1383,6 @@ impl SettingsPage {
                     )
                     .control(
                         Select::new("set-zoom", self.zoom_options.clone(), current)
-                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(pref) = ZoomPref::options().get(ix) {
@@ -1226,7 +1398,6 @@ impl SettingsPage {
                     .description(self.texts.motion_detail.clone())
                     .control(
                         Select::new("set-motion", self.motion_options.clone(), current)
-                            .pill()
                             .min_width(MENU_W / 2.0)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(pref) = MotionPref::ALL.get(ix) {
@@ -1273,7 +1444,6 @@ impl SettingsPage {
                             self.preset_options.clone(),
                             if auto_active { None } else { preset_index(&m.eq.gains) },
                         )
-                        .pill()
                         .placeholder(if auto_active { "Automatico" } else { "Personalizzato" })
                         .disabled(auto_active)
                         .min_width(MENU_W / 2.0)
@@ -1292,7 +1462,6 @@ impl SettingsPage {
                     .description(self.texts.download_detail.clone())
                     .control(
                         Select::new("set-download", self.download_options.clone(), current)
-                            .pill()
                             .min_width(MENU_W * 0.75)
                             .on_select(self.select(|this, ix, cx| {
                                 if let Some(quality) = DownloadQuality::ALL.get(ix) {
@@ -1315,6 +1484,45 @@ impl SettingsPage {
                 )))
                 .into_any_element(),
             Row::Account => self.account(cx),
+            Row::CatalogSource => {
+                use psytify_core::config::CatalogSource;
+                let current = usize::from(m.catalog_source == CatalogSource::Server);
+                SettingRow::new("Fonte per i brani")
+                    .description(match m.catalog_source {
+                        CatalogSource::Spotify => {
+                            "Spotify (predefinito): cerca brani, album e playlist su Spotify anche senza accesso; \
+                             l'audio arriva sempre dal tuo server."
+                        }
+                        CatalogSource::Server => {
+                            "Catalogo server: usa la ricerca e i metadati integrati del tuo server Psytify."
+                        }
+                    })
+                    .control(
+                        Select::new("set-catalog-source", self.catalog_source_options.clone(), Some(current))
+                            .min_width(MENU_W / 2.0)
+                            .on_select(self.select(
+                                |this, ix, cx| {
+                                    let source =
+                                        if ix == 0 { CatalogSource::Spotify } else { CatalogSource::Server };
+                                    this.set_catalog_source(source, cx);
+                                },
+                                cx,
+                            )),
+                    )
+                    .into_any_element()
+            }
+            Row::Spotify
+            | Row::SpotifyLogin
+            | Row::SpotifyCookie
+            | Row::SpotifyWait
+            | Row::SpotifyAccount
+            | Row::SpotifyLibrary => self.spotify(row, cx),
+            Row::ImportLink => SettingRow::new("Porta qui una playlist")
+                .description("Basta il link: Spotify, YouTube, Deezer o SoundCloud.")
+                .control(Button::new("set-import", "Incolla un link").secondary().on_click(cx.listener(
+                    |_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Dialog(DialogRequest::ImportLink)),
+                )))
+                .into_any_element(),
             Row::OwnProfile => {
                 let handle = self.mirror.profile.as_ref().map(|p| p.handle.clone()).unwrap_or_default();
                 SettingRow::new("Il tuo profilo")
@@ -1366,11 +1574,11 @@ impl SettingsPage {
                 )))
                 .into_any_element(),
             Row::DiscordId => self.discord_id_row(cx),
-            Row::About => self.about(window),
+            Row::About => self.about(),
             Row::Server => self.server_row(cx),
             Row::Update => self.update(cx),
             Row::Shortcut(ix) => match SHORTCUTS.get(ix) {
-                Some((what, keys)) => soft_shortcut_row(*what, keys).into_any_element(),
+                Some((what, keys)) => shortcut_row(*what, keys).into_any_element(),
                 None => div().into_any_element(),
             },
             Row::Credit(ix) => match CREDITS.get(ix) {
@@ -1455,30 +1663,131 @@ impl SettingsPage {
         }
     }
 
-    /// Nastro, the name in pixel type and the version.
-    fn about(&self, _window: &mut Window) -> AnyElement {
+    /// Takes the pasted `sp_dc` cookie from the masked field and asks the core to connect.
+    fn connect_spotify(&mut self, cx: &mut Context<Self>) {
+        let cookie = self.spotify_cookie.update(cx, SearchField::take);
+        self.core.read(cx).spotify(SpotifyCmd::Connect { cookie: psytify_core::auth::Secret::new(cookie) });
+    }
+
+    /// The rows of *Fonti* › Spotify.
+    fn spotify(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            Row::SpotifyLogin => SettingRow::new("Accedi con Spotify")
+                .description(
+                    "Apre la finestra di accesso a Spotify e collega il tuo account automaticamente appena entri.",
+                )
+                .control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(SPACE_3))
+                        .child(Button::new("set-spotify-login", "Accedi con Spotify").primary().on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.core.read(cx).spotify(SpotifyCmd::Login);
+                            }),
+                        ))
+                        .child(Button::new("set-spotify-web", "Apri nel browser").secondary().on_click(
+                            |_, _, _| {
+                                psytify_core::platform::open_url(SPOTIFY_WEB);
+                            },
+                        )),
+                )
+                .into_any_element(),
+            Row::SpotifyCookie => SettingRow::new("Oppure incolla il cookie sp_dc")
+                .description("Alternativa manuale: resta solo su questo computer, il server non lo vede mai.")
+                .control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(SPACE_3))
+                        .child(div().w(dp(MENU_W)).child(self.spotify_cookie.clone()))
+                        .child(Button::new("set-spotify-connect", "Collega").secondary().on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.connect_spotify(cx);
+                            }),
+                        )),
+                )
+                .into_any_element(),
+            Row::SpotifyWait => SettingRow::new("Accesso a Spotify in corso…")
+                .description("Completa l'accesso nella finestra di Spotify: Psytify si collegherà da solo.")
+                .control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(SPACE_4))
+                        .child(crate::md::progress::Spinner::new())
+                        .child(Button::new("set-spotify-cancel", "Annulla").secondary().on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.core.read(cx).spotify(SpotifyCmd::Cancel);
+                            }),
+                        )),
+                )
+                .into_any_element(),
+            Row::SpotifyAccount => {
+                let SpotifyShown::On { name, .. } = &self.mirror.spotify else {
+                    return div().into_any_element();
+                };
+                SettingRow::new(format!("Collegato come {name}"))
+                    .description("Psytify legge soltanto: non cambia nulla nel tuo Spotify.")
+                    .control(Button::new("set-spotify-off", "Scollega").secondary().on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.core.read(cx).spotify(SpotifyCmd::Disconnect),
+                    )))
+                    .into_any_element()
+            }
+            Row::SpotifyLibrary => {
+                let SpotifyShown::On { library, .. } = &self.mirror.spotify else {
+                    return div().into_any_element();
+                };
+                let (line, failed) = match library {
+                    LibraryShown::Reading => ("Leggo la tua libreria…".to_owned(), false),
+                    LibraryShown::Failed(why) => (why.clone(), true),
+                    LibraryShown::Found(found) => (found.clone(), false),
+                };
+                let reading = *library == LibraryShown::Reading;
+                let refresh = Button::new("set-spotify-refresh", "Aggiorna")
+                    .secondary()
+                    .loading(reading)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.core.read(cx).spotify(SpotifyCmd::Refresh);
+                    }));
+                let open = Button::new("set-spotify-open", "Apri").primary().on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PageEvent::Open(Page::Library))),
+                );
+                SettingRow::new("La trovi in Libreria")
+                    .description(line)
+                    .error(failed)
+                    .control(div().flex().items_center().gap(dp(SPACE_3)).child(refresh).child(open))
+                    .into_any_element()
+            }
+            _ => SettingRow::new("La tua libreria di Spotify, qui")
+                .description(
+                    "Playlist, album salvati, Mi piace e i più ascoltati. Da Spotify arrivano solo i titoli: \
+                     la musica la trova il tuo server.",
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// The mark, the name and the version.
+    fn about(&self) -> AnyElement {
         div()
             .w_full()
             .flex()
             .items_center()
-            .gap(dp(SPACE_6))
-            .px(dp(SPACE_6))
-            .pt(dp(SPACE_5))
-            .pb(dp(SPACE_3))
-            .child(crate::md::brand::mark(64.0))
+            .gap(dp(SPACE_5))
+            .px(dp(SPACE_5))
+            .py(dp(SPACE_5))
+            .child(crate::md::brand::mark(72.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(dp(SPACE_3))
-                    .child(div().text_color(col(TEXT_PRIMARY)).child("Psytify").pixel_type(false))
-                    .child(div().text_color(col(TEXT_SECONDARY)).child(self.version.clone()).pixel_type(true))
-                    .child(
-                        div()
-                            .type_role(TYPE_BODY)
-                            .text_color(col(TEXT_SECONDARY))
-                            .child("Player desktop per il catalogo Psytify."),
-                    ),
+                    .gap(dp(2.0))
+                    .child(div().display(PAGE).text_color(md::on_surface()).child("Psytify"))
+                    .child(div().type_role(TYPE_BODY).text_color(md::soft()).child(format!(
+                        "Versione {}. Il lettore da scrivania del catalogo Psytify.",
+                        self.version
+                    ))),
             )
             .into_any_element()
     }
@@ -1488,7 +1797,7 @@ impl SettingsPage {
             .flex()
             .items_center()
             .gap(dp(SPACE_3))
-            .child(div().w(dp(MENU_W)).h(dp(CONTROL_H)).child(self.server.clone()))
+            .child(div().w(dp(MENU_W)).child(self.server.clone()))
             .child(Button::new("set-server-use", "Usa").secondary().on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     let text = this.server.read(cx).text().to_owned();
@@ -1513,7 +1822,7 @@ impl SettingsPage {
             .flex()
             .items_center()
             .gap(dp(SPACE_3))
-            .child(div().w(dp(MENU_W)).h(dp(CONTROL_H)).child(self.discord_id.clone()))
+            .child(div().w(dp(MENU_W)).child(self.discord_id.clone()))
             .child(Button::new("set-discord-id-use", "Usa").secondary().on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     let text = this.discord_id.read(cx).text().to_owned();
@@ -1613,8 +1922,6 @@ impl Render for SettingsPage {
         div()
             .relative()
             .size_full()
-            .bg(crate::theme::md::window())
-            .pb(dp(SPACE_7))
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame))
             .child(
                 list(
@@ -1632,14 +1939,14 @@ mod tests {
 
     #[test]
     fn the_list_has_every_category_and_each_category_its_groups() {
-        let list = plan(None, ProfileForm::Saved);
+        let list = plan(None, ProfileForm::Saved, &SpotifyShown::Off);
         assert_eq!(list, Section::ALL.iter().copied().map(Row::Category).collect::<Vec<_>>());
         assert_eq!(
-            plan(Some(Section::Appearance), ProfileForm::None),
+            plan(Some(Section::Appearance), ProfileForm::None, &SpotifyShown::Off),
             vec![
                 Row::Heading("Interfaccia"),
-                Row::Style,
-                Row::Colour,
+                Row::Light,
+                Row::House,
                 Row::Gap,
                 Row::Heading("Movimento"),
                 Row::ReduceMotion,
@@ -1648,14 +1955,20 @@ mod tests {
                 Row::Zoom,
             ]
         );
-        assert_eq!(plan(Some(Section::Playback), ProfileForm::None)[1], Row::Quality);
-        assert_eq!(plan(Some(Section::Sound), ProfileForm::None).last(), Some(&Row::EqBands));
-        assert_eq!(plan(Some(Section::Downloads), ProfileForm::None)[1], Row::DownloadQuality);
-        let system = plan(Some(Section::System), ProfileForm::None);
-        assert_eq!(&system[..2], &[Row::Heading("Finestra"), Row::CloseToTray]);
+        assert_eq!(plan(Some(Section::Playback), ProfileForm::None, &SpotifyShown::Off)[1], Row::Quality);
+        assert_eq!(
+            plan(Some(Section::Sound), ProfileForm::None, &SpotifyShown::Off).last(),
+            Some(&Row::EqBands)
+        );
+        assert_eq!(
+            plan(Some(Section::Downloads), ProfileForm::None, &SpotifyShown::Off)[1],
+            Row::DownloadQuality
+        );
+        let system = plan(Some(Section::System), ProfileForm::None, &SpotifyShown::Off);
+        assert_eq!(&system[..3], &[Row::Heading("Finestra"), Row::CloseToTray, Row::ClickSound]);
         assert!(system.contains(&Row::Server) && system.contains(&Row::Update));
         assert_eq!(system.iter().filter(|row| matches!(row, Row::Shortcut(_))).count(), SHORTCUTS.len());
-        let about = plan(Some(Section::About), ProfileForm::None);
+        let about = plan(Some(Section::About), ProfileForm::None, &SpotifyShown::Off);
         assert_eq!(about[0], Row::About);
         assert_eq!(about.last(), Some(&Row::Credit(CREDITS.len() - 1)));
         assert_eq!(
@@ -1670,23 +1983,29 @@ mod tests {
     fn every_setting_is_reachable_from_one_category() {
         let all: Vec<Row> = Section::ALL
             .iter()
-            .flat_map(|section| plan(Some(*section), ProfileForm::Saved))
+            .flat_map(|section| plan(Some(*section), ProfileForm::Saved, &SpotifyShown::Off))
             .filter(|row| !matches!(row, Row::Heading(_) | Row::Gap | Row::Shortcut(_) | Row::Credit(_)))
             .collect();
         for row in [
             Row::Quality,
             Row::Autoplay,
             Row::VideoInsteadOfLyrics,
+            Row::StageFace,
             Row::Sleep,
             Row::CloseToTray,
+            Row::ClickSound,
             Row::Zoom,
-            Row::Style,
-            Row::Colour,
+            Row::Light,
+            Row::House,
             Row::ReduceMotion,
             Row::EqEnabled,
             Row::EqAuto,
             Row::EqPreset,
             Row::EqBands,
+            Row::CatalogSource,
+            Row::SpotifyLogin,
+            Row::SpotifyCookie,
+            Row::ImportLink,
             Row::DownloadQuality,
             Row::Folder,
             Row::Space,
@@ -1708,6 +2027,7 @@ mod tests {
                 Section::Appearance => "appearance",
                 Section::Playback => "playback",
                 Section::Sound => "sound",
+                Section::Sources => "sources",
                 Section::Downloads => "downloads",
                 Section::Account => "account",
                 Section::System => "system",
@@ -1719,7 +2039,7 @@ mod tests {
 
     #[test]
     fn the_discord_rows_are_always_there_and_the_line_follows_the_link() {
-        let system = plan(Some(Section::System), ProfileForm::None);
+        let system = plan(Some(Section::System), ProfileForm::None, &SpotifyShown::Off);
         assert!(system.contains(&Row::Discord) && system.contains(&Row::DiscordId));
         let line = |on, id: &str, status| discord_line(on, id, &status);
         assert!(line(false, "1", DiscordStatus::NotRunning).starts_with("Spento"));
@@ -1738,6 +2058,29 @@ mod tests {
         );
         assert_eq!(discord_app_id("5"), "5");
         assert_eq!(discord_app_id(""), DEFAULT_DISCORD_APP_ID);
+    }
+
+    #[test]
+    fn spotify_shows_its_steps_then_the_wait_then_who_is_connected() {
+        let rows = |spotify: &SpotifyShown| plan(Some(Section::Sources), ProfileForm::None, spotify);
+        let off = rows(&SpotifyShown::Off);
+        assert_eq!(off[1], Row::CatalogSource);
+        assert_eq!(off[4..7], [Row::Spotify, Row::SpotifyLogin, Row::SpotifyCookie]);
+        assert_eq!(rows(&SpotifyShown::Waiting)[4..6], [Row::SpotifyWait, Row::Gap]);
+        let mut view = SpotifyView { status: SpotifyStatus::On, ..SpotifyView::default() };
+        let on = SpotifyShown::of(&view);
+        assert_eq!(rows(&on)[4..6], [Row::SpotifyAccount, Row::SpotifyLibrary]);
+        assert!(matches!(&on, SpotifyShown::On { library: LibraryShown::Reading, .. }));
+
+        let set = |open| psytify_core::snapshot::SpotifySet {
+            sheet: psytify_core::spotify::top_sheet(),
+            count: None,
+            open,
+        };
+        let library = SpotifyLibrary { liked: 1, playlists: vec![set(true), set(false)], albums: vec![] };
+        assert_eq!(found(&library), "1 playlist · 0 album · 1 brano che ti piace", "only those that open");
+        view.library = Load::Ready(Arc::new(library));
+        assert!(matches!(SpotifyShown::of(&view), SpotifyShown::On { library: LibraryShown::Found(_), .. }));
     }
 
     #[test]
@@ -1777,7 +2120,7 @@ mod tests {
 
     #[test]
     fn the_profile_form_comes_with_the_sign_in() {
-        let account = plan(Some(Section::Account), ProfileForm::Saved);
+        let account = plan(Some(Section::Account), ProfileForm::Saved, &SpotifyShown::Off);
         assert_eq!(
             account,
             vec![
@@ -1793,7 +2136,7 @@ mod tests {
             ]
         );
         // Without a username: only the fields to choose one.
-        let new = plan(Some(Section::Account), ProfileForm::New);
+        let new = plan(Some(Section::Account), ProfileForm::New, &SpotifyShown::Off);
         assert!(
             new.contains(&Row::Handle)
                 && !new.contains(&Row::OwnProfile)

@@ -1,7 +1,8 @@
-//! Badge: etichetta di 16 dp di altezza (`TYPE_LABEL`, tacca 1). Sei varianti, nessun hover.
+//! Badge: a small label that is not a control. Six kinds, no hover.
 
 use crate::theme::dp;
 use crate::theme::md::{self, MdText};
+use crate::world::Look;
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,63 +26,61 @@ pub struct Badge {
     text: SharedString,
     kind: BadgeKind,
     disabled: bool,
+    look: &'static Look,
 }
 
 impl Badge {
     pub fn new(text: impl Into<SharedString>, kind: BadgeKind) -> Self {
-        Self { text: text.into(), kind, disabled: false }
+        Self { text: text.into(), kind, disabled: false, look: crate::world::look() }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
+
+    /// Painted in another world (a badge on the lit head of a page).
+    pub fn look(mut self, look: &'static Look) -> Self {
+        self.look = look;
+        self
+    }
 }
 
 impl RenderOnce for Badge {
-    /// A small Material label: a 4 dp outlined tag (`LOSSLESS`, licences), a filled count, the live dot
-    /// (`primary`) or an error tag.
+    /// A tint of the text with the words on it; a count is filled with the action colour, what is live has a dot.
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let scheme = md::scheme();
+        let Look { scheme, planes } = self.look;
         if self.kind == BadgeKind::New {
             return new_mark(self.text, self.disabled);
         }
-        let (fill, border, text) = match self.kind {
-            BadgeKind::Neutral => (None, Some(scheme.outline_variant), scheme.on_surface_variant),
-            BadgeKind::Quality => (None, Some(scheme.outline), scheme.on_surface),
-            BadgeKind::Count => (Some(scheme.primary), None, scheme.on_primary),
-            BadgeKind::New => (None, None, scheme.on_surface_variant),
-            BadgeKind::Live => (Some(scheme.primary_container), None, scheme.on_primary_container),
-            BadgeKind::Error => (None, Some(scheme.error), scheme.error),
+        let (fill, text) = match self.kind {
+            BadgeKind::Neutral | BadgeKind::Quality | BadgeKind::New => {
+                (md::c(scheme.surface_container_high), scheme.on_surface)
+            }
+            BadgeKind::Count => (md::c(planes.mark), planes.on_mark),
+            BadgeKind::Live => (md::c(planes.chosen), scheme.on_surface),
+            BadgeKind::Error => (md::alpha(scheme.error, 0.14), scheme.error),
         };
-        let text = if self.disabled { scheme.on_surface.with_alpha(97) } else { text };
-        let mut row = div()
+        let text = if self.disabled { md::alpha(scheme.on_surface, 0.45) } else { md::c(text) };
+        let row = div()
             .relative()
-            .h(dp(18.0))
-            .min_w(dp(18.0))
-            .px(dp(6.0))
+            .h(dp(20.0))
+            .min_w(dp(20.0))
+            .px(dp(if self.kind == BadgeKind::Count { 5.0 } else { 8.0 }))
             .flex()
             .items_center()
             .justify_center()
-            .gap(dp(4.0))
+            .gap(dp(5.0))
             .flex_none()
-            .rounded(dp(4.0))
-            .text_color(md::c(text))
-            .md_sized(md::type_::LABEL_SMALL, 10.0)
+            .rounded_full()
+            .bg(fill)
+            .text_color(text)
+            .md_sized(md::type_::LABEL_SMALL, 11.5)
+            .font_weight(crate::theme::geist_weight(600))
             .whitespace_nowrap();
-        if self.kind == BadgeKind::Count {
-            row = row.rounded_full();
-        }
-        if let Some(fill) = fill {
-            row = row.bg(md::c(fill));
-        }
-        if let Some(border) = border {
-            row = row.border_1().border_color(md::c(border));
-        }
-        if self.kind == BadgeKind::Live {
-            row = row.child(div().size(dp(6.0)).rounded_full().bg(md::c(scheme.primary)).flex_none());
-        }
-        row.child(self.text)
+        let dot = (self.kind == BadgeKind::Live)
+            .then(|| div().size(dp(7.0)).rounded_full().bg(md::c(planes.mark)).flex_none());
+        row.children(dot).child(self.text)
     }
 }
 
@@ -128,7 +127,7 @@ pub fn live_kicker(label: impl Into<SharedString>, live: bool) -> gpui::Div {
                 .flex_none()
                 .size(dp(6.0))
                 .rounded(crate::theme::r(identity::shape::ROUND))
-                .bg(crate::theme::col(psytify_design::tokens::color::LIME))
+                .bg(md::c(md::scheme().primary))
         }))
         .child(label)
 }

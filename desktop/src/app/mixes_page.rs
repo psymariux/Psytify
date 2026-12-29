@@ -15,6 +15,7 @@ use psytify_core::command::{LibraryCmd, PlaybackCmd};
 use psytify_core::mixes::PersonalMix;
 use psytify_core::snapshot::{DownloadsView, PlaybackView};
 use psytify_design::identity::space::S5;
+use psytify_design::identity::world::WORLDS;
 use psytify_design::sprite;
 use uuid::Uuid;
 
@@ -22,23 +23,24 @@ use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::track_list::{
     HeaderDownloadAction, RowText, batch_label, download_all_label, download_command, download_state,
-    now_playing, plays, with_links,
+    now_playing, on_air, plays, with_links,
 };
 use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
 use crate::components::button::Button;
+use crate::components::collage::usable_covers;
 use crate::components::frame::Frame;
 use crate::components::indicators::PlayState;
-use crate::components::mix_card::usable_covers;
 use crate::components::overlay::EmptyState;
-use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
+use crate::components::page_header::{HeaderArt, PageHeader, head_button, hero_button};
 use crate::components::playing_spot::PlayingSpot;
 use crate::components::section::PageTitle;
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::lacquer::Place;
 use crate::notices::Notice;
-use crate::theme::{dp, md};
+use crate::theme::dp;
 
 /// Minimum inner width (dp) to show the album column in the Mix detail tracklist.
 const ALBUM_COLUMN_MIN: f32 = 640.0;
@@ -58,6 +60,41 @@ pub fn mix_covers(mix: &PersonalMix) -> Vec<SharedString> {
     }
     found.truncate(4);
     found
+}
+
+/// How many sleeves in a row never share a world.
+const APART: usize = 5;
+
+/// The worlds of a row of sleeves printed in one colour each: the one each asks for, or the nearest round the wheel
+/// that none of those before it has. None is in `table`, the world they lie on. Pure.
+fn side_by_side(asked: &[Option<usize>], table: usize) -> Vec<usize> {
+    let mut given: Vec<usize> = Vec::with_capacity(asked.len());
+    for (ix, asked) in asked.iter().enumerate() {
+        // Until its picture is here a sleeve takes the next one.
+        let first = asked.unwrap_or(ix) % WORLDS.len();
+        let near = &given[given.len().saturating_sub(APART)..];
+        let free = |world: &usize| *world != table && !near.contains(world);
+        given.push(round_the_wheel(first).find(free).unwrap_or(first));
+    }
+    given
+}
+
+/// Every world from `first` on, the nearest round the wheel before the farther ones. Pure.
+pub fn round_the_wheel(first: usize) -> impl Iterator<Item = usize> {
+    let all = WORLDS.len();
+    (0..all).map(move |step| {
+        let away = step.div_ceil(2);
+        if step % 2 == 1 { (first + away) % all } else { (first + all - away) % all }
+    })
+}
+
+/// The world of every mix: its sleeve on the Home is printed in it, and its page is in it.
+pub fn mix_worlds(mixes: &[PersonalMix], cx: &mut gpui::App) -> Vec<usize> {
+    let asked: Vec<Option<usize>> = mixes
+        .iter()
+        .map(|mix| mix_covers(mix).first().and_then(|url| crate::covers::Covers::world(url, cx)))
+        .collect();
+    side_by_side(&asked, crate::world::house_ix())
 }
 
 /// «Creato per Luca» for a signed-in listener, «Creato per te» otherwise. Pure.
@@ -117,6 +154,11 @@ pub struct MixesPage {
 impl EventEmitter<PageEvent> for MixesPage {}
 
 impl MixesPage {
+    /// The mixes, and which one is on the page.
+    pub fn on_page(&self) -> (Arc<[PersonalMix]>, Option<usize>) {
+        (Arc::clone(&self.mixes), self.selected)
+    }
+
     pub fn spot(&self) -> PlayingSpot {
         self.spot.clone()
     }
@@ -285,7 +327,7 @@ impl MixesPage {
 
     /// The page of a mix that is not there (the mixes regenerated or not built yet).
     fn missing(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let title = PageTitle::screen("Mix").plain().margin(self.frame.margin());
+        let title = PageTitle::screen("Mix").margin(self.frame.margin());
         div()
             .w_full()
             .flex()
@@ -293,7 +335,7 @@ impl MixesPage {
             .child(self.frame.wrap(title.into_any_element(), 0, window))
             .child(
                 div().flex_1().flex().justify_center().pt(dp(64.0 + S5)).child(
-                    EmptyState::crate_(
+                    EmptyState::lost(
                         "Questo mix non c'è più",
                         "I mix si aggiornano con i tuoi ascolti: ritrova quelli di oggi nella Home.",
                     )
@@ -308,28 +350,28 @@ impl MixesPage {
     }
 
     fn detail_header(&self, mix: &PersonalMix, cx: &mut Context<Self>) -> AnyElement {
-        let lead = mix_covers(mix).into_iter().next();
         let made = made_for(self.listener.as_deref());
         let mut header = PageHeader::new(
-            HeaderArt::Cover(lead),
+            HeaderArt::Mosaic(mix_covers(mix)),
             format!("Mix personale · {}", mix.kind.badge()),
             mix.title.clone(),
         )
-        .cover_head()
         .room(self.frame.frame.inner)
         .margin(self.frame.margin())
         .caption(mix.description.clone())
         .meta(format!("{made} · {}", self.detail_meta));
         if !mix.tracks.is_empty() {
             header = header
+                .playing(on_air(&mix.tracks, self.now) == Some(PlayState::Playing))
                 .play(
                     "mix-detail-play",
                     cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(mix) = this.selected_mix() {
-                            this.core
-                                .read(cx)
-                                .playback(PlaybackCmd::Play { tracks: Arc::clone(&mix.tracks), start: 0 });
-                        }
+                        let Some(mix) = this.selected_mix() else { return };
+                        let command = match on_air(&mix.tracks, this.now) {
+                            Some(_) => PlaybackCmd::Toggle,
+                            None => PlaybackCmd::Play { tracks: Arc::clone(&mix.tracks), start: 0 },
+                        };
+                        this.core.read(cx).playback(command);
                     }),
                 )
                 .action(
@@ -361,8 +403,8 @@ impl MixesPage {
         }
         header
             .action(
-                Button::new("mix-detail-regen", "Rigenera")
-                    .ghost()
+                head_button("mix-detail-regen", "Rigenera")
+                    .icon(crate::md::icons::ICON_RESTART)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.regenerate(cx))),
             )
             .into_any_element()
@@ -426,7 +468,7 @@ impl MixesPage {
         {
             row = row.playing_at(state, &self.spot);
         }
-        Some(self.frame.row(row))
+        Some(self.frame.slice(Place::of(pos, mix.tracks.len()), row))
     }
 }
 
@@ -440,7 +482,6 @@ impl Render for MixesPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(md::window())
             .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
 
         if self.selected.is_some() {
@@ -479,6 +520,20 @@ mod tests {
             tracks: Arc::from(vec![t1, t2]),
             covers: covers.into_iter().map(str::to_owned).collect(),
         }
+    }
+
+    #[test]
+    fn a_row_of_mixes_is_never_of_one_colour() {
+        // Five pictures that all ask for the same world, one unknown, one that asks for the table's.
+        let table = 0;
+        let given = side_by_side(&[Some(4), Some(4), Some(4), Some(4), Some(4), None, Some(table)], table);
+        assert_eq!(given[0], 4, "the first has what it asks for");
+        for (ix, world) in given.iter().enumerate() {
+            assert_ne!(*world, table);
+            assert!(!given[ix.saturating_sub(APART)..ix].contains(world), "{given:?}");
+        }
+        // Different pictures keep their own.
+        assert_eq!(side_by_side(&[Some(3), Some(7), Some(1)], table), [3, 7, 1]);
     }
 
     #[test]

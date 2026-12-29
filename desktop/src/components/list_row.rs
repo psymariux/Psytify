@@ -11,9 +11,10 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div,
+    Styled, StyledImage, Window, div,
 };
 use psytify_design::identity;
+use psytify_design::identity::lacquer::{ROW, SLEEVE};
 
 use super::badge::{Badge, BadgeKind};
 use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
@@ -61,7 +62,6 @@ pub struct ListRow {
     /// Where `Shell` paints the equaliser in place of the row (see `playing_spot`).
     spot: Option<PlayingSpot>,
     selected: bool,
-    on_panel: bool,
     actions: Vec<IconButton>,
     hover_actions: Vec<IconButton>,
     inset: Option<f32>,
@@ -86,7 +86,6 @@ impl ListRow {
             playing: None,
             spot: None,
             selected: false,
-            on_panel: false,
             actions: Vec::new(),
             hover_actions: Vec::new(),
             inset: None,
@@ -115,13 +114,6 @@ impl ListRow {
         self
     }
 
-    /// A label right after the title: a count («Nuovo» in «Novità») or neutral (the kind of
-    /// a release in the Home's log).
-    pub fn badge(mut self, text: impl Into<SharedString>, kind: BadgeKind) -> Self {
-        self.badge = Some((text.into(), kind));
-        self
-    }
-
     /// La barra a dieci passi di un download in corso (0..=1).
     pub fn steps(mut self, progress: f32) -> Self {
         self.steps = Some(progress);
@@ -138,18 +130,6 @@ impl ListRow {
     pub fn playing_at(mut self, state: PlayState, spot: &PlayingSpot) -> Self {
         self.playing = Some(state);
         self.spot = Some(spot.clone());
-        self
-    }
-
-    /// The row sits on a `surface` panel: its hover fill is one step lighter.
-    pub fn on_panel(mut self) -> Self {
-        self.on_panel = true;
-        self
-    }
-
-    /// The entry is the open page: `SURFACE_SELECTED` fill.
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
         self
     }
 
@@ -196,18 +176,17 @@ impl ListRow {
     }
 }
 
-/// The art of a row, `side` dp: a 2 dp cover, a circle, or a `text-primary` glyph on a `surface-elevated`
-/// tile (the pinned Favourite / Downloaded rows).
-pub fn row_art(art: RowArt, side: f32) -> AnyElement {
-    row_art_rounded(art, side, identity::shape::XS)
-}
+/// The DJ's tile is on sand, where the persimmon stands out under any light (index in `WORLDS`).
+const DJ_WORLD: usize = 9;
 
-/// [`row_art`] with a chosen corner `radius` (the Moonlit sidebar uses `SOFT`, D-017).
-pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
+/// The art of a row, `side` dp: a sleeve, a face, a glyph on a tint or on the action colour, Kaki. `name` is whose it is:
+/// its initial is printed where there is no picture.
+pub fn row_art(art: RowArt, side: f32, name: &SharedString) -> AnyElement {
     let scheme = md::scheme();
+    let radius = SLEEVE;
     match art {
-        RowArt::Cover(url) => Cover::new(side).url(url).radius(radius).into_any_element(),
-        RowArt::Round(url) => Cover::new(side).url(url).circle().into_any_element(),
+        RowArt::Cover(url) => Cover::new(side).url(url).named(name.clone()).radius(radius).into_any_element(),
+        RowArt::Round(url) => Cover::new(side).url(url).named(name.clone()).circle().into_any_element(),
         RowArt::Sprite(name) => {
             let glyph = icons::for_sprite(name).unwrap_or(icons::MUSIC_NOTE);
             // One tint for every glyph tile: the palette has no pink and no second accent.
@@ -236,11 +215,36 @@ pub fn row_art_rounded(art: RowArt, side: f32, radius: f32) -> AnyElement {
                 .child(Icon::new(glyph, md::c(scheme.on_primary)).size((side * 0.46).clamp(16.0, 72.0)))
                 .into_any_element()
         }
-        RowArt::Dj => gpui::img(crate::md::brand::dj_icon())
-            .flex_none()
-            .size(dp(side))
-            .rounded(dp(radius))
-            .into_any_element(),
+        // Kaki in its pool of light.
+        RowArt::Dj => {
+            let planes = &crate::world::lit_of(DJ_WORLD).planes;
+            let light = side * 0.86;
+            div()
+                .flex_none()
+                .relative()
+                .size(dp(side))
+                .rounded(dp(radius))
+                .overflow_hidden()
+                .bg(md::c(planes.room))
+                .child(
+                    div()
+                        .absolute()
+                        .left(dp((side - light) / 2.0))
+                        .top(dp((side - light) / 2.0))
+                        .size(dp(light))
+                        .rounded_full()
+                        .bg(md::c(planes.pool)),
+                )
+                .child(
+                    gpui::img(crate::md::brand::dj_character(false))
+                        .absolute()
+                        .left(dp(side * 0.10))
+                        .top(dp(side * 0.10))
+                        .size(dp(side * 0.80))
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .into_any_element()
+        }
         RowArt::Glyph(glyph) => {
             let tint = md::c(scheme.on_surface);
             div()
@@ -275,10 +279,12 @@ impl RenderOnce for ListRow {
         let scheme = md::scheme();
         let wired = wire(&self.id, false, self.preview, window, cx);
         let v = wired.visual;
-        let fill = if v.pressed || self.selected {
+        let fill = if v.pressed {
             Some(md::c(scheme.surface_container_highest))
+        } else if self.selected || self.playing.is_some() {
+            Some(md::c(scheme.primary_container))
         } else if v.hover_t > 0.0 {
-            Some(md::alpha(row_hover_fill(self.on_panel), v.hover_t))
+            Some(md::alpha(row_hover_fill(), v.hover_t))
         } else {
             None
         };
@@ -315,9 +321,9 @@ impl RenderOnce for ListRow {
         }
         if self.art != RowArt::None {
             row = row.child(if self.soft {
-                row_art_rounded(self.art, SOFT_ART, identity::shape::SOFT)
+                row_art(self.art, SOFT_ART, &self.title)
             } else {
-                row_art(self.art, ART)
+                row_art(self.art, ART, &self.title)
             });
         }
         row = row.child(
@@ -389,7 +395,7 @@ impl RenderOnce for ListRow {
             .when(!self.soft, |row| row.child(row_rule(window, ROW_PAD)))
             .child(inset_ring(corner_of(self.soft), wired.focus.clone(), v.force_ring));
         if self.soft {
-            row = row.rounded(crate::theme::r(identity::shape::SOFT));
+            row = row.rounded(crate::theme::r(ROW));
         }
         if let Some(fill) = fill {
             row = row.bg(fill);
@@ -410,7 +416,7 @@ fn soft_progress(progress: f32) -> gpui::Div {
         .h(dp(3.0))
         .rounded(crate::theme::r(identity::shape::PILL))
         .bg(md::alpha(scheme.on_surface, 0.14))
-        .child(line(SOFT_PROGRESS_W * progress).bg(md::c(scheme.on_surface)))
+        .child(line(SOFT_PROGRESS_W * progress).bg(md::c(scheme.primary)))
 }
 
 /// The width of the soft row's progress line (dp).

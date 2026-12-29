@@ -84,6 +84,7 @@ pub struct Seen {
     jam: u64,
     connect: u64,
     collab: u64,
+    spotify: u64,
     /// The last settings write error already shown.
     save_error: Option<AppError>,
 }
@@ -100,6 +101,7 @@ impl Seen {
             jam: snapshot.jam.events.back().map_or(0, |raised| raised.seq),
             connect: snapshot.connect.events.back().map_or(0, |raised| raised.seq),
             collab: snapshot.collab.events.back().map_or(0, |raised| raised.seq),
+            spotify: snapshot.spotify.events.back().map_or(0, |raised| raised.seq),
             save_error: snapshot.settings.save_error.clone(),
         }
     }
@@ -138,6 +140,15 @@ impl Seen {
             let from = self.external;
             for raised in snapshot.external.events.iter().filter(|raised| raised.seq > from) {
                 self.external = self.external.max(raised.seq);
+                heard
+                    .notices
+                    .extend(raised.event.message().map(|text| Notice::tinted(text, raised.event.is_error())));
+            }
+        }
+        if changed.spotify {
+            let from = self.spotify;
+            for raised in snapshot.spotify.events.iter().filter(|raised| raised.seq > from) {
+                self.spotify = self.spotify.max(raised.seq);
                 heard
                     .notices
                     .extend(raised.event.message().map(|text| Notice::tinted(text, raised.event.is_error())));
@@ -412,6 +423,7 @@ mod tests {
             wrapped: true,
             mixes: true,
             connect: true,
+            spotify: true,
             #[cfg(feature = "video")]
             video: true,
         }

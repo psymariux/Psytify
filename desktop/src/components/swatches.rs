@@ -1,29 +1,22 @@
-//! `Swatches`: a row of round colour choices (Impostazioni › Aspetto › Colore). A swatch is a 32 dp disc; the
-//! chosen one has a tick and a ring in `primary`, a swatch without a colour (the cover) shows an icon on a
-//! raised surface. Each has a tooltip with its name.
+//! `Swatches`: a row of round colour choices (Impostazioni › Aspetto › Colore di casa). The chosen one has a tick and
+//! a ring in the text colour. Each has a tooltip with its name.
 
 use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 use psytify_design::tokens::color::Rgba;
 
 use super::control::{OnClick, Preview, centered, wire, with_click};
 use super::tooltip::with_tooltip;
-use crate::md::icons::{self, Glyph, Icon};
+use crate::md::icons::{self, Icon};
 use crate::theme::{dp, md};
 
 const DISC: f32 = 32.0;
 const RING: f32 = 2.0;
 
-/// What a swatch is filled with.
-#[derive(Clone, Copy)]
-pub enum Fill {
-    Colour(Rgba),
-    /// The cover: a glyph on a raised surface.
-    Glyph(Glyph),
-}
-
 pub struct Swatch {
     pub label: SharedString,
-    pub fill: Fill,
+    pub fill: Rgba,
+    /// The tick on it.
+    pub ink: Rgba,
 }
 
 type OnSelect = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -55,18 +48,11 @@ impl RenderOnce for Swatches {
             let chosen = self.selected == Some(ix);
             let id = ElementId::from(SharedString::from(format!("{}-{ix}", self.id)));
             let wired = wire(&id, false, Preview::Live, window, cx);
-            let (fill, mark) = match item.fill {
-                Fill::Colour(colour) => (md::c(colour), md::c(scheme.surface)),
-                Fill::Glyph(_) => (md::c(scheme.surface_container_highest), md::c(scheme.on_surface)),
-            };
-            let mut disc = centered(div().size(dp(DISC)).rounded_full().bg(fill));
-            if let Fill::Glyph(glyph) = item.fill {
-                disc = disc.child(Icon::new(glyph, md::c(scheme.on_surface_variant)).size(18.0));
-            }
+            let mut disc = centered(div().size(dp(DISC)).rounded_full().bg(md::c(item.fill)));
             if chosen {
-                disc = disc.child(Icon::new(icons::CHECK, mark).size(20.0));
+                disc = disc.child(Icon::new(icons::CHECK, md::c(item.ink)).size(20.0));
             }
-            // The ring sits outside the disc in `primary` when chosen, in the state layer's grey on hover.
+            // The ring sits outside the disc.
             let ring = if chosen {
                 md::c(scheme.on_surface)
             } else if wired.visual.hovered {

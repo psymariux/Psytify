@@ -1,4 +1,4 @@
-//! *Il solco*, drawn (D-055): the shape of a song as bars, played in the accent and the rest in `solco-rest`.
+//! *Il solco*, drawn (D-055): the shape of a song as bars, what is played in the action colour of the song's world.
 //! Where nothing is carved yet there is a thin line, so the line becomes the song while its audio arrives.
 
 use gpui::{
@@ -6,7 +6,6 @@ use gpui::{
     point, px, size,
 };
 use psytify_core::player::solco::{self, BINS, Solco};
-use psytify_design::identity::palette::SOLCO_REST;
 use uuid::Uuid;
 
 use crate::theme::{dp, md};
@@ -24,6 +23,8 @@ pub struct GroovePaint {
     pub disabled: bool,
     /// No easing (reduced motion).
     pub still: bool,
+    /// The part already played, and the rest.
+    pub colors: (Hsla, Hsla),
 }
 
 /// The bars of a line `width` device pixels wide with `pitch` wished between them: how many, and the pitch in
@@ -47,11 +48,10 @@ pub fn paint_groove(window: &mut Window, bounds: Bounds<Pixels>, groove: Option<
         return;
     }
     let thick = (pitch * 0.55).round().max(1.0);
-    let scheme = md::scheme();
-    let (played, rest): (Hsla, Hsla) = if paint.disabled {
-        (md::alpha(scheme.on_surface, 0.38), md::alpha(SOLCO_REST, 0.5))
+    let (played, rest) = if paint.disabled {
+        (paint.colors.1.opacity(0.6), paint.colors.1.opacity(0.5))
     } else {
-        (md::c(scheme.primary), md::c(SOLCO_REST))
+        paint.colors
     };
     let heights = groove.map_or_else(|| vec![None; count], |groove| groove.heights(count, paint.still));
     let (least, most) = (paint.heights.0, paint.heights.1);
@@ -130,6 +130,7 @@ impl RenderOnce for Groove {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let groove = solco::of(self.track);
         let still = crate::motion::reduced(cx);
+        let rest = md::c(md::planes().rest);
         let field = div().flex_none().w(dp(self.width)).h(dp(IN_LIST.1));
         if groove.is_none() && !self.bare {
             return field;
@@ -138,8 +139,15 @@ impl RenderOnce for Groove {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    let paint =
-                        GroovePaint { heights: IN_LIST, value: 0.0, live: None, disabled: false, still };
+                    let colors = (rest, rest);
+                    let paint = GroovePaint {
+                        heights: IN_LIST,
+                        value: 0.0,
+                        live: None,
+                        disabled: false,
+                        still,
+                        colors,
+                    };
                     paint_groove(window, bounds, groove.as_deref(), paint);
                 },
             )

@@ -10,6 +10,7 @@ use psytify_design::tokens::motion::MOTION_FAST;
 use psytify_design::tokens::size::MENU_W;
 
 use super::control::{OnClick, Preview, wire, with_click};
+use crate::md::lacquer::Lacquer as _;
 use crate::motion::Appear;
 use crate::theme::md::{self, MdText};
 use crate::theme::{dp, to_dp};
@@ -184,10 +185,8 @@ impl Default for MenuPanel {
 }
 
 impl RenderOnce for MenuPanel {
-    /// Material 3 menu surface: `surfaceContainer`, 4 dp corners (the reference design's account menu: 16), 8 dp
-    /// vertical padding, tonal elevation only (no shadow).
+    /// A small slab that floats: its shadow lies on whatever is under it.
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let scheme = md::scheme();
         // At most `MENU_MAX_H_SHARE` of the window tall: a taller list scrolls instead of overflowing.
         let max_h = to_dp(window.viewport_size().height) * MENU_MAX_H_SHARE;
         div()
@@ -199,8 +198,7 @@ impl RenderOnce for MenuPanel {
             .py(dp(8.0))
             .flex()
             .flex_col()
-            .rounded(dp(md::shape::CARD))
-            .bg(md::c(scheme.surface_container_high))
+            .floating(psytify_design::identity::lacquer::CARD)
             .children(self.children)
     }
 }

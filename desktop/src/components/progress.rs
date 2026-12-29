@@ -1,7 +1,6 @@
-//! ProgressBar (seek) and Slider (volume): the same anatomy, a 24 dp hit area around a track that grows
-//! from 1 to 2 AP on hover and shows a 2 x 4 AP thumb. Segmenti da sinistra: trascorso `WARM_WHITE`, bufferizzato `IRON`, resto a
-//! dither 50 % `CHARCOAL`/`GRAPHITE`. Draggable with the mouse (also outside the track), ←/→ and
-//! the wheel for the steps.
+//! ProgressBar (seek) and Slider (volume). A song's line is the song's own shape ([`ProgressBar::solco`]); any other
+//! is a round line. Both have the same round knob, on the line, where you are. Draggable with the mouse (also outside
+//! the track), ←/→ and the wheel for the steps.
 //!
 //! The value is always 0..=1 and comes from the caller; while dragging, the local value is shown.
 //! `on_change` fires at every movement (slider) or only on release (seek, which must not ask the
@@ -22,7 +21,6 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     RenderOnce, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
-use psytify_design::tokens::color::{PURE_WHITE, SURFACE_RAISED, WARM_WHITE};
 use psytify_design::tokens::motion::MOTION_HOVER;
 use psytify_design::tokens::size::{SEEK_HIT_H, VOLUME_W};
 
@@ -30,9 +28,10 @@ use super::control::Preview;
 use super::groove::{GroovePaint, paint_groove};
 use super::tooltip::TooltipBox;
 use crate::core_model::CoreModel;
-use crate::motion::{ap_round, follow, reduced};
+use crate::motion::{follow, reduced};
 use crate::theme::md;
-use crate::theme::{Ap, dp, to_dp};
+use crate::theme::{dp, to_dp};
+use crate::world::Look;
 
 /// Callback with the new value (0..=1).
 pub type OnValue = Rc<dyn Fn(f32, &mut Window, &mut App)>;
@@ -70,11 +69,6 @@ impl PositionTrack {
     /// True while a recent seek or re-anchor is actively easing toward the target position.
     pub fn is_smoothing(&self) -> bool {
         self.smoothing
-    }
-
-    /// Last drawn position (or zero before the first frame).
-    pub fn last(&self) -> Duration {
-        self.shown.map_or(Duration::ZERO, |(pos, _)| pos)
     }
 
     /// The position to draw at `now`; `active` is a track playing or paused, `duration` caps it (zero: unknown).
@@ -163,17 +157,13 @@ pub struct ProgressBar {
     preview: Preview,
     on_change: Option<OnValue>,
     on_commit: Option<OnValue>,
-    thumb: bool,
-    /// The identity line (D-013): see [`ProgressBar::line`].
-    line: bool,
-    /// The line's fill in `text-secondary` instead of the accent ([`ProgressBar::neutral`]).
+    /// The played part in the text's colour instead of the action's ([`ProgressBar::neutral`]).
     neutral: bool,
-    /// The line's fill in `text-primary` ([`ProgressBar::bright`]).
-    bright: bool,
-    /// The classic seek line ([`ProgressBar::classic`]).
-    classic: bool,
     /// The song's own shape as the line ([`ProgressBar::solco`]): the groove, if any, and whether it plays.
     solco: Option<(Option<Arc<Solco>>, bool)>,
+    /// How tall the shape is, in dp.
+    tall: f32,
+    look: &'static Look,
 }
 
 impl ProgressBar {
@@ -191,12 +181,10 @@ impl ProgressBar {
             preview: Preview::Live,
             on_change: None,
             on_commit: None,
-            thumb: false,
-            line: false,
             neutral: false,
-            bright: false,
-            classic: false,
             solco: None,
+            tall: SOLCO_H,
+            look: crate::world::look(),
         }
     }
 
@@ -206,48 +194,21 @@ impl ProgressBar {
         self
     }
 
-    /// The round thumb always shown, not only under the mouse.
-    pub fn thumb(mut self) -> Self {
-        self.thumb = true;
-        self
-    }
-
-    /// The identity line (D-013, player strip and Now panel): a 2 dp line, `border` track and `accent` fill,
-    /// that does not grow; a 10 dp round `text-primary` thumb under the mouse, while dragging or with
-    /// [`ProgressBar::thumb`]; the keyboard focus draws the outset 2 dp ring around the hit area.
-    pub fn line(mut self) -> Self {
-        self.line = true;
-        self
-    }
-
-    /// The identity line with a `text-primary` fill (D-020: the capsule's position line on its bottom edge).
-    pub fn bright(mut self) -> Self {
-        self.line = true;
-        self.bright = true;
-        self
-    }
-
-    /// The identity line with a `text-secondary` fill (the volume): the accent stays for the playback position.
+    /// The played part in the text's colour (the volume): the action's colour stays for the song.
     pub fn neutral(mut self) -> Self {
-        self.line = true;
         self.neutral = true;
         self
     }
 
-    /// The classic seek line (D-031): a straight, fully rounded 4 dp track, the played part `text-primary`
-    /// over a faint rest with the buffered part a little lighter, and a round `text-primary` thumb always
-    /// shown. Under the mouse or while dragging the track grows to 6 dp and the thumb gets a state disc.
-    pub fn classic(mut self) -> Self {
-        self.line = true;
-        self.thumb = true;
-        self.classic = true;
+    /// Painted in another world: the player is in the song's.
+    pub fn look(mut self, look: &'static Look) -> Self {
+        self.look = look;
         self
     }
 
-    /// The song's own shape as the seek line (D-055), [`SOLCO_H`] high: the played part in the accent, the bar
-    /// under the playhead moving with the sound while `playing`; a white line and the time under the mouse.
+    /// The song's own shape as the seek line (D-055), [`SOLCO_H`] high: the played part in the action colour, the bar
+    /// under the knob moving with the sound while `playing`.
     pub fn solco(mut self, groove: Option<Arc<Solco>>, playing: bool) -> Self {
-        self.line = true;
         self.solco = Some((groove, playing));
         self
     }
@@ -263,11 +224,6 @@ impl ProgressBar {
 
     pub fn buffered(mut self, buffered: f32) -> Self {
         self.buffered = Some(buffered.clamp(0.0, 1.0));
-        self
-    }
-
-    pub fn step(mut self, step: f32) -> Self {
-        self.step = step;
         self
     }
 
@@ -299,149 +255,70 @@ impl ProgressBar {
     }
 }
 
-/// Paints the Material track: rounded, `onSurface` played part over a translucent rest, the buffered part
-/// a little lighter, and a round thumb on hover (the reference design's seek bars: 2 dp at rest, 4 dp under the mouse).
-#[allow(clippy::too_many_arguments)]
-fn paint_track(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    _ap: Ap,
-    value: f32,
-    buffered: Option<f32>,
-    _head: psytify_design::tokens::color::Rgba,
-    track_ap: u32,
-    show_thumb: bool,
-    disabled: bool,
-) {
-    let scheme = md::scheme();
-    let track_h = if track_ap > 1 { dp(4.0) } else { dp(2.0) };
-    let w = bounds.size.width;
-    let y = bounds.origin.y + (bounds.size.height - track_h) / 2.0;
-    let x0 = bounds.origin.x;
-    let radius = track_h / 2.0;
-    let bar = |window: &mut Window, from: f32, to: f32, color: gpui::Hsla| {
-        if to > from {
-            let b = Bounds::new(point(x0 + w * from, y), size(w * (to - from), track_h));
-            window.paint_quad(fill(b, color).corner_radii(radius));
-        }
-    };
-    let value = value.clamp(0.0, 1.0);
-    bar(window, 0.0, 1.0, md::alpha(scheme.on_surface, 0.24));
-    if let Some(buffered) = buffered {
-        bar(window, 0.0, buffered.clamp(0.0, 1.0), md::alpha(scheme.on_surface, 0.4));
-    }
-    let active = if disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
-    bar(window, 0.0, value, active);
-    if show_thumb && !disabled {
-        let side = dp(12.0);
-        let center = point(x0 + w * value, y + track_h / 2.0);
-        let b = Bounds::centered_at(center, size(side, side));
-        window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
-    }
-}
-
-/// Paints the identity line ([`ProgressBar::line`]).
-/// The played part's colour of the identity line.
-#[derive(Clone, Copy)]
-enum LineFill {
-    Accent,
-    Neutral,
-    Bright,
-}
-
-fn paint_line(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    value: f32,
-    show_thumb: bool,
-    disabled: bool,
-    fill_with: LineFill,
-) {
-    let scheme = md::scheme();
-    let track_h = dp(2.0);
-    let w = bounds.size.width;
-    let y = bounds.origin.y + (bounds.size.height - track_h) / 2.0;
-    let x0 = bounds.origin.x;
-    let value = value.clamp(0.0, 1.0);
-    window.paint_quad(fill(Bounds::new(point(x0, y), size(w, track_h)), md::c(scheme.outline_variant)));
-    let played = if disabled {
-        md::alpha(scheme.on_surface, 0.38)
-    } else {
-        match fill_with {
-            LineFill::Neutral => md::c(scheme.on_surface_variant),
-            LineFill::Bright => md::c(scheme.on_surface),
-            LineFill::Accent => md::c(scheme.primary),
-        }
-    };
-    if value > 0.0 {
-        window.paint_quad(fill(Bounds::new(point(x0, y), size(w * value, track_h)), played));
-    }
-    if show_thumb && !disabled {
-        let side = dp(10.0);
-        let center = point(x0 + w * value, y + track_h / 2.0);
-        let b = Bounds::centered_at(center, size(side, side));
-        window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
-    }
-}
-
-/// Paints the classic seek line ([`ProgressBar::classic`]).
-fn paint_classic(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
+/// What a line shows.
+struct Line {
     value: f32,
     buffered: Option<f32>,
     disabled: bool,
-    hovered: bool,
-) {
-    let scheme = md::scheme();
-    let track_h = dp(if hovered { CLASSIC_TRACK_HOVER } else { CLASSIC_TRACK });
+    /// Under the pointer or held: the line and its knob grow.
+    awake: f32,
+    neutral: bool,
+}
+
+/// Paints a round line: what is played, what has arrived and the rest, then the knob.
+fn paint_line(window: &mut Window, bounds: Bounds<Pixels>, look: &Look, line: &Line) {
+    let Look { scheme, planes } = look;
+    let track_h = dp(LINE_H + 1.5 * line.awake);
     let w = bounds.size.width;
-    let x0 = bounds.origin.x;
-    let cy = bounds.origin.y + bounds.size.height / 2.0;
-    let y = cy - track_h / 2.0;
+    let y = bounds.origin.y + (bounds.size.height - track_h) / 2.0;
     let radius = track_h / 2.0;
-    let bar = |window: &mut Window, from: f32, to: f32, color: gpui::Hsla| {
-        if to > from {
-            let b = Bounds::new(point(x0 + w * from, y), size(w * (to - from), track_h));
+    let bar = |window: &mut Window, to: f32, color: gpui::Hsla| {
+        if to > 0.0 {
+            let b = Bounds::new(point(bounds.origin.x, y), size((w * to).max(track_h), track_h));
             window.paint_quad(fill(b, color).corner_radii(radius));
         }
     };
-    let value = value.clamp(0.0, 1.0);
-    bar(window, 0.0, 1.0, md::alpha(scheme.on_surface, 0.16));
-    if let Some(buffered) = buffered {
-        bar(window, 0.0, buffered.clamp(0.0, 1.0), md::alpha(scheme.on_surface, 0.3));
+    let value = line.value.clamp(0.0, 1.0);
+    bar(window, 1.0, md::c(scheme.surface_container_highest));
+    if let Some(buffered) = line.buffered {
+        bar(window, buffered.clamp(0.0, 1.0), md::c(scheme.surface_container_highest));
     }
-    let played = if disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
-    bar(window, 0.0, value, played);
-    if disabled {
+    if line.disabled {
+        bar(window, value, md::alpha(scheme.on_surface, 0.38));
         return;
     }
-    let center = point(x0 + w * value, cy);
-    let side = dp(if hovered { CLASSIC_THUMB_HOVER } else { CLASSIC_THUMB });
-    if hovered {
-        // The hover state layer: a plain translucent disc, no blur.
-        let ring = side + dp(10.0);
-        let b = Bounds::centered_at(center, size(ring, ring));
-        window.paint_quad(fill(b, md::alpha(scheme.on_surface, 0.12)).corner_radii(ring / 2.0));
-    }
-    let b = Bounds::centered_at(center, size(side, side));
-    window.paint_quad(fill(b, md::c(scheme.on_surface)).corner_radii(side / 2.0));
+    let played = md::c(if line.neutral { planes.text } else { planes.mark });
+    bar(window, value, played);
+    knob(window, bounds, value, line.awake, look, played);
+}
+
+/// The round knob on a line, where you are: in the played colour, with a rim of slab that keeps it off the line.
+fn knob(window: &mut Window, bounds: Bounds<Pixels>, at: f32, awake: f32, look: &Look, color: gpui::Hsla) {
+    let side = dp(KNOB + 3.0 * awake);
+    let rim = side + dp(2.0 * KNOB_RIM);
+    // Its whole disc stays on the line at both ends.
+    let run = bounds.size.width - side;
+    let centre = point(bounds.origin.x + side / 2.0 + run * at, bounds.origin.y + bounds.size.height / 2.0);
+    let disc = |window: &mut Window, side: Pixels, color: gpui::Hsla| {
+        window
+            .paint_quad(fill(Bounds::centered_at(centre, size(side, side)), color).corner_radii(side / 2.0));
+    };
+    disc(window, rim, md::c(look.planes.slab));
+    disc(window, side, color);
 }
 
 /// The height of the song's shape as a seek line, and of its bars (least and most), in dp.
-pub const SOLCO_H: f32 = 32.0;
-const SOLCO_BARS: (f32, f32) = (3.0, 22.0);
-const SOLCO_HANDLE: f32 = 3.0;
-
-/// The classic line's track and thumb, at rest and under the mouse, in dp.
-const CLASSIC_TRACK: f32 = 4.0;
-const CLASSIC_TRACK_HOVER: f32 = 6.0;
-const CLASSIC_THUMB: f32 = 12.0;
-const CLASSIC_THUMB_HOVER: f32 = 14.0;
+pub const SOLCO_H: f32 = 34.0;
+/// Its bars, the least height in dp and the greatest over the line's.
+const SOLCO_LEAST: f32 = 3.0;
+const SOLCO_MOST: f32 = 0.86;
+/// A round line, its knob and the rim that keeps the knob off it, in dp.
+const LINE_H: f32 = 4.0;
+const KNOB: f32 = 13.0;
+const KNOB_RIM: f32 = 2.5;
 
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let _ap = Ap::of(window);
         let state: Entity<TrackState> =
             window.use_keyed_state(self.id.clone(), cx, |_, cx: &mut Context<TrackState>| TrackState {
                 bounds: Bounds::default(),
@@ -462,20 +339,15 @@ impl RenderOnce for ProgressBar {
             Preview::Pressed => (true, true),
         };
         let shown = drag.unwrap_or(self.value);
-        // The track grows from 1 to 2 AP on hover (and while dragging), with the thumb once it is 2 AP.
+        // Under the pointer the line wakes: it grows with its knob.
         let grow_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "grow".into());
-        let grow = follow(grow_id, if hovered || dragging { 1.0 } else { 0.0 }, MOTION_HOVER, window, cx);
-        let track_ap = 1 + ap_round(grow);
-        let head = if hovered || dragging { PURE_WHITE } else { WARM_WHITE };
+        let awake = follow(grow_id, if hovered || dragging { 1.0 } else { 0.0 }, MOTION_HOVER, window, cx);
         let disabled = self.disabled;
-        let always_thumb = self.thumb;
-        let line = self.line;
         let neutral = self.neutral;
-        let bright = self.bright;
-        let classic = self.classic;
+        let look = self.look;
         let buffered = self.buffered;
         let solco = self.solco;
-        let hit_h = if solco.is_some() { SOLCO_H } else { SEEK_HIT_H };
+        let hit_h = if solco.is_some() { self.tall } else { SEEK_HIT_H };
         let still = reduced(cx);
         let pointed = drag.or(hover).filter(|_| hovered || dragging);
         let paint_state = state.clone();
@@ -488,50 +360,23 @@ impl RenderOnce for ProgressBar {
                     let live = levels()
                         .filter(|_| *playing && !still && !dragging)
                         .map(|[low, middle, _]| 0.15 + 0.85 * low.max(middle * 0.8));
-                    let look = GroovePaint { heights: SOLCO_BARS, value: shown, live, disabled, still };
-                    paint_groove(window, bounds, groove.as_deref(), look);
-                    // Where you are: a white handle over the bars; under the mouse, a faint second one.
-                    let handle = |window: &mut Window, at: f32, color: gpui::Hsla| {
-                        let handle = size(dp(SOLCO_HANDLE), bounds.size.height - dp(6.0));
-                        let x = bounds.origin.x + bounds.size.width * at - handle.width / 2.0;
-                        let handle = Bounds::new(point(x, bounds.origin.y + dp(3.0)), handle);
-                        window.paint_quad(fill(handle, color).corner_radii(dp(SOLCO_HANDLE / 2.0)));
-                    };
+                    let colors = (md::c(look.planes.mark), md::c(look.planes.rest));
+                    let heights = (SOLCO_LEAST, to_dp(bounds.size.height) * SOLCO_MOST);
+                    let paint = GroovePaint { heights, value: shown, live, disabled, still, colors };
+                    paint_groove(window, bounds, groove.as_deref(), paint);
                     if let Some(at) = pointed.filter(|_| !dragging) {
-                        handle(window, at, md::on_surface().opacity(0.45));
+                        // Where a press would go.
+                        let mark = size(dp(2.0), bounds.size.height);
+                        let x = bounds.origin.x + bounds.size.width * at - mark.width / 2.0;
+                        let mark = Bounds::new(point(x, bounds.origin.y), mark);
+                        window.paint_quad(fill(mark, md::alpha(look.planes.text, 0.5)).corner_radii(px(1.0)));
                     }
                     if !disabled {
-                        handle(window, shown, md::on_surface());
+                        knob(window, bounds, shown, awake, look, md::c(look.planes.mark));
                     }
                     return;
                 }
-                if classic {
-                    paint_classic(window, bounds, shown, buffered, disabled, hovered || dragging);
-                    return;
-                }
-                if line {
-                    let fill = if neutral {
-                        LineFill::Neutral
-                    } else if bright {
-                        LineFill::Bright
-                    } else {
-                        LineFill::Accent
-                    };
-                    paint_line(window, bounds, shown, always_thumb || hovered || dragging, disabled, fill);
-                    return;
-                }
-                let ap = Ap::of(window);
-                paint_track(
-                    window,
-                    bounds,
-                    ap,
-                    shown,
-                    buffered,
-                    head,
-                    track_ap,
-                    always_thumb || track_ap > 1,
-                    disabled,
-                );
+                paint_line(window, bounds, look, &Line { value: shown, buffered, disabled, awake, neutral });
             },
         )
         .absolute()
@@ -600,14 +445,7 @@ impl RenderOnce for ProgressBar {
         let key_commit = on_commit.clone();
         let wheel_commit = on_commit.clone();
         let value = self.value;
-        if line {
-            let radius = if self.classic {
-                psytify_design::identity::shape::ROUND
-            } else {
-                psytify_design::identity::shape::S
-            };
-            root = root.child(crate::md::shape::focus_ring(radius, focus.clone()));
-        }
+        root = root.child(crate::md::shape::focus_ring(psytify_design::identity::shape::S, focus.clone()));
         let mut root = root
             .track_focus(&focus)
             .tab_stop(true)
@@ -683,7 +521,7 @@ impl RenderOnce for ProgressBar {
                     .child(TooltipBox::new(label(frac))),
             );
         }
-        let _ = (SURFACE_RAISED, focus);
+        let _ = focus;
         root.into_any_element()
     }
 }

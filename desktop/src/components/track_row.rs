@@ -3,12 +3,14 @@
 //! States: rest, hover (the fill eases in, the index turns into the play glyph, the heart and «Altro» fade
 //! in), pressed, focus (inner ring), disabled (unavailable), selected, playing.
 
+use crate::components::press::Press as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div,
 };
 use psytify_design::identity;
+use psytify_design::identity::lacquer::{ROW, SLEEVE};
 use psytify_design::sprite;
 
 use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
@@ -48,7 +50,6 @@ pub struct TrackRow {
     preview: Preview,
     show_more: bool,
     cover: bool,
-    on_panel: bool,
     /// The Moonlit row (D-017): no hairline, a rounded hover fill and softer cover corners.
     soft: bool,
     /// The song's shape in place of the cover, this wide ([`TrackRow::groove`]).
@@ -73,7 +74,7 @@ fn link(id: SharedString, text: gpui::Div, handler: Option<OnClick>) -> gpui::An
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |event, window, cx| {
+                    .on_press(move |event, window, cx| {
                         cx.stop_propagation();
                         handler(event, window, cx);
                     }),
@@ -95,7 +96,6 @@ impl TrackRow {
             preview: Preview::Live,
             show_more: true,
             cover: true,
-            on_panel: false,
             soft: false,
             groove: None,
             on_click: None,
@@ -125,12 +125,6 @@ impl TrackRow {
         self
     }
 
-    /// The «Altro» button (track menu): it is removed where the menu is not there yet.
-    pub fn show_more(mut self, show: bool) -> Self {
-        self.show_more = show;
-        self
-    }
-
     /// Cuore: mette o toglie «mi piace».
     pub fn on_like(mut self, handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_like = Some(std::rc::Rc::new(handler));
@@ -146,23 +140,11 @@ impl TrackRow {
         self
     }
 
-    /// A compact row without a cover (44 dp): album pages, the Home feature.
-    pub fn cover(mut self, cover: bool) -> Self {
-        self.cover = cover;
-        self
-    }
-
     /// An album's row (D-055): no cover, which is the album's, and the shape of the song `width` dp wide before
     /// the actions, at the full row height.
     pub fn groove(mut self, track: uuid::Uuid, width: f32) -> Self {
         self.cover = false;
         self.groove = Some((track, width));
-        self
-    }
-
-    /// The row sits on a `surface` panel (queue, side panel): its hover fill is one step lighter.
-    pub fn on_panel(mut self) -> Self {
-        self.on_panel = true;
         self
     }
 
@@ -210,10 +192,9 @@ impl TrackRow {
     }
 }
 
-/// The row's hover fill: one step above the page (D-055), one more on a `surface` backing (a menu), where it would
-/// not show.
-pub fn row_hover_fill(on_panel: bool) -> psytify_design::tokens::color::Rgba {
-    if on_panel { md::scheme().surface_container_high } else { identity::palette::RAISED }
+/// The row's hover fill: the text's own colour let down, so it shows on a slab and on the table alike.
+pub fn row_hover_fill() -> psytify_design::tokens::color::Rgba {
+    md::scheme().surface_container_high
 }
 
 /// The hairline under a row, across its content (from the index to the duration), not the hover fill.
@@ -239,10 +220,12 @@ impl RenderOnce for TrackRow {
         let available = self.data.available;
         let wired = wire(&self.id, !available, self.preview, window, cx);
         let v = wired.visual;
-        let fill = if v.pressed || self.selected {
+        let fill = if v.pressed {
             Some(md::c(scheme.surface_container_highest))
+        } else if self.selected || self.playing.is_some() {
+            Some(md::c(scheme.primary_container))
         } else if v.hover_t > 0.0 && available {
-            Some(md::alpha(row_hover_fill(self.on_panel), v.hover_t))
+            Some(md::alpha(row_hover_fill(), v.hover_t))
         } else {
             None
         };
@@ -327,7 +310,7 @@ impl RenderOnce for TrackRow {
                             .id(SharedString::from(format!("{id}-dl-hit")))
                             .cursor_pointer()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |event, window, cx| {
+                            .on_press(move |event, window, cx| {
                                 cx.stop_propagation();
                                 handler(event, window, cx);
                             })
@@ -352,9 +335,12 @@ impl RenderOnce for TrackRow {
             .px(dp(ROW_PAD))
             .child(div().w(dp(INDEX_W)).flex_none().flex().items_center().justify_end().child(index));
         if self.cover {
-            let corner = if self.soft { identity::shape::SOFT } else { identity::shape::XS };
             row = row.child(
-                Cover::new(ROW_THUMB).url(self.data.cover_url.clone()).radius(corner).unavailable(!available),
+                Cover::new(ROW_THUMB)
+                    .url(self.data.cover_url.clone())
+                    .named(self.data.title.clone())
+                    .radius(SLEEVE)
+                    .unavailable(!available),
             );
         }
         row = row.child(
@@ -416,7 +402,7 @@ impl RenderOnce for TrackRow {
             .when(!self.soft, |row| row.child(row_rule(window, ROW_PAD)))
             .child(inset_ring(corner_of(self.soft), wired.focus.clone(), v.force_ring));
         if self.soft {
-            row = row.rounded(crate::theme::r(identity::shape::SOFT));
+            row = row.rounded(crate::theme::r(ROW));
         }
         if let Some(fill) = fill {
             row = row.bg(fill);
@@ -426,9 +412,9 @@ impl RenderOnce for TrackRow {
     }
 }
 
-/// The corner of a row's fill and focus ring: square, or `SOFT` for the Moonlit rows (D-017).
+/// The corner of a row's fill and focus ring: square, or that of a small thing on a slab.
 pub fn corner_of(soft: bool) -> f32 {
-    if soft { identity::shape::SOFT } else { identity::shape::NONE }
+    if soft { ROW } else { identity::shape::NONE }
 }
 
 /// The row's side padding: the hover fill reaches this far past the content and the hairline.

@@ -236,6 +236,17 @@ impl AudioOutput {
         Ok(())
     }
 
+    /// The press sound («Stile 1», the one of PsyStream), on its own `Player`: it never touches the music.
+    pub fn play_click(&mut self) {
+        const CLICK: &[u8] = include_bytes!("../../assets/click.wav");
+        // Decorative: a sound that does not decode is silence, never an error on screen.
+        let Ok(source) = SymphoniaSource::open(Box::new(std::io::Cursor::new(CLICK))) else { return };
+        let click = Player::connect_new(&self.mixer);
+        click.set_volume(0.5);
+        click.append(Resampled::new(source, self.rate));
+        click.detach();
+    }
+
     /// Plays DJ voice audio (`MP3`/encoded bytes) on a dedicated `Player` mixed into `AudioOutput.mixer`.
     /// The DJ holds the music (see [`Self::play_held`]) while the voice speaks, so nothing plays under it.
     pub fn play_voice(&mut self, bytes: Vec<u8>) -> Result<(), AppError> {

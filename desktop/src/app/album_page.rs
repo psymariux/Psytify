@@ -33,7 +33,7 @@ use super::page_frame::PageFrame;
 use super::page_list::{new_list, remeasure_header, set_rows, to_top};
 use super::track_list::{
     HeaderDownloadAction, RowText, all_downloaded, batch_label, download_all_label, download_command,
-    download_state, now_playing, plays, with_links,
+    download_state, now_playing, on_air, plays, with_links,
 };
 use super::track_menu::TrackMenu;
 use super::{Page, PageEvent};
@@ -43,10 +43,12 @@ use crate::components::icon_button::OnStyle;
 use crate::components::indicators::{PlayState, Skeleton};
 use crate::components::page_header::{HeaderArt, PageHeader, hero_button};
 use crate::components::playing_spot::PlayingSpot;
+use crate::components::record::Cut;
 use crate::components::section::{Note, note_at, title_at};
 use crate::components::track_row::{TrackData, TrackRow};
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
+use crate::md::lacquer::{Place, slice};
 use crate::theme::{TypeStyle, col, dp};
 
 /// Skeleton rows while the album arrives.
@@ -127,6 +129,8 @@ pub struct AlbumPage {
     shown: Shown,
     album: Option<Arc<Album>>,
     tracks: Arc<[Track]>,
+    /// The grooves of the record: a band where each track ends.
+    cut: Cut,
     texts: Vec<RowText>,
     rows: Vec<Row>,
     kicker: SharedString,
@@ -152,6 +156,11 @@ impl EventEmitter<PageEvent> for AlbumPage {}
 
 impl AlbumPage {
     /// This view's equalizer spot, for `Shell`'s layer.
+    /// The sleeve on the page: the window enters its world.
+    pub fn art_url(&self) -> Option<SharedString> {
+        self.album.as_ref().and_then(|album| album.cover_url.clone()).map(Into::into)
+    }
+
     pub fn spot(&self) -> PlayingSpot {
         self.spot.clone()
     }
@@ -170,6 +179,7 @@ impl AlbumPage {
             kicker: SharedString::default(),
             meta: SharedString::default(),
             quality: None,
+            cut: Cut::plain(),
             credits: Vec::new(),
             download_label: None,
             batch: batch_label(&snapshot.downloads),
@@ -304,6 +314,9 @@ impl AlbumPage {
         } else {
             format::tracks(self.tracks.len()).into()
         };
+        let lengths: Vec<_> =
+            self.tracks.iter().map(|track| std::time::Duration::from_millis(track.duration_ms)).collect();
+        self.cut = Cut::album(&lengths);
         self.quality = quality(&self.tracks);
         self.credits = credits(&self.tracks);
         self.download_label = download_all_label(&self.tracks);
@@ -347,8 +360,8 @@ impl AlbumPage {
             album.title.clone(),
         )
         .margin(self.frame.margin())
-        .cover_head()
         .room(self.frame.frame.inner)
+        .cut(self.cut.clone())
         .link(
             "album-artist",
             album.artist.name.clone(),
@@ -360,12 +373,15 @@ impl AlbumPage {
         }
         if !self.tracks.is_empty() {
             header = header
+                .playing(on_air(&self.tracks, self.now) == Some(PlayState::Playing))
                 .play(
                     "album-play",
                     cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.core
-                            .read(cx)
-                            .playback(PlaybackCmd::Play { tracks: Arc::clone(&this.tracks), start: 0 });
+                        let command = match on_air(&this.tracks, this.now) {
+                            Some(_) => PlaybackCmd::Toggle,
+                            None => PlaybackCmd::Play { tracks: Arc::clone(&this.tracks), start: 0 },
+                        };
+                        this.core.read(cx).playback(command);
                     }),
                 )
                 .action(
@@ -415,7 +431,9 @@ impl AlbumPage {
                 credit_line(self.credits.get(position)?.clone(), position + 1 == self.credits.len(), margin)
                     .into_any_element()
             }
-            Row::Track(position) => self.frame.row(self.track_row(position, cx)?),
+            Row::Track(position) => {
+                self.frame.slice(Place::of(position, self.tracks.len()), self.track_row(position, cx)?)
+            }
         })
     }
 
@@ -437,7 +455,7 @@ impl AlbumPage {
         let download_track = track.clone();
         let menu_track = track.clone();
         let frame = self.frame.frame;
-        let wide = frame.inner + 2.0 * frame.margin >= crate::components::cover_head::NARROW;
+        let wide = frame.inner >= WIDE;
         let mut row = TrackRow::new(("album-row", position), data)
             .soft()
             .show_album(false)
@@ -476,14 +494,18 @@ impl AlbumPage {
     }
 }
 
+/// From this content width a row has room for the whole shape of its song.
+const WIDE: f32 = 700.0;
 /// The shape of a song in its row, on a wide page and on a narrow one.
 const GROOVE_W: f32 = 160.0;
 const GROOVE_NARROW: f32 = 96.0;
 
 /// The skeleton of an object page: the head and a few rows, at their real size.
 pub fn skeleton_page(frame: Frame) -> gpui::Div {
-    let rows = (0..SKELETON_ROWS).map(|_| skeleton_row(frame.margin));
-    let head = PageHeader::loading_cover_head(frame.inner, frame.margin);
+    let rows = (0..SKELETON_ROWS).map(|ix| {
+        div().px(dp(frame.margin)).child(slice(Place::of(ix, SKELETON_ROWS), skeleton_row(SPACE_3)))
+    });
+    let head = PageHeader::loading(frame.inner, frame.margin);
     div().size_full().flex().flex_col().child(head).children(rows)
 }
 
@@ -520,7 +542,7 @@ pub fn failure(
             .items_center()
             .gap(dp(SPACE_5))
             .child(div().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(text))
-            .child(Button::new(id, "Riprova").secondary().on_click(retry)),
+            .child(Button::new(id, "Riprova").table().on_click(retry)),
     )
 }
 
@@ -529,11 +551,8 @@ impl Render for AlbumPage {
         // The spot is marked again in this frame's paint, if the playing row is visible.
         self.spot.clear();
         self.frame.begin(window, Some(&self.list));
-        let page = div()
-            .relative()
-            .size_full()
-            .bg(crate::theme::md::window())
-            .child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
+        let page =
+            div().relative().size_full().child(self.frame.measure(cx.entity().downgrade(), Self::set_frame));
         match &self.shown {
             Shown::Loading => page.child(skeleton_page(self.frame.frame)),
             Shown::Failed(error) => page.child(failure(

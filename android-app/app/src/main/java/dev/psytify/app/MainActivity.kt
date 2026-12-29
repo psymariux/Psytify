@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Modifier
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -30,7 +32,9 @@ import dev.psytify.app.design.ThemeMode
 import dev.psytify.app.rust.StyleChoice
 import dev.psytify.app.playback.PlaybackService
 import dev.psytify.app.rust.PlayerState
+import dev.psytify.app.ui.ClickSound
 import dev.psytify.app.ui.PsytifyApp
+import dev.psytify.app.ui.clickSound
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -57,6 +61,7 @@ class MainActivity : ComponentActivity() {
         // restart: `savedInstanceState`) or brings it back from the recents (`LAUNCHED_FROM_HISTORY`), which
         // would repeat the intent that started it.
         if (savedInstanceState == null) consumeIntent(intent) else setIntent(Intent())
+        ClickSound.load(this)
         setContent {
             val settings by CoreHub.settings.collectAsStateWithLifecycle()
             val style = settings?.style ?: StyleChoice.MATERIAL
@@ -66,7 +71,9 @@ class MainActivity : ComponentActivity() {
                 mode = if (style == StyleChoice.AMOLED) ThemeMode.AMOLED else ThemeMode.DARK,
                 accent = accentScheme(accent),
             ) {
-                CompositionLocalProvider(LocalUiStyle provides style, LocalAccent provides accent) { PsytifyApp() }
+                CompositionLocalProvider(LocalUiStyle provides style, LocalAccent provides accent) {
+                    Box(Modifier.clickSound(this@MainActivity), propagateMinConstraints = true) { PsytifyApp() }
+                }
             }
         }
         askNotificationsAtFirstPlay()

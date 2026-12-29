@@ -215,6 +215,9 @@ pub enum SourceKind {
     Bandcamp,
     /// The official catalog (Deezer): the server finds the audio when play is pressed.
     Deezer,
+    /// The listener's own Spotify library (`spotify`). The server never sees it: each track is matched
+    /// to the official catalog before it is imported.
+    Spotify,
 }
 
 impl SourceKind {
@@ -225,6 +228,7 @@ impl SourceKind {
             Self::SoundCloud => "soundcloud",
             Self::Bandcamp => "bandcamp",
             Self::Deezer => "deezer",
+            Self::Spotify => "spotify",
         }
     }
 
@@ -234,6 +238,7 @@ impl SourceKind {
             Self::SoundCloud => "SoundCloud",
             Self::Bandcamp => "Bandcamp",
             Self::Deezer => "Catalogo",
+            Self::Spotify => "Spotify",
         }
     }
 }
@@ -275,8 +280,10 @@ impl SourcePlaylist {
     /// "Album", "Singolo", "EP" or "Playlist": how it appears in the sheets.
     pub fn kind_label(&self) -> &'static str {
         match (self.source, self.kind.as_str()) {
-            (SourceKind::Bandcamp, _) | (SourceKind::Deezer, "album") => "Album",
-            (SourceKind::Deezer, "single") => "Singolo",
+            (SourceKind::Bandcamp, _)
+            | (SourceKind::Deezer, "album")
+            | (SourceKind::Spotify, "album" | "compilation") => "Album",
+            (SourceKind::Deezer | SourceKind::Spotify, "single") => "Singolo",
             (SourceKind::Deezer, "ep") => "EP",
             _ => "Playlist",
         }
@@ -403,7 +410,12 @@ struct MetaPlaylistDto {
     owner: String,
     #[serde(default)]
     cover_url: Option<String>,
+    #[serde(default)]
+    track_count: Option<u32>,
 }
+
+/// An official playlist with fewer tracks than this is somebody's note to self, not a playlist to offer.
+const PLAYLIST_LEAST: u32 = 8;
 
 impl From<MetaTrackDto> for SourceItem {
     fn from(t: MetaTrackDto) -> Self {
@@ -469,7 +481,12 @@ impl From<MetaSearchDto> for MetaSearch {
             .albums
             .into_iter()
             .map(SourcePlaylist::from)
-            .chain(dto.playlists.into_iter().map(SourcePlaylist::from))
+            .chain(
+                dto.playlists
+                    .into_iter()
+                    .filter(|list| list.track_count.is_none_or(|count| count >= PLAYLIST_LEAST))
+                    .map(SourcePlaylist::from),
+            )
             .collect();
         Self { tracks: dto.tracks.into_iter().map(Into::into).collect(), artists: dto.artists, lists }
     }

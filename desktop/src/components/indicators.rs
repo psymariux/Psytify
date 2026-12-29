@@ -6,15 +6,14 @@ use gpui::{
     RenderOnce, SharedString, Styled, Window, canvas, div, point, px,
 };
 use psytify_design::identity;
-use psytify_design::tokens::color::{SURFACE_RAISED, SURFACE_SELECTED, TEXT_TERTIARY};
+use psytify_design::tokens::color::TEXT_TERTIARY;
 use psytify_design::tokens::type_::TYPE_META;
 
 use super::control::{Preview, wire};
 use super::tooltip::with_tooltip;
 use crate::md::anim::MotionClock;
 use crate::md::icons::{self, Icon};
-use crate::md::shape::{paint_sweep, sweep_step};
-use crate::theme::{Ap, TypeStyle, col, dp, md, r};
+use crate::theme::{TypeStyle, col, dp, md, r};
 
 /// State of the equaliser of a row or a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,9 +79,8 @@ impl RenderOnce for LoadingIndicator {
     }
 }
 
-/// Skeleton block at the content's size: `SURFACE_RAISED` with a diagonal band of `SURFACE_SELECTED` sweeping
-/// across it in twelve 100 ms steps (a stepped dither sweep), then a short rest. A timer wakes the view only
-/// at each step; with `reduce_motion` it is still.
+/// The place of something on its way, as large as it will be: a tint of the ink that breathes slowly. Still with reduced
+/// motion.
 #[derive(IntoElement)]
 pub struct Skeleton {
     w: f32,
@@ -95,34 +93,32 @@ impl Skeleton {
     }
 }
 
+/// How long a breath takes, and how often it is redrawn, in ms.
+const BREATH_MS: u64 = 1800;
+const BREATH_STEP_MS: u64 = 50;
+
+/// How strong the tint is at `elapsed_ms`, from 0.45 to 1. Pure.
+fn breath(elapsed_ms: u64) -> f32 {
+    let turn = (elapsed_ms % BREATH_MS) as f32 / BREATH_MS as f32 * std::f32::consts::TAU;
+    0.725 + 0.275 * turn.cos()
+}
+
 impl RenderOnce for Skeleton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (step, delay) = match cx.try_global::<MotionClock>() {
-            Some(store) if !store.reduce_motion() => {
-                let (step, ms) = sweep_step(store.elapsed_ms());
-                (step, Some(ms))
-            }
-            _ => (None, None),
-        };
-        if let Some(ms) = delay {
-            crate::md::anim::request_refresh(window, cx, ms);
+        let clock = cx.try_global::<MotionClock>().filter(|clock| !clock.reduce_motion());
+        let strength = clock.map(|clock| breath(clock.elapsed_ms()));
+        if strength.is_some() {
+            crate::md::anim::request_refresh(window, cx, BREATH_STEP_MS);
         }
-        let block = div().relative().w(dp(self.w)).h(dp(self.h)).bg(col(SURFACE_RAISED));
-        match step {
-            Some(step) => block.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        paint_sweep(window, bounds, Ap::of(window), step, col(SURFACE_SELECTED));
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            ),
-            None => block,
-        }
+        // A line of text is as round as a line; anything larger has a sleeve's corners.
+        let radius = if self.h <= 16.0 { self.h / 2.0 } else { psytify_design::identity::lacquer::SLEEVE };
+        div()
+            .flex_none()
+            .w(dp(self.w))
+            .h(dp(self.h))
+            .rounded(dp(radius))
+            .bg(md::c(md::scheme().surface_container_high))
+            .opacity(strength.unwrap_or(1.0))
     }
 }
 

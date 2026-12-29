@@ -15,7 +15,7 @@ What we take from the genre:
 - A futuristic, music-made-visible outfit: headphones, light details, interface or equaliser motifs worked into the clothes.
 - One signature colour, teal or mint, set against Psytify's goth blacks.
 
-The logo (D-018: headphones, a ribbon fringe and a closed, listening eye) is the Companion's face language.
+The logo's closed, listening eye (D-059: Kaki, the persimmon in headphones) is the Companion's face language.
 
 ## States (required)
 

@@ -1,8 +1,8 @@
-//! Vertical slider bank (the equaliser bands in the settings), in the Moonlit language (D-017): each band is
-//! a soft pill track ([`BAND_TRACK_W`] wide, [`BAND_TRACK`] tall, a faint `text-primary` wash) inside a
+//! Vertical slider bank (the equaliser bands in the settings): each band is a round track ([`BAND_TRACK_W`] wide,
+//! [`BAND_TRACK`] tall, a faint tint) inside a
 //! pill-shaped hit area as wide as an icon button. With a reference (`tick`, 0 dB) the filled part runs from
 //! the reference to the value, so a cut and a boost read at a glance; without one it rises from the foot. A
-//! round thumb always marks the value (`text-primary`, flat) and grows a little on hover and while
+//! round knob always marks the value, in the action colour like that of every line, and grows a little on hover and while
 //! dragging; a small dot marks the reference on each track. Under each band the value (numeric) and the name
 //! (metadata). Focus: the ring around the band's pill; up and down arrows move it by `step`.
 //!
@@ -206,7 +206,7 @@ fn band(id: ElementId, opts: BandOptions, window: &mut Window, cx: &mut App) -> 
     let (fill, ink) = if disabled {
         (md::alpha(scheme.on_surface, DISABLED_ALPHA), md::alpha(scheme.on_surface, DISABLED_ALPHA))
     } else {
-        (md::alpha(scheme.on_surface, if lit { 0.95 } else { 0.78 }), md::c(scheme.on_surface))
+        (md::c(scheme.primary), md::c(scheme.primary))
     };
     let thumb_side = if lit { THUMB_LIT } else { THUMB };
     let thumb_y = (1.0 - shown) * BAND_TRACK - thumb_side / 2.0;

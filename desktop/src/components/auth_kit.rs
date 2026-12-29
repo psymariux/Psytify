@@ -9,10 +9,12 @@ use gpui::{
     Styled, Window, canvas, div, point, px,
 };
 
+use psytify_design::identity::lacquer::KEY;
+use psytify_design::identity::typography::BODY;
+
 use super::control::{Preview, wire, with_click};
 use crate::md::anim::request_refresh;
-use crate::theme::dp;
-use crate::theme::md::{self, MdText};
+use crate::theme::{IdText, dp, geist_weight, md};
 
 /// A brand mark SVG, `size` dp, in `color`.
 pub fn icon(svg: &'static [u8], size: f32, color: Hsla) -> gpui::Svg {
@@ -21,8 +23,7 @@ pub fn icon(svg: &'static [u8], size: f32, color: Hsla) -> gpui::Svg {
 
 pub type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// Two or three tabs as one pill: the selected one is a `secondaryContainer` capsule inside a
-/// `surfaceContainerHigh` track.
+/// Two or three tabs in one track, on a slab: the chosen one is a key in the action colour.
 #[derive(IntoElement)]
 pub struct Segmented {
     id: &'static str,
@@ -57,13 +58,13 @@ impl RenderOnce for Segmented {
             .p(dp(4.0))
             .flex()
             .gap(dp(4.0))
-            .rounded_full()
+            .rounded(dp(KEY))
             .bg(md::c(scheme.surface_container_high));
         for (ix, label) in self.labels.into_iter().enumerate() {
             let selected = ix == self.selected;
             let id: ElementId = (self.id, ix).into();
             let wired = wire(&id, self.disabled || selected, Preview::Live, window, cx);
-            let text = if selected { scheme.on_secondary_container } else { scheme.on_surface_variant };
+            let text = if selected { scheme.on_primary } else { scheme.on_surface };
             let mut segment = wired
                 .element
                 .relative()
@@ -72,12 +73,13 @@ impl RenderOnce for Segmented {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
-                .md(md::type_::LABEL_SMALL)
+                .rounded(dp(KEY - 4.0))
+                .id_type(BODY)
+                .font_weight(geist_weight(600))
                 .text_color(md::c(text))
                 .whitespace_nowrap();
             if selected {
-                segment = segment.bg(md::c(scheme.secondary_container));
+                segment = segment.bg(md::c(scheme.primary));
             } else if wired.visual.pressed {
                 segment = segment.bg(md::pressed_layer(text));
             } else if wired.visual.hover_t > 0.0 {
@@ -98,7 +100,7 @@ impl RenderOnce for Segmented {
     }
 }
 
-/// A provider as a tonal pill: its mark and its name, to be put in a row (`flex_1`).
+/// A provider as a flat key: its mark and its name, to be put in a row (`flex_1`).
 #[derive(IntoElement)]
 pub struct ProviderButton {
     id: ElementId,
@@ -129,7 +131,8 @@ impl RenderOnce for ProviderButton {
         let scheme = md::scheme();
         let wired = wire(&self.id, self.disabled, Preview::Live, window, cx);
         let text = if self.disabled { md::alpha(scheme.on_surface, 0.38) } else { md::c(scheme.on_surface) };
-        let mut pill = wired
+        let t = if wired.visual.pressed { 1.0 } else { wired.visual.hover_t };
+        let pill = wired
             .element
             .relative()
             .flex_1()
@@ -140,23 +143,16 @@ impl RenderOnce for ProviderButton {
             .justify_center()
             .gap(dp(8.0))
             .px(dp(8.0))
-            .rounded_full()
-            .bg(md::c(scheme.surface_container_highest))
+            .rounded(dp(KEY))
+            .bg(md::c(md::lerp(scheme.surface_container_high, scheme.surface_container_highest, t)))
             .text_color(text)
-            .md(md::type_::LABEL_SMALL)
-            .whitespace_nowrap();
-        if wired.visual.pressed {
-            pill = pill.child(layer(md::pressed_layer(scheme.on_surface)));
-        } else if wired.visual.hover_t > 0.0 {
-            pill = pill.child(layer(md::hover_layer(scheme.on_surface, wired.visual.hover_t * 2.0)));
-        }
+            .id_type(BODY)
+            .font_weight(geist_weight(600))
+            .whitespace_nowrap()
+            .child(crate::md::shape::focus_ring(KEY, wired.focus.clone()));
         let pill = pill.child(icon(self.mark, 20.0, text)).child(div().relative().child(self.label));
         with_click(pill, if self.disabled { None } else { self.on_click })
     }
-}
-
-fn layer(color: Hsla) -> gpui::Div {
-    div().absolute().top_0().left_0().size_full().rounded_full().bg(color)
 }
 
 /// How long the check takes to draw.

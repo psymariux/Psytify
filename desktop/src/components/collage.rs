@@ -45,6 +45,11 @@ impl CollageCells {
     }
 }
 
+/// The addresses among `covers` that are really addresses, in order. Pure.
+pub fn usable_covers(covers: &[SharedString]) -> Vec<SharedString> {
+    covers.iter().filter(|url| !url.trim().is_empty()).cloned().collect()
+}
+
 /// The side in dp of one grid cell of a collage `side` dp wide, at `zoom` and the window's `scale`: half the
 /// square in whole device pixels, rounded up from the square's own size rounded up, so that two cells cover
 /// the square however GPUI rounds it (they may overlap by up to two device pixels, which the square clips).
@@ -78,12 +83,6 @@ impl Collage {
     /// The radius in dp of the outer corners (`identity::shape::TILE`, `HERO`...).
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
-        self
-    }
-
-    /// The pictures come closer inside their frames, as [`Cover::zoom`].
-    pub fn zoom(mut self, zoom: f32) -> Self {
-        self.zoom = zoom;
         self
     }
 

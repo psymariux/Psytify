@@ -1,35 +1,95 @@
-//! QuickTile (D-050, D-055): a wide neutral tile of the Home's *Riprendi* row, to pick up where one left off in
-//! one click. The cover whole at the left edge, the title and what it is beside it, and the groove of a song
-//! already heard at the end. A click opens; the round button, shown on hover (or Enter), plays.
+//! QuickTile (D-050, D-057): a card of the Home's *Riprendi* row, to pick up where one left off in one click. What it
+//! is, is seen before it is read ([`QuickArt`]): the liked songs are a card in the action colour with their heart, a
+//! playlist a few sleeves one behind the other, a song its sleeve with the record on its way out. Then the title and
+//! what it is, and the play key at the end: always there, because it is what the card is for. A click elsewhere opens;
+//! Enter plays.
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div,
 };
-use psytify_design::tokens::motion::MOTION_LIFT;
+use psytify_design::identity::lacquer::{CARD, LIP, SLEEVE, THROW_CARD};
 use psytify_design::{identity, sprite};
 use uuid::Uuid;
 
 use super::control::{OnClick, Preview, wire, with_click, with_secondary_click};
 use super::groove::Groove;
 use super::icon_button::IconButton;
+use super::record::SleeveAndRecord;
+use super::tile::Cover;
+use crate::md::icons::{self, Icon};
+use crate::md::lacquer::{Lacquer as _, standing, sun};
 use crate::md::shape::{focus_ring, static_ring};
 use crate::theme::md;
-use crate::theme::{IdText, dp, r};
+use crate::theme::{IdText, dp};
 
-/// The tile's height and its picture's side.
-pub const QUICK_H: f32 = 72.0;
-pub const QUICK_ART: f32 = QUICK_H;
+/// The tile's height and its sleeve's side.
+pub const QUICK_H: f32 = 86.0;
+const ART: f32 = 60.0;
+/// How far each sleeve of a crate stands out of the one before.
+const STEP: f32 = 9.0;
+
+/// What the tile picks up again.
+#[derive(Clone, Debug)]
+pub enum QuickArt {
+    /// The liked songs.
+    Heart,
+    /// A set of songs, by its first covers.
+    Crate(Vec<SharedString>),
+    /// A song.
+    Record(Option<SharedString>),
+}
+
+impl QuickArt {
+    fn draw(self) -> AnyElement {
+        let planes = md::planes();
+        match self {
+            Self::Heart => div()
+                .flex_none()
+                .size(dp(ART))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icons::FAVORITE, md::c(planes.on_mark)).size(46.0))
+                .into_any_element(),
+            Self::Crate(covers) => {
+                let behind = covers.len().clamp(1, 3) - 1;
+                let mut stack = div().relative().flex_none().w(dp(ART + STEP * behind as f32)).h(dp(ART));
+                for k in (0..=behind).rev() {
+                    let own = ART - 7.0 * k as f32;
+                    stack = stack.child(
+                        div()
+                            .absolute()
+                            .left(dp(ART + STEP * k as f32 - own))
+                            .top(dp((ART - own) / 2.0))
+                            .size(dp(own))
+                            .rounded(dp(SLEEVE))
+                            .shadow(sun(2.0, md::c(planes.lip)))
+                            .child(Cover::new(own).url(covers.get(k).cloned()).radius(SLEEVE)),
+                    );
+                }
+                stack.into_any_element()
+            }
+            Self::Record(cover) => {
+                let mut quiet = SleeveAndRecord::new(ART, cover).out(0.30).look(crate::world::look());
+                quiet = quiet.shade(md::c(planes.lip));
+                quiet.into_any_element()
+            }
+        }
+    }
+}
 /// The groove of a song in its tile.
 const GROOVE_W: f32 = 48.0;
 
 #[derive(IntoElement)]
 pub struct QuickTile {
     id: ElementId,
-    art: AnyElement,
+    art: QuickArt,
     title: SharedString,
     detail: SharedString,
     groove: Option<Uuid>,
+    /// How much of it was heard (0 to 1), when that is known.
+    progress: Option<f32>,
     playing: bool,
     on_play: OnClick,
     on_click: OnClick,
@@ -37,10 +97,9 @@ pub struct QuickTile {
 }
 
 impl QuickTile {
-    /// `art` is a [`QUICK_ART`] square.
     pub fn new(
         id: impl Into<ElementId>,
-        art: impl IntoElement,
+        art: QuickArt,
         title: impl Into<SharedString>,
         detail: impl Into<SharedString>,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -48,10 +107,11 @@ impl QuickTile {
     ) -> Self {
         Self {
             id: id.into(),
-            art: art.into_any_element(),
+            art,
             title: title.into(),
             detail: detail.into(),
             groove: None,
+            progress: None,
             playing: false,
             on_play: std::rc::Rc::new(on_play),
             on_click: std::rc::Rc::new(on_click),
@@ -79,27 +139,22 @@ impl QuickTile {
 
 impl RenderOnce for QuickTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scheme = md::scheme();
+        let (scheme, planes) = (md::scheme(), md::planes());
         let wired = wire(&self.id, false, Preview::Live, window, cx);
         let v = wired.visual;
-        let wash = if v.pressed { 0.18 } else { 0.06 + 0.05 * v.hover_t };
-        let radius = identity::shape::TILE;
-        let lift = crate::motion::follow(
-            ElementId::from((self.id.clone(), "lift")),
-            if self.playing || v.hovered { 1.0 } else { 0.0 },
-            MOTION_LIFT,
-            window,
-            cx,
-        );
         let play = self.on_play.clone();
-        let button =
-            IconButton::new("quick-play", if self.playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY })
-                .primary()
-                .size(40.0)
-                .glyph_size(18.0)
-                .tooltip(if self.playing { "Pausa" } else { "Riproduci" }, None)
-                .on_click(move |event, window, cx| play(event, window, cx));
-        let text = div()
+        // The liked songs are a card in the action colour: the words on it are the colour of its glyphs.
+        let marked = matches!(self.art, QuickArt::Heart);
+        let (ink, soft) = if marked { (planes.on_mark, planes.on_mark) } else { (planes.text, planes.soft) };
+        let key =
+            IconButton::new("quick-play", if self.playing { sprite::ICON_PAUSE } else { sprite::ICON_PLAY });
+        let key = if marked { key.primary().table() } else { key.primary() };
+        let button = key
+            .size(44.0)
+            .glyph_size(21.0)
+            .tooltip(if self.playing { "Pausa" } else { "Riproduci" }, None)
+            .on_click(move |event, window, cx| play(event, window, cx));
+        let mut text = div()
             .flex_1()
             .min_w_0()
             .flex()
@@ -107,55 +162,78 @@ impl RenderOnce for QuickTile {
             .child(
                 div()
                     .id_type(identity::typography::TRACK_TITLE)
+                    .text_size(dp(16.0))
                     .font_weight(crate::theme::geist_weight(600))
-                    .text_color(md::c(scheme.on_surface))
+                    .text_color(md::c(ink))
                     .truncate()
                     .child(self.title),
             )
             .child(
                 div()
-                    .id_type(identity::typography::METADATA)
-                    .text_color(md::alpha(scheme.on_surface, 0.76))
+                    .id_type(identity::typography::SECONDARY_BODY)
+                    .text_color(md::c(soft))
                     .truncate()
                     .child(self.detail),
             );
+        if let Some(done) = self.progress {
+            let line = dp(4.0);
+            text = text.child(
+                div()
+                    .mt(dp(6.0))
+                    .w_full()
+                    .h(line)
+                    .rounded(line)
+                    .bg(md::c(scheme.surface_container_highest))
+                    .child(div().h_full().w(gpui::relative(done)).rounded(line).bg(md::c(scheme.primary))),
+            );
+        }
+        let layer = if v.pressed { 0.10 } else { 0.05 * v.hover_t };
         let mut element = wired
             .element
             .relative()
             .flex_1()
             .min_w_0()
             .h(dp(QUICK_H))
-            .overflow_hidden()
-            .pr(dp(identity::space::S4))
+            .lacquer_card()
+            .pl(dp(13.0))
+            .pr(dp(14.0))
             .flex()
             .items_center()
             .gap(dp(identity::space::S3))
-            .rounded(r(radius))
-            .bg(md::alpha(scheme.on_surface, wash))
-            .child(self.art)
+            .child(self.art.draw())
             .child(text);
-        if lift < 1.0
-            && let Some(track) = self.groove
-        {
-            let groove = Groove::new(track, GROOVE_W).only_if_heard();
-            element = element
-                .child(div().absolute().right(dp(identity::space::S4)).opacity(1.0 - lift).child(groove));
+        if marked {
+            element = element.bg(md::c(planes.mark)).shadow(standing(
+                THROW_CARD,
+                LIP,
+                md::c(planes.mark_lip),
+                md::c(planes.shadow),
+            ));
         }
-        if lift > 0.0 {
+        if let Some(track) = self.groove {
+            element = element.child(Groove::new(track, GROOVE_W).only_if_heard());
+        }
+        element = element.child(
+            div()
+                .flex_none()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(button),
+        );
+        if layer > 0.0 {
             element = element.child(
                 div()
-                    .flex_none()
-                    .relative()
-                    .top(dp(8.0 * (1.0 - lift)))
-                    .opacity(lift)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(button),
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(dp(CARD))
+                    .bg(md::alpha(scheme.on_surface, layer)),
             );
         }
         let element = element.child(if v.force_ring {
-            static_ring(radius)
+            static_ring(CARD)
         } else {
-            focus_ring(radius, wired.focus.clone())
+            focus_ring(CARD, wired.focus.clone())
         });
         let (open, play) = (self.on_click, self.on_play);
         let element = with_secondary_click(element, self.on_menu);

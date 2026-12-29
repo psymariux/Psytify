@@ -24,11 +24,12 @@ use gpui::{
 use psytify_core::command::{JamCmd, SocialCmd};
 use psytify_core::jam::{self, CODE_LEN, MAX_MEMBERS, MAX_NAME_CHARS};
 use psytify_core::snapshot::{Account, JamEvent, JamPhase, JamView, SocialEvent, SocialView};
-use psytify_design::tokens::color::{TEXT_ERROR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY};
+use psytify_design::identity::lacquer::{CARD_TITLE, GAP, POSTER};
+use psytify_design::sprite;
+use psytify_design::tokens::color::{TEXT_ERROR, TEXT_SECONDARY};
 use psytify_design::tokens::size::cover::ART_ROW;
 use psytify_design::tokens::space::{SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6};
 use psytify_design::tokens::type_::{TYPE_BODY, TYPE_META};
-use psytify_design::{identity, sprite};
 
 use super::PageEvent;
 use super::page_frame::PageFrame;
@@ -37,7 +38,6 @@ use crate::components::badge::live_kicker;
 use crate::components::button::Button;
 use crate::components::card::Card;
 use crate::components::frame::Frame;
-use crate::components::icon_button::IconButton;
 use crate::components::indicators::LoadingIndicator;
 use crate::components::menu::{MenuItem, MenuPanel};
 use crate::components::person_row::{PersonRow, Status};
@@ -48,7 +48,7 @@ use crate::components::tile::Cover;
 use crate::components::tooltip::with_tooltip;
 use crate::core_model::{Changed, CoreModel};
 use crate::notices::Notice;
-use crate::theme::{IdText, TypeStyle, col, dp};
+use crate::theme::{DisplayText as _, TypeStyle, col, dp, md};
 
 /// The code filter while typing: ASCII letters and digits, in upper case. The
 /// field keeps at most [`CODE_LEN`] of them.
@@ -361,7 +361,7 @@ impl EventEmitter<PageEvent> for JamPage {}
 const WIDE_PAGE: f32 = 1200.0;
 /// The widest column of a room, and of the start and connecting stages (a form).
 const WIDE_COLUMN: f32 = 1240.0;
-const FORM_COLUMN: f32 = 760.0;
+const FORM_COLUMN: f32 = 920.0;
 
 /// A form field: 40 dp, no icons; every key and Enter return to the page after the field has
 /// finished its update (`App::defer`: the field is still borrowed while it calls).
@@ -733,14 +733,23 @@ impl JamPage {
         self.frame.wrap(element, section, window)
     }
 
-    fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.rows.get(ix).copied() else { return div().into_any_element() };
+    /// Row `at` on its slab: people of one kind share it.
+    fn on_slab(&self, at: usize, row: impl IntoElement) -> AnyElement {
+        let on_slab = |row: &Row| matches!(row, Row::Invite(_) | Row::Member(_) | Row::Friend(_));
+        self.frame.slab_row(&self.rows, at, on_slab, row)
+    }
+
+    fn row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(at).copied() else { return div().into_any_element() };
         let margin = self.frame.margin();
         match row {
             Row::InvitesHeading(count) => {
                 title_meta_at("Inviti".into(), count.to_string().into(), margin).into_any_element()
             }
-            Row::Invite(ix) => self.invite_row(ix, cx),
+            Row::Invite(ix) => {
+                let row = self.invite_row(ix, cx);
+                self.on_slab(at, row)
+            }
             Row::Start => self.start_card(cx),
             Row::Room => self.room_card(window, cx),
             Row::MembersHeading => {
@@ -751,11 +760,10 @@ impl JamPage {
                     // `psytify_core::jam::Member` carries only `id` and display `name` (no username handle),
                     // so room members have no profile/copy menu (and `you` is skipped).
                     let line = if member.you { "Tu" } else { "Nella jam" };
-                    self.frame.row(PersonRow::new(
-                        ("jam-member", ix),
-                        member.name.clone(),
-                        Status::Plain(line.into()),
-                    ))
+                    self.on_slab(
+                        at,
+                        PersonRow::new(("jam-member", ix), member.name.clone(), Status::Plain(line.into())),
+                    )
                 }
                 None => div().into_any_element(),
             },
@@ -763,7 +771,10 @@ impl JamPage {
                 title_meta_at("Invita amici".into(), chosen_label(self.chosen.len()), margin)
                     .into_any_element()
             }
-            Row::Friend(ix) => self.friend_row(ix, cx),
+            Row::Friend(ix) => {
+                let row = self.friend_row(ix, cx);
+                self.on_slab(at, row)
+            }
             Row::Note(line) => {
                 note_at(div().type_role(TYPE_BODY).text_color(col(TEXT_SECONDARY)).child(line.text()), margin)
                     .into_any_element()
@@ -799,7 +810,7 @@ impl JamPage {
                     this.core.read(cx).social(SocialCmd::DismissInvite(dismiss.clone()));
                 },
             )));
-        self.frame.row(row)
+        row.into_any_element()
     }
 
     fn friend_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -812,17 +823,18 @@ impl JamPage {
         } else {
             Button::new(("jam-friend", ix), "Scegli").secondary()
         };
-        self.frame.row(
-            PersonRow::new(("jam-friend-row", ix), friend.name.clone(), friend.status.clone())
-                .avatar(friend.avatar.clone())
-                .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.menu.open(MenuTarget::Friend(ix), event.position(), window, cx);
-                    cx.notify();
-                }))
-                .action(button.on_click(
+        PersonRow::new(("jam-friend-row", ix), friend.name.clone(), friend.status.clone())
+            .avatar(friend.avatar.clone())
+            .on_menu(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.menu.open(MenuTarget::Friend(ix), event.position(), window, cx);
+                cx.notify();
+            }))
+            .action(
+                button.on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_friend(&handle, cx)),
-                )),
-        )
+                ),
+            )
+            .into_any_element()
     }
 
     /// To start a jam: the poster with «Crea una jam», then the quiet form with the name and a friend's code,
@@ -843,26 +855,34 @@ impl JamPage {
                 .icon(sprite::ICON_PLUS)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Create, cx))),
         );
-        let label = |text: SharedString| div().type_role(TYPE_BODY).text_color(col(TEXT_PRIMARY)).child(text);
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(dp(SPACE_3))
-            .child(label("Hai un codice?".into()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(SPACE_3))
-                    .child(div().flex_1().child(self.code.clone()))
+        let card = |title: &'static str, content: gpui::Div| {
+            div().flex_1().min_w(dp(300.0)).child(
+                Card::new()
                     .child(
-                        Button::new("jam-join", "Entra").primary().large().disabled(!self.code_ok).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Join, cx)),
-                        ),
-                    ),
+                        div().pb(dp(SPACE_3)).display(CARD_TITLE).text_color(md::on_surface()).child(title),
+                    )
+                    .child(content),
             )
-            .child(div().pt(dp(SPACE_4)).child(label("Come ti vedono gli altri".into())))
-            .child(self.name.clone());
+        };
+        let join = div()
+            .flex()
+            .items_center()
+            .gap(dp(SPACE_3))
+            .child(div().flex_1().min_w_0().child(self.code.clone()))
+            .child(
+                Button::new("jam-join", "Entra")
+                    .primary()
+                    .disabled(!self.code_ok)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(Attempt::Join, cx))),
+            );
+        let mut body = div().flex().flex_col().gap(dp(SPACE_5)).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(dp(GAP))
+                .child(card("Hai un codice?", join))
+                .child(card("Come ti vedono gli altri", div().child(self.name.clone()))),
+        );
         if let Some(failure) = &self.model.failure {
             let mut line = div().flex().items_center().gap(dp(SPACE_5)).child(
                 div().flex_1().type_role(TYPE_BODY).text_color(col(TEXT_ERROR)).child(failure.text.clone()),
@@ -870,7 +890,7 @@ impl JamPage {
             if failure.retry {
                 line = line.child(
                     Button::new("jam-retry", "Riprova")
-                        .secondary()
+                        .table()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx))),
                 );
             }
@@ -879,7 +899,7 @@ impl JamPage {
         div()
             .w_full()
             .px(dp(margin))
-            .pt(dp(SPACE_5))
+            .pt(dp(SPACE_6))
             .pb(dp(SPACE_5))
             .flex()
             .flex_col()
@@ -889,12 +909,12 @@ impl JamPage {
             .into_any_element()
     }
 
-    /// The room card: «Codice» with the `LIVE` badge, the code in Geist Mono and «Copia», the line, the
-    /// avatars in a row. While connecting: the loader and «Connessione in corso…».
+    /// The room: its code, printed large on a slab with «Copia», the line under it and who is in. While connecting: the
+    /// loader and «Connessione in corso…».
     fn room_card(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.model.stage == Stage::Connecting {
             return padded(
-                Card::new().soft().child(
+                Card::new().child(
                     div().flex().items_center().gap(dp(SPACE_4)).child(LoadingIndicator::new()).child(
                         div()
                             .type_role(TYPE_BODY)
@@ -911,53 +931,60 @@ impl JamPage {
         let avatars = self.model.members.iter().enumerate().map(|(ix, member)| {
             let name = if member.you { format!("{} (tu)", member.name) } else { member.name.to_string() };
             with_tooltip(
-                div().id(("jam-avatar", ix)).flex_none().child(Cover::new(ART_ROW).circle()),
+                div()
+                    .id(("jam-avatar", ix))
+                    .flex_none()
+                    .child(Cover::new(ART_ROW).named(member.name.clone()).circle()),
                 name,
                 None,
             )
         });
+        // A code to read out and to type: as large as the page.
+        let size = POSTER.at((self.frame.frame.inner / 7.0).clamp(56.0, 108.0));
         let body = div()
             .flex()
             .flex_col()
-            .gap(dp(SPACE_4))
-            .child(div().flex().items_center().gap(dp(SPACE_3)).child(live_kicker("Codice · live", true)))
+            .gap(dp(SPACE_3))
+            .child(live_kicker("Codice", true))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(dp(SPACE_3))
+                    .gap(dp(SPACE_5))
+                    .child(div().display(size).text_color(md::on_surface()).child(code))
                     .child(
-                        // A code to read out and type: Geist Mono (tabular) at the page-title size.
-                        div()
-                            .id_type(identity::typography::NUMERIC)
-                            .text_size(dp(identity::typography::PAGE_TITLE.size))
-                            .line_height(dp(identity::typography::PAGE_TITLE.line))
-                            .text_color(col(TEXT_PRIMARY))
-                            .child(code),
-                    )
-                    .child(
-                        IconButton::new("jam-copy", sprite::ICON_COPY)
-                            .tooltip("Copia il codice", None)
+                        Button::new("jam-copy", "Copia")
+                            .primary()
+                            .large()
+                            .icon(sprite::ICON_COPY)
                             .disabled(self.model.code.is_empty())
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_code(cx))),
                     ),
             )
             .child(
                 div()
-                    .type_role(TYPE_BODY)
-                    .text_color(col(TEXT_SECONDARY))
-                    .child("Condividilo con chi vuoi far entrare. Vale finché la jam è aperta."),
-            )
-            .child(
-                div().flex().items_center().gap(dp(SPACE_2)).children(avatars).child(
-                    div()
-                        .pl(dp(SPACE_2))
-                        .type_role(TYPE_META)
-                        .text_color(col(TEXT_TERTIARY))
-                        .child(self.model.count.clone()),
-                ),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(dp(SPACE_4))
+                    .child(
+                        div()
+                            .type_role(TYPE_BODY)
+                            .text_color(md::soft())
+                            .child("Condividilo con chi vuoi far entrare. Vale finché la jam è aperta."),
+                    )
+                    .child(
+                        div().flex().items_center().gap(dp(SPACE_2)).children(avatars).child(
+                            div()
+                                .pl(dp(SPACE_2))
+                                .type_role(TYPE_META)
+                                .text_color(md::soft())
+                                .child(self.model.count.clone()),
+                        ),
+                    ),
             );
-        padded(Card::new().soft().child(body), self.frame.margin()).into_any_element()
+        padded(Card::new().child(body), self.frame.margin()).into_any_element()
     }
 }
 
@@ -974,10 +1001,10 @@ impl Render for JamPage {
             Stage::Connecting => "Connessione in corso…",
             Stage::Open => "Collegato alla stanza",
         };
-        let mut title = PageTitle::screen("Jam").plain().margin(self.frame.margin()).meta(meta);
+        let mut title = PageTitle::screen("Jam").margin(self.frame.margin()).meta(meta);
         if self.model.stage != Stage::Idle {
             title =
-                title.action(Button::new("jam-leave", "Esci dalla jam").secondary().on_click(
+                title.action(Button::new("jam-leave", "Esci dalla jam").table().on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.core.read(cx).jam(JamCmd::Leave)),
                 ));
         }
@@ -1017,10 +1044,9 @@ impl Render for JamPage {
                 .size_full(),
             )
         };
-        // Title and cards share one centred column: a room opens up to two columns, the other stages stay
-        // as wide as a form.
+        // Title and cards share one column: a room opens up to two, the other stages stay as wide as a form.
         let max_w = if self.model.stage == Stage::Open { WIDE_COLUMN } else { FORM_COLUMN };
-        let page = div().relative().size_full().flex().justify_center().bg(crate::theme::md::window()).child(
+        let page = div().relative().size_full().child(
             div()
                 .relative()
                 .h_full()

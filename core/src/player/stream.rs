@@ -18,10 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// Bytes to have in memory before opening the decoder: enough for the most common headers.
-/// On archive.org 128 KB arrive in about 2.5 seconds, 512 KB in about 5: it starts earlier and the
-/// rest arrives while listening. If more bytes are needed (embedded cover), the decoder waits.
-pub const PREFETCH_BYTES: usize = 128 * 1024;
+/// Bytes to have in memory before opening the decoder: enough for FLAC/MP3/OGG/WAV headers and
+/// immediate playback start, while the rest streams in progressively. If more bytes are needed
+/// (e.g. a large embedded cover), the decoder reads through the buffer seamlessly.
+pub const PREFETCH_BYTES: usize = 48 * 1024;
 /// A track's head kept ready in advance: about eight seconds of FLAC, the time the rest
 /// takes to arrive when the track really starts.
 pub const WARM_BYTES: usize = 768 * 1024;

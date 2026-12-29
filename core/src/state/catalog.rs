@@ -24,11 +24,12 @@ use uuid::Uuid;
 
 use crate::api::{
     self, Album, AlbumSummary, ApiClient, ArtistPage, DiscoverItem, DiscoverLibrary, DiscoverPage,
-    LibraryPage, MetaArtist, MetaSearch, NewReleases, Page, SearchResults, Sort, SourceItem, SourcePlaylist,
-    Track, TrackQuery,
+    LibraryPage, MetaArtist, MetaSearch, NewReleases, Page, SearchResults, Sort, SourceItem, SourceKind,
+    SourcePlaylist, SourcePlaylistPage, Track, TrackQuery,
 };
 use crate::catalog::{EXPLORE_GENRES, Load, clean_query, portrait_url};
 use crate::config::{self, FollowedArtist, PlayStat};
+use crate::editorial;
 use crate::effect::{self, Effect, TimerKey};
 use crate::error::AppError;
 use crate::feed;
@@ -47,6 +48,10 @@ const HOME_RELEASES: u32 = 100;
 const HOME_ALBUMS: u32 = 24;
 /// After how long the backend's new releases are asked again, at the next visit to the Home.
 pub const RELEASES_STALE: Duration = Duration::from_secs(30 * 60);
+/// A chart that did not arrive (the server asks to slow down when many things start together) is asked again after these
+/// waits, then at the next visit to the Home.
+const CHART_RETRIES: [Duration; 3] =
+    [Duration::from_secs(3), Duration::from_secs(12), Duration::from_secs(45)];
 /// After a failed fetch of the genre covers, how long a visit to Search waits before asking again.
 pub const GENRE_RETRY: Duration = Duration::from_secs(60);
 /// Tracks per page of the library list.
@@ -73,6 +78,8 @@ const EVENTS: usize = 32;
 pub enum Resource {
     /// The three shelves of the Home (recent, alphabetical, albums).
     Home,
+    /// The official charts: the listener's country and the world ([`crate::editorial`]).
+    Charts,
     /// The tracks and albums of the library list.
     Library,
     Album(Uuid),
@@ -112,6 +119,14 @@ pub struct HomeView {
     pub recent: Load<Arc<[Track]>>,
     pub alphabetical: Load<Arc<[Track]>>,
     pub albums: Load<Arc<[AlbumSummary]>>,
+}
+
+/// The official charts, songs in order.
+#[derive(Debug, Clone, Default)]
+pub struct ChartsView {
+    /// The chart nearest to the listener.
+    pub own: Load<Arc<SourcePlaylistPage>>,
+    pub world: Load<Arc<SourcePlaylistPage>>,
 }
 
 /// The library list: tracks in pages and albums in a single page.
@@ -211,6 +226,7 @@ pub struct CatalogRaised {
 #[derive(Debug, Clone, Default)]
 pub struct CatalogView {
     pub home: HomeView,
+    pub charts: ChartsView,
     pub library: LibraryListing,
     pub search: SearchView,
     /// The open album and its loading.
@@ -229,6 +245,8 @@ pub struct CatalogView {
 pub(crate) enum Timer {
     /// Expires [`SEARCH_DEBOUNCE`] after the last key: the search starts.
     Search,
+    /// A chart did not arrive: it is asked again ([`CHART_RETRIES`]).
+    Charts,
 }
 
 /// Which Home shelf.
@@ -261,6 +279,12 @@ pub(crate) enum Job {
         api: Result<ApiClient, AppError>,
         epoch: u64,
     },
+    /// An official chart: the world's, or the listener's own.
+    Chart {
+        api: Result<ApiClient, AppError>,
+        world: bool,
+        id: String,
+    },
     /// `GET /v1/releases/new` with the followed artists, the most relevant first.
     HomeReleases {
         api: Result<ApiClient, AppError>,
@@ -279,6 +303,7 @@ pub(crate) enum Job {
     },
     Meta {
         api: Result<ApiClient, AppError>,
+        spotify: Option<crate::spotify::Client>,
         ticket: u64,
         query: String,
     },
@@ -334,6 +359,7 @@ pub(crate) enum Job {
 pub(crate) enum Done {
     Home { epoch: u64, section: Section, result: Result<Page<Track>, AppError> },
     HomeAlbums { epoch: u64, result: Result<Page<AlbumSummary>, AppError> },
+    Chart { world: bool, result: Result<Box<SourcePlaylistPage>, AppError> },
     HomeReleases { ticket: u64, result: Result<NewReleases, AppError> },
     Search { ticket: u64, result: Result<Box<SearchResults>, AppError> },
     Discover { ticket: u64, result: Result<Box<DiscoverPage>, AppError> },
@@ -458,6 +484,12 @@ pub(crate) struct Catalog {
     /// When the last fetch of the genre covers came back with none: a visit to Search does not ask
     /// again for [`GENRE_RETRY`].
     genres_failed: Option<Instant>,
+    /// Charts that did not arrive and were asked again since the last one asked for by hand.
+    chart_misses: usize,
+    /// Where Search looks up songs, albums and playlists (`Spotify` by default, or `Server`).
+    catalog_source: crate::config::CatalogSource,
+    /// Public Spotify client (signed-in or anonymous) used when `catalog_source == Spotify`.
+    spotify: Option<crate::spotify::Client>,
 }
 
 impl Default for Catalog {
@@ -494,7 +526,10 @@ impl Catalog {
             playback: Vec::new(),
             genres_loading: None,
             genres_loaded: false,
+            chart_misses: 0,
             genres_failed: None,
+            catalog_source: crate::config::CatalogSource::default(),
+            spotify: None,
         }
     }
 
@@ -523,6 +558,15 @@ impl Catalog {
     }
 
     // ---------- Passing between domains ----------
+
+    pub(crate) fn set_catalog_source(
+        &mut self,
+        source: crate::config::CatalogSource,
+        spotify: Option<crate::spotify::Client>,
+    ) {
+        self.catalog_source = source;
+        self.spotify = spotify;
+    }
 
     /// What the domain asks of the library, and empties it.
     pub(crate) fn take_library(&mut self) -> Vec<LibraryCmd> {
@@ -655,6 +699,8 @@ impl Catalog {
                 }
             }
             CatalogCmd::Retry(Resource::Home) => self.load_home(now, effects),
+            CatalogCmd::Ensure(Resource::Charts) => self.load_charts(false, effects),
+            CatalogCmd::Retry(Resource::Charts) => self.load_charts(true, effects),
             CatalogCmd::Ensure(Resource::Library) => {
                 let listing = &self.view.library;
                 let (tracks, albums) = (listing.tracks.needs_load(), listing.albums.needs_load());
@@ -741,6 +787,7 @@ impl Catalog {
     pub(crate) fn fire(&mut self, timer: Timer, _now: Instant, effects: &mut Vec<Effect>) {
         match timer {
             Timer::Search => self.run_search(effects),
+            Timer::Charts => self.load_charts(false, effects),
         }
     }
 
@@ -759,6 +806,28 @@ impl Catalog {
         Self::run(effects, Job::HomeAlbums { api: self.api(), epoch });
         let artists = self.release_artists();
         self.load_releases(artists, now, effects);
+    }
+
+    /// Asks the charts that are missing, or all of them. They do not change with what is imported: once a session.
+    fn load_charts(&mut self, again: bool, effects: &mut Vec<Effect>) {
+        if again {
+            self.chart_misses = 0;
+        }
+        let own = editorial::own_chart();
+        for (world, chart) in [(false, own), (true, editorial::WORLD)] {
+            let charts = &self.view.charts;
+            let load = if world { &charts.world } else { &charts.own };
+            if load.is_loading() || !(again || load.needs_load()) {
+                continue;
+            }
+            *self.chart_mut(world) = Load::Loading;
+            Self::run(effects, Job::Chart { api: self.api(), world, id: chart.sheet().id });
+        }
+    }
+
+    fn chart_mut(&mut self, world: bool) -> &mut Load<Arc<SourcePlaylistPage>> {
+        let charts = &mut self.view_mut().charts;
+        if world { &mut charts.world } else { &mut charts.own }
     }
 
     /// The person's artists to send for the new releases, the most relevant first (`feed::release_artists`).
@@ -944,10 +1013,17 @@ impl Catalog {
         let api_query = crate::search::normalize_for_backend(&query);
         self.library.push(LibraryCmd::RememberSearch(query.clone()));
         self.query = Some(query);
+        let spotify = match self.catalog_source {
+            crate::config::CatalogSource::Spotify => self
+                .spotify
+                .clone()
+                .or_else(|| crate::spotify::Client::anonymous(crate::spotify::Endpoints::default()).ok()),
+            crate::config::CatalogSource::Server => None,
+        };
         let (a, b, c) = (self.api(), self.api(), self.api());
         Self::run(effects, Job::Search { api: a, ticket, query: api_query.clone() });
         Self::run(effects, Job::Discover { api: b, ticket, query: api_query.clone() });
-        Self::run(effects, Job::Meta { api: c, ticket, query: api_query });
+        Self::run(effects, Job::Meta { api: c, spotify, ticket, query: api_query });
     }
 
     // ---------- Rereading of tracks ----------
@@ -1001,6 +1077,13 @@ impl Catalog {
                 if epoch == self.home_epoch {
                     self.view_mut().home.albums = Load::of(result.map(|page| Arc::from(page.items)));
                 }
+            }
+            Done::Chart { world, result } => {
+                if let (Err(_), Some(after)) = (&result, CHART_RETRIES.get(self.chart_misses)) {
+                    self.chart_misses += 1;
+                    effects.push(Effect::Timer { key: TimerKey::Catalog(Timer::Charts), after: *after });
+                }
+                *self.chart_mut(world) = Load::of(result.map(Arc::from));
             }
             Done::HomeReleases { ticket, result } => {
                 if ticket == self.releases_ticket {
@@ -1224,6 +1307,13 @@ impl Job {
                 };
                 Done::HomeAlbums { epoch, result }
             }
+            Self::Chart { api, world, id } => {
+                let result = match api {
+                    Ok(api) => api.source_playlist(SourceKind::Deezer, &id).await.map(Box::new),
+                    Err(err) => Err(err),
+                };
+                Done::Chart { world, result }
+            }
             Self::HomeReleases { api, ticket, artists } => {
                 let result = match api {
                     Ok(api) => api.new_releases(&artists, api::releases::LIMIT).await,
@@ -1245,10 +1335,13 @@ impl Job {
                 };
                 Done::Discover { ticket, result }
             }
-            Self::Meta { api, ticket, query } => {
-                let result = match api {
-                    Ok(api) => api.meta_search(&query).await.map(Box::new),
-                    Err(err) => Err(err),
+            Self::Meta { api, spotify, ticket, query } => {
+                let result = match spotify {
+                    Some(client) => client.search(&query).await.map(Box::new),
+                    None => match api {
+                        Ok(api) => api.meta_search(&query).await.map(Box::new),
+                        Err(err) => Err(err),
+                    },
                 };
                 Done::Meta { ticket, result }
             }
@@ -1327,6 +1420,7 @@ impl Job {
                 Done::Home { epoch: *epoch, section: *section, result: lost() }
             }
             Self::HomeAlbums { epoch, .. } => Done::HomeAlbums { epoch: *epoch, result: lost() },
+            Self::Chart { world, .. } => Done::Chart { world: *world, result: lost() },
             Self::HomeReleases { ticket, .. } => Done::HomeReleases { ticket: *ticket, result: lost() },
             Self::Search { ticket, .. } => Done::Search { ticket: *ticket, result: lost() },
             Self::Discover { ticket, .. } => Done::Discover { ticket: *ticket, result: lost() },
@@ -1891,6 +1985,44 @@ mod tests {
         // An error is retried.
         rig.done(Done::HomeAlbums { epoch, result: Err(network()) });
         assert!(jobs(rig.cmd(CatalogCmd::Ensure(Resource::Home))).len() == 4);
+    }
+
+    #[test]
+    fn the_charts_are_asked_once_and_again_by_themselves_when_they_do_not_arrive() {
+        let mut rig = Rig::new();
+        let asked = |jobs: Vec<Job>| -> Vec<bool> {
+            jobs.iter()
+                .filter_map(|j| if let Job::Chart { world, .. } = j { Some(*world) } else { None })
+                .collect()
+        };
+        assert_eq!(asked(jobs(rig.cmd(CatalogCmd::Ensure(Resource::Charts)))), [false, true]);
+        assert!(asked(jobs(rig.cmd(CatalogCmd::Ensure(Resource::Charts)))).is_empty(), "on their way");
+        let page = SourcePlaylistPage {
+            source: SourceKind::Deezer,
+            id: "playlist/1".into(),
+            title: String::new(),
+            owner: String::new(),
+            items: Vec::new(),
+        };
+        rig.done(Done::Chart { world: true, result: Ok(Box::new(page)) });
+        let effects = rig.done(Done::Chart { world: false, result: Err(network()) });
+        let after = effects.iter().find_map(|effect| match effect {
+            Effect::Timer { key: TimerKey::Catalog(Timer::Charts), after } => Some(*after),
+            _ => None,
+        });
+        assert_eq!(after, Some(CHART_RETRIES[0]));
+        assert!(rig.view().charts.world.ready().is_some());
+
+        // The wait is over: only the missing one is asked. After the last wait it stays an error.
+        for _ in 1..=CHART_RETRIES.len() {
+            let mut effects = Vec::new();
+            rig.catalog.fire(Timer::Charts, rig.now, &mut effects);
+            assert_eq!(asked(jobs(effects)), [false]);
+            rig.done(Done::Chart { world: false, result: Err(network()) });
+        }
+        let effects = rig.done(Done::Chart { world: false, result: Err(network()) });
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Timer { .. })));
+        assert!(matches!(rig.view().charts.own, Load::Failed(_)));
     }
 
     fn releases_job(jobs: &[Job]) -> Option<(u64, Vec<String>)> {

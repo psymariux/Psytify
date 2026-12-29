@@ -21,6 +21,8 @@ const SLEEVE: Point = [-3.75, 1.60, -1.25];
 const SLEEVE_YAW: f32 = 0.24;
 const SLEEVE_LEAN: f32 = 0.20;
 const SLEEVE_HALF: f32 = 1.575;
+/// The room the letters have on the table, in its units: they stand in its middle.
+pub const ROOM: (f32, f32) = (10.6, 3.5);
 /// Where the letters stand: the middle of their room, beside the sleeve and behind the deck, how thick they are and how
 /// they are turned.
 const LETTERS: Point = [2.05, -0.02, -7.6];
@@ -257,7 +259,6 @@ impl Table {
 
 #[cfg(test)]
 mod tests {
-    use super::super::letters;
     use super::*;
 
     fn view(w: u32, h: u32) -> View {
@@ -310,7 +311,7 @@ mod tests {
     #[test]
     fn by_night_everything_stands_in_the_lamp() {
         let [x, z, across, deep] = LAMP;
-        let half = letters::ROOM.0 / 2.0;
+        let half = ROOM.0 / 2.0;
         for at in [
             (LETTERS[0] - half, LETTERS[2]),
             (LETTERS[0] + half, LETTERS[2]),

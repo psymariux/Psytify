@@ -5,12 +5,10 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-use super::table::Board;
+use super::table::{Board, ROOM};
 
 /// From one line to the next, in ems: the lines are stacked as tight as posters are.
 const LEAD: f32 = 0.86;
-/// The room the letters have on the table, in its units: they stand in its middle.
-pub const ROOM: (f32, f32) = (10.6, 3.5);
 /// Letters are never larger than this (a title of two letters would be a monument), in units an em.
 const LARGEST: f32 = 4.4;
 /// The longest side of the field, and how far from an edge distances are kept, in its pixels.

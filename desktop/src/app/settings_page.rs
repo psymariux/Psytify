@@ -37,7 +37,7 @@ use psytify_core::command::{
 };
 use psytify_core::config::{self, CoreConfig, DEFAULT_DISCORD_APP_ID};
 use psytify_core::discord::DiscordStatus;
-use psytify_core::player::eq::{self, PRESETS};
+use psytify_core::player::eq::{self, PRESETS, gain_label, preset_index};
 use psytify_core::snapshot::{
     Account, Snapshot, SocialView, SpotifyLibrary, SpotifyStatus, SpotifyView, UpdateView,
 };
@@ -70,6 +70,7 @@ use crate::components::toggle::Toggle;
 use crate::core_model::{Changed, CoreModel};
 use crate::format;
 use crate::md::anim::MotionClock;
+use crate::md::chip::Chip;
 use crate::md::icons::{self, Glyph};
 use crate::notices::Notice;
 use crate::theme::{DisplayText as _, TypeStyle, col, dp, md};
@@ -667,11 +668,6 @@ fn quality_detail(quality: Quality) -> &'static str {
     }
 }
 
-/// «+3», «−6» or «0»: a band's gain in dB.
-fn gain_label(gain: f32) -> String {
-    if gain.abs() < 0.5 { "0".into() } else { format!("{gain:+.0}").replace('-', "−") }
-}
-
 /// The gain under the pointer: the slider's fraction (1 at the top), in steps of 0.5 dB.
 fn band_gain(fraction: f32) -> f32 {
     let gain = -eq::MAX_GAIN_DB + fraction * 2.0 * eq::MAX_GAIN_DB;
@@ -681,11 +677,6 @@ fn band_gain(fraction: f32) -> f32 {
 /// The slider position for a gain.
 fn band_fraction(gain: f32) -> f32 {
     ((gain + eq::MAX_GAIN_DB) / (2.0 * eq::MAX_GAIN_DB)).clamp(0.0, 1.0)
-}
-
-/// The preset that matches the bands, if there is one.
-fn preset_index(gains: &[f32; eq::BANDS]) -> Option<usize> {
-    PRESETS.iter().position(|(_, preset)| preset == gains)
 }
 
 /// Where the catalogue comes from (`host`, in use), and whether it is the default server or one chosen here (the
@@ -866,7 +857,6 @@ pub struct SettingsPage {
     catalog_source_options: Vec<SharedString>,
     download_options: Vec<SharedString>,
     sleep_options: Vec<SharedString>,
-    preset_options: Vec<SharedString>,
     motion_options: Vec<SharedString>,
     zoom_options: Vec<SharedString>,
     light_options: Vec<SharedString>,
@@ -974,7 +964,6 @@ impl SettingsPage {
                 .map(|quality| SharedString::from(format!("{} · {}", quality.label(), quality.detail())))
                 .collect(),
             sleep_options: sleep_options(),
-            preset_options: PRESETS.iter().map(|(name, _)| SharedString::from(*name)).collect(),
             motion_options: MotionPref::ALL.iter().map(|pref| SharedString::from(pref.label())).collect(),
             zoom_options: ZoomPref::options()
                 .into_iter()
@@ -1408,7 +1397,7 @@ impl SettingsPage {
                     .into_any_element()
             }
             Row::EqEnabled => SettingRow::new("Equalizzatore a 10 bande")
-                .description("Dai più corpo ai bassi o alla voce. Si sente subito.")
+                .description("Cambia il suono senza abbassare il volume e senza distorcere.")
                 .control(Toggle::new("set-eq", m.eq.enabled).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         let on = !this.mirror.eq.enabled;
@@ -1418,8 +1407,8 @@ impl SettingsPage {
                 .into_any_element(),
             Row::EqAuto => SettingRow::new("Automatico")
                 .description(
-                    "Analizza i primi secondi di ogni brano e regola le bande in modo dolce (±6 dB). \
-                     Le regolazioni manuali restano salve.",
+                    "Ascolta ogni brano e corregge solo ciò che si allontana molto dal suono di un disco \
+                     normale. Su un brano già ben fatto non tocca quasi nulla.",
                 )
                 .control(
                     Toggle::new("set-eq-auto", m.eq.auto_eq)
@@ -1430,31 +1419,7 @@ impl SettingsPage {
                         })),
                 )
                 .into_any_element(),
-            Row::EqPreset => {
-                let auto_active = m.eq.enabled && m.eq.auto_eq;
-                SettingRow::new("Preset")
-                    .description(if auto_active {
-                        "In pausa mentre Automatico è attivo: il tuo preset manuale resta salvo."
-                    } else {
-                        "Regolazioni pronte. Muovere una banda le personalizza."
-                    })
-                    .control(
-                        Select::new(
-                            "set-preset",
-                            self.preset_options.clone(),
-                            if auto_active { None } else { preset_index(&m.eq.gains) },
-                        )
-                        .placeholder(if auto_active { "Automatico" } else { "Personalizzato" })
-                        .disabled(auto_active)
-                        .min_width(MENU_W / 2.0)
-                        .on_select(self.select(|this, ix, cx| {
-                            if let Some((_, gains)) = PRESETS.get(ix) {
-                                this.playback(PlaybackCmd::EqualizerGains(*gains), cx);
-                            }
-                        }, cx)),
-                    )
-                    .into_any_element()
-            }
+            Row::EqPreset => self.styles(cx),
             Row::EqBands => self.bands(window, cx),
             Row::DownloadQuality => {
                 let current = DownloadQuality::ALL.iter().position(|quality| *quality == m.download_quality);
@@ -1600,6 +1565,45 @@ impl SettingsPage {
 
     /// The ten bands: every movement is heard at once (`EqualizerBand`), the release saves (`Save`).
     /// When Automatico is active, shows the live applied curve labelled «Automatico» read-only.
+    /// Every style of the equalizer, one press each.
+    fn styles(&self, cx: &mut Context<Self>) -> AnyElement {
+        let eq = self.mirror.eq;
+        let automatic = eq.enabled && eq.auto_eq;
+        let chosen = if eq.enabled && !automatic { preset_index(&eq.gains) } else { None };
+        let chips = PRESETS.iter().enumerate().map(|(ix, (name, gains))| {
+            Chip::new(("set-style", ix), *name)
+                .selected(chosen == Some(ix))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_style(*gains, cx)))
+        });
+        let state = if automatic {
+            "Ora decide Automatico. Sceglierne uno lo spegne."
+        } else if eq.enabled && chosen.is_none() {
+            "Ora suona la tua curva, fatta con le bande qui sotto."
+        } else {
+            "Un tocco e si sente: accende l'equalizzatore se è spento."
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(dp(SPACE_4))
+            .child(SettingRow::new("Stile").description(state))
+            .child(div().flex().flex_wrap().gap(dp(SPACE_3)).px(dp(SPACE_6)).pb(dp(SPACE_3)).children(chips))
+            .into_any_element()
+    }
+
+    /// A style picked by hand takes over: equalizer on, Automatico off.
+    fn choose_style(&mut self, gains: [f32; eq::BANDS], cx: &mut Context<Self>) {
+        let eq = self.mirror.eq;
+        if !eq.enabled {
+            self.playback(PlaybackCmd::EqualizerEnabled(true), cx);
+        }
+        if eq.auto_eq {
+            self.playback(PlaybackCmd::EqualizerAuto(false), cx);
+        }
+        self.playback(PlaybackCmd::EqualizerGains(gains), cx);
+    }
+
     fn bands(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let auto_active = self.mirror.eq.enabled && self.mirror.eq.auto_eq;
         let change = cx.listener(|this, (band, fraction): &(usize, f32), _, cx| {
@@ -2093,9 +2097,6 @@ mod tests {
         for gain in [-12.0, -6.5, 0.0, 3.0, 12.0] {
             assert_eq!(band_gain(band_fraction(gain)), gain);
         }
-        assert_eq!(gain_label(0.2), "0");
-        assert_eq!(gain_label(3.0), "+3");
-        assert_eq!(gain_label(-6.0), "−6");
     }
 
     #[test]

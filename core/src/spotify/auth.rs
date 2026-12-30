@@ -424,30 +424,102 @@ pub(crate) fn pack_mark(url: &str) -> String {
     format!("{} {url}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Scrapes open.spotify.com's web player bundle and its chunks for the current GraphQL operation
-/// hashes, and reads the TOTP secret from the main bundle as well.
-pub(crate) async fn scrape_pack(http: &reqwest::Client, js_pack_url: &str) -> Result<ScrapedPack, AppError> {
-    let cdn_base =
-        js_pack_url.rsplit_once('/').map(|(base, _)| base.to_owned()).ok_or(AppError::InvalidResponse)?;
-    let js_content = fetch_text(http, js_pack_url, SCRAPE_TIMEOUT).await?;
-    let nuance = extract_totp_nuance(&js_content);
-
-    let re_object =
-        Regex::new(r#"\{(\d+:"[^"]+"(?:,\d+:"[^"]+")*)}"#).map_err(|_| AppError::InvalidResponse)?;
-    let matches: Vec<_> = re_object.find_iter(&js_content).map(|m| m.as_str().to_owned()).collect();
-    if matches.len() < 5 {
-        return Err(AppError::InvalidResponse);
+/// Extracts all persisted GraphQL operation hashes (`"opName","query|mutation","<64-hex>"`) from a JS bundle.
+pub(crate) fn extract_gql_hashes(js: &str) -> HashMap<String, String> {
+    let Ok(re_hash) = Regex::new(r#""([^"]+)","(query|mutation)","([a-f0-9]{64})""#) else {
+        return HashMap::new();
+    };
+    let mut hashes = HashMap::new();
+    for cap in re_hash.captures_iter(js) {
+        if let (Some(name), Some(hash)) = (cap.get(1), cap.get(3)) {
+            hashes.insert(name.as_str().to_owned(), hash.as_str().to_owned());
+        }
     }
-    let hash_map = parse_js_dict_raw(&matches[3]).ok_or(AppError::InvalidResponse)?;
-    let name_map = parse_js_dict_raw(&matches[4]).ok_or(AppError::InvalidResponse)?;
-    let chunks: Vec<String> = name_map
-        .iter()
-        .filter_map(|(key, name)| hash_map.get(key).map(|hash| format!("{cdn_base}/{name}.{hash}.js")))
-        .collect();
+    hashes
+}
 
-    let mut raw_hashes = js_content;
+fn is_hex_chunk_hash(value: &str) -> bool {
+    (6..=16).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_chunk_name(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn is_hex_hash_map(map: &HashMap<i32, String>) -> bool {
+    !map.is_empty() && map.values().filter(|v| is_hex_chunk_hash(v)).count() * 5 >= map.len() * 4
+}
+
+fn is_chunk_name_map(map: &HashMap<i32, String>) -> bool {
+    !map.is_empty() && !is_hex_hash_map(map) && map.values().all(|v| is_chunk_name(v))
+}
+
+/// Extracts `(chunk_name, url)` pairs for webpack JS chunks from Spotify's main web-player bundle.
+/// Supports both the current layout (JS name dict followed by 8-hex JS hash dict before the CSS pair)
+/// and the legacy 5-dict layout (`matches[3]` hashes, `matches[4]` names).
+pub(crate) fn extract_chunk_urls(cdn_base: &str, js_content: &str) -> Vec<(String, String)> {
+    let Ok(re_object) = Regex::new(r#"\{(\d+:"[^"]+"(?:,\d+:"[^"]+")*)}"#) else {
+        return Vec::new();
+    };
+    let dicts: Vec<HashMap<i32, String>> =
+        re_object.find_iter(js_content).filter_map(|m| parse_js_dict_raw(m.as_str())).collect();
+
+    let pair_chunks =
+        |names: &HashMap<i32, String>, hashes: &HashMap<i32, String>| -> Vec<(String, String)> {
+            names
+                .iter()
+                .filter_map(|(key, name)| {
+                    hashes.get(key).map(|hash| (name.clone(), format!("{cdn_base}/{name}.{hash}.js")))
+                })
+                .collect()
+        };
+
+    // Prefer the first adjacent (names, hex-hashes) or (hex-hashes, names) pair: webpack emits
+    // JS chunk dicts before CSS chunk dicts, so taking the first valid pair avoids CSS chunks.
+    for pair in dicts.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if is_chunk_name_map(a) && is_hex_hash_map(b) {
+            let chunks = pair_chunks(a, b);
+            if !chunks.is_empty() {
+                return chunks;
+            }
+        } else if is_hex_hash_map(a) && is_chunk_name_map(b) {
+            let chunks = pair_chunks(b, a);
+            if !chunks.is_empty() {
+                return chunks;
+            }
+        }
+    }
+
+    if dicts.len() >= 5 {
+        return pair_chunks(&dicts[4], &dicts[3]);
+    }
+    Vec::new()
+}
+
+fn chunk_priority(chunk_name: &str, needed: Option<&str>) -> bool {
+    let Some(op) = needed else { return false };
+    let op = op.to_ascii_lowercase();
+    let chunk = chunk_name.to_ascii_lowercase();
+    if (op.contains("top") || op.contains("profile") || op.contains("user")) && chunk.contains("profile") {
+        return true;
+    }
+    for hint in ["search", "album", "playlist", "library", "artist", "track"] {
+        if op.contains(hint) && chunk.contains(hint) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn fetch_chunks(
+    http: &reqwest::Client,
+    urls: Vec<String>,
+    needed: Option<&str>,
+    hashes: &mut HashMap<String, String>,
+) -> bool {
     let mut whole = true;
-    let mut remaining = chunks.into_iter();
+    let mut remaining = urls.into_iter();
     let mut fetching: JoinSet<Option<String>> = JoinSet::new();
     for url in remaining.by_ref().take(SCRIPTS_AT_ONCE) {
         let http = http.clone();
@@ -455,22 +527,56 @@ pub(crate) async fn scrape_pack(http: &reqwest::Client, js_pack_url: &str) -> Re
     }
     while let Some(done) = fetching.join_next().await {
         match done {
-            Ok(Some(text)) => raw_hashes.push_str(&text),
+            Ok(Some(text)) => hashes.extend(extract_gql_hashes(&text)),
             _ => whole = false,
+        }
+        if needed.is_some_and(|op| hashes.contains_key(op)) {
+            fetching.abort_all();
+            return false;
         }
         if let Some(url) = remaining.next() {
             let http = http.clone();
             fetching.spawn(async move { fetch_text(&http, &url, SCRAPE_TIMEOUT).await.ok() });
         }
     }
+    whole
+}
 
-    let re_hash = Regex::new(r#""([^"]+)","(query|mutation)","([a-f0-9]{64})""#)
-        .map_err(|_| AppError::InvalidResponse)?;
-    let mut hashes = HashMap::new();
-    for cap in re_hash.captures_iter(&raw_hashes) {
-        if let (Some(name), Some(hash)) = (cap.get(1), cap.get(3)) {
-            hashes.insert(name.as_str().to_owned(), hash.as_str().to_owned());
+/// Scrapes open.spotify.com's web player bundle (and only the chunks needed) for the current
+/// GraphQL operation hashes, and reads the TOTP secret from the main bundle as well.
+pub(crate) async fn scrape_pack(
+    http: &reqwest::Client,
+    js_pack_url: &str,
+    needed: Option<&str>,
+) -> Result<ScrapedPack, AppError> {
+    let cdn_base =
+        js_pack_url.rsplit_once('/').map(|(base, _)| base.to_owned()).ok_or(AppError::InvalidResponse)?;
+    let js_content = fetch_text(http, js_pack_url, SCRAPE_TIMEOUT).await?;
+    let nuance = extract_totp_nuance(&js_content);
+    let mut hashes = extract_gql_hashes(&js_content);
+
+    // Most operations (`getAlbum`, `fetchPlaylist`, `fetchLibraryTracks`, `libraryV3`) live in
+    // the main bundle: stop right away without downloading dozens of route chunks.
+    if needed.is_some_and(|op| hashes.contains_key(op)) {
+        return Ok(ScrapedPack { hashes, nuance, whole: false });
+    }
+
+    let chunks = extract_chunk_urls(&cdn_base, &js_content);
+    let (priority, rest): (Vec<_>, Vec<_>) =
+        chunks.into_iter().partition(|(name, _)| chunk_priority(name, needed));
+    let priority_urls: Vec<String> = priority.into_iter().map(|(_, url)| url).collect();
+    let rest_urls: Vec<String> = rest.into_iter().map(|(_, url)| url).collect();
+
+    let mut whole = true;
+    if !priority_urls.is_empty() {
+        let p_whole = fetch_chunks(http, priority_urls, needed, &mut hashes).await;
+        if needed.is_some_and(|op| hashes.contains_key(op)) {
+            return Ok(ScrapedPack { hashes, nuance, whole: false });
         }
+        whole &= p_whole;
+    }
+    if !rest_urls.is_empty() {
+        whole &= fetch_chunks(http, rest_urls, needed, &mut hashes).await;
     }
     Ok(ScrapedPack { hashes, nuance, whole })
 }
@@ -513,5 +619,23 @@ mod tests {
         assert_eq!(map.get(&7).map(String::as_str), Some("album"));
         assert_eq!(map.get(&8).map(String::as_str), Some("track"));
         assert!(parse_js_dict_raw("not a map").is_none());
+    }
+
+    #[test]
+    fn chunk_url_extractor_reads_current_js_pair_before_css_pair_and_legacy_layout() {
+        let modern = r#"{8:"backspace",9:"tab"}{106:"*",107:"+"}{4406:"xpui-routes-search",1328:"xpui-pip"}{4406:"57c7d794",1328:"8b388c21"}{1328:"xpui-pip"}{1328:"a6da8ac9"}"#;
+        let urls = extract_chunk_urls("https://cdn.example/wp", modern);
+        assert!(urls.contains(&(
+            "xpui-routes-search".into(),
+            "https://cdn.example/wp/xpui-routes-search.57c7d794.js".into()
+        )));
+        assert!(urls.contains(&("xpui-pip".into(), "https://cdn.example/wp/xpui-pip.8b388c21.js".into())));
+        assert_eq!(urls.len(), 2, "must pick JS hashes, not CSS hashes");
+
+        let legacy = r#"{1:"a"}{1:"b"}{1:"c"}{7:"h7"}{7:"album"}"#;
+        assert_eq!(
+            extract_chunk_urls("https://cdn.example/wp", legacy),
+            vec![("album".into(), "https://cdn.example/wp/album.h7.js".into())]
+        );
     }
 }

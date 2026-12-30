@@ -17,7 +17,7 @@ use psytify_core::Snapshot;
 use psytify_core::api::update::BUILD_TAG;
 use psytify_core::api::{DownloadQuality, Quality};
 use psytify_core::command::{DownloadsCmd, PlaybackCmd, SettingsCmd, SleepChoice, SocialCmd, UpdateCheck};
-use psytify_core::player::eq::{self, PRESETS};
+use psytify_core::player::eq::{self, PRESETS, gain_label, preset_index};
 use psytify_core::snapshot::Account;
 use psytify_core::system_motion::{Reason, SystemMotion};
 use serde_json::{Map, Value};
@@ -263,11 +263,6 @@ pub struct SettingsSnapshot {
     pub credits: Vec<Credit>,
 }
 
-/// «+3», «−6» or «0» (the desktop's).
-fn gain_label(gain: f32) -> String {
-    if gain.abs() < 0.5 { "0".into() } else { format!("{gain:+.0}").replace('-', "−") }
-}
-
 fn quality_detail(quality: Quality) -> &'static str {
     match quality {
         Quality::Lossless => {
@@ -301,7 +296,7 @@ impl SettingsSnapshot {
         } else {
             playback.equalizer.gains
         };
-        let preset = PRESETS.iter().position(|(_, preset)| *preset == gains);
+        let preset = preset_index(&gains);
         let mut presets: Vec<String> = PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect();
         if preset.is_none() {
             presets.push("Personalizzato".to_owned());
@@ -491,14 +486,17 @@ pub(crate) fn apply(action: &SettingsAction, snapshot: &Snapshot) -> (Vec<Comman
         SettingsAction::EqEnabled { on } => (playback(PlaybackCmd::EqualizerEnabled(on)), None),
         SettingsAction::EqAuto { on } => (playback(PlaybackCmd::EqualizerAuto(on)), None),
         // The manual curve is not edited while Automatico is in charge.
-        SettingsAction::EqPreset { .. } | SettingsAction::EqBand { .. }
+        SettingsAction::EqBand { .. }
             if snapshot.playback.equalizer.enabled && snapshot.playback.equalizer.auto_eq =>
         {
             (Vec::new(), None)
         }
+        // A style picked by hand takes over: equalizer on, Automatico off (before the gains, which it would ignore).
         SettingsAction::EqPreset { index } => match PRESETS.get(at(index)) {
             Some((_, gains)) => (
                 vec![
+                    Command::Playback(PlaybackCmd::EqualizerEnabled(true)),
+                    Command::Playback(PlaybackCmd::EqualizerAuto(false)),
                     Command::Playback(PlaybackCmd::EqualizerGains(*gains)),
                     Command::Playback(PlaybackCmd::Save),
                 ],
@@ -587,7 +585,7 @@ mod tests {
         send(&mut core, SettingsAction::VideoInsteadOfLyrics { on: false });
         send(&mut core, SettingsAction::DownloadQuality { index: 3 });
         send(&mut core, SettingsAction::EqEnabled { on: true });
-        send(&mut core, SettingsAction::EqPreset { index: 1 });
+        send(&mut core, SettingsAction::EqPreset { index: 2 });
         let notice = send(&mut core, SettingsAction::Sleep { index: 3 });
         assert_eq!(notice.as_deref(), Some("Timer di spegnimento: 30 minuti"));
         send(&mut core, SettingsAction::Motion { choice: MotionChoice::Reduce });
@@ -601,7 +599,7 @@ mod tests {
         assert_eq!(shown.download_quality.chosen, Some(3));
         assert!(shown.eq_enabled);
         assert!(!shown.video_instead_of_lyrics, "the choice reaches the core and comes back");
-        assert_eq!((shown.eq_preset.chosen, shown.bands[0].text.as_str()), (Some(1), "+6"));
+        assert_eq!((shown.eq_preset.chosen, shown.bands[0].text.as_str()), (Some(2), "+5,5"));
         assert_eq!(shown.sleep.chosen, Some(3));
         assert_eq!(shown.motion, MotionChoice::Reduce);
         assert!(!shown.clip);
@@ -631,7 +629,6 @@ mod tests {
 
         send(&mut core, SettingsAction::EqAuto { on: true });
         assert!(apply(&SettingsAction::EqBand { band: 0, gain_db: 4.0 }, &core.snapshot()).0.is_empty());
-        assert!(apply(&SettingsAction::EqPreset { index: 0 }, &core.snapshot()).0.is_empty());
         let auto_shown = SettingsSnapshot::of(&core.snapshot(), None);
         assert!(auto_shown.eq_auto);
         assert!(auto_shown.bands.iter().all(|b| b.gain_db == 0.0));
@@ -639,6 +636,11 @@ mod tests {
         let restored = SettingsSnapshot::of(&core.snapshot(), None);
         assert!(!restored.eq_auto);
         assert_eq!(restored.bands[0].gain_db, -3.5, "manual gains are preserved across Automatico");
+        send(&mut core, SettingsAction::EqEnabled { on: false });
+        send(&mut core, SettingsAction::EqPreset { index: 1 });
+        let picked = SettingsSnapshot::of(&core.snapshot(), None);
+        assert!(picked.eq_enabled && !picked.eq_auto, "a style takes over");
+        assert_eq!(picked.eq_preset.chosen, Some(1));
     }
 
     #[test]

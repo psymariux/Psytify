@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectable
@@ -363,22 +365,21 @@ private fun LazyListScope.sound(shown: SettingsSnapshot, send: (SettingsAction) 
     group("sound", null) {
         SettingItem(
             "Equalizzatore",
-            "Dieci bande da 31 Hz a 16 kHz, applicate prima dell'uscita audio.",
+            "Cambia il suono senza abbassare il volume e senza distorcere.",
             switch = shown.eqEnabled to { on: Boolean -> send(SettingsAction.EqEnabled(on)) },
         )
         SettingItem(
             "Automatico",
-            "Analizza i primi secondi di ogni brano e bilancia le bande (±6 dB). Le regolazioni manuali restano salve.",
+            "Ascolta ogni brano e corregge solo ciò che si allontana molto dal suono di un disco normale.",
             enabled = shown.eqEnabled,
             switch = shown.eqAuto to { on: Boolean -> send(SettingsAction.EqAuto(on)) },
         )
         val autoActive = shown.eqEnabled && shown.eqAuto
         SettingItem(
-            "Preset",
-            if (autoActive) "Automatico" else shown.eqPreset.label(),
-            enabled = shown.eqEnabled && !shown.eqAuto,
+            "Stile",
+            if (autoActive) "Automatico: sceglierne uno lo spegne" else shown.eqPreset.label(),
             onClick = {
-                choose("Preset", shown.eqPreset) { index ->
+                choose("Stile", shown.eqPreset) { index ->
                     // «Personalizzato» is not a preset: it only says the bands were moved by hand.
                     if (index < shown.eqPreset.options.size && shown.eqPreset.options[index] != "Personalizzato") {
                         send(SettingsAction.EqPreset(index.toUInt()))
@@ -514,7 +515,7 @@ private fun SelectDialog(open: Choosing, onClose: () -> Unit) {
         shape = DialogShape,
         title = { Text(open.title, style = MaterialTheme.typography.titleSmall) },
         text = {
-            Column(Modifier.selectableGroup().padding(vertical = 6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup().padding(vertical = 6.dp)) {
                 open.select.options.forEachIndexed { index, label ->
                     Row(
                         Modifier

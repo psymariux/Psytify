@@ -214,8 +214,26 @@ pub fn search_query(wanted: &SourceItem) -> String {
     clean_query(&query).unwrap_or(query)
 }
 
+fn is_latin_letter(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || ('\u{00C0}'..='\u{024F}').contains(&c)
+        || ('\u{1E00}'..='\u{1EFF}').contains(&c)
+}
+
+fn has_non_latin_letter(text: &str) -> bool {
+    text.chars().any(|c| c.is_alphabetic() && !is_latin_letter(c))
+}
+
+/// True when one title uses a non-Latin script (e.g. Japanese/Korean/Chinese/Cyrillic) and the
+/// other is Latin (e.g. English/romaji localization on Deezer for a Japanese Spotify track).
+fn different_script(a: &str, b: &str) -> bool {
+    has_non_latin_letter(a) != has_non_latin_letter(b)
+}
+
 /// The catalogue track that is `wanted`, if one is close enough; among several the one with the closest
-/// length and title, then the first the search gave.
+/// length and title, then the first the search gave. When exact title matching finds nothing and
+/// the two titles are in different scripts (e.g. Japanese on Spotify, English/romaji on Deezer),
+/// falls back to the same artist, same version, and close duration (<= [`CLOSE_MS`]).
 pub fn best<'a>(wanted: &SourceItem, found: &'a [SourceItem]) -> Option<&'a SourceItem> {
     let name = song_key(&wanted.title);
     let version = versions(&wanted.title);
@@ -223,7 +241,7 @@ pub fn best<'a>(wanted: &SourceItem, found: &'a [SourceItem]) -> Option<&'a Sour
         (Some(a), Some(b)) => a.abs_diff(b),
         _ => 0,
     };
-    found
+    if let Some(exact) = found
         .iter()
         .filter(|item| {
             same_artist(&wanted.artist, &item.artist)
@@ -233,6 +251,20 @@ pub fn best<'a>(wanted: &SourceItem, found: &'a [SourceItem]) -> Option<&'a Sour
                 && gap(item) <= MAX_GAP_MS
         })
         .min_by_key(|item| (gap(item) > CLOSE_MS, key(&item.title) != key(&wanted.title), gap(item)))
+    {
+        return Some(exact);
+    }
+    let wanted_ms = wanted.duration_ms?;
+    found
+        .iter()
+        .filter(|item| {
+            different_script(&wanted.title, &item.title)
+                && same_artist(&wanted.artist, &item.artist)
+                && versions(&item.title) == version
+                && (!version.contains(&"remix") || remixer(&item.title) == remixer(&wanted.title))
+                && item.duration_ms.is_some_and(|ms| ms > 0 && wanted_ms.abs_diff(ms) <= CLOSE_MS)
+        })
+        .min_by_key(|item| item.duration_ms.map_or(u64::MAX, |ms| wanted_ms.abs_diff(ms)))
 }
 
 /// Whether a server catalog track is stored in a 100% lossless format (FLAC or WAV).
@@ -251,7 +283,7 @@ pub fn best_track<'a>(wanted: &SourceItem, found: &'a [Track]) -> Option<&'a Tra
         Some(a) if track.duration_ms > 0 => a.abs_diff(track.duration_ms),
         _ => 0,
     };
-    found
+    if let Some(exact) = found
         .iter()
         .filter(|track| {
             is_lossless(track)
@@ -263,6 +295,23 @@ pub fn best_track<'a>(wanted: &SourceItem, found: &'a [Track]) -> Option<&'a Tra
                 && gap(track) <= MAX_GAP_MS
         })
         .min_by_key(|track| (gap(track) > CLOSE_MS, key(&track.title) != key(&wanted.title), gap(track)))
+    {
+        return Some(exact);
+    }
+    let wanted_ms = wanted.duration_ms?;
+    found
+        .iter()
+        .filter(|track| {
+            is_lossless(track)
+                && track.licence.kind == "external"
+                && different_script(&wanted.title, &track.title)
+                && same_artist(&wanted.artist, &track.artist.name)
+                && versions(&track.title) == version
+                && (!version.contains(&"remix") || remixer(&track.title) == remixer(&wanted.title))
+                && track.duration_ms > 0
+                && wanted_ms.abs_diff(track.duration_ms) <= CLOSE_MS
+        })
+        .min_by_key(|track| wanted_ms.abs_diff(track.duration_ms))
 }
 
 #[cfg(test)]
@@ -427,5 +476,24 @@ mod tests {
             Some("1")
         );
         assert_eq!(found("Titolo feat. Due", "Uno", 200, &catalogue), Some("2"));
+    }
+
+    #[test]
+    fn cross_script_translated_title_matches_only_when_artist_version_and_length_agree() {
+        let naruto = [
+            item("1", "I Said I'm Naruto", "Toshio Masuda", 98),
+            item("2", "Haruka Kanata", "ASIAN KUNG-FU GENERATION", 242),
+            item("3", "Blue Bird (Instrumental)", "Ikimonogakari", 215),
+            item("4", "Sadness and Sorrow", "Musashi Project", 179),
+        ];
+        assert_eq!(found("オレがナルトだってばよ！", "Toshio Masuda", 99, &naruto), Some("1"));
+        assert_eq!(found("遥か彼方", "ASIAN KUNG-FU GENERATION", 243, &naruto), Some("2"));
+        assert_eq!(found("ブルーバード", "Ikimonogakari", 218, &naruto), None, "never match instrumental");
+        assert_eq!(found("朝", "MUSASHI PROJECT", 95, &naruto), None, "never match far duration");
+        assert_eq!(
+            found("Different Song", "Toshio Masuda", 98, &naruto),
+            None,
+            "never fallback Latin-to-Latin"
+        );
     }
 }

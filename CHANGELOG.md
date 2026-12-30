@@ -6,6 +6,18 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-30
+
+### Added
+- **Thirty equalizer styles** (desktop and Android): the twenty-two of Apple's players and eight more (Metal, Techno, Trap, Reggaeton, Reggae, Lo-fi, Cinema, Notte). On the desktop they are all in view, one press each; choosing one turns the equalizer on and Automatico off.
+
+### Fixed
+- **The equalizer no longer makes music quieter or muddier**: neighbouring bands piled up (a style at +6 dB played at +7) and the whole song was lowered by that peak. The curve is now the one the sliders show, the loudness stays about the same, and a look-ahead limiter keeps peaks from clipping.
+- **«Automatico» no longer reshapes every song**: it aimed at an almost flat spectrum, far from how records are made. It now compares each track with the average spectrum of commercial recordings, over twelve seconds instead of five, corrects only what stands well outside it and glides the change in.
+- **Spotify source**: searching and reading your library works again when Spotify changes its web player: the new hashes are read from it and the request is retried.
+- **Spotify songs with titles in another alphabet** (Japanese, Korean, Chinese, Cyrillic) are now found when the server's catalogue has them under a romanised or English title.
+- **Connecting Spotify and «Most played»** no longer hit Spotify's permanent rate limit: the profile and the top tracks are read the way the web player reads them.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

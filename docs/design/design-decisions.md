@@ -702,3 +702,17 @@ soundtrack (the most played song, D-042) started from a page nobody had opened a
 - **It never takes the place of what is playing**, as on the phones.
 
 **Status:** implemented on desktop; reproduced before and checked after in headless Weston.
+
+## D-061 (2026-12-30) The equalizer's sound and its styles (owner request)
+
+Owner report (Italian): the equalizer «fa proprio schifo»; add every style, «deve essere perfetto», lean on solid
+published algorithms.
+
+- **Curve.** Peaking filters (RBJ cookbook) in double precision, their gains solved by least squares so that bands do
+  not add up (after Välimäki and Liski, 2017). A preamp gives back the added loudness and a look-ahead limiter holds the
+  peaks. Off is bit for bit the original.
+- **Styles.** Apple's twenty-two, published values to half a decibel, and eight of ours. On the desktop a grid of chips
+  replaces the menu: every style is in view. A press turns the equalizer on and Automatico off.
+- **Automatico.** The reference is the measured average of commercial recordings (Pestana, Ma, Reiss, AES 2013), not a
+  near-flat target. Wide tolerance, half of the excess, the outer bands only ever cut.
+

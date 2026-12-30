@@ -330,3 +330,4 @@ The interface uses the Geist and Geist Mono typefaces under the SIL Open Font Li
 
 ---
 <sub>The interface takes inspiration from [SimpMusic](https://github.com/maxrave-dev/SimpMusic).</sub>
+

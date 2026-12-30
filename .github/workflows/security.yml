@@ -17,8 +17,17 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   deny:
     name: cargo-deny (licenses, advisories, sources)
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,6 +41,9 @@ jobs:
 
   audit:
     name: cargo-audit (RustSec)
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -47,7 +59,8 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

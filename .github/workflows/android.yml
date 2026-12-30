@@ -29,6 +29,7 @@ on:
       - "Cargo.lock"
       - "scripts/android-*"
       - ".github/workflows/android.yml"
+      - "!**/*.md"
   push:
     branches: [main]
     paths:
@@ -39,6 +40,7 @@ on:
       - "Cargo.lock"
       - "scripts/android-*"
       - ".github/workflows/android.yml"
+      - "!**/*.md"
 
 concurrency:
   group: android-${{ github.event.pull_request.number || github.ref }}

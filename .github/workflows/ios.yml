@@ -23,6 +23,7 @@ on:
       - "Cargo.lock"
       - "scripts/ios-*"
       - ".github/workflows/ios.yml"
+      - "!**/*.md"
 
 concurrency:
   group: ios-${{ github.ref }}

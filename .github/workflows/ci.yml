@@ -21,8 +21,17 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   quality:
     name: Format and clippy
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -43,6 +52,9 @@ jobs:
 
   test:
     name: Tests (Linux)
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -61,6 +73,9 @@ jobs:
 
   windows:
     name: Build and test (Windows)
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -78,6 +93,9 @@ jobs:
 
   scripts:
     name: Shell scripts
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -93,6 +111,9 @@ jobs:
   # --force (the script's own non-root path is covered by the job above).
   install-script:
     name: install.sh on ${{ matrix.distro }}
+    needs: changes
+    # Run unless the detection says «documentation only»: if it fails, the checks run.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -134,7 +155,7 @@ jobs:
   ci-success:
     name: CI success
     if: always()
-    needs: [quality, test, windows, scripts, install-script]
+    needs: [changes, quality, test, windows, scripts, install-script]
     runs-on: ubuntu-latest
     steps:
       - name: Check results
